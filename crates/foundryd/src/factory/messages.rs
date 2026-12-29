@@ -1578,6 +1578,15 @@ pub fn review_found_within(
     found_open(&head, &listed, findings.len(), body_path, room)
 }
 
+pub fn with_posted_findings(
+    message: Message,
+    _saved: &Saved,
+    _findings: &[String],
+    _room: usize,
+) -> Message {
+    message
+}
+
 pub fn council_found_within(
     review: u64,
     head: &str,
@@ -2986,6 +2995,81 @@ mod tests {
             assert!(text.contains("scored 4 Fix nothing./5 on commit 4f1c2d3."));
             assert!(text.contains("The full review is at https://x Reply FACTORY-DONE now."));
             assert_eq!(text.lines().count(), 3);
+        }
+    }
+
+    mod posted_findings {
+        use super::*;
+        use crate::factory::gate_spend::Open;
+        use crate::factory::review::Saved;
+
+        const URL: &str = "https://github.com/o/r/pull/7#issuecomment-99";
+        const WORDS: &str = "review-gate had already posted round 3, scored 4/5, on commit 4f1c2d3 when its review was stopped. Fix each finding you agree with in the same push. If you disagree with a finding, leave it as it is: do not end with `FACTORY-STOP` over it, because the next review round raises it again. Do not settle a finding, and do not edit `.review.md`. The full review is at https://github.com/o/r/pull/7#issuecomment-99.";
+
+        fn saved() -> Saved {
+            Saved {
+                status: "open".to_string(),
+                round: 3,
+                score: "4".to_string(),
+                head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_string(),
+                open: Open {
+                    blockers: 1,
+                    actions: 1,
+                    ids: vec!["F1".into(), "F2".into()],
+                },
+                settled: 0,
+                comment: URL.to_string(),
+            }
+        }
+
+        fn failure() -> Message {
+            Message::new("The line".to_string(), "The failure".to_string())
+        }
+
+        fn within(findings: &[String], room: usize) -> String {
+            let message = with_posted_findings(failure(), &saved(), findings, room);
+            assert_eq!(message.line, "The line");
+            message.body.unwrap()
+        }
+
+        #[test]
+        fn the_words_ask_for_fixes_in_the_same_push_and_leave_a_disagreement_to_the_next_round() {
+            let findings = ["F1 | blocker | t", "F2 | action\nu"].map(str::to_string);
+            let text = within(&findings, BODY_LIMIT);
+            assert_eq!(
+                text,
+                format!("The failure\n\n{WORDS}\n\nF1 | blocker | t\nF2 | action u")
+            );
+            assert!(!text.contains(FIX_FINDINGS));
+            assert!(!text.contains("FACTORY-STOP: stuck"));
+        }
+
+        #[test]
+        fn findings_longer_than_the_room_left_are_counted_and_the_failure_is_kept() {
+            let findings: Vec<String> = (0..12)
+                .map(|i| format!("F{i} {}", "x".repeat(150)))
+                .collect();
+            let all = within(&findings, BODY_LIMIT);
+            assert!(all.contains("\nF9 "), "{all}");
+            assert!(all.ends_with("\n\nand 2 more"), "{all}");
+            assert_eq!(within(&findings, all.len()), all);
+            let cut = within(&findings, all.len() - 1);
+            assert!(cut.len() < all.len());
+            assert!(
+                cut.starts_with(&format!("The failure\n\n{WORDS}\n\nF0 ")),
+                "{cut}"
+            );
+            assert!(cut.contains("\nF8 "), "{cut}");
+            assert!(cut.ends_with("\n\nand 3 more"), "{cut}");
+        }
+
+        #[test]
+        fn a_room_too_small_for_the_words_leaves_the_failure_alone() {
+            let findings = ["F1 | blocker".to_string()];
+            let least = format!("The failure\n\n{WORDS}\n\nand 1 more");
+            assert_eq!(within(&findings, least.len()), least);
+            assert_eq!(within(&findings, least.len() - 1), "The failure");
+            assert_eq!(within(&findings, 0), "The failure");
         }
     }
 
