@@ -2675,7 +2675,7 @@ factory:
             }
         }
 
-        fn contains_ident(text: &str, ident: &str) -> bool {
+        pub(super) fn contains_ident(text: &str, ident: &str) -> bool {
             let bytes = text.as_bytes();
             let mut start = 0;
             while let Some(offset) = text[start..].find(ident) {
@@ -2738,7 +2738,7 @@ factory:
             text.contains(LEFT_OUT)
         }
 
-        fn macos_modules() -> BTreeSet<String> {
+        pub(super) fn macos_modules() -> BTreeSet<String> {
             let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
             let modules = tree["jobs"]["macos-check"]["steps"]
                 .as_sequence()
@@ -2795,6 +2795,378 @@ factory:
                 tree["jobs"]["macos-check"]["env"]["RUSTFLAGS"].as_str(),
                 Some(SETS_IT)
             );
+        }
+    }
+
+    mod the_changes_job {
+        use super::foundrys_own_config::contains_ident;
+        use super::the_tests_macos_check_leaves_out::macos_modules;
+        use super::*;
+        use std::collections::BTreeMap;
+        use std::path::Path;
+        use std::process::Command;
+
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+        const FLAGS: [&str; 5] = ["rust", "web", "e2e", "release_cfg", "macos"];
+        const JOBS: [(&str, &str); 6] = [
+            ("lint", "rust"),
+            ("test", "rust"),
+            ("release-cfg", "release_cfg"),
+            ("e2e", "e2e"),
+            ("web", "web"),
+            ("macos-check", "macos"),
+        ];
+
+        fn jobs() -> Value {
+            serde_yaml_ng::from_str::<Value>(CHECK).unwrap()["jobs"].clone()
+        }
+
+        fn flags_step() -> Value {
+            jobs()["changes"]["steps"]
+                .as_sequence()
+                .expect("check.yml has a changes job")
+                .iter()
+                .find(|step| step["id"].as_str() == Some("flags"))
+                .expect("a step of the changes job has the id flags")
+                .clone()
+        }
+
+        fn listed(name: &str) -> BTreeSet<String> {
+            flags_step()["env"][name]
+                .as_str()
+                .unwrap_or_else(|| panic!("the flags step sets {name}"))
+                .split('|')
+                .map(str::to_string)
+                .collect()
+        }
+
+        #[test]
+        fn names_the_modules_and_test_binaries_macos_check_runs() {
+            assert_eq!(listed("MACOS_MODULES"), macos_modules());
+
+            let jobs = jobs();
+            let mut runs = 0;
+            for step in jobs["macos-check"]["steps"].as_sequence().unwrap() {
+                let Some(run) = step["run"].as_str().filter(|run| run.contains("--test ")) else {
+                    continue;
+                };
+                runs += 1;
+                let binaries: BTreeSet<String> = run
+                    .split("--test ")
+                    .skip(1)
+                    .map(|rest| rest.split_whitespace().next().unwrap().to_string())
+                    .collect();
+                assert_eq!(listed("MACOS_TESTS"), binaries, "{run}");
+            }
+            assert_eq!(runs, 2, "macos-check steps that name test binaries");
+        }
+
+        #[test]
+        fn names_the_modules_release_cfg_tests() {
+            let needle = concat!("debug_", "assertions");
+            assert_eq!(
+                listed("RELEASE_CFG_MODULES"),
+                src_modules_with(|text| contains_ident(text, needle))
+            );
+        }
+
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Foundry Test",
+                    "-c",
+                    "user.email=test@foundry.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        fn commit(dir: &Path, path: &str) -> String {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, path).unwrap();
+            git(dir, &["add", "--", path]);
+            git(dir, &["commit", "-q", "-m", path]);
+            git(dir, &["rev-parse", "HEAD"])
+        }
+
+        fn repo() -> (tempfile::TempDir, String) {
+            let dir = tempfile::tempdir().unwrap();
+            git(dir.path(), &["init", "-q"]);
+            let base = commit(dir.path(), "README.md");
+            (dir, base)
+        }
+
+        struct Event<'a> {
+            name: &'a str,
+            git_ref: &'a str,
+            base: &'a str,
+            head: &'a str,
+            sha: &'a str,
+        }
+
+        fn pull_request<'a>(base: &'a str, head: &'a str) -> Event<'a> {
+            Event {
+                name: "pull_request",
+                git_ref: "refs/pull/1/merge",
+                base,
+                head,
+                sha: head,
+            }
+        }
+
+        fn push<'a>(git_ref: &'a str, sha: &'a str) -> Event<'a> {
+            Event {
+                name: "push",
+                git_ref,
+                base: "",
+                head: "",
+                sha,
+            }
+        }
+
+        fn flags_set(dir: &Path, event: &Event) -> Vec<&'static str> {
+            let step = flags_step();
+            assert_eq!(step["shell"].as_str(), Some("bash"));
+            let output = dir.join(".git/flags");
+            std::fs::write(&output, "").unwrap();
+            let mut script = Command::new("bash");
+            script
+                .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+                .arg(step["run"].as_str().unwrap())
+                .current_dir(dir)
+                .env("GITHUB_OUTPUT", &output);
+            for (name, value) in step["env"].as_mapping().unwrap() {
+                let value = match value.as_str().unwrap() {
+                    "${{ github.event_name }}" => event.name,
+                    "${{ github.ref }}" => event.git_ref,
+                    "${{ github.event.pull_request.base.sha }}" => event.base,
+                    "${{ github.event.pull_request.head.sha }}" => event.head,
+                    "${{ github.sha }}" => event.sha,
+                    value => {
+                        assert!(!value.contains("${{"), "no value for {value}");
+                        value
+                    }
+                };
+                script.env(name.as_str().unwrap(), value);
+            }
+            let ran = script.output().unwrap();
+            assert!(
+                ran.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            let written = std::fs::read_to_string(&output).unwrap();
+            let written: BTreeMap<&str, &str> = written
+                .lines()
+                .map(|line| line.split_once('=').unwrap())
+                .collect();
+            assert_eq!(
+                written.keys().copied().collect::<BTreeSet<_>>(),
+                BTreeSet::from(FLAGS)
+            );
+            FLAGS
+                .into_iter()
+                .filter(|flag| match written[flag] {
+                    "true" => true,
+                    "false" => false,
+                    other => panic!("{flag} is {other}"),
+                })
+                .collect()
+        }
+
+        #[test]
+        fn sets_the_flags_of_the_suites_a_path_can_break() {
+            const RUST: &[&str] = &["rust", "e2e"];
+            const MACOS: &[&str] = &["rust", "e2e", "macos"];
+            const RELEASE_CFG: &[&str] = &["rust", "e2e", "release_cfg", "macos"];
+            let cases: [(&str, &[&str]); 33] = [
+                ("docs/install.md", &[]),
+                ("docs/web/notes.md", &[]),
+                ("AGENTS.md", &[]),
+                (".dw/notes.md", &[]),
+                ("docs/specs/ci-gate.md", &[]),
+                ("docs/specs/flow-board/flow.html", &["e2e"]),
+                ("docs/specs/ai-accounts/accounts.png", &["e2e"]),
+                ("web/src/App.vue", &["web", "e2e"]),
+                ("web/src/caf\u{e9}.ts", &["web", "e2e"]),
+                ("crates/foundryd/src/factory/gate.rs", RUST),
+                ("crates/foundryd/src/api/director.rs", RUST),
+                ("crates/foundryd/src/session_keys.rs", RUST),
+                ("crates/foundryd/tests/no_comments.rs", RUST),
+                ("crates/foundryd/src/lib.rs", MACOS),
+                ("crates/foundryd/src/main.rs", MACOS),
+                ("crates/foundryd/src/process.rs", MACOS),
+                ("crates/foundryd/src/workspaces/writable.rs", MACOS),
+                ("crates/foundryd/src/secrets.rs", RELEASE_CFG),
+                ("crates/foundryd/src/daemon/listen.rs", RELEASE_CFG),
+                ("crates/foundryd/tests/cli.rs", MACOS),
+                ("crates/foundryd/tests/update.rs", MACOS),
+                ("crates/foundry-proto/src/lib.rs", RELEASE_CFG),
+                ("crates/foundry-holder/tests/holder.rs", RELEASE_CFG),
+                ("crates/foundry-fake-agent/src/grok.rs", RELEASE_CFG),
+                ("Cargo.toml", &FLAGS),
+                ("Cargo.lock", &FLAGS),
+                ("crates/foundryd/Cargo.toml", &FLAGS),
+                ("rust-toolchain.toml", &FLAGS),
+                (".config/nextest.toml", &FLAGS),
+                (".github/workflows/release.yml", &FLAGS),
+                (".github/actions/setup/action.yml", &FLAGS),
+                (".dw/config.yml", &FLAGS),
+                ("docs/Cargo.toml.md", &[]),
+            ];
+            let (dir, mut base) = repo();
+            for (path, flags) in cases {
+                let head = commit(dir.path(), path);
+                assert_eq!(
+                    flags_set(dir.path(), &pull_request(&base, &head)),
+                    flags,
+                    "{path}"
+                );
+                base = head;
+            }
+        }
+
+        #[test]
+        fn a_module_file_moved_out_of_a_listed_module_still_sets_its_flags() {
+            let (dir, _) = repo();
+            let base = commit(dir.path(), "crates/foundryd/src/secrets/keys.rs");
+            std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+            git(
+                dir.path(),
+                &["mv", "crates/foundryd/src/secrets/keys.rs", "docs/keys.rs"],
+            );
+            git(dir.path(), &["commit", "-q", "-m", "move"]);
+            let head = git(dir.path(), &["rev-parse", "HEAD"]);
+            assert_eq!(
+                flags_set(dir.path(), &pull_request(&base, &head)),
+                ["rust", "e2e", "release_cfg", "macos"]
+            );
+        }
+
+        #[test]
+        fn a_pull_request_counts_its_own_commits_and_not_the_ones_its_base_gained() {
+            let (dir, fork) = repo();
+            commit(dir.path(), "docs/a.md");
+            let head = commit(dir.path(), "web/b.ts");
+            git(dir.path(), &["checkout", "-q", "--detach", &fork]);
+            let base = commit(dir.path(), "crates/foundryd/src/secrets.rs");
+            assert_eq!(
+                flags_set(dir.path(), &pull_request(&base, &head)),
+                ["web", "e2e"]
+            );
+        }
+
+        #[test]
+        fn a_queue_candidate_counts_what_it_adds_to_its_parent() {
+            let (dir, _) = repo();
+            commit(dir.path(), "crates/foundryd/src/secrets.rs");
+            let candidate = commit(dir.path(), "web/a.ts");
+            let event = push("refs/heads/foundry-queue/2515-1", &candidate);
+            assert_eq!(flags_set(dir.path(), &event), ["web", "e2e"]);
+        }
+
+        #[test]
+        fn every_flag_is_set_on_main_and_when_the_base_is_unknown() {
+            let (dir, base) = repo();
+            let head = commit(dir.path(), "docs/a.md");
+            let gone = "0123456789abcdef0123456789abcdef01234567";
+            for (what, event) in [
+                ("a push to main", push("refs/heads/main", &head)),
+                ("a push to another branch", push("refs/heads/x", &head)),
+                (
+                    "a candidate with no parent",
+                    push("refs/heads/foundry-queue/1-1", &base),
+                ),
+                ("a base git does not have", pull_request(gone, &head)),
+                ("no base", pull_request("", &head)),
+                ("no head", pull_request(&base, "")),
+            ] {
+                assert_eq!(flags_set(dir.path(), &event), FLAGS, "{what}");
+            }
+        }
+
+        #[test]
+        fn reads_the_whole_history_and_hands_every_flag_on() {
+            let changes = jobs()["changes"].clone();
+            assert_eq!(changes["runs-on"].as_str(), Some("ubuntu-latest"));
+            let checkout = &changes["steps"][0];
+            assert!(
+                checkout["uses"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("actions/checkout@")
+            );
+            assert_eq!(checkout["with"]["fetch-depth"].as_u64(), Some(0));
+            let outputs = changes["outputs"].as_mapping().unwrap();
+            assert_eq!(outputs.len(), FLAGS.len());
+            for flag in FLAGS {
+                assert_eq!(
+                    changes["outputs"][flag].as_str(),
+                    Some(format!("${{{{ steps.flags.outputs.{flag} }}}}").as_str())
+                );
+            }
+        }
+
+        #[test]
+        fn every_other_job_always_runs_and_does_its_work_only_when_its_flag_is_set() {
+            let jobs = jobs();
+            let others: BTreeSet<&str> = jobs
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .filter_map(Value::as_str)
+                .filter(|id| *id != "changes")
+                .collect();
+            assert_eq!(others, JOBS.iter().map(|(id, _)| *id).collect());
+            for (id, flag) in JOBS {
+                let job = &jobs[id];
+                assert_eq!(job["needs"].as_str(), Some("changes"), "{id}");
+                assert!(job.get("if").is_none(), "{id} would be skipped");
+                let set = format!("needs.changes.outputs.{flag} == 'true'");
+                let unset = format!("needs.changes.outputs.{flag} == 'false'");
+                let (idle, work): (Vec<&Value>, Vec<&Value>) = job["steps"]
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .partition(|step| step["if"].as_str() == Some(unset.as_str()));
+                assert_eq!(idle.len(), 1, "{id} says once that it has nothing to do");
+                assert!(idle[0]["run"].as_str().unwrap().starts_with("echo "));
+                for step in work {
+                    let guard = step["if"].as_str().unwrap_or_default();
+                    assert!(
+                        guard == set || guard == format!("failure() && {set}"),
+                        "a step of {id} runs on {guard:?}: {step:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn only_a_macos_change_takes_a_macos_runner() {
+            let jobs = jobs();
+            for (id, _) in JOBS {
+                let runner = match id {
+                    "macos-check" => {
+                        "${{ needs.changes.outputs.macos == 'true' && 'macos-15' || 'ubuntu-latest' }}"
+                    }
+                    _ => "ubuntu-latest",
+                };
+                assert_eq!(jobs[id]["runs-on"].as_str(), Some(runner), "{id}");
+            }
         }
     }
 
