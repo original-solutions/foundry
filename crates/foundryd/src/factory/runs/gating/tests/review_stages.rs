@@ -2396,7 +2396,7 @@ mod one_failed_reread_past_its_deadline {
     #[test]
     fn it_is_asked_again_and_a_green_read_finishes_the_run() {
         for needle in ["pr view", "check-runs"] {
-            let mut flow = rereading();
+            let flow = rereading();
             flow.hub.fail(needle, 1);
             asked_again(&flow, 2 * MINUTE);
             flow.rig.clock.advance(MINUTE);

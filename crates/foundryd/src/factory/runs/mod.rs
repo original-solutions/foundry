@@ -256,6 +256,12 @@ struct NotShown {
     since: Duration,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CiRead {
+    Pull,
+    Checks,
+}
+
 /// What one run keeps.
 #[derive(Debug, Default)]
 struct Kept {
@@ -273,6 +279,7 @@ struct Kept {
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
     gate_session_stalled: Option<(SessionId, Duration)>,
+    ci_failing: BTreeMap<CiRead, (u32, Duration)>,
 }
 
 impl Kept {
@@ -386,6 +393,30 @@ impl RunReads {
     pub(super) fn clear_gate_session_stalled(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.gate_session_stalled = None;
+        }
+    }
+
+    pub(super) fn ci_read_failing_for(
+        &mut self,
+        run: &RunId,
+        read: CiRead,
+        attempt: u32,
+        now: Duration,
+    ) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let failing = kept
+            .ci_failing
+            .get(&read)
+            .copied()
+            .filter(|(held, _)| *held == attempt)
+            .unwrap_or((attempt, now));
+        kept.ci_failing.insert(read, failing);
+        now.saturating_sub(failing.1)
+    }
+
+    pub(super) fn ci_read_answered(&mut self, run: &RunId, read: CiRead) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.ci_failing.remove(&read);
         }
     }
 

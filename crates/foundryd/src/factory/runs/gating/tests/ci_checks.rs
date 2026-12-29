@@ -1883,6 +1883,7 @@ mod one_failed_read_past_the_ci_deadline {
     use super::super::gate_session_in_ci::{PASSING, green, idle, on, placed, receipt};
     use super::*;
     use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::runs::{CiRead, RunReads};
 
     const PULL: &str = "pr view";
     const CHECKS: &str = "check-runs";
@@ -2060,6 +2061,34 @@ mod one_failed_read_past_the_ci_deadline {
             &step,
             "checks-timed-out",
             "the required checks did not finish within 30 minutes",
+        );
+    }
+
+    #[test]
+    fn a_failing_time_belongs_to_one_read_of_one_attempt_of_one_run() {
+        let (_rig, run, _hub) = built();
+        let other = RunId::new(REPO, ISSUE, 2).unwrap();
+        let mut reads = RunReads::default();
+        let failing = |reads: &mut RunReads, read, attempt, now| {
+            reads
+                .ci_read_failing_for(&run, read, attempt, Duration::from_secs(now))
+                .as_secs()
+        };
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 10), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 70), 60);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 5), 0);
+        assert_eq!(failing(&mut reads, CiRead::Pull, 1, 80), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 90), 80);
+        reads.ci_read_answered(&other, CiRead::Checks);
+        reads.ci_read_answered(&run, CiRead::Pull);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 100), 90);
+        assert_eq!(failing(&mut reads, CiRead::Pull, 1, 110), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 2, 120), 0);
+        reads.ci_read_answered(&run, CiRead::Checks);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 2, 130), 0);
+        assert_eq!(
+            reads.ci_read_failing_for(&other, CiRead::Pull, 1, Duration::from_secs(140)),
+            Duration::ZERO
         );
     }
 }
