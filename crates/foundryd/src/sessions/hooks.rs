@@ -1872,7 +1872,7 @@ fn note_for(
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
-/// prepared once. A person's, a build's or a Codex seat's prompt also records its conversation.
+/// prepared once. A person's, a build's, a Codex seat's or a Grok seat's prompt also records its conversation.
 async fn apply(
     inner: &Inner,
     live: &Arc<Live>,
@@ -1889,9 +1889,9 @@ async fn apply(
     let at = super::now();
     let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
-    let codex = live.provider == Provider::Codex;
+    let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
     let captured = match &said.prompted {
-        Some(prompted) if factory && (codex || live.body.lock().await.run.is_some()) => Some((
+        Some(prompted) if factory && (seat || live.body.lock().await.run.is_some()) => Some((
             prompted.conversation.as_str(),
             prompted.transcript.as_deref(),
         )),
