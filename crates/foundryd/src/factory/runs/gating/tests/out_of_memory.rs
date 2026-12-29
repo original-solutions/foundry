@@ -4,6 +4,30 @@ use crate::factory::gate::tests::out_of_memory::Counted;
 const OOM_TAIL: &str = "$ cargo test\nerror: could not compile `app`\nsetup: the machine killed a process for lack of memory while cargo test ran\nsetup failed: cargo test exited 101\n";
 const REASON: &str = "the gate's machine ran out of memory while `cargo test` ran";
 
+const OUTPUT: &str = "error: could not compile `app`\nsetup: the machine killed a process for lack of memory while cargo test ran";
+
+fn stuck_text(reason: &str) -> String {
+    format!(
+        "the gate could not run: {reason}\n\nThe output of the last command that failed:\n\n{OUTPUT}"
+    )
+}
+
+fn out_of_memory_on_record(rig: &mut Rig, run: &RunId, steps: &[String]) {
+    place(rig, run, 1, 1);
+    rig.write(
+        run,
+        Event::GateCleanupFailed {
+            dir: gate::name(run, 1),
+            error: OOM_TAIL.into(),
+        },
+    );
+    rig.step(run, "gate-ended 1 101");
+    for step in steps {
+        rig.step(run, step);
+    }
+    show(rig, run, SessionState::Idle, 1, &[exited(1, 101)]);
+}
+
 fn nothing_sent_back(rig: &Rig, run: &RunId) {
     assert_eq!(sends(rig), vec![]);
     assert_eq!(event_count(rig, run, "gate_sent_back"), 0);
@@ -108,12 +132,12 @@ fn the_fifth_gate_whose_machine_ran_out_of_memory_makes_the_run_stuck() {
     let GateStep::Stuck { reason } = &step else {
         panic!("expected a stuck run, got {step:?}");
     };
-    assert!(reason.contains(REASON), "{reason}");
-    assert!(
-        rig.steps(&run)
-            .iter()
-            .any(|step| step.starts_with("stuck-detail ") && step.contains(REASON))
-    );
+    assert_eq!(*reason, stuck_text(REASON));
+    assert!(has_step(
+        &rig,
+        &run,
+        &format!("stuck-detail {}", stuck_text(REASON))
+    ));
     let finish = rig.events(&run).pop().unwrap();
     assert_eq!(finish.cause.unwrap()["reason"], "gate-could-not-run");
 }
@@ -232,4 +256,85 @@ fn a_secret_in_the_command_that_ran_out_of_memory_is_hidden_in_the_reason() {
         "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `cargo test --token ***` ran"
     ));
     nothing_sent_back(&rig, &run);
+}
+
+#[test]
+fn a_restart_after_the_fifth_failure_keeps_the_failed_commands_output_in_the_stuck_text() {
+    let memory = vec![format!("gate-could-not-run 1 1 5 - {REASON}")];
+    let then_disk = vec![
+        format!("gate-could-not-run 1 1 4 8 {REASON}"),
+        "gate-could-not-run 1 0 5 - disk full".to_owned(),
+    ];
+    for (steps, last) in [(memory, REASON), (then_disk, "disk full")] {
+        let (mut rig, run, _hub) = built();
+        out_of_memory_on_record(&mut rig, &run, &steps);
+        assert_eq!(
+            go(&rig, &run),
+            GateStep::Stuck {
+                reason: stuck_text(last)
+            }
+        );
+
+        let (mut rig, run, _hub) = built();
+        out_of_memory_on_record(&mut rig, &run, &steps);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &rig.events(&run)).unwrap(),
+            Interrupted::Stuck {
+                reason: stuck_text(last)
+            }
+        );
+    }
+}
+
+#[test]
+fn a_secret_in_the_output_of_the_failed_command_is_hidden_in_the_stuck_text() {
+    let (mut rig, run, hub) = built();
+    out_of_memory_on_record(
+        &mut rig,
+        &run,
+        &[format!("gate-could-not-run 1 1 5 - {REASON}")],
+    );
+    rig.tracker = Hiding::new(
+        hub.clone(),
+        Arc::new(|text: &str| text.replace("could not compile", "***")),
+    );
+    assert_eq!(
+        go(&rig, &run),
+        GateStep::Stuck {
+            reason: stuck_text(REASON).replace("could not compile", "***")
+        }
+    );
+}
+
+#[test]
+fn a_provision_command_that_failed_for_lack_of_memory_could_not_run() {
+    let (mut rig, run, _hub) = built();
+    rig.config.provision = vec!["npm ci".into()];
+    let tail = "$ npm ci\nKilled\nsetup: the machine killed a process for lack of memory while npm ci ran\nsetup failed: npm ci exited 1\n";
+    assert_eq!(
+        gated(&mut rig, &run, 1, tail),
+        GateStep::BackingOff { passes_left: 1 }
+    );
+    assert!(has_step(
+        &rig,
+        &run,
+        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `npm ci` ran"
+    ));
+    nothing_sent_back(&rig, &run);
+}
+
+#[test]
+fn a_verdict_that_memory_cannot_change_is_archived_before_its_output_is_read() {
+    for (code, tail) in [(0, PASS_TAIL), (124, FAIL_TAIL)] {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.tracker = Hiding::new(
+            hub.clone(),
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+        );
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, code)]);
+        rig.worker.on_tail(Ok(tail.into()));
+        let _ = try_go(&rig, &run);
+        assert_eq!(archived(&rig), vec![gate_ws(1)], "exit {code}");
+    }
 }
