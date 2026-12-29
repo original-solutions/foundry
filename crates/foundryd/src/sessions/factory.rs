@@ -13698,10 +13698,10 @@ exec "$agent" "$@""#;
 
         impl Build {
             fn new(endpoint: Option<&str>) -> Build {
-                Self::new_in(tempfile::tempdir().unwrap(), endpoint)
+                Self::new_in(tempfile::tempdir().unwrap(), endpoint, "data")
             }
 
-            fn new_in(dir: TempDir, endpoint: Option<&str>) -> Build {
+            fn new_in(dir: TempDir, endpoint: Option<&str>, named: &str) -> Build {
                 let root = dir.path().canonicalize().unwrap();
                 let (data, home) = (root.join("data"), root.join("home"));
                 let (me, project) = (MachineId::random(), ProjectId::random());
@@ -13781,6 +13781,10 @@ exec "$agent" "$@""#;
                 secrets.set(&key_name(id), KEY).unwrap();
                 if let Some(url) = endpoint {
                     secrets.set(&url_name(id), url).unwrap();
+                }
+                let data = root.join(named);
+                if !data.exists() {
+                    symlink("data", &data).unwrap();
                 }
                 let terminals = Terminals::new(me, store.clone(), &data, "no-holder".into());
                 let missing = root.join("no-such-program");
@@ -14189,6 +14193,35 @@ exec "$agent" "$@""#;
             .await;
         }
 
+        #[tokio::test]
+        async fn its_environment_names_what_its_profile_opens_when_the_data_folder_is_a_link() {
+            let build = Build::new_in(tempfile::tempdir().unwrap(), None, "linked");
+            assert!(build.at("linked").is_symlink());
+            let ready = build.ready(false).await;
+            let files = files(&profile(&ready));
+            for (name, wanted) in [
+                ("GH_CONFIG_DIR", "write"),
+                ("CARGO_HOME", "write"),
+                ("npm_config_cache", "write"),
+                ("GOMODCACHE", "write"),
+                ("GOCACHE", "write"),
+                ("PIP_CACHE_DIR", "write"),
+                ("POETRY_CACHE_DIR", "write"),
+                ("XDG_CACHE_HOME", "write"),
+                ("GIT_ASKPASS", "read"),
+            ] {
+                let (_, path) = ready.env.iter().find(|(held, _)| held == name).unwrap();
+                let access = access(&files, Path::new(path));
+                assert_eq!(access.as_deref(), Some(wanted), "{name} {path}");
+            }
+            let (_, tmp) = ready.env.iter().find(|(held, _)| held == "TMPDIR").unwrap();
+            let own = build.own(ready.launch.id).join("tmp");
+            let short = claude::short_tmp(&build.own(ready.launch.id));
+            assert_eq!(Path::new(tmp), short.as_ref().unwrap_or(&own));
+            assert_eq!(access(&files, &own).as_deref(), Some("write"));
+            remove_folder(&build.own(ready.launch.id)).unwrap();
+        }
+
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn the_short_name_of_its_temporary_folder_is_one_it_may_follow_and_write() {
@@ -14197,7 +14230,7 @@ exec "$agent" "$@""#;
                 .prefix(&long)
                 .tempdir_in("/var/tmp")
                 .unwrap();
-            let build = Build::new_in(dir, None);
+            let build = Build::new_in(dir, None, "data");
             let ready = build.ready(false).await;
             let id = ready.launch.id;
             let tmp = ready.env.iter().find(|(name, _)| name == "TMPDIR");

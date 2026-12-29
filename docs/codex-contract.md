@@ -92,6 +92,10 @@ Whoever records a run fills in the version from the test's first line, the date 
 - In each of the build's lines of C4, the test printed a `PostModelRequest` that says `failed`. The lines themselves still say `failed`, because their tests also wait for a `Stop`, which Codex does not send and the spec no longer needs.
 - The build's lines of "C4, one attempt" passed. Since #2535 its tests expect what the spec's row says.
 
+The spent-quota lines are the exception. With a key that has room, C4's test prints no failed call and the test of "C4, one attempt" says `not produced`. Either is enough: until a run records the text, the spec's fallback applies.
+
+Until builds open, a machine reports that it takes no Codex build, even when its own check passes.
+
 While running them, look at what a real check hook does too. For a call it allows, the build's hook prints nothing, where a Claude build's prints `permissionDecision: "allow"`. No row tries either answer on Codex.
 
 **Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Nobody has run them since. No Codex seat or build ships before they pass, so `CODEX_OPEN.seats` stays `false`.

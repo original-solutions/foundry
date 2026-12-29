@@ -479,12 +479,7 @@ struct CheckFolder(PathBuf);
 
 impl Drop for CheckFolder {
     fn drop(&mut self) {
-        let unlinked = claude::short_tmp(&self.0)
-            .map_or(Ok(()), |short| {
-                claude::remove_short_tmp(&short, &self.0.join(claude::TMP))
-            })
-            .and_then(|()| std::fs::remove_dir_all(&self.0));
-        if let Err(error) = unlinked {
+        if let Err(error) = super::factory::remove_folder(&self.0) {
             tracing::warn!(folder = %self.0.display(), %error, "cannot remove the Codex check's folder");
         }
     }
