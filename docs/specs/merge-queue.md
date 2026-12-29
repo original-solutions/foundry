@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P2's Ready for merge. A project with the queue on merges its factory pull requests one after another, each tested on top of what lands before it. The Release Manager, a read-only session like the Director's, decides the order. Code does every write.
 
-Status: built (#2259 was the last issue of the cut), and off for every project until a person turns it on. Approved by Tom on 2026-12-24, by merging #2227, at version 5. The sections below also say what the check against the code settled after that, listed under "Cut". Amended on 2026-12-24 after the scratch-repository checks (#2247): the proof before a merge no longer reads GitHub's test merge, which does not follow the default branch. Merging the pull request that made this change approves it. Drafted by Claude from Tom's brief in chat, against `main` at `d834c4ad9`. Reviewed by the council over three rounds on 2026-12-24 (claude, gemini, grok, codex, glmu): on version 3 one seat said ready and four said ready with changes, and version 4 has the changes. Version 5 aligns it with the stuck-runs plan of the same day, at Tom's request (see "Beside the stuck-runs plan"). No seat has read version 4 or 5 (see "Where the council stands"). See [docs/specs/README.md](README.md) for build status.
+Status: built (#2259 was the last issue of the cut), and off for every project until a person turns it on. Approved by Tom on 2026-12-24, by merging #2227, at version 5. Amended on 2026-12-29 (#2517): a front pull request whose head already holds the default branch's tip is its own candidate, with no branch and no second check run (see "A head that holds the tip"). The sections below also say what the check against the code settled after that, listed under "Cut". Amended on 2026-12-24 after the scratch-repository checks (#2247): the proof before a merge no longer reads GitHub's test merge, which does not follow the default branch. Merging the pull request that made this change approves it. Drafted by Claude from Tom's brief in chat, against `main` at `d834c4ad9`. Reviewed by the council over three rounds on 2026-12-24 (claude, gemini, grok, codex, glmu): on version 3 one seat said ready and four said ready with changes, and version 4 has the changes. Version 5 aligns it with the stuck-runs plan of the same day, at Tom's request (see "Beside the stuck-runs plan"). No seat has read version 4 or 5 (see "Where the council stands"). See [docs/specs/README.md](README.md) for build status.
 
 This is the first of two specs. The second gives the Release Manager releases: when to cut one, its notes, and watching it reach the fleet. Nothing here depends on it.
 
@@ -57,11 +57,10 @@ Out:
 - Pull requests with no factory run (23 of the 120). A person merges those as today; Q9 says what the queue does when they do.
 - Merging past a ruleset or a required check. Foundry never passes an admin override.
 - GitHub's own merge queue (see "Not GitHub's queue").
-- A project with a required check that runs only for a pull request. It never runs on a candidate, so Q13 stops the queue. One example is a job with `if: github.event_name == 'pull_request'` that a ruleset requires or `required_checks` names. How such a check counts is left to a later change.
+- A project with a required check that runs only for a pull request. It never runs on a candidate's branch, so Q13 stops the queue at the first candidate built on one. One example is a job with `if: github.event_name == 'pull_request'` that a ruleset requires or `required_checks` names. How such a check counts is left to a later change.
 - Batches that merge several pull requests on one check run.
 - Starting, stopping or reprioritising builds.
 - The Release Manager holding a pull request back. Its order already says what goes after what.
-- Merging without a candidate when the head already contains the tip. It saves one check run, and can be added once the queue has run.
 
 ## Not GitHub's queue
 
@@ -119,7 +118,7 @@ Every key is read from the default branch's tip, as CN8 has it, and again before
 
 ### Candidates
 
-A candidate is one commit with one parent: what the default branch will hold once this pull request is squashed onto it. The coordinator makes it with GitHub's API and no clone:
+A candidate is one commit with one parent: what the default branch will hold once this pull request is squashed onto it. The one exception is "A head that holds the tip", below. The coordinator makes it with GitHub's API and no clone:
 
 1. Create the ref `foundry-queue-build/<n>-<k>` at the commit it builds on. `k` counts the builds of pull request `n`.
 2. `POST /repos/{owner}/{repo}/merges` into that ref, with `head` the gated commit. 201 gives a merge commit and its tree. 409 is a conflict (Q12). 204, or 201 with the tree of what it is built on, means it adds nothing to that: against the tip it leaves the queue and waits for a person, and against another candidate it steps out as in Q12.
@@ -128,15 +127,22 @@ A candidate is one commit with one parent: what the default branch will hold onc
 
 The first candidate is built on the default branch's tip, the second on the first candidate, the third on the second.
 
+**A head that holds the tip.** Before step 1 of a build on the default branch's tip, the coordinator asks GitHub to compare the tip with the gated head. When the head already holds the tip, so the two are the same commit or the head is only ahead of it, the squash will have the head's own tree. The gated head is then the candidate: its commit and its tree are recorded as built, and no ref, merge or commit is made. Its checks are the pull request's own required checks on that head, the ones the gate read, so one that is green merges on the pass that first reads them, with no push run. Everything else is as for any candidate:
+
+- Only the default branch's tip counts. A pull request built on another candidate is always built on a branch, also when its head holds that candidate's commit.
+- The one behind it is built on the gated head, as it would be on a candidate's commit.
+- When the tip moves before the merge, it is stale and is built again. The new tip is compared in the same way, and a head that does not hold it is built on a branch.
+- When GitHub does not answer the comparison, nothing is built, and it is asked again as for any step of a build.
+
 One parent matters twice. A merge commit would carry the pull request's own commits into the next candidate's history, and git would then merge a stacked branch differently in the test than in the real squash: one that reverts part of the branch below it could test one result and land another. And the branch the workflow watches is pushed once, at a commit nothing else has, so it cannot cancel another commit's run through `check.yml`'s concurrency group, which for a push is its ref and its commit, and `main` and a candidate at the same commit do not cancel each other. Deleting a branch starts no workflow run (#2247), so `check.yml` needs no rule for it.
 
-The project's workflows run on a push to `foundry-queue/**`, for every required check; `check.yml` gains it under `push: branches:`. No workflow runs on `foundry-queue-build/**`: a project whose workflow has a bare `on: push` narrows it first, and `foundryd factory check` says so. A candidate's check counts only from a push run on that ref and that commit. `success` is green. `skipped` and `neutral` are what CN8, 3 makes of them.
+The project's workflows run on a push to `foundry-queue/**`, for every required check; `check.yml` gains it under `push: branches:`. No workflow runs on `foundry-queue-build/**`: a project whose workflow has a bare `on: push` narrows it first, and `foundryd factory check` says so. A candidate's check counts only from a push run on that ref and that commit, or, for a head that holds the tip, as the pull request's own check on that head. `success` is green. `skipped` and `neutral` are what CN8, 3 makes of them.
 
 ### The merge
 
 The front candidate is green. On one pass the coordinator reads the conditions of the table again. Then it reads two things last:
 
-1. **The landing tree**, which is what GitHub makes of the gated head on the default branch's tip. A candidate built on the tip itself is that merge, so its own tree is the landing tree. For one built on another candidate, the coordinator asks GitHub: it creates the ref `foundry-queue-build/<n>-<k>-tip` at the tip, `<n>-<k>` being the candidate's, sends `POST /merges` into it with the gated head, reads the tree and deletes the ref. A ref of that name left by an earlier try is deleted first. The tree must be the candidate's. 409 is a conflict against the default branch (Q12), and a pull request that adds nothing to it is seen as in step 2 above. A tree that differs makes the candidate stale, and it is built again on the tip. When GitHub gives no answer, or a server error, it is asked again on the next pass, and the column says `Waiting for GitHub to merge #{n} onto {branch}`. After 10 minutes the pull request leaves for a person.
+1. **The landing tree**, which is what GitHub makes of the gated head on the default branch's tip. A candidate built on the tip itself is that merge, so its own tree is the landing tree. So is a head that holds the tip: squashed onto it, it gives its own tree. For one built on another candidate, the coordinator asks GitHub: it creates the ref `foundry-queue-build/<n>-<k>-tip` at the tip, `<n>-<k>` being the candidate's, sends `POST /merges` into it with the gated head, reads the tree and deletes the ref. A ref of that name left by an earlier try is deleted first. The tree must be the candidate's. 409 is a conflict against the default branch (Q12), and a pull request that adds nothing to it is seen as in step 2 above. A tree that differs makes the candidate stale, and it is built again on the tip. When GitHub gives no answer, or a server error, it is asked again on the next pass, and the column says `Waiting for GitHub to merge #{n} onto {branch}`. After 10 minutes the pull request leaves for a person.
 2. **The tip**, which must still be the commit the landing tree was made on.
 
 This is the proof: the content GitHub is about to make is the content that was tested. It does not rest on how the candidate was built. That matters because a pull request that joins the window after the first has merged may have been cut from the new `main`, whose history the candidates ahead of it do not hold, and git can then merge it differently. #2247 made that happen: a pull request that took back part of the one just merged was tested with the change still there, and the squash took it out. The landing tree was the squash's tree.
@@ -219,7 +225,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 ## Risks
 
 - **`auto` removes the last person.** What is left is the gate, the review, the required checks, the candidate and Q3. `press` gives everything here but that. The four holds, and a protected-path list that includes `.github/` and `.dw/`, keep a pull request from weakening its own checks unseen. Foundry's own `merge.protected` is empty today: set it before `auto`.
-- **Each merge waits for a second check run.** The replay in Why puts that at 20 minutes in the middle and 34 at the 90th percentile, at best.
+- **Each merge waits for a second check run**, except that of a front pull request whose head already holds the tip. The replay in Why puts that at 20 minutes in the middle and 34 at the 90th percentile, at best.
 - **CI load.** `check.yml` is eight Linux jobs and one macOS job, and GitHub runs at most 20 jobs at once here, 5 of them macOS. Three candidates are 27 jobs before any pull request's own. The replay ignores that, so its numbers are the best case. The `press` week reports how long candidate jobs sat queued. If it costs more than the third place saves, the window goes to 2 by hand.
 - **Work thrown away in a long burst.** A pull request cut from `main` during a burst can meet a false conflict with one ahead of it, or be found stale at the send. A stale candidate's run also keeps its runners until it ends. Both are safe and cost time. The trial counts them.
 - **A check that reads history**, such as a commit message lint, is outside the proof, which compares content. Foundry has none.
@@ -245,7 +251,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 6. A pull request merged on GitHub by a person while three are being tested causes a rebuild, and no blame.
 7. With the default branch red and the pull request that fixes it fourth in line, it merges, and no other is sent back for that check.
 8. The Release Manager's valid order is the order pull requests enter the window, under Q6's first two rules; an invalid, late or missing one changes nothing.
-9. A required check that never runs on a candidate stops the queue with its name, and sends nothing back.
+9. A required check that never runs on a candidate's branch stops the queue with its name, and sends nothing back.
 10. A squash commit the queue made has no `Co-authored-by:` line.
 11. After a restart or a hand-over at any step, no head is merged twice and none is merged without its proof. A take-out still holds.
 12. With the queue on, `POST /api/factory/runs/{id}/merge` sends no merge.
@@ -267,7 +273,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 
 Three rounds on 2026-12-24. All five seats hold: Foundry's own queue; three tested at once; candidates of one parent; GitHub's test merge as the proof (replaced after #2247, see "The merge"); no strict up-to-date ruleset, which would give every waiting pull request a new head to gate and review after each merge; the scratch-repository issue first, blocking the rest.
 
-Cut on their advice: the Release Manager holding a pull request back, its view of the runs at the gate, a fleet switch to pause it, joining by CN8 under `press`, and merging with no candidate when the head holds the tip.
+Cut on their advice: the Release Manager holding a pull request back, its view of the runs at the gate, a fleet switch to pause it, joining by CN8 under `press`, and merging with no candidate when the head holds the tip (added later by #2517, see "A head that holds the tip").
 
 Two seats noted that with three places the Release Manager is asked only when five pull requests are ready at once, so it will order seldom. It is here because Tom chose it, and the trial counts what it changes.
 
