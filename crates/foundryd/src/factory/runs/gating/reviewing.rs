@@ -1579,12 +1579,8 @@ impl Gate<'_, '_> {
     }
 
     fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
-        let chosen = log.settles_sent.get(&req.k);
-        if chosen.is_some_and(Vec::is_empty) {
-            return Ok(Some(Vec::new()));
-        }
         let mut owed = self.settles_owed(req)?;
-        if let Some(chosen) = chosen {
+        if let Some(chosen) = log.settles_sent.get(&req.k) {
             let chosen = finding_ids(chosen);
             owed.retain(|settle| chosen.holds(&settle.id));
         }

@@ -6096,10 +6096,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn sent(flow: &mut Flow, protocol: Option<u16>) -> Vec<ReviewSettle> {
                         let before = flow.rig.worker.review_starts().len();
                         flow.show(SessionState::Finished);
-                        if let Some(protocol) = protocol {
-                            flow.rig.view =
-                                std::mem::take(&mut flow.rig.view).speaking(machine(), protocol);
-                        }
+                        let view = std::mem::take(&mut flow.rig.view);
+                        flow.rig.view = match protocol {
+                            Some(protocol) => view.speaking(machine(), protocol),
+                            None => view.not_heard_speaking(machine()),
+                        };
                         for _ in 0..4 {
                             flow.go();
                             let starts = flow.rig.worker.review_starts();
@@ -6188,7 +6189,6 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_first_start_that_owes_nothing_does_not_wait_for_the_protocol() {
                         let mut flow = Flow::ci();
                         flow.accepted();
-                        forget_the_protocol(&mut flow);
                         assert_eq!(sent(&mut flow, None), []);
                         assert_eq!(step_count(&flow.rig, &flow.run, "gate-unseen "), 0);
                     }
@@ -6441,6 +6441,30 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_start_tried_again_sends_only_the_settles_its_first_start_recorded() {
+                        let mut flow = first_start_unanswered();
+                        flow.rig.step(
+                            &flow.run,
+                            &Step::RulingSaved {
+                                k: 1,
+                                comment: Some(RULED.into()),
+                                rulings: vec![steps::Ruling {
+                                    id: "F3".into(),
+                                    ruling: steps::Ruled::Wrong,
+                                    reason: "the test covers it".into(),
+                                }],
+                            }
+                            .to_string(),
+                        );
+                        let ids: Vec<String> = sent(&mut flow, Some(REVIEW_SETTLES_SINCE))
+                            .into_iter()
+                            .map(|settle| settle.id)
+                            .collect();
+                        assert_eq!(ids, ["F2", "F1"]);
+                        assert_eq!(recorded(&flow), 2);
+                    }
+
+                    #[test]
                     fn a_round_first_tried_without_settles_sends_none_when_tried_again() {
                         let reads = REVIEW_SETTLES_SINCE;
                         for (again, settled, changed) in [
@@ -6451,7 +6475,6 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         ] {
                             let mut flow = first_start_unanswered_at(reads - 1);
                             assert_eq!(recorded(&flow), 0);
-                            forget_the_protocol(&mut flow);
                             assert_eq!(sent(&mut flow, again), [], "{again:?}");
                             assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
                             assert_eq!(recorded(&flow), 0, "{again:?}");
