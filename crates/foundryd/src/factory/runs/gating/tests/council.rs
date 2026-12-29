@@ -3001,7 +3001,7 @@ mod cleanup {
 }
 
 mod seat_agent {
-    use foundry_proto::factory::AgentModel;
+    use foundry_proto::factory::{AgentHeld, AgentModel};
     use foundry_proto::settings::SeatAgent;
 
     use super::start::{its_machine_has, openai_key, with_a_codex_seat};
@@ -3024,7 +3024,13 @@ mod seat_agent {
         let mut flow = begin(Review::Council);
         flow.requested();
         flow.settings.council = council;
-        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        let mut held = with_a_codex_seat();
+        let grok = AgentHeld {
+            provider: Provider::Grok,
+            ..held.agents[0].clone()
+        };
+        held.agents.push(grok);
+        its_machine_has(&mut flow, held, vec![openai_key()]);
         flow.go();
         flow.starts()[0]
             .seats
