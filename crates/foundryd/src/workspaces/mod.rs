@@ -566,6 +566,12 @@ pub enum Setup {
     None,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSettle {
+    pub id: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSetup {
@@ -582,6 +588,8 @@ pub struct ReviewSetup {
     pub body: String,
     pub poster: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settles: Vec<ReviewSettle>,
 }
 
 impl fmt::Debug for ReviewSetup {
@@ -596,6 +604,7 @@ impl fmt::Debug for ReviewSetup {
             .field("base_sha", &self.base_sha)
             .field("head", &self.head)
             .field("poster", &self.poster)
+            .field("settles", &self.settles)
             .finish_non_exhaustive()
     }
 }

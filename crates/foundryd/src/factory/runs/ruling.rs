@@ -34,7 +34,7 @@ use crate::factory::worker::{
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSettle, Setup};
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
 const UNSURE_REASON: &str =
@@ -64,15 +64,23 @@ pub enum Dispute {
 }
 
 pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
-    let mut settled = 0;
+    settled_rulings(events, round).len() as u64
+}
+
+pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    let mut settled = Vec::new();
     for step in events
         .iter()
         .filter_map(step_text)
         .map(|text| Step::parse(&text))
     {
         match step {
-            Step::ReviewSaved { k, .. } if k != round => settled = 0,
-            step => settled += settled_by(step).map_or(0, |(_, ids)| ids.len() as u64),
+            Step::ReviewSaved { k, .. } if k != round => settled.clear(),
+            step => settled.extend(
+                settled_by(step)
+                    .into_iter()
+                    .flat_map(|(_, settles)| settles),
+            ),
         }
     }
     settled
@@ -80,13 +88,13 @@ pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
 
 pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {
     let step = step_text(event).map(|text| Step::parse(&text));
-    let Some((k, ids)) = step.and_then(settled_by) else {
+    let Some((k, settles)) = step.and_then(settled_by) else {
         return Vec::new();
     };
-    ids.into_iter().map(|id| (k, id)).collect()
+    settles.into_iter().map(|settle| (k, settle.id)).collect()
 }
 
-fn settled_by(step: Step) -> Option<(u32, Vec<String>)> {
+fn settled_by(step: Step) -> Option<(u32, Vec<ReviewSettle>)> {
     let Step::RulingSaved {
         k,
         comment: Some(_),
@@ -100,8 +108,12 @@ fn settled_by(step: Step) -> Option<(u32, Vec<String>)> {
     }
     let wrong = rulings
         .into_iter()
-        .filter(|ruling| ruling.ruling == Ruled::Wrong);
-    Some((k, wrong.map(|ruling| ruling.id).collect()))
+        .filter(|ruling| ruling.ruling == Ruled::Wrong)
+        .map(|ruling| ReviewSettle {
+            id: ruling.id,
+            reason: ruling.reason,
+        });
+    Some((k, wrong.collect()))
 }
 
 #[derive(Clone, Debug)]

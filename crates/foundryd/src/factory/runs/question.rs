@@ -13,6 +13,7 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
+use crate::workspaces::ReviewSettle;
 use foundry_proto::factory::{RunEvent, RunId};
 use serde::{Deserialize, Serialize};
 
@@ -256,11 +257,7 @@ pub(super) fn answered_paragraph(
         } else {
             launched |= seen.thread_id.is_some();
         }
-        let answered = told(&events).rev().find_map(|told| match told {
-            Told::Answered(answered) => Some(answered),
-            Told::Asked(_) => None,
-        });
-        if let Some(answered) = answered {
+        if let Some(answered) = last_answered(&events) {
             let same_pull = continued
                 .as_deref()
                 .is_some_and(|url| url.eq_ignore_ascii_case(&answered.asked.url));
@@ -272,6 +269,64 @@ pub(super) fn answered_paragraph(
         later = events;
     }
     Ok(None)
+}
+
+pub(super) fn kept_settles(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    pr: u64,
+    round: u32,
+) -> Result<Vec<ReviewSettle>, RunError> {
+    for attempt in (1..=run.attempt()).rev() {
+        let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
+        let events = ctx.ledger.read(&held)?;
+        let own = held == *run;
+        if reviewed(&events, own.then_some(round)) || (!own && completed(&events)) {
+            return Ok(Vec::new());
+        }
+        if let Some(answered) = last_answered(&events) {
+            return Ok(settles_of(answered, pr));
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn reviewed(events: &[RunEvent], except: Option<u32>) -> bool {
+    events
+        .iter()
+        .filter_map(step_text)
+        .any(|step| matches!(Step::parse(&step), Step::ReviewSaved { k, .. } if Some(k) != except))
+}
+
+fn settles_of(answered: Answered, pr: u64) -> Vec<ReviewSettle> {
+    if answered.asked.pr != pr {
+        return Vec::new();
+    }
+    let ruled = answered
+        .asked
+        .decided
+        .into_iter()
+        .filter(|ruling| !ruling.stands)
+        .map(|ruling| ReviewSettle {
+            id: ruling.id,
+            reason: ruling.reason,
+        });
+    let chosen = answered
+        .answers
+        .into_iter()
+        .filter(|answer| answer.kind == ChoiceKind::Settle)
+        .map(|answer| ReviewSettle {
+            id: answer.id,
+            reason: answer.text,
+        });
+    ruled.chain(chosen).collect()
+}
+
+fn last_answered(events: &[RunEvent]) -> Option<Answered> {
+    told(events).rev().find_map(|told| match told {
+        Told::Answered(answered) => Some(answered),
+        Told::Asked(_) => None,
+    })
 }
 
 fn completed(events: &[RunEvent]) -> bool {

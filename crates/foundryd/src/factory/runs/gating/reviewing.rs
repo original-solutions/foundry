@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
+use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use crate::factory::config;
@@ -25,15 +25,15 @@ use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
-use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
+use crate::factory::runs::{RunContext, RunError, Stop, question, ruling, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
     CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart,
     FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
-use crate::workspaces::ReviewSetup;
 use crate::workspaces::review_result::ReviewExit;
+use crate::workspaces::{ReviewSettle, ReviewSetup};
 
 pub(in crate::factory::runs) struct CouncilOf {
     pub run: String,
@@ -1509,7 +1509,21 @@ impl Gate<'_, '_> {
             body: review::request_body(&body, self.issue, &issue.body),
             poster: poster.login,
             token: poster.token,
+            settles: self.settles(req)?,
         }))
+    }
+
+    fn settles(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
+        let ctx = self.ctx;
+        let reads = parse_machine(&req.machine)
+            .and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
+            .is_some_and(|speaks| speaks >= REVIEW_SETTLES_SINCE);
+        if !reads {
+            return Ok(Vec::new());
+        }
+        let mut settles = ruling::settled_rulings(&ctx.ledger.read(self.run)?, req.k);
+        settles.extend(question::kept_settles(ctx, self.run, self.pr, req.k)?);
+        Ok(settles)
     }
 
     fn reviewed_pass(&self, pass: &PassRecord, turn: Option<u64>) -> Result<GateStep, RunError> {
@@ -1588,8 +1602,7 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let arbiter_settled =
-            super::super::ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
+        let arbiter_settled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()

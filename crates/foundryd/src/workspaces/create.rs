@@ -7,8 +7,9 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
-    ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins,
-    fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
+    ReviewSettle, ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused,
+    carried_logins, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
+    worktrees_in,
 };
 
 const ONLY_HERE_LISTED: usize = 10;
@@ -684,6 +685,8 @@ struct ReviewRequest<'a> {
     login: &'a str,
     checkout: PathBuf,
     out: &'a str,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    settles: &'a [ReviewSettle],
 }
 
 fn write_request(
@@ -719,6 +722,7 @@ fn write_request(
         login: &review.poster,
         checkout,
         out: super::REVIEW_OUT,
+        settles: &review.settles,
     };
     let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()

@@ -18,7 +18,7 @@ use foundryd::workspaces::review_result::{
 };
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
-    stderr_tail,
+    ReviewSettle, stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -102,6 +102,8 @@ struct Request {
     login: String,
     checkout: PathBuf,
     out: PathBuf,
+    #[serde(default)]
+    settles: Vec<ReviewSettle>,
 }
 
 #[derive(Deserialize)]
@@ -959,12 +961,13 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
-        let stdout = self.read_pr_state(Step::Before)?;
-        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
+        let read = self.read_pr_state(Step::Before)?;
+        let state = settled_state(&read, &self.request.settles).unwrap_or(read);
+        if let Err(error) = write_new(&self.dir.join(STATE), &state) {
             eprintln!("foundryd review-round: the state file cannot be written: {error}");
             return Err(u8::from(ReviewExit::StateFailed));
         }
-        parse_state(&stdout)
+        parse_state(&state)
     }
 
     fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
@@ -1228,6 +1231,29 @@ fn reviewed_again(before: Option<&State>, state: &State) -> bool {
             .status
             .as_deref()
             .is_none_or(|status| status == "open")
+}
+
+fn settled_state(read: &[u8], settles: &[ReviewSettle]) -> Option<Vec<u8>> {
+    if settles.is_empty() {
+        return None;
+    }
+    let mut state: Value = serde_json::from_slice(read).ok()?;
+    let mut changed = false;
+    for finding in state.get_mut("findings")?.as_array_mut()? {
+        let Some(settle) = finding["id"].as_str().and_then(|id| {
+            settles
+                .iter()
+                .find(|settle| settle.id.eq_ignore_ascii_case(id))
+        }) else {
+            continue;
+        };
+        if finding["status"] == "open" {
+            finding["status"] = "settled".into();
+            finding["settled_reason"] = format!("foundry-director: {}", settle.reason).into();
+            changed = true;
+        }
+    }
+    changed.then(|| state.to_string().into_bytes())
 }
 
 fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {

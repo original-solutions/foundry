@@ -1212,6 +1212,7 @@ pub(super) mod tests {
                     body: "a body".into(),
                     poster: "bot".into(),
                     token: TOKEN.into(),
+                    settles: Vec::new(),
                 },
             }
         }
@@ -3709,6 +3710,7 @@ pub(super) mod tests {
                 body: "a body".into(),
                 poster: "bot".into(),
                 token: TOKEN.into(),
+                settles: Vec::new(),
             }
         }
 
