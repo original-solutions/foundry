@@ -19426,12 +19426,12 @@ mod grok_sessions {
             assert!(lock(&f.sessions.inner.factory).seats.contains_key(&id));
         }
 
-        fn read(tool: &str, path: &Path) -> Value {
+        fn read(cwd: &Path, tool: &str, path: &Path) -> Value {
             let input = json!({"target_file": path, "target_directory": path, "path": path});
             event(
                 "PreToolUse",
                 "conv-a",
-                json!({"tool_name": tool, "tool_input": input}),
+                json!({"cwd": cwd, "tool_name": tool, "tool_input": input}),
             )
         }
 
@@ -19481,8 +19481,10 @@ mod grok_sessions {
             let id = seats.try_start().await.unwrap();
             let f = &seats.grok.f;
             let inside = f.worktree.path().canonicalize().unwrap();
+            let cwd = seats.messages(id);
 
-            let (status, body) = checked(f, id, &read("read_file", &inside), true).await;
+            let payload = read(&cwd, "read_file", &inside);
+            let (status, body) = checked(f, id, &payload, true).await;
             assert_eq!(
                 (status, decision(&body).as_str()),
                 (StatusCode::OK, "allow")
@@ -19497,7 +19499,7 @@ mod grok_sessions {
             .into_iter()
             .enumerate()
             {
-                let payload = read(tool, path);
+                let payload = read(&cwd, tool, path);
                 let (status, body) = checked(f, id, &payload, false).await;
                 assert_eq!((status, body.len()), (StatusCode::NO_CONTENT, 0), "{tool}");
                 let (status, body) = checked(f, id, &payload, true).await;
@@ -19529,7 +19531,7 @@ mod grok_sessions {
         async fn a_manual_session_gets_no_decision_even_when_it_asks_for_one() {
             let grok = Grok::new(PROMPTED).await;
             let (_, id, _) = grok.at_work(AccountStatus::Ready).await;
-            let payload = read("read_file", Path::new("/etc/passwd"));
+            let payload = read(Path::new("/"), "read_file", Path::new("/etc/passwd"));
             for asks in [false, true] {
                 let answered = checked(&grok.f, id, &payload, asks).await;
                 assert_eq!(answered, (StatusCode::NO_CONTENT, Bytes::new()));
