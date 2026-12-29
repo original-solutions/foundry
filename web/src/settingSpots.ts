@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { factoryOverview, type FactorySettings, type SharedSettings } from "./api";
-import { sessionDefaults, startEffort } from "./accounts";
+import { providerLabel, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import type { DesktopStatus } from "./AlertsBell";
 import { directorDefaults } from "./directorApi";
 import { factoryKey } from "./factory";
-import { agentText, codexTexts, factoryFields, factorySpots, factoryTexts } from "./factoryFields";
-import { CODEX_OPEN } from "./generated/limits";
+import { factoryFields, factorySpots, factoryTexts } from "./factoryFields";
+import { ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, GROK_SEATS_OPEN } from "./generated/limits";
 import type { MachineView } from "./fleet";
-import type { AccountSettings, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import type { AccountSettings, CouncilSeat, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
@@ -85,7 +85,7 @@ export const councilLenses = [
 
 export type CouncilLens = (typeof councilLenses)[number]["lens"];
 
-export type CouncilPart = "model" | "effort" | "agent" | "codex_model" | "codex_effort";
+export type CouncilPart = "model" | "effort" | "agent" | "codex_model" | "codex_effort" | "grok_model" | "grok_effort" | "antigravity_model";
 
 export type CouncilKey = `${CouncilLens}_${CouncilPart}`;
 
@@ -95,6 +95,9 @@ export const councilParts: { part: CouncilPart; label: string }[] = [
   { part: "effort", label: "effort" },
   { part: "codex_model", label: "Codex model" },
   { part: "codex_effort", label: "Codex effort" },
+  { part: "grok_model", label: "Grok model" },
+  { part: "grok_effort", label: "Grok effort" },
+  { part: "antigravity_model", label: "Antigravity model" },
 ];
 
 export const everyCouncilField = councilLenses.flatMap((l) =>
@@ -103,27 +106,57 @@ export const everyCouncilField = councilLenses.flatMap((l) =>
 
 export type CouncilTexts = Record<CouncilKey, string | undefined>;
 
+export const seatNamed = (seat: CouncilSeat | undefined) => seat?.agent ?? (seat?.codex && ({ provider: "codex", ...seat.codex } as const));
+
 export const councilTexts = (council: CouncilSettings | undefined): CouncilTexts =>
   Object.fromEntries(
     councilLenses.flatMap(({ lens }) => {
       const seat = council?.[lens];
-      const parts = { model: seat?.model, effort: seat?.effort, ...codexTexts(seat?.codex) };
+      const named = seatNamed(seat);
+      const on = (agent: SessionProvider) => (named?.provider === agent ? named : undefined);
+      const parts: Record<CouncilPart, string | undefined> = {
+        model: seat?.model,
+        effort: seat?.effort,
+        agent: named?.provider ?? "claude",
+        codex_model: on("codex")?.model,
+        codex_effort: on("codex")?.effort,
+        grok_model: on("grok")?.model,
+        grok_effort: on("grok")?.effort,
+        antigravity_model: on("antigravity")?.model,
+      };
       return Object.entries(parts).map(([part, value]) => [`${lens}_${part}`, value || undefined]);
     }),
   ) as CouncilTexts;
 
 export function councilShown(part: CouncilPart, value: string | undefined): string {
-  if (part === "agent") return agentText(value);
+  if (part === "agent") return providerLabel(value ?? "claude");
   return value || (part === "model" || part === "effort" ? FACTORYS : "");
 }
 
-const councilSpots = () => everyCouncilField.filter((f) => CODEX_OPEN.seats || f.part === "model" || f.part === "effort");
+const partAgent: Record<Exclude<CouncilPart, "agent">, SessionProvider> = {
+  model: "claude",
+  effort: "claude",
+  codex_model: "codex",
+  codex_effort: "codex",
+  grok_model: "grok",
+  grok_effort: "grok",
+  antigravity_model: "antigravity",
+};
 
-export const seatOnCodex = (texts: CouncilTexts, lens: CouncilLens) => CODEX_OPEN.seats && texts[`${lens}_agent`] === "codex";
+export function seatAgents(): SessionProvider[] {
+  const open: Record<SessionProvider, boolean> = { claude: true, codex: CODEX_OPEN.seats, grok: GROK_SEATS_OPEN, antigravity: ANTIGRAVITY_SEATS_OPEN };
+  return (["claude", "codex", "grok", "antigravity"] as const).filter((agent) => open[agent]);
+}
 
-export const ofCodex = (part: CouncilPart) => part === "codex_model" || part === "codex_effort";
+export const seatsChooseAgent = () => seatAgents().length > 1;
 
-const councilFields = (texts: CouncilTexts) => councilSpots().filter((f) => f.part === "agent" || ofCodex(f.part) === seatOnCodex(texts, f.lens));
+export const seatAgent = (texts: CouncilTexts, lens: CouncilLens): SessionProvider => seatAgents().find((agent) => agent === texts[`${lens}_agent`]) ?? "claude";
+
+export const onSeat = (texts: CouncilTexts, field: { lens: CouncilLens; part: CouncilPart }) => field.part === "agent" || partAgent[field.part] === seatAgent(texts, field.lens);
+
+const councilSpots = () => everyCouncilField.filter((f) => (f.part === "agent" ? seatsChooseAgent() : seatAgents().includes(partAgent[f.part])));
+
+const councilFields = (texts: CouncilTexts) => councilSpots().filter((f) => onSeat(texts, f));
 
 const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
 const directorModeKeys: (keyof typeof directorCopy)[] = ["needs_info", "stuck_retry", "disputed_finding"];

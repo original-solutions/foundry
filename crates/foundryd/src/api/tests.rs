@@ -10292,11 +10292,14 @@ mod grok {
             "next_free": 1,
             "seats": seats,
         });
-        for (route, body) in [("session", build), ("council", council)] {
+        for (route, body, said) in [
+            ("session", build, SHUT),
+            ("council", council, "This build cannot run Grok seats yet."),
+        ] {
             let path = format!("/api/workspaces/{workspace}/factory/{route}");
             let reply = daemon.settings(&path, &body.to_string(), true).await;
             assert_eq!(reply.status, 422, "{route}: {}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT, "{route}");
+            assert_eq!(reply.json()["error"], said, "{route}");
         }
         assert_eq!(daemon.records(), before);
     }

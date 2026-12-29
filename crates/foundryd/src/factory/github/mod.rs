@@ -474,8 +474,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident review_state) => {
-        fn review_state(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::ReviewState, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::review_state(self.$to(), repo, pr)
+        fn review_state(&self, repo: &str, pr: u64, bots: &[String]) -> ::std::result::Result<$crate::factory::github::ReviewState, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::review_state(self.$to(), repo, pr, bots)
         }
     };
     (@ $to:ident instructor_wrote) => {
@@ -901,7 +901,12 @@ pub trait Tracker: Send + Sync {
 
     fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError>;
 
-    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError>;
+    fn review_state(
+        &self,
+        repo: &str,
+        pr: u64,
+        bots: &[String],
+    ) -> Result<ReviewState, TrackerError>;
 
     fn instructor_wrote(
         &self,
@@ -1292,8 +1297,13 @@ impl<T: Gh> Tracker for T {
         read::pull_head(self, repo, pr)
     }
 
-    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
-        read::review_state(self, repo, pr)
+    fn review_state(
+        &self,
+        repo: &str,
+        pr: u64,
+        bots: &[String],
+    ) -> Result<ReviewState, TrackerError> {
+        read::review_state(self, repo, pr, bots)
     }
 
     fn instructor_wrote(

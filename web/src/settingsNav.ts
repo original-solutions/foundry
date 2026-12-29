@@ -1,4 +1,4 @@
-import { accountsSummary } from "./accounts";
+import { accountsSummary, providerLabel } from "./accounts";
 import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
@@ -6,7 +6,7 @@ import { offlineCount, rankedMachines, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
-import { FACTORYS } from "./settingSpots";
+import { FACTORYS, seatNamed } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
@@ -110,9 +110,12 @@ function webhookSummary(machines: MachineView[], held: NavInput["held"]): string
 }
 
 export function councilSummary(council: SharedSettings["council"]): string {
-  const seats = [council?.correctness, council?.shipping_risk, council?.intent];
-  if (seats.every((seat) => !seat?.model)) return `${FACTORYS} model`;
-  return seats.map((seat) => seat?.model || FACTORYS).join(" · ");
+  const seats = [council?.correctness, council?.shipping_risk, council?.intent].map((seat) => {
+    const agent = seatNamed(seat);
+    return agent ? `${providerLabel(agent.provider)} ${agent.model}` : seat?.model;
+  });
+  if (seats.every((seat) => !seat)) return `${FACTORYS} model`;
+  return seats.map((seat) => seat || FACTORYS).join(" · ");
 }
 
 export function navEntries(input: NavInput): NavGroup[] {

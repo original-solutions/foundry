@@ -100,6 +100,16 @@ describe("council", () => {
     expect(entry("council", { council: { correctness: { effort: "low" }, shipping_risk: { model: "fable", effort: "max" }, intent: {} } }).summary).toBe("Factory's · fable · Factory's");
   });
 
+  it("names the agent and model a seat runs on, not the Claude model stored beside them", () => {
+    const council = {
+      correctness: { model: "opus", agent: { provider: "grok", model: "grok-4.5", effort: "high" } },
+      shipping_risk: { agent: { provider: "antigravity", model: "gemini-3.6-pro" } },
+      intent: { model: "sonnet", codex: { model: "gpt-5.6-codex", effort: "xhigh" } },
+    } as const;
+    expect(entry("council", { council }).summary).toBe("Grok grok-4.5 · Antigravity gemini-3.6-pro · Codex gpt-5.6-codex");
+    expect(entry("council", { council: { intent: council.shipping_risk } }).summary).toBe("Factory's · Factory's · Antigravity gemini-3.6-pro");
+  });
+
   it("reads Factory's model when no seat has a model of its own", () => {
     expect(entry("council").summary).toBe("Factory's model");
     expect(entry("council", { council: {} }).summary).toBe("Factory's model");

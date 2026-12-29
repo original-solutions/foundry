@@ -1,34 +1,49 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ChevronIcon } from "./accountIcons";
+import { providerLabel } from "./accounts";
 import { factoryOverview, post, refused, refusedField } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { factoryKey } from "./factory";
-import { CODEX_KEYS, codexMissing, codexModels, codexSent, type CodexTexts } from "./factoryFields";
+import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
 import type { CouncilSaved } from "./generated/rest";
 import { CODEX_OPEN } from "./generated/limits";
-import type { AgentHeldModel, AgentModel, CouncilSeat, CouncilSettings } from "./generated/wire";
+import type { AgentHeldModel, AgentModel, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
 import { useLanding } from "./landing";
 import { field, fieldLook } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { CodexControl, DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
-import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, ofCodex, seatOnCodex, spotOn, type CouncilKey, type CouncilTexts } from "./settingSpots";
+import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
+import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, onSeat, seatAgent, seatAgents, seatsChooseAgent, spotOn, type CouncilKey, type CouncilPart, type CouncilTexts } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 
 type Lens = (typeof councilLenses)[number]["lens"];
-type SeatSent = Omit<CouncilSeat, "codex"> & { codex?: AgentModel | null };
+type SeatSent = Omit<CouncilSeat, "codex" | "agent"> & { codex?: AgentModel | null; agent?: SeatAgent | null };
+type AgentPart = Exclude<CouncilPart, "model" | "effort">;
 
 const fields = everyCouncilField.map((f) => ({ ...f, show: (v: string | undefined) => councilShown(f.part, v) }) satisfies Field<CouncilTexts>);
 
-const HALF = "Choose a Codex model and an effort for this seat.";
-
-const refusable: Record<string, CouncilKey> = {
-  ...Object.fromEntries(everyCouncilField.map((f) => [f.key, f.key])),
-  ...Object.fromEntries(councilLenses.map(({ lens }) => [`${lens}_codex`, `${lens}_codex_model`])),
+const HALF = {
+  codex: "Choose a Codex model and an effort for this seat.",
+  grok: "Choose a Grok model and an effort for this seat.",
+  antigravity: "Choose an Antigravity model for this seat.",
 };
+
+const refusable = (values: CouncilTexts): Record<string, CouncilKey> => ({
+  ...Object.fromEntries(everyCouncilField.map((f) => [f.key, f.key])),
+  ...Object.fromEntries(
+    councilLenses.flatMap(({ lens }) => {
+      const agent = seatAgent(values, lens);
+      return [
+        [`${lens}_codex`, `${lens}_codex_model`],
+        [`${lens}_agent_model`, agent === "claude" ? `${lens}_agent` : `${lens}_${agent}_model`],
+        [`${lens}_agent_effort`, agent === "codex" || agent === "grok" ? `${lens}_${agent}_effort` : `${lens}_agent`],
+      ];
+    }),
+  ),
+});
 
 const seatCodex = (values: CouncilTexts, lens: Lens): CodexTexts => ({
   agent: values[`${lens}_agent`] === "codex" ? "codex" : "claude",
@@ -36,16 +51,42 @@ const seatCodex = (values: CouncilTexts, lens: Lens): CodexTexts => ({
   codex_effort: values[`${lens}_codex_effort`] ?? "",
 });
 
-const seatOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, lens: Lens): SeatSent => {
-  const model = values[`${lens}_model`];
-  const effort = values[`${lens}_effort`];
-  return { ...(model && { model }), ...(effort && { effort }), ...codexSent(CODEX_OPEN.seats, seatCodex(values, lens), `${lens}_agent` in edits) };
+const halfOf = (values: CouncilTexts, lens: Lens): { key: CouncilKey; message: string } | undefined => {
+  const agent = seatAgent(values, lens);
+  if (agent === "claude") return undefined;
+  const parts: Record<typeof agent, () => AgentPart | undefined> = {
+    codex: () => codexMissing(seatCodex(values, lens)),
+    grok: () => (!values[`${lens}_grok_model`]?.trim() ? "grok_model" : !values[`${lens}_grok_effort`] ? "grok_effort" : undefined),
+    antigravity: () => (!values[`${lens}_antigravity_model`]?.trim() ? "antigravity_model" : undefined),
+  };
+  const missing = parts[agent]();
+  return missing && { key: `${lens}_${missing}`, message: HALF[agent] };
 };
 
-const wholeValue = (values: CouncilTexts, edits: Partial<CouncilTexts>): Record<Lens, SeatSent> => ({
-  correctness: seatOf(values, edits, "correctness"),
-  shipping_risk: seatOf(values, edits, "shipping_risk"),
-  intent: seatOf(values, edits, "intent"),
+const agentOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings, lens: Lens): Pick<SeatSent, "codex" | "agent"> => {
+  const agent = seatAgent(values, lens);
+  const chosen = `${lens}_agent` in edits;
+  if (agent === "grok") return { agent: { provider: agent, model: (values[`${lens}_grok_model`] ?? "").trim(), effort: values[`${lens}_grok_effort`] } };
+  const held = saved[lens]?.agent;
+  if (agent === "antigravity") {
+    const model = (values[`${lens}_antigravity_model`] ?? "").trim();
+    const effort = held?.provider === agent && held.model === model ? held.effort : undefined;
+    return { agent: { provider: agent, model, ...(effort && { effort }) } };
+  }
+  if (agent === "claude" && chosen && held && held.provider !== "codex") return { agent: null };
+  return codexSent(CODEX_OPEN.seats, seatCodex(values, lens), chosen);
+};
+
+const seatOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings, lens: Lens): SeatSent => {
+  const model = values[`${lens}_model`];
+  const effort = values[`${lens}_effort`];
+  return { ...(model && { model }), ...(effort && { effort }), ...agentOf(values, edits, saved, lens) };
+};
+
+const wholeValue = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings): Record<Lens, SeatSent> => ({
+  correctness: seatOf(values, edits, saved, "correctness"),
+  shipping_risk: seatOf(values, edits, saved, "shipping_risk"),
+  intent: seatOf(values, edits, saved, "intent"),
 });
 
 const fallback = (value: string | undefined) => (value ? `${FACTORYS} (${value})` : FACTORYS);
@@ -67,19 +108,19 @@ export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   return (
     <Page title="Council" intro="Three read-only sessions review each pull request on their own, one per lens, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.">
       <div ref={root}>
-        <Form saved={saved} access={access} models={codexModels(state.held, machines)} factoryModel={overview?.settings.model || undefined} factoryEffort={overview?.settings.effort || undefined} onSaved={(settings) => setAnswered({ seq, settings })} />
+        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={overview?.settings.model || undefined} factoryEffort={overview?.settings.effort || undefined} onSaved={(settings) => setAnswered({ seq, settings })} />
       </div>
     </Page>
   );
 };
 
-function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
+function Form({ saved, access, models, antigravityModels, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; antigravityModels: string[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = councilTexts(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
   const { values } = draft;
-  const changes = diff(now, values, fields.filter((f) => !ofCodex(f.part) || seatOnCodex(values, f.lens)));
+  const changes = diff(now, values, fields.filter((f) => f.part === "model" || f.part === "effort" || onSeat(values, f)));
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
 
@@ -89,9 +130,9 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
     draft.set({ [key]: value || undefined } as Partial<CouncilTexts>);
   };
 
-  const setCodex = (lens: Lens, patch: Partial<CodexTexts>) => {
+  const setAgent = (lens: Lens, patch: Partial<Record<AgentPart, string>>) => {
     if (!access.editable) return;
-    const mine: (string | undefined)[] = CODEX_KEYS.map((part) => `${lens}_${part}`);
+    const mine: (string | undefined)[] = everyCouncilField.filter((f) => f.lens === lens && f.part !== "model" && f.part !== "effort").map((f) => f.key);
     setRefusals((r) => r.filter((x) => !mine.includes(x.key)));
     draft.set(Object.fromEntries(Object.entries(patch).map(([part, value]) => [`${lens}_${part}`, value || undefined])) as Partial<CouncilTexts>);
   };
@@ -102,18 +143,15 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const half = councilLenses.flatMap(({ lens }) => {
-      const missing = CODEX_OPEN.seats ? codexMissing(seatCodex(values, lens)) : undefined;
-      return missing ? [{ key: `${lens}_${missing}`, message: HALF }] : [];
-    });
+    const half = councilLenses.flatMap(({ lens }) => halfOf(values, lens) ?? []);
     if (half.length > 0) {
       setRefusals(half);
-      return [{ message: HALF }];
+      return [...new Set(half.map((h) => h.message))].map((message) => ({ message }));
     }
     const sent = Object.keys(draft.edits) as CouncilKey[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveCouncil(wholeValue(values, draft.edits));
+      const answer = await saveCouncil(wholeValue(values, draft.edits, saved));
       const landed = councilTexts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<CouncilTexts>);
       onSaved(answer);
@@ -121,8 +159,9 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
       return [];
     } catch (e) {
       settle({});
-      const named = refusedField(e, Object.keys(refusable));
-      const found = [{ key: named && refusable[named], message: e instanceof Error ? e.message : "The council settings were not saved." }];
+      const rows = refusable(values);
+      const named = refusedField(e, Object.keys(rows));
+      const found = [{ key: named && rows[named], message: e instanceof Error ? e.message : "The council settings were not saved." }];
       setRefusals(found);
       return found;
     }
@@ -138,24 +177,33 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
     };
   };
 
-  const oneVendor = !CODEX_OPEN.seats || councilLenses.every(({ lens }) => values[`${lens}_agent`] === values.correctness_agent);
+  const oneVendor = councilLenses.every(({ lens }) => seatAgent(values, lens) === seatAgent(values, "correctness"));
 
-  const codexRow = (lens: Lens, part: keyof CodexTexts, label: string, help: ReactNode) => {
+  const agentRow = (lens: Lens, part: AgentPart, label: string, help: ReactNode, control: (id: string) => ReactNode) => {
     const key = `${lens}_${part}` as const;
     return (
       <Row label={label} land={key} htmlFor={`${id}-${key}`} help={help} {...mark(key)}>
-        <Locked access={access}>
-          <CodexControl part={part} id={`${id}-${key}`} values={seatCodex(values, lens)} models={models} onChange={(patch) => setCodex(lens, patch)} />
-        </Locked>
+        <Locked access={access}>{control(`${id}-${key}`)}</Locked>
       </Row>
     );
   };
+
+  const codexRow = (lens: Lens, part: "codex_model" | "codex_effort", label: string, help: ReactNode) =>
+    agentRow(lens, part, label, help, (control) => <CodexControl part={part} id={control} values={seatCodex(values, lens)} models={models} onChange={(patch) => setAgent(lens, patch)} />);
+
+  const modelRow = (lens: Lens, part: "grok_model" | "antigravity_model", label: string, help: ReactNode, offered: string[] = []) =>
+    agentRow(lens, part, label, help, (control) => {
+      const value = values[`${lens}_${part}`] ?? "";
+      const pick = (model: string) => setAgent(lens, { [part]: model });
+      if (offered.length > 0) return <OfferedSelect id={control} value={value} offered={offered} unset={CHOOSE_MODEL} onPick={pick} />;
+      return <input id={control} autoComplete="off" spellCheck={false} value={value} onChange={(e) => pick(e.target.value)} className={`${field} font-mono`} />;
+    });
 
   return (
     <>
       {oneVendor && <p className="mb-4 text-[13px] text-amber-300">One vendor: these seats can share blind spots.</p>}
       {councilLenses.map((lens) => {
-        const onCodex = seatOnCodex(values, lens.lens);
+        const agent = seatAgent(values, lens.lens);
         const modelKey = `${lens.lens}_model` as const;
         const effortKey = `${lens.lens}_effort` as const;
         const modelControl = `${id}-${modelKey}`;
@@ -166,13 +214,39 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
         const effortLabel = fields.find((f) => f.key === effortKey)!.label;
         return (
           <Section key={lens.lens} title={lens.label} sub={lens.help} className="mb-6">
-            {CODEX_OPEN.seats && codexRow(lens.lens, "agent", "Agent", "The agent this seat reviews on.")}
-            {onCodex ? (
+            {seatsChooseAgent() &&
+              agentRow(lens.lens, "agent", "Agent", "The agent this seat reviews on.", (control) => (
+                <select id={control} value={agent} onChange={(e) => setAgent(lens.lens, { agent: e.target.value })} className={field}>
+                  {seatAgents().map((a) => (
+                    <option key={a} value={a}>
+                      {providerLabel(a)}
+                    </option>
+                  ))}
+                </select>
+              ))}
+            {agent === "codex" && (
               <>
                 {codexRow(lens.lens, "codex_model", "Codex model", "The model this seat reviews with on Codex.")}
                 {codexRow(lens.lens, "codex_effort", "Codex effort", "The effort this seat reviews at on Codex.")}
               </>
-            ) : (
+            )}
+            {agent === "grok" && (
+              <>
+                {modelRow(lens.lens, "grok_model", "Grok model", "The model this seat reviews with on Grok.")}
+                {agentRow(lens.lens, "grok_effort", "Grok effort", "The effort this seat reviews at on Grok.", (control) => (
+                  <EffortPicker
+                    id={control}
+                    disabled={!access.editable}
+                    value={values[`${lens.lens}_grok_effort`] ?? ""}
+                    unset="Choose an effort"
+                    onChange={(effort) => setAgent(lens.lens, { grok_effort: effort })}
+                    className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`}
+                  />
+                ))}
+              </>
+            )}
+            {agent === "antigravity" && modelRow(lens.lens, "antigravity_model", "Antigravity model", "The model this seat reviews with on Antigravity.", antigravityModels)}
+            {agent === "claude" && (
               <>
                 <Row
                   label="Model"

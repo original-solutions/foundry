@@ -1332,9 +1332,11 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
 
 pub const ANTIGRAVITY_OPEN: bool = true;
 
-pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
-
 pub const GROK_OPEN: bool = true;
+
+pub const GROK_SEATS_OPEN: bool = false;
+
+pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
