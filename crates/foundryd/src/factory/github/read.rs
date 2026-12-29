@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, parse_error};
-use super::write::queue_branch;
+use super::write::{github_refusal, queue_branch};
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
@@ -1680,16 +1680,11 @@ struct RawContext {
 }
 
 fn plan_has_no_rulesets(error: &TrackerError) -> bool {
-    let TrackerError::Other {
-        kind: OtherKind::Failed,
-        message,
-    } = error
-    else {
-        return false;
-    };
-    ["Upgrade to GitHub ", " to enable this feature", "HTTP 403"]
-        .iter()
-        .all(|said| message.contains(said))
+    github_refusal(error).is_some_and(|(status, words)| {
+        status == 403
+            && words.starts_with("Upgrade to GitHub ")
+            && words.ends_with(" to enable this feature.")
+    })
 }
 
 pub fn branch_rules<G: Gh + ?Sized>(
