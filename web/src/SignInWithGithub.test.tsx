@@ -65,6 +65,9 @@ describe("Sign in with GitHub", () => {
   });
 
   async function endTest() {
+    vi.useFakeTimers();
+    cleanup();
+    await vi.advanceTimersByTimeAsync(60_000);
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
