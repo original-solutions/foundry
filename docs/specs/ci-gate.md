@@ -107,6 +107,18 @@ When every required check passed, the run records the pass and the check results
 
 The results comment lists each required check with its result and a link to its run, from the read that decided the pass. A run that resumes after a restart posts the same comment. It does not say the factory ran a fresh checkout, because it did not.
 
+An attempt that is sent back to its build session for review findings, or for a failed acceptance receipt, leaves a rejected commit whose runs still hold runners. Once the message has been sent, the run cancels the GitHub Actions `pull_request` runs of this repo that have not completed on the commit the attempt recorded when its wait began, never on the pull request's head as it is by then. A run that has already finished is left as it is. A cancel GitHub refuses, or does not answer, is a warning in the log and changes nothing else, and is not asked again. A daemon that stops between the message and the cancel leaves the runs to finish. Nothing is cancelled:
+
+- for a send-back for a failed check, a failed gate command or a conflict, because the same commit can pass once its failed check is rerun;
+- for a send-back of an arbiter's ruling;
+- for an attempt whose required checks had all passed, or one gated locally;
+- when the run goes stuck, whatever the reason: its runs finish;
+- when the build session has ended, so no message was sent.
+
+The same commit can be gated in CI again: an arbiter rules every finding wrong, or a person settles the findings and clicks **Retry**. So before each wait begins, the run reruns what was cancelled on that commit. A ruled gate cut off before its wait was recorded reads the pull request again first. When the pull request is merged or closed, or its head is another commit by then, no wait begins and nothing is rerun: rerunning the old commit's runs could cancel the new head's through the workflow's concurrency group. The attempt ends as it does above when that happens during a wait. For each workflow it looks only at the newest `pull_request` run of this repo on the commit, and reruns it when it completed as `cancelled`. An older cancelled run of a workflow that has a newer one is left alone, because rerunning it would cancel the newer one through the workflow's concurrency group. A rerun GitHub refuses is a warning in the log and the wait begins anyway, with the check still `cancelled`, which is a check failure as above. An HTTP 5xx that `gh` reports as a refusal is taken as one. When GitHub does not answer, the wait does not begin and the next pass asks again. A run whose cancel has not finished yet is not `completed`, so it is not rerun, and its checks can still end `cancelled`, a check failure too. While a rerun has not completed, its earlier cancelled checks read as pending, by the later-attempt rule above. A cancel and a rerun record nothing on the run.
+
+Both calls need the credential the factory uses for the project to have Actions write: the GitHub App where it is installed on the repo, otherwise the factory login's token (`docs/install.md`). Without it each is a warning in the log, and the runs finish as they would have.
+
 `retro` counts the attempt as a gate pass or failure like any other.
 
 Feedback rounds after `pr-open` gate their new head the same way.
@@ -128,6 +140,7 @@ The first factory runs after the change are the canary. One of them should have 
 ## Changes to other documents
 
 - `docs/specs/P2-factory.md`, "Repo config": add `gate_in_ci`. "A run", step 5: an attempt can be gated in CI, as above.
+- `docs/install.md`: the factory login's token needs Actions write, and so does the GitHub App where the factory uses one.
 
 ## Testing
 
@@ -156,6 +169,10 @@ Gating tests, through the fake tracker:
 - An unknown `mergeable` state with every check passed still passes.
 - Reads that keep failing through the wait end the run stuck at `checks_minutes`.
 - The results comment lists each required check, its result and its link, and is the same when posted after a restart.
+- A send-back for review findings, and one for a failed receipt, cancels the runs of the commit the attempt waited on, once and after the message. A second attempt's send-back names the second commit. A refused cancel still ends sent back.
+- A send-back for a failed check, a failed gate command, a conflict or an arbiter's ruling cancels nothing. Neither does an attempt whose checks had passed, one gated locally, a run that goes stuck, or a build session that has ended.
+- Each start of a wait asks for the cancelled runs of its commit to be rerun first. A refusal starts the wait anyway. No answer records no wait, and the next pass asks again.
+- A commit sent back for review findings that the arbiter rules all wrong is gated again, its runs are rerun, and it reaches ready with no gate retry spent.
 
 On foundry, after the key is turned on, the canary runs (see "Foundry's own config") are read from their run records: the timestamps of `FACTORY-DONE`, the checks read and the label change, one run with a red check sent back and retried, and one run whose pull request changes `.github/` gated locally.
 
@@ -166,5 +183,6 @@ On foundry, after the key is turned on, the canary runs (see "Foundry's own conf
 - Any other pull request is gated locally.
 - On a CI-gated attempt, only a GitHub Actions `success` counts, and nothing is marked ready on a commit whose required checks have not all passed.
 - A pull request merged or closed while it waits for CI records no pass.
+- A commit sent back for review findings or a failed receipt has its unfinished `pull_request` runs cancelled, and has them rerun before it is gated in CI again.
 - Foundry's `check.yml` has a required macOS job before foundry sets the key.
 - The exit criterion above holds over 10 foundry runs.

@@ -883,7 +883,7 @@ pub fn issue_labels<G: Gh + ?Sized>(
     Ok(found)
 }
 
-fn plain_owner_and_name(repo: &str) -> Option<(&str, &str)> {
+pub(super) fn plain_owner_and_name(repo: &str) -> Option<(&str, &str)> {
     repo.split_once('/')
         .filter(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name))
 }
