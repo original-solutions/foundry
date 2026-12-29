@@ -2540,6 +2540,17 @@ pub(crate) mod testing {
             }));
         }
 
+        pub fn listed_pull(&self, number: u64, head: &str, base: &str, author: &str, cross: bool) {
+            self.lock().listed.push(json!({
+                "number": number,
+                "url": format!("https://github.com/{REPO}/pull/{number}"),
+                "headRefName": head,
+                "baseRefName": base,
+                "isCrossRepository": cross,
+                "author": {"login": author},
+            }));
+        }
+
         /// A comment by `author`, as if posted on GitHub.
         pub fn comment_as(&self, author: &str, body: &str) -> u64 {
             let mut state = self.lock();
@@ -2848,7 +2859,16 @@ pub(crate) mod testing {
                         None => Err(Self::other(args, "Could not resolve to a PullRequest")),
                     }
                 }
-                (Some("pr"), Some("list")) => Ok(Value::Array(state.listed.clone()).to_string()),
+                (Some("pr"), Some("list")) => {
+                    let heads = Self::flag_values(args, "--head");
+                    let on_head: Vec<Value> = state
+                        .listed
+                        .iter()
+                        .filter(|pull| heads.iter().any(|head| pull["headRefName"] == **head))
+                        .cloned()
+                        .collect();
+                    Ok(Value::Array(on_head).to_string())
+                }
                 (Some("pr"), Some("comment")) => {
                     let body = Self::flag_values(args, "--body").pop().unwrap_or_default();
                     let id = state.next_comment;

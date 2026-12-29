@@ -1,0 +1,308 @@
+use super::*;
+use crate::factory::messages::ResumeFrom;
+use crate::factory::runs::start::{self, ClaimOutcome, StartStep, Wait};
+use crate::factory::worker::Target;
+use crate::workspaces::Checkout;
+use foundry_proto::settings::SharedSettings;
+
+const NEEDS_INFO: &str = "1. Which database?\nFACTORY-STOP: needs-info";
+const STUCK: &str = "The build is red.\nFACTORY-STOP: stuck";
+const READY_AGAIN: &str = "2026-10-04T14:00:00Z";
+const EDITED: &str = "2026-10-04T13:00:00Z";
+
+fn left(rig: &Rig, run: &RunId) -> Vec<(u64, String)> {
+    rig.events(run)
+        .iter()
+        .filter(|event| event.event == "pr_left")
+        .map(|event| {
+            (
+                event.data["pr"].as_u64().unwrap(),
+                event.data["url"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn lookups(rig: &Rig) -> Vec<Vec<String>> {
+    rig.sim
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with(&["pr".to_owned(), "list".to_owned()]))
+        .collect()
+}
+
+fn position(rig: &Rig, run: &RunId, name: &str) -> usize {
+    rig.names(run)
+        .iter()
+        .position(|event| event == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn assert_ended_as(rig: &Rig, run: &RunId, message: &str, step: &BuildStep) {
+    if message == STUCK {
+        assert!(matches!(step, BuildStep::Stuck { .. }), "{step:?}");
+        assert_eq!(last_event(rig, run).data["outcome"], "stuck");
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    } else {
+        assert_eq!(step, &BuildStep::NeedsInfo);
+        assert_eq!(last_event(rig, run).data["outcome"], "needs-info");
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+    }
+}
+
+fn label_moves(rig: &Rig) -> usize {
+    rig.sim
+        .writes()
+        .iter()
+        .filter(|call| call.contains("--add-label"))
+        .count()
+}
+
+#[test]
+fn is_recorded_before_the_run_finishes() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run) = built();
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
+        assert!(position(&rig, &run, "pr_left") < position(&rig, &run, "finished"));
+        let [lookup] = &lookups(&rig)[..] else {
+            panic!("{:?}", lookups(&rig));
+        };
+        for pair in [["--repo", REPO], ["--state", "open"], ["--head", BRANCH]] {
+            assert!(lookup.windows(2).any(|two| two == pair), "{lookup:?}");
+        }
+    }
+}
+
+#[test]
+fn is_looked_for_on_the_branch_the_run_resumed() {
+    for message in [NEEDS_INFO, STUCK] {
+        let rig = &mut Rig::new();
+        let run = run_id(2);
+        building_with(rig, &run, launch(Some(BRANCH), None, Some("main")));
+        start_the_session(rig);
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(rig, 1, message);
+        pass(rig, &run);
+        assert_eq!(left(rig, &run), [(12, URL12.to_owned())], "{message}");
+    }
+}
+
+#[test]
+fn is_the_one_onto_the_base_the_run_launched_with() {
+    for message in [NEEDS_INFO, STUCK] {
+        let rig = &mut Rig::new();
+        let run = run_id(1);
+        building_with(rig, &run, launch(Some(BRANCH), None, Some("release")));
+        start_the_session(rig);
+        rig.sim.listed_pull(12, BRANCH, "release", LOGIN, false);
+        rig.sim.listed_pull(13, BRANCH, "main", LOGIN, false);
+        end_turn(rig, 1, message);
+        pass(rig, &run);
+        assert_eq!(left(rig, &run), [(12, URL12.to_owned())], "{message}");
+    }
+}
+
+#[test]
+fn that_the_next_attempt_would_not_take_is_not_recorded() {
+    for message in [NEEDS_INFO, STUCK] {
+        for (case, base, author, cross) in [
+            ("a fork's", "main", LOGIN, true),
+            ("onto another base", "release", LOGIN, false),
+            ("by someone else", "main", "eve", false),
+        ] {
+            let (mut rig, run) = built();
+            rig.sim.listed_pull(12, BRANCH, base, author, cross);
+            end_turn(&mut rig, 1, message);
+            let step = pass(&rig, &run);
+            assert_ended_as(&rig, &run, message, &step);
+            assert_eq!(lookups(&rig).len(), 1, "{case}");
+            assert_eq!(left(&rig, &run), [], "{case}");
+        }
+    }
+}
+
+#[test]
+fn is_not_recorded_when_there_is_none_on_the_branch() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run) = built();
+        rig.sim.listed_pull(12, "fac/9-1", "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert_eq!(lookups(&rig).len(), 1);
+        assert_eq!(left(&rig, &run), [], "{message}");
+    }
+}
+
+#[test]
+fn is_not_looked_for_on_a_branch_name_that_could_be_taken_for_an_option() {
+    for message in [NEEDS_INFO, STUCK] {
+        let rig = &mut Rig::new();
+        let run = run_id(1);
+        building_with(rig, &run, launch(Some("-x"), None, Some("main")));
+        start_the_session(rig);
+        rig.sim.listed_pull(12, "-x", "main", LOGIN, false);
+        end_turn(rig, 1, message);
+        let step = pass(rig, &run);
+        assert_ended_as(rig, &run, message, &step);
+        assert!(lookups(rig).is_empty());
+        assert_eq!(left(rig, &run), [], "{message}");
+    }
+}
+
+#[test]
+fn is_not_looked_for_by_a_run_that_recorded_one_as_opened() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run) = built();
+        rig.write(
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: URL12.into(),
+            },
+        );
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert!(lookups(&rig).is_empty(), "{message}");
+        assert_eq!(left(&rig, &run), [], "{message}");
+    }
+}
+
+#[test]
+fn is_asked_for_again_on_the_next_pass_when_the_lookup_fails() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run) = built();
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        rig.sim.fail("pr list", 1);
+        assert!(matches!(
+            advance(&rig.ctx(), &run).unwrap_err(),
+            RunError::Tracker(_)
+        ));
+        assert_eq!(rig.sim.comments(), Vec::<String>::new());
+        assert_eq!(label_moves(&rig), 0);
+        assert!(!rig.finished(&run));
+        say(&rig, message);
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
+        assert_eq!(rig.sim.comments().len(), 1, "{message}");
+        assert_eq!(label_moves(&rig), 1, "{message}");
+    }
+}
+
+#[test]
+fn is_recorded_once_when_the_stop_itself_is_retried() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run) = built();
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        rig.sim.fail("issue comment", 1);
+        assert!(advance(&rig.ctx(), &run).is_err());
+        say(&rig, message);
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
+        assert_eq!(lookups(&rig).len(), 1, "{message}");
+    }
+}
+
+fn start_pass(rig: &Rig, run: &RunId) -> StartStep {
+    start::advance(&rig.ctx(), run, &SharedSettings::default()).unwrap()
+}
+
+fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
+    let (mut rig, first) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    end_turn(&mut rig, 1, message);
+    let step = pass(&rig, &first);
+    assert_ended_as(&rig, &first, message, &step);
+
+    rig.sim.comment_as("tom", "1. Postgres.");
+    if !edits.is_empty() {
+        rig.sim.set_body("Do the thing, on Postgres.");
+    }
+    rig.sim.set_labels(&["factory:ready"]);
+    rig.sim
+        .set_approval(approval_answer(READY_AGAIN, "tom", edits));
+
+    let second = match start::claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+        ClaimOutcome::Claimed { run } => run,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(second, run_id(2));
+    let before = rig.worker.calls().len();
+    rig.worker.on_create(Ok(workspace()));
+    rig.worker.on_start_session(Ok(session()));
+    assert_eq!(
+        start_pass(&rig, &second),
+        StartStep::Waiting(Wait::Workspace)
+    );
+    rig.view = StoreView::builder()
+        .online(rig.machine)
+        .workspace(workspace_record(rig.machine, workspace(), "fac/8-2"))
+        .build();
+    assert_eq!(
+        start_pass(&rig, &second),
+        StartStep::Started { session: session() }
+    );
+    let calls = rig.worker.calls().split_off(before);
+    let checkouts: Vec<&Checkout> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Create { request, .. } => Some(&request.checkout),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        checkouts,
+        [&Checkout::Branch {
+            name: BRANCH.into()
+        }]
+    );
+    let firsts: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::StartSession { first, .. } => Some(first),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        firsts,
+        [&messages::resumed(
+            REPO,
+            ISSUE,
+            LOGIN,
+            &ResumeFrom::ExistingPr {
+                branch: BRANCH.into(),
+                pr_url: URL12.into(),
+            },
+            None,
+            BODY_PATH,
+        )]
+    );
+    assert_eq!(
+        rig.ctx().seen(&second).unwrap().last_branch.as_deref(),
+        Some(BRANCH)
+    );
+}
+
+#[test]
+fn is_continued_by_the_attempt_an_instructor_readies() {
+    for message in [NEEDS_INFO, STUCK] {
+        assert_the_second_attempt_continues(message, &[]);
+    }
+}
+
+#[test]
+fn is_continued_when_the_issue_text_was_edited_between_the_attempts() {
+    for message in [NEEDS_INFO, STUCK] {
+        assert_the_second_attempt_continues(message, &[(EDITED, "tom")]);
+    }
+}

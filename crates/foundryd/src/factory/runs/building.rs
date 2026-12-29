@@ -3230,6 +3230,8 @@ mod tests {
         }
     }
 
+    mod the_pull_request_a_stop_leaves;
+
     // ----- the runner's `advance: a run left in needs-info` -----
 
     mod advance_a_run_left_in_needs_info {
