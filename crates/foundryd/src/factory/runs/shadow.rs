@@ -901,7 +901,7 @@ impl Driver<'_, '_> {
             &ctx.config.required_checks,
             true,
         );
-        let review = tracker.review_state(ctx.repo(), pr);
+        let review = tracker.review_state(ctx.repo(), pr, &ctx.project.identity().bots);
         let (review, unread) = match review {
             Ok(review) => (Some(review), None),
             Err(error) => (None, Some(error)),
