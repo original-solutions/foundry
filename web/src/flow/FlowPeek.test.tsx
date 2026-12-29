@@ -2267,6 +2267,19 @@ describe("flow peek director", () => {
     expect(partOf(drawer)).toBeNull();
   });
 
+  it.each([
+    ["Stop", { step: "building" }, "building"],
+    ["Merge", { step: "pr-open", pr_url: "https://github.com/o/r/pull/7" }, "merge"],
+  ] as [string, Partial<LiveRun>, Column][])("closes a run's %s confirm once the next run is on its card", async (name, item, column) => {
+    fakeDaemon({});
+    const live = await peekLive(runCard(item, column));
+    fireEvent.click(within(live.drawer()).getByRole("button", { name }));
+    await screen.findByRole("dialog");
+    live.swap(runCard({ ...item, run: "o__r__42__2" }, column));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(live.drawer()).getByRole("button", { name })).toBeDefined();
+  });
+
   describe("director edit", () => {
     const EDITED = "1. Keep the bill amounts.\n2. No. The Late tab seed belongs to #2390. Leave it alone here.";
     const LEARNING = "The Late tab seed belongs to its own issue";
@@ -2290,6 +2303,44 @@ describe("flow peek director", () => {
       await waitFor(() => expect(learningOf(shown.drawer)).not.toBeNull());
       return shown;
     }
+
+    const nextRun = (draft?: Draft): Placed => {
+      const first = card(draft);
+      return { ...first, key: "o__r__42__2", run: { ...first.run!, item: { ...first.run!.item, run: "o__r__42__2" } } } as Placed;
+    };
+
+    it("starts the next run's edit from its own draft, not from what was typed on the run before it", async () => {
+      fakeDaemon({});
+      const live = await peekLive(card(drafted()));
+      const shown = live.drawer();
+      fireEvent.click(within(footOf(shown)).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown), { target: { value: EDITED } });
+      live.swap(nextRun(drafted()));
+      expect(live.drawer()).toBe(shown);
+      expect(within(shown).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+      fireEvent.click(within(footOf(shown)).getByRole("button", { name: "Edit" }));
+      expect(field(shown).value).toBe(ANSWER);
+    });
+
+    it("keeps what was typed while the same run's card changes", async () => {
+      fakeDaemon({});
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      live.swap({ ...card(drafted()), title: "Demo seed, again" });
+      expect(field(live.drawer()).value).toBe(EDITED);
+    });
+
+    it("keeps the learning offered for a sent edit when the answer starts the next run", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(live.drawer()));
+      await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
+      live.swap(runCard({ run: "o__r__42__2", step: "building" }, "building"));
+      expect(learningOf(live.drawer())).not.toBeNull();
+    });
 
     it("puts Edit in the foot between Send answer and Leave", async () => {
       fakeDaemon({});

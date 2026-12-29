@@ -344,7 +344,7 @@ describe("slot by slot", () => {
   });
 });
 
-async function showLive(first: Partial<FleetViewValue>) {
+async function showLive(first: Partial<FleetViewValue>, routes: Parameters<typeof fakeDaemon>[0] = {}) {
   let setView: (view: Partial<FleetViewValue>) => void = () => {};
   function Live() {
     const [over, set] = useState(first);
@@ -360,7 +360,7 @@ async function showLive(first: Partial<FleetViewValue>) {
       over,
     );
   }
-  fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+  fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
   await renderApp(<Live />);
   return (view: Partial<FleetViewValue>) => setView(view);
 }
@@ -3843,6 +3843,22 @@ describe("the recently viewed strip on Flow", () => {
     fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
     expect(document.activeElement).toBe(card("one"));
     expect(pills()).toEqual(["#1 one Need you"]);
+  });
+
+  it("closes the peek and keeps the selection when the card goes back to Up next, and leaves it closed on the next claim", async () => {
+    const setView = await showLive(board());
+    fireEvent.click(card("one"));
+    expect(peek()).not.toBeNull();
+    const back = { ...ready(1), title: "one" };
+    act(() => setView(board({ factory: { p1: status("p1", { runs: runs.slice(1), ready: [back] }) } })));
+    expect(peek()).toBeNull();
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    const again = holding(1, ME, { run: "o__r__1__2", title: "one" });
+    act(() => setView(board({ factory: { p1: status("p1", { runs: [again, ...runs.slice(1)] }) } })));
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    expect(peek()).toBeNull();
+    press(" ");
+    expect(peeked()).toBe("o__r__1__2");
   });
 
   it("holds back a pill whose card is not on the board until the factory's state is in, then says it is gone", async () => {
