@@ -78,8 +78,8 @@ use std::time::Duration;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
+    AccountRecord, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey,
+    Keyboard, ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -91,6 +91,7 @@ use foundry_proto::settings::{
 use foundry_proto::state::{SessionState, TerminalState};
 use foundry_proto::units::EpochMs;
 
+use crate::claude_auth::LoggedOut;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
@@ -114,8 +115,13 @@ use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, stor
 impl Source for crate::sessions::claude::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
-            .map(|out| {
-                fleet.item(
+            .filter(|out| {
+                !self.starts_without_default(&fleet.accounts, &fleet.settings, fleet.me, *out)
+            })
+            .map(|out| Item {
+                no_account: out == LoggedOut::NotLoggedIn
+                    && self.has_only_default(&fleet.accounts, &fleet.settings, fleet.me),
+                ..fleet.item(
                     Kind::ClaudeLoggedOut,
                     fleet.me,
                     fleet.me,
@@ -1309,6 +1315,7 @@ struct Held {
 
 struct AttentionSnap {
     revision: (u64, i64),
+    accounts: Vec<AccountRecord>,
     settings: SharedSettings,
     statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
     relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
@@ -1442,9 +1449,10 @@ impl Attention {
         let fleet = match cached {
             Some(fleet) => fleet,
             None => {
-                let settings = snap.settings.clone();
+                let (accounts, settings) = (snap.accounts.clone(), snap.settings.clone());
                 let fleet = Arc::new(Fleet {
                     me: self.me,
+                    accounts,
                     records: held.as_seen(online),
                     settings,
                     online: online.clone(),
@@ -1490,6 +1498,7 @@ impl Attention {
                     move |store| {
                         let mut held = lock(&held);
                         held.load(store)?;
+                        let accounts = store.accounts()?;
                         let settings = store.settings()?;
                         let mut statuses = BTreeMap::new();
                         for project in factory_on(&settings) {
@@ -1507,6 +1516,7 @@ impl Attention {
                         let trail = store.over_limit_trails_since(EpochMs(since))?;
                         Ok::<_, StoreError>((
                             held.as_seen(&online),
+                            accounts,
                             settings,
                             Arc::new(statuses),
                             Arc::new(relay),
@@ -1514,10 +1524,11 @@ impl Attention {
                         ))
                     }
                 });
-                let ((records, settings, statuses, relay, trail), save_rev) =
+                let ((records, accounts, settings, statuses, relay, trail), save_rev) =
                     at_one_revision(&self.store, revision, load).await?;
                 let fleet = Arc::new(Fleet {
                     me: self.me,
+                    accounts: accounts.clone(),
                     records,
                     settings: settings.clone(),
                     online: online.clone(),
@@ -1526,6 +1537,7 @@ impl Attention {
                     let mut held = lock(&self.held);
                     held.snap = Some(AttentionSnap {
                         revision,
+                        accounts,
                         settings,
                         statuses: Arc::clone(&statuses),
                         relay: Arc::clone(&relay),
@@ -2367,6 +2379,7 @@ mod tests {
         fn items(&self) -> Vec<Item> {
             let fleet = Fleet {
                 me: self.me,
+                accounts: Vec::new(),
                 records: self.records.clone(),
                 settings: self.settings.clone(),
                 online: self.online.clone(),
@@ -2854,6 +2867,7 @@ mod tests {
             let world = World::new();
             let fleet = Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: Vec::new(),
                 settings: world.settings.clone(),
                 online: BTreeSet::new(),
@@ -2886,6 +2900,7 @@ mod tests {
         let (me, peer) = (world.me, world.peer);
         let fleet = Fleet {
             me,
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: world.settings.clone(),
             online: BTreeSet::new(),
@@ -3360,6 +3375,7 @@ mod tests {
         let world = World::new();
         let fleet = Fleet {
             me: world.me,
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: world.settings.clone(),
             online: BTreeSet::new(),
@@ -3385,6 +3401,7 @@ mod tests {
             let world = World::new();
             let fleet = Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: Vec::new(),
                 settings: world.settings.clone(),
                 online: BTreeSet::new(),
@@ -3451,6 +3468,9 @@ mod tests {
     mod claude_logged_out {
         use std::os::unix::fs::PermissionsExt as _;
 
+        use foundry_proto::factory::{AccountKind, AccountStatus, Plan, Provider};
+        use foundry_proto::ids::AccountId;
+
         use super::*;
         use crate::sessions::claude::Login;
 
@@ -3460,6 +3480,7 @@ mod tests {
         fn fleet(world: &World) -> Fleet {
             Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: Vec::new(),
                 settings: world.settings.clone(),
                 online: BTreeSet::from([world.me]),
@@ -3467,13 +3488,7 @@ mod tests {
         }
 
         async fn items_after(world: &World, answering: &str) -> Vec<Item> {
-            let dir = tempfile::tempdir().unwrap();
-            let script = dir.path().join("claude");
-            std::fs::write(&script, format!("#!/bin/sh\n{answering}\n")).unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let login = Login::new(vec![script.to_string_lossy().into_owned()], None);
-            let _ = login.check().await;
-            login.items(&fleet(world))
+            login_after(answering).await.items(&fleet(world))
         }
 
         #[test]
@@ -3567,6 +3582,276 @@ mod tests {
             assert_eq!(items, Vec::new());
         }
 
+        fn account(me: MachineId, email: &str) -> AccountRecord {
+            AccountRecord {
+                kind: AccountKind::Subscription,
+                id: AccountId::random(),
+                owner: me,
+                provider: Provider::Claude,
+                identity: IdentityKey::new("org", email),
+                email: email.into(),
+                plan: Plan::default(),
+                directory: format!("/accounts/{email}"),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            }
+        }
+
+        const OUT: &str = "printf '{\"loggedIn\": false}'; exit 1";
+        const UNREAD: &str = "printf 'not json'";
+
+        async fn login_after(answering: &str) -> Login {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("claude");
+            std::fs::write(&script, format!("#!/bin/sh\n{answering}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let login = Login::new(vec![script.to_string_lossy().into_owned()], None);
+            let _ = login.check().await;
+            login
+        }
+
+        async fn listed_with(
+            answering: &str,
+            change: impl FnOnce(MachineId, &mut Fleet, AccountRecord),
+        ) -> bool {
+            let world = World::new();
+            let mut fleet = fleet(&world);
+            change(world.me, &mut fleet, account(world.me, "me@example.com"));
+            !login_after(answering).await.items(&fleet).is_empty()
+        }
+
+        #[tokio::test]
+        async fn a_machine_whose_starts_run_on_another_signed_in_account_lists_none() {
+            for answering in [OUT, UNREAD] {
+                for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
+                    let listed = listed_with(answering, |_, fleet, account| {
+                        fleet.accounts = vec![AccountRecord { status, ..account }];
+                    });
+                    assert!(!listed.await, "{answering} {status:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_item_says_the_machine_has_no_account_only_when_none_but_the_default_is_listed()
+        {
+            type Change = fn(&mut Fleet, AccountRecord);
+            let signed_out = |account| AccountRecord {
+                status: AccountStatus::SignedOut,
+                ..account
+            };
+            let world = World::new();
+            let cases: [(&str, &str, Change, Option<bool>); 9] = [
+                ("none", OUT, |_, _| {}, Some(true)),
+                ("none, unchecked", UNREAD, |_, _| {}, None),
+                (
+                    "the default login",
+                    OUT,
+                    |fleet, account| {
+                        let default_login = true;
+                        fleet.accounts = vec![AccountRecord {
+                            default_login,
+                            ..account
+                        }];
+                    },
+                    Some(true),
+                ),
+                (
+                    "another account",
+                    OUT,
+                    |fleet, account| fleet.accounts = vec![account],
+                    None,
+                ),
+                (
+                    "a disabled account",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().disabled.insert(account.identity.clone());
+                        fleet.accounts = vec![account];
+                    },
+                    None,
+                ),
+                (
+                    "the default login, disabled",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().disabled.insert(account.identity.clone());
+                        let default_login = true;
+                        fleet.accounts = vec![AccountRecord {
+                            default_login,
+                            ..account
+                        }];
+                    },
+                    None,
+                ),
+                (
+                    "a removed account",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().removed.insert(account.identity.clone());
+                        fleet.accounts = vec![account];
+                    },
+                    Some(true),
+                ),
+                (
+                    "another machine's",
+                    OUT,
+                    |fleet, account| {
+                        let owner = MachineId::random();
+                        fleet.accounts = vec![AccountRecord { owner, ..account }];
+                    },
+                    Some(true),
+                ),
+                (
+                    "a Codex account",
+                    OUT,
+                    |fleet, account| {
+                        let provider = Provider::Codex;
+                        fleet.accounts = vec![AccountRecord {
+                            provider,
+                            ..account
+                        }];
+                    },
+                    Some(true),
+                ),
+            ];
+            for (name, answering, change, expected) in cases {
+                let mut fleet = fleet(&world);
+                change(&mut fleet, signed_out(account(world.me, "me@example.com")));
+                let items = login_after(answering).await.items(&fleet);
+                let item = serde_json::to_value(&items[0]).unwrap();
+                let says = item.get("no_account").and_then(serde_json::Value::as_bool);
+                assert_eq!(says, expected, "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_account_a_start_would_not_run_on_leaves_the_item() {
+            type Change = fn(MachineId, &mut Fleet, AccountRecord);
+            let cases: [(&str, Change); 8] = [
+                ("failed", |_, fleet, account| {
+                    let status = AccountStatus::Failed;
+                    fleet.accounts = vec![AccountRecord { status, ..account }];
+                }),
+                (
+                    "in a status this build does not know",
+                    |_, fleet, account| {
+                        let status = AccountStatus::Unknown;
+                        fleet.accounts = vec![AccountRecord { status, ..account }];
+                    },
+                ),
+                ("signed out", |_, fleet, account| {
+                    let status = AccountStatus::SignedOut;
+                    fleet.accounts = vec![AccountRecord { status, ..account }];
+                }),
+                ("removed", |_, fleet, account| {
+                    let removed = true;
+                    fleet.accounts = vec![AccountRecord { removed, ..account }];
+                }),
+                ("another machine's", |_, fleet, account| {
+                    let owner = MachineId::random();
+                    fleet.accounts = vec![AccountRecord { owner, ..account }];
+                }),
+                ("another provider's", |_, fleet, account| {
+                    let provider = Provider::Codex;
+                    fleet.accounts = vec![AccountRecord {
+                        provider,
+                        ..account
+                    }];
+                }),
+                ("disabled", |_, fleet, account| {
+                    let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                    held.or_default().disabled.insert(account.identity.clone());
+                    fleet.accounts = vec![account];
+                }),
+                ("behind a signed-out first choice", |me, fleet, second| {
+                    let first = AccountRecord {
+                        status: AccountStatus::SignedOut,
+                        default_login: true,
+                        ..self::account(me, "first@example.com")
+                    };
+                    let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                    held.or_default().order = vec![first.identity.clone(), second.identity.clone()];
+                    fleet.accounts = vec![first, second];
+                }),
+            ];
+            for (name, change) in cases {
+                assert!(listed_with(OUT, change).await, "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_default_login_itself_does_not_hide_that_it_could_not_be_checked() {
+            assert!(
+                listed_with(UNREAD, |_, fleet, account| {
+                    let default_login = true;
+                    fleet.accounts = vec![AccountRecord {
+                        default_login,
+                        ..account
+                    }];
+                })
+                .await
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unordered_api_key_hides_a_logged_out_default_and_not_an_unchecked_one() {
+            for (answering, stays) in [(OUT, false), (UNREAD, true)] {
+                let listed = listed_with(answering, |_, fleet, account| {
+                    let kind = AccountKind::ApiKey;
+                    fleet.accounts = vec![AccountRecord { kind, ..account }];
+                });
+                assert_eq!(listed.await, stays, "{answering}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_list_drops_the_item_once_an_account_is_written_to_the_store() {
+            let served = Served::new(|_, _| {}).await;
+            let source: Arc<dyn Source> = Arc::new(login_after(OUT).await);
+            let coordinator = Arc::new(Coordinator::new(
+                served.me,
+                served.store.clone(),
+                served.peers.clone(),
+            ));
+            let attention = Attention::new(
+                served.me,
+                served.store.clone(),
+                served.peers.clone(),
+                coordinator,
+            )
+            .with_source(source.clone());
+            let kinds = async || {
+                let items = attention.items().await.unwrap();
+                items.iter().map(|item| item.kind).collect::<Vec<_>>()
+            };
+            assert!(kinds().await.contains(&Kind::ClaudeLoggedOut));
+
+            served
+                .store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    served.me,
+                    FactoryBody::Account(account(served.me, "me@example.com")),
+                )
+                .unwrap();
+
+            assert!(!kinds().await.contains(&Kind::ClaudeLoggedOut));
+
+            let mut held = lock(&attention.held);
+            let revision = held.snap.as_ref().unwrap().revision;
+            let joined = BTreeSet::from([served.me, MachineId::random()]);
+            let hit = attention.cached(&mut held, revision, &joined).unwrap();
+            assert_eq!(hit.fleet.online, joined);
+            assert_eq!(source.items(&hit.fleet), Vec::new());
+        }
+
         #[test]
         fn nothing_is_listed_before_the_first_check() {
             let login = Login::new(vec!["false".into()], None);
@@ -3597,6 +3882,7 @@ mod tests {
         fn fleet_of(world: &World) -> Fleet {
             Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: Vec::new(),
                 settings: world.settings.clone(),
                 online: BTreeSet::new(),
@@ -8817,6 +9103,7 @@ mod tests {
         fn fleet_of(world: &World) -> Fleet {
             Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: world.records.clone(),
                 settings: world.settings.clone(),
                 online: world.online.clone(),
@@ -9878,6 +10165,7 @@ mod tests {
             fn items(&self) -> Vec<Item> {
                 let fleet = Fleet {
                     me: self.world.me,
+                    accounts: Vec::new(),
                     records: self.world.records.clone(),
                     settings: self.world.settings.clone(),
                     online: self.world.online.clone(),
@@ -10851,6 +11139,7 @@ mod tests {
             let mut items = world.items();
             let fleet = Fleet {
                 me: world.me,
+                accounts: Vec::new(),
                 records: world.records.clone(),
                 settings: world.settings.clone(),
                 online: world.online.clone(),
