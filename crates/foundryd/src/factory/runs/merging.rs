@@ -564,7 +564,9 @@ impl<'a> Merging<'a> {
             &ctx.config.required_checks,
             self.within(),
         );
-        let review = tracker.review_state(repo, self.pr, &[]).ok();
+        let review = tracker
+            .review_state(repo, self.pr, &ctx.project.identity().bots)
+            .ok();
         let settled = self.settled()?;
         let machine = read_progress(self.events).machine;
         let pull = ctx.tracker()?.pull_to_merge(repo, self.pr).ok();

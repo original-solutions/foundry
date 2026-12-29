@@ -1962,7 +1962,7 @@ pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead
     })
 }
 
-const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename } } } } } } } }";
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename login } } } } } } } }";
 
 const LATEST_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { state author { login } } } } } }";
 
@@ -2085,33 +2085,37 @@ struct RawThreadComment {
     #[serde(default)]
     body: String,
     #[serde(default)]
-    author: Option<RawTypename>,
+    author: Option<RawThreadAuthor>,
 }
 
 #[derive(serde::Deserialize)]
-struct RawTypename {
+struct RawThreadAuthor {
     #[serde(rename = "__typename", default)]
     typename: String,
+    #[serde(default)]
+    login: String,
 }
 
 impl RawThread {
-    fn counts_as_resolved(self) -> bool {
+    fn counts_as_resolved(self, bots: &[String]) -> bool {
         self.is_resolved
             || serde_json::from_value::<RawThreadComments>(self.comments)
-                .is_ok_and(|comments| comments.is_closed_finding())
+                .is_ok_and(|comments| comments.is_closed_finding(bots))
     }
 }
 
 impl RawThreadComments {
-    fn is_closed_finding(&self) -> bool {
+    fn is_closed_finding(&self, bots: &[String]) -> bool {
         let Some(first) = self.nodes.first() else {
             return false;
         };
-        let by_a_bot = first
-            .author
-            .as_ref()
-            .is_some_and(|author| author.typename == "Bot");
-        self.total_count == 1 && by_a_bot && is_closed_finding(&first.body)
+        let by_own_app = first.author.as_ref().is_some_and(|author| {
+            author.typename == "Bot"
+                && bots
+                    .iter()
+                    .any(|bot| is_app_bot(&author.login, Some("Bot"), bot))
+        });
+        self.total_count == 1 && by_own_app && is_closed_finding(&first.body)
     }
 }
 
@@ -2163,14 +2167,14 @@ pub fn review_state<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     pr: u64,
-    _bots: &[String],
+    bots: &[String],
 ) -> Result<ReviewState, TrackerError> {
     let threads: Vec<RawThread> = every_page(gh, repo, pr, THREADS_QUERY)?;
     let reviews: Vec<RawReview> = every_page(gh, repo, pr, LATEST_REVIEWS_QUERY)?;
     Ok(ReviewState {
         threads: threads
             .into_iter()
-            .map(RawThread::counts_as_resolved)
+            .map(|thread| thread.counts_as_resolved(bots))
             .collect(),
         reviews: reviews
             .into_iter()

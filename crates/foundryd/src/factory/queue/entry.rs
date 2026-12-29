@@ -192,7 +192,10 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
     let files = pass
         .as_ref()
         .and_then(|pass| gating::reviewed_files(&own, pass.attempt, &pass.head));
-    let review = read_or_fault(tracker.review_state(repo, pr, &[]), &mut fault);
+    let review = read_or_fault(
+        tracker.review_state(repo, pr, &asked.identity.bots),
+        &mut fault,
+    );
     let words = read_or_fault(
         tracker.instructor_words(repo, run.issue(), pr, &config.instructors),
         &mut fault,
