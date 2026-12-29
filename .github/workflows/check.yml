@@ -2,23 +2,28 @@
 # gate's Rust commands again on macOS, where the factory gates. The commands are
 # factory.provision and factory.gate in .dw/config.yml: tests in crates/foundryd/src/factory/config.rs
 # fail when one is missing here or in the setup action, or when a job's cargo-nextest version
-# differs. Every job starts with factory.provision (.github/actions/setup), except its
-# cargo-nextest install: the jobs that run nextest take the same version from install-action.
+# differs. Each job that builds Rust starts with factory.provision (.github/actions/setup) when its
+# flag is true, except its cargo-nextest install: the jobs that run nextest take the same version
+# from install-action. The changes and web jobs provision nothing.
 # Each job's check name, one per matrix entry, is listed in factory.required_checks there too: a
 # test in crates/foundryd/src/factory/config.rs fails when the two lists differ.
 #
 #   changes  reads which paths a pull request or a queue candidate changed and sets one flag for
 #            each suite below. A suite whose flag is false still runs and succeeds, on Linux, with
 #            one echo step, because the factory reads a skipped check as missing: so no job here
-#            has an `if:`, its steps do. Every flag is true on a push to main, when the base cannot
-#            be read, and when a file that every suite depends on changed. Tests in
-#            crates/foundryd/src/factory/config.rs run its script, and fail when its module lists
-#            differ from the ones macos-check and release-cfg test
+#            has an `if:`, its steps do. A suite's flag covers the files outside its folder that
+#            its tests read, too. Every flag is true on a push to main, when the base cannot be
+#            read, when a file that every suite depends on changed, and when a check did not pass
+#            on the commit the change is built on, or none ran there: a suite with nothing to do
+#            would succeed on top of a failure it never saw, and the merge queue would merge it.
+#            Tests in crates/foundryd/src/factory/config.rs run its script, and fail when its
+#            module lists differ from the ones macos-check and release-cfg test, or when a test
+#            reads a file that sets no flag for it
 #   lint     cargo fmt --all --check, cargo clippy
-#   test     cargo nextest run --workspace, split over four runners (keeps total Linux jobs per run
-#            at nine at most so two concurrent runs fit inside GitHub's 20-runner cap with less
-#            queueing); the doc tests (cargo test --workspace --doc), which nextest does not run,
-#            are in e2e
+#   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
+#            run are in progress at once, as changes ends before the others start, so two
+#            concurrent runs fit inside GitHub's 20-runner cap with less queueing); the doc tests
+#            (cargo test --workspace --doc), which nextest does not run, are in e2e
 #   web      npm --prefix web run check
 #   macos-check  cargo clippy on the macOS targets, and the tests of the code that behaves
 #            differently on macOS, on one macOS runner, or on Linux with nothing to do when the
@@ -84,6 +89,9 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
     outputs:
       rust: ${{ steps.flags.outputs.rust }}
       web: ${{ steps.flags.outputs.web }}
@@ -106,6 +114,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
           # Each name also covers the paths that start with it: daemon is daemon.rs and daemon/.
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
           MACOS_TESTS: daemon|cli|service|update|holder
@@ -122,6 +131,15 @@ jobs:
             ! paths=$(git diff --name-only --no-renames -z "$base...$head" -- | tr '\0' '\n'); then
             echo "no base to compare with: every suite runs"
             all=true
+          # 15368 is GitHub Actions, the app whose checks the factory reads.
+          elif ! built_on=$(git merge-base "$base" "$head") ||
+            ! conclusions=$(gh api "repos/$GITHUB_REPOSITORY/commits/$built_on/check-runs?per_page=100&filter=latest&app_id=15368" \
+              --jq '.check_runs[] | .conclusion // "pending"'); then
+            echo "the checks of the commit this is built on cannot be read: every suite runs"
+            all=true
+          elif grep -qvxE 'success|pending' <<<"$conclusions"; then
+            echo "a check did not pass, or none ran, on $built_on, which this is built on: every suite runs"
+            all=true
           fi
           touches() { grep -qE "^($1)" <<<"$paths"; }
           if touches '(.*/)?Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.config/nextest\.toml$|\.github/|\.dw/config\.yml$'; then
@@ -136,9 +154,14 @@ jobs:
             fi | tee -a "$GITHUB_OUTPUT"
           }
           shared='crates/foundry-(proto|holder|fake-agent)/'
-          flag rust 'crates/'
-          flag web 'web/'
-          flag e2e 'crates/|web/|docs/specs/(flow-board|ai-accounts)/'
+          # The Rust tests also read the web's shared cases and generated files, some documents, and
+          # every file that the ADRs and docs/code-map.md name. The web tests also read every
+          # Markdown page, the guide's images, the flow board's reference and three daemon files.
+          rust='crates/|web/|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(agent-providers|antigravity|grok)\.md$)'
+          web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
+          flag rust "$rust"
+          flag web "$web"
+          flag e2e "$rust|$web|docs/specs/(flow-board|ai-accounts)/"
           flag release_cfg "$shared|crates/foundryd/src/($RELEASE_CFG_MODULES)"
           flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES)|crates/foundryd/tests/($MACOS_TESTS)"
 

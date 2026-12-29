@@ -3215,9 +3215,19 @@ factory:
                 let inside = file.strip_prefix(root.join("crates")).unwrap();
                 let package = root.join("crates").join(inside.iter().next().unwrap());
                 let text = std::fs::read_to_string(&file).unwrap();
-                for literal in quoted(&text, "../") {
-                    read.extend(repo_file(&root, file.parent().unwrap(), literal));
-                    read.extend(repo_file(&root, &package, literal));
+                for include in ["include_str!(", "include_bytes!("] {
+                    for call in text.split(include).skip(1) {
+                        let path = call.trim_start().strip_prefix('"');
+                        let path = path.and_then(|path| path.split('"').next());
+                        let folder = file.parent().unwrap();
+                        read.extend(path.and_then(|path| repo_file(&root, folder, path)));
+                    }
+                }
+                for call in text.split("CARGO_MANIFEST_DIR").skip(1) {
+                    let call = call.split(';').next().unwrap();
+                    for path in quoted(call, "../") {
+                        read.extend(repo_file(&root, &package, path));
+                    }
                 }
             }
             read.retain(|path| !path.starts_with("crates/"));
