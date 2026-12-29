@@ -16,7 +16,8 @@ use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, NoPoster};
-use crate::factory::ledger::events::CauseStep;
+use crate::factory::ledger::cut_output;
+use crate::factory::ledger::events::{CauseStep, Event};
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
@@ -1426,6 +1427,16 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         if let Some(saved) = verdict_on(&file, req) {
+            if log.tail_of(req.k).is_none() {
+                self.record(
+                    Event::GateCleanupFailed {
+                        dir: gate::name(self.run, req.k),
+                        error: cut_output(&text).to_owned(),
+                    },
+                    "gate-output",
+                    req.attempt,
+                )?;
+            }
             self.save_facts(log, req, posted)?;
             self.save_round(log, req, saved)?;
         }

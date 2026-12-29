@@ -1551,6 +1551,8 @@ pub fn receipt_failed(text: &str, body_path: &str) -> Message {
 
 const FIX_FINDINGS: &str = "Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`.";
 
+const FIX_POSTED_FINDINGS: &str = "Fix each finding you agree with in the same push. If you disagree with a finding, leave it as it is: do not end with `FACTORY-STOP` over it, because the next review round raises it again. Do not settle a finding, and do not edit `.review.md`.";
+
 const MAX_COUNCIL_CHARS: usize = 1000;
 
 pub fn review_found(saved: &Saved, findings: &[String], body_path: &str) -> Message {
@@ -1570,21 +1572,39 @@ pub fn review_found_within(
         short_sha(&saved.head),
         check_field(&saved.comment)
     );
-    let listed: Vec<String> = findings
-        .iter()
-        .take(MAX_LISTED_CHECKS)
-        .map(|finding| check_field(finding))
-        .collect();
+    let listed = first_findings(findings);
     found_open(&head, &listed, findings.len(), body_path, room)
 }
 
 pub fn with_posted_findings(
     message: Message,
-    _saved: &Saved,
-    _findings: &[String],
-    _room: usize,
+    saved: &Saved,
+    findings: &[String],
+    room: usize,
 ) -> Message {
-    message
+    let Some(failure) = message.body.as_deref() else {
+        return message;
+    };
+    let head = format!(
+        "{failure}\n\nreview-gate had already posted round {}, scored {}/5, on commit {} when its review was stopped. {FIX_POSTED_FINDINGS} The full review is at {}.",
+        saved.round,
+        check_field(&saved.score),
+        short_sha(&saved.head),
+        check_field(&saved.comment)
+    );
+    let listed = first_findings(findings);
+    match findings_within(&head, &listed, findings.len(), room) {
+        Some(body) => Message::new(message.line, body),
+        None => message,
+    }
+}
+
+fn first_findings(findings: &[String]) -> Vec<String> {
+    findings
+        .iter()
+        .take(MAX_LISTED_CHECKS)
+        .map(|finding| check_field(finding))
+        .collect()
 }
 
 pub fn council_found_within(
@@ -1614,29 +1634,36 @@ fn found_open(
     body_path: &str,
     room: usize,
 ) -> Message {
-    let body = |shown: usize| {
-        let mut text = format!("{END_WITH_DONE}\n\n{head}");
-        if shown > 0 {
-            text.push('\n');
-        }
-        list_then_more(
-            &mut text,
-            listed[..shown].iter().map(|finding| format!("\n{finding}")),
-            found,
-        );
-        text
-    };
-    let shown = (0..=listed.len())
-        .rev()
-        .find(|&shown| body(shown).len() <= room)
-        .unwrap_or(0);
+    let head = format!("{END_WITH_DONE}\n\n{head}");
+    let body = findings_within(&head, listed, found, room)
+        .unwrap_or_else(|| findings_after(&head, &[], found));
     Message::new(
         format!(
             "The factory review found open findings. Read {}",
             on_the_line(body_path)
         ),
-        body(shown),
+        body,
     )
+}
+
+fn findings_within(head: &str, listed: &[String], found: usize, room: usize) -> Option<String> {
+    (0..=listed.len())
+        .rev()
+        .map(|shown| findings_after(head, &listed[..shown], found))
+        .find(|text| text.len() <= room)
+}
+
+fn findings_after(head: &str, listed: &[String], found: usize) -> String {
+    let mut text = head.to_owned();
+    if !listed.is_empty() {
+        text.push('\n');
+    }
+    list_then_more(
+        &mut text,
+        listed.iter().map(|finding| format!("\n{finding}")),
+        found,
+    );
+    text
 }
 
 pub fn arbiter_ruled(
