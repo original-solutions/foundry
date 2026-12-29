@@ -569,7 +569,7 @@ impl Relay {
                     misses.retain(|workspace, _| {
                         passed.left.contains(workspace) || passed.unnamed.contains(workspace)
                     });
-                    let now = self.clock.now();
+                    let now = since;
                     let mut next = BTreeSet::new();
                     for workspace in passed.pending {
                         let first = *followed.entry(workspace).or_insert(now);
