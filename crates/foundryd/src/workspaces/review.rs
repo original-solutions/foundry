@@ -3394,6 +3394,174 @@ exit 0
         }
     }
 
+    mod review_settles {
+        use super::*;
+
+        fn finding(id: &str, severity: &str, status: &str) -> Value {
+            json!({
+                "id": id,
+                "severity": severity,
+                "status": status,
+                "title": "bad",
+                "fix": "fix it",
+                "sites": [{"file": "src/a.rs", "line": 1}],
+                "settled_reason": null,
+            })
+        }
+
+        fn settling(f: &Fixture, settles: Value) -> Value {
+            let mut request = f.request();
+            request["settles"] = settles;
+            request
+        }
+
+        fn written(f: &Fixture) -> Value {
+            serde_json::from_slice(&fs::read(f.state_file()).unwrap()).unwrap()
+        }
+
+        fn settled(finding: Value, reason: &str) -> Value {
+            let mut finding = finding;
+            finding["status"] = json!("settled");
+            finding["settled_reason"] = json!(format!("foundry-director: {reason}"));
+            finding
+        }
+
+        #[test]
+        fn settles_reach_review_and_the_unchanged_head_is_reviewed_and_posted() {
+            let f = fixture();
+            f.done();
+            let f1 = finding("F1", "blocker", "open");
+            let f2 = finding("F2", "action", "open");
+            let f3 = finding("F3", "nit", "open");
+            f.canned(
+                "pr-state.out",
+                &saved_round(&f.head, "open", 3, json!([f1, f2, f3])),
+            );
+
+            let (code, printed) = f.run_with(
+                settling(
+                    &f,
+                    json!([
+                        {"id": "f1", "reason": "the caller checks it"},
+                        {"id": "F2", "reason": "the spec asks for it"},
+                    ]),
+                ),
+                &f.tools(),
+            );
+
+            assert_eq!(code, 0, "{printed}");
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            assert!(
+                printed.contains(&format!(
+                    "\nreview-gate-state: round 1 head {} settled 2\n",
+                    f.head
+                )),
+                "{printed}"
+            );
+            let expected: Value = serde_json::from_str(&saved_round(
+                &f.head,
+                "open",
+                3,
+                json!([
+                    settled(f1, "the caller checks it"),
+                    settled(f2, "the spec asks for it"),
+                    f3,
+                ]),
+            ))
+            .unwrap();
+            assert_eq!(written(&f), expected);
+            let given: Value = serde_json::from_str(&f.call_file(1, "state").unwrap()).unwrap();
+            assert_eq!(given, expected);
+        }
+
+        #[test]
+        fn a_settle_leaves_a_settled_a_fixed_and_an_unnamed_finding_as_they_were() {
+            let f = fixture();
+            f.done();
+            let mut before = finding("F1", "blocker", "settled");
+            before["settled_reason"] = json!("a person said so");
+            let fixed = finding("F2", "action", "fixed");
+            let open = finding("F3", "blocker", "open");
+            let state = saved_round(&f.head, "open", 3, json!([before, fixed, open]));
+            f.canned("pr-state.out", &state);
+
+            let (code, printed) = f.run_with(
+                settling(
+                    &f,
+                    json!([
+                        {"id": "F1", "reason": "r"},
+                        {"id": "F2", "reason": "r"},
+                        {"id": "F9", "reason": "r"},
+                    ]),
+                ),
+                &f.tools(),
+            );
+
+            assert_eq!(code, 14, "{printed}");
+            assert_eq!(f.subs(), ["pr-state"]);
+            assert_eq!(
+                fs::read_to_string(f.state_file()).unwrap(),
+                state,
+                "a state no settle changes is written as pr-state printed it"
+            );
+        }
+
+        #[test]
+        fn one_open_blocker_no_settle_names_still_ends_the_round_as_unchanged() {
+            let f = fixture();
+            f.done();
+            f.canned(
+                "pr-state.out",
+                &saved_round(
+                    &f.head,
+                    "open",
+                    3,
+                    json!([
+                        finding("F1", "blocker", "open"),
+                        finding("F2", "action", "open")
+                    ]),
+                ),
+            );
+
+            let (code, printed) = f.run_with(
+                settling(&f, json!([{"id": "F1", "reason": "r"}])),
+                &f.tools(),
+            );
+
+            assert_eq!(code, 14, "{printed}");
+            assert_eq!(f.subs(), ["pr-state"]);
+            assert!(printed.contains(" settled 1\n"), "{printed}");
+        }
+
+        #[test]
+        fn settles_on_a_pull_request_with_no_saved_round_change_nothing() {
+            for state in ["", "null\n"] {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.out", state);
+                let (code, printed) = f.run_with(
+                    settling(&f, json!([{"id": "F1", "reason": "r"}])),
+                    &f.tools(),
+                );
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(fs::read_to_string(f.state_file()).unwrap(), state);
+            }
+        }
+
+        #[test]
+        fn a_state_that_does_not_parse_still_fails_the_state_step() {
+            let f = fixture();
+            f.done();
+            f.canned("pr-state.out", "{not json");
+            let (code, _) = f.run_with(
+                settling(&f, json!([{"id": "F1", "reason": "r"}])),
+                &f.tools(),
+            );
+            assert_eq!(code, u8::from(ReviewExit::StateFailed));
+            assert_eq!(f.subs(), ["pr-state"]);
+        }
+    }
+
     mod review_modes {
         use super::*;
 

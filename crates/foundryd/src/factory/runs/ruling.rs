@@ -2162,6 +2162,137 @@ mod director_words {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+mod review_settles {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{arbiter_settled, settled_rulings};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::{Ruled, Ruling, Step};
+    use crate::workspaces::ReviewSettle;
+
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-2";
+
+    fn step(ms: u64, step: Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("rawphp/softfac", 8, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn saved(ms: u64, k: u32) -> RunEvent {
+        step(
+            ms,
+            Step::ReviewSaved {
+                k,
+                status: "open".into(),
+                round: k.into(),
+                score: "3".into(),
+                head: "cb6b77800000000000000000000000000000000a".into(),
+                blockers: 1,
+                actions: 0,
+                settled: 0,
+                comment: "https://github.com/rawphp/softfac/pull/12#issuecomment-1".into(),
+                ids: vec!["F1".into()],
+            },
+        )
+    }
+
+    fn ruled(ms: u64, k: u32, comment: Option<&str>, rulings: &[(&str, Ruled, &str)]) -> RunEvent {
+        step(
+            ms,
+            Step::RulingSaved {
+                k,
+                comment: comment.map(str::to_owned),
+                rulings: rulings
+                    .iter()
+                    .map(|(id, ruling, reason)| Ruling {
+                        id: (*id).into(),
+                        ruling: *ruling,
+                        reason: (*reason).into(),
+                    })
+                    .collect(),
+            },
+        )
+    }
+
+    fn settle(id: &str, reason: &str) -> ReviewSettle {
+        ReviewSettle {
+            id: id.into(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn the_wrong_rulings_since_the_last_saved_round_are_the_ones_counted() {
+        let events = [
+            saved(1, 1),
+            ruled(
+                2,
+                1,
+                Some(COMMENT),
+                &[("F1", Ruled::Wrong, "an earlier round")],
+            ),
+            saved(3, 2),
+            ruled(
+                4,
+                2,
+                Some(COMMENT),
+                &[
+                    ("F2", Ruled::Wrong, "the caller checks it"),
+                    ("F3", Ruled::Stands, "it is still there"),
+                ],
+            ),
+            ruled(5, 2, Some(COMMENT), &[("F4", Ruled::Wrong, "out of scope")]),
+        ];
+        let expected = vec![
+            settle("F2", "the caller checks it"),
+            settle("F4", "out of scope"),
+        ];
+        assert_eq!(settled_rulings(&events, 3), expected);
+        assert_eq!(arbiter_settled(&events, 3), 2);
+    }
+
+    #[test]
+    fn a_saved_result_of_the_same_round_does_not_end_the_window() {
+        let events = [
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            saved(2, 2),
+        ];
+        assert_eq!(settled_rulings(&events, 2), [settle("F1", "r")]);
+        assert_eq!(arbiter_settled(&events, 2), 1);
+        assert_eq!(settled_rulings(&events, 3), []);
+        assert_eq!(arbiter_settled(&events, 3), 0);
+    }
+
+    #[test]
+    fn a_ruling_not_posted_or_with_an_unsure_line_settles_nothing() {
+        for event in [
+            ruled(1, 1, None, &[("F1", Ruled::Wrong, "r")]),
+            ruled(
+                1,
+                1,
+                Some(COMMENT),
+                &[("F1", Ruled::Wrong, "r"), ("F2", Ruled::Unsure, "r")],
+            ),
+        ] {
+            let events = [event];
+            assert_eq!(settled_rulings(&events, 2), []);
+            assert_eq!(arbiter_settled(&events, 2), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod dispute_across_resumes_and_rounds {
     use foundry_proto::factory::{RunEvent, RunId};
     use foundry_proto::settings::DisputedFindingMode;

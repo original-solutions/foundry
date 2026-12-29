@@ -320,3 +320,109 @@ fn paragraph(ctx: &RunContext<'_>, answered: &Answered) -> String {
         },
     )
 }
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod review_settles {
+    use foundry_proto::factory::RunId;
+
+    use super::{Answered, kept_settles};
+    use crate::factory::decision::{Answer, Asked, ChoiceKind, Decided};
+    use crate::factory::ledger::steps::Step;
+    use crate::factory::lifecycle::State;
+    use crate::factory::runs::testing::{ISSUE, REPO, Rig};
+    use crate::workspaces::ReviewSettle;
+
+    fn run(attempt: u32) -> RunId {
+        RunId::new(REPO, ISSUE, attempt).unwrap()
+    }
+
+    fn answered() -> String {
+        let answer = |id: &str, kind, text: &str| Answer {
+            id: id.into(),
+            kind,
+            text: text.into(),
+            by: "tom".into(),
+        };
+        let decided = |id: &str, stands, reason: &str| Decided {
+            id: id.into(),
+            stands,
+            reason: reason.into(),
+        };
+        let answered = serde_json::to_string(&Answered {
+            run: run(1),
+            asked: Asked {
+                pr: 12,
+                decided: vec![
+                    decided("F1", false, "the caller checks it"),
+                    decided("F2", true, "it is still there"),
+                ],
+                ..Asked::default()
+            },
+            answers: vec![
+                answer("F3", ChoiceKind::Settle, "we accept this"),
+                answer("F4", ChoiceKind::Fix, "add the guard"),
+            ],
+        })
+        .unwrap();
+        Step::DirectorAnswered { answered }.to_string()
+    }
+
+    fn reviewed(k: u32) -> String {
+        Step::ReviewSaved {
+            k,
+            status: "open".into(),
+            round: 1,
+            score: "3".into(),
+            head: "cb6b77800000000000000000000000000000000a".into(),
+            blockers: 1,
+            actions: 0,
+            settled: 0,
+            comment: "https://github.com/rawphp/softfac/pull/12#issuecomment-1".into(),
+            ids: vec!["F1".into()],
+        }
+        .to_string()
+    }
+
+    fn kept() -> Vec<ReviewSettle> {
+        [("F1", "the caller checks it"), ("F3", "we accept this")]
+            .map(|(id, reason)| ReviewSettle {
+                id: id.into(),
+                reason: reason.into(),
+            })
+            .into()
+    }
+
+    #[test]
+    fn a_resumed_run_keeps_the_wrong_rulings_and_the_settle_answers_on_its_pull_request() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &reviewed(1));
+        rig.step(&run(2), &answered());
+        assert_eq!(kept_settles(&rig.ctx(), &run(2), 12, 1).unwrap(), kept());
+        assert_eq!(kept_settles(&rig.ctx(), &run(2), 13, 1).unwrap(), []);
+        assert_eq!(kept_settles(&rig.ctx(), &run(1), 12, 1).unwrap(), []);
+    }
+
+    #[test]
+    fn a_round_saved_since_the_answer_already_holds_its_settles() {
+        let rig = Rig::on_fake();
+        rig.step(&run(2), &answered());
+        rig.step(&run(2), &reviewed(1));
+        assert_eq!(
+            kept_settles(&rig.ctx(), &run(2), 12, 1).unwrap(),
+            kept(),
+            "round 1 read again"
+        );
+        assert_eq!(kept_settles(&rig.ctx(), &run(2), 12, 2).unwrap(), []);
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), []);
+    }
+
+    #[test]
+    fn an_attempt_that_ended_before_its_review_leaves_the_settles_to_the_next() {
+        let rig = Rig::on_fake();
+        rig.step(&run(2), &answered());
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), kept());
+        rig.moved(&run(2), State::Building, State::PrOpen);
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), []);
+    }
+}

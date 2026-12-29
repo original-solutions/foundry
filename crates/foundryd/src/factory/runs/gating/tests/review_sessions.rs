@@ -6073,6 +6073,108 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod review_settles {
+                    use foundry_proto::messages::REVIEW_SETTLES_SINCE;
+
+                    use super::*;
+                    use crate::factory::decision::{Answer, Asked, ChoiceKind, Decided};
+                    use crate::factory::ledger::steps::Step;
+                    use crate::factory::runs::question::Answered;
+                    use crate::workspaces::ReviewSettle;
+
+                    fn settle(id: &str, reason: &str) -> ReviewSettle {
+                        ReviewSettle {
+                            id: id.into(),
+                            reason: reason.into(),
+                        }
+                    }
+
+                    fn sent(flow: &mut Flow, protocol: Option<u16>) -> Vec<ReviewSettle> {
+                        let before = flow.rig.worker.review_starts().len();
+                        flow.show(SessionState::Finished);
+                        if let Some(protocol) = protocol {
+                            flow.rig.view =
+                                std::mem::take(&mut flow.rig.view).speaking(machine(), protocol);
+                        }
+                        for _ in 0..4 {
+                            flow.go();
+                            let starts = flow.rig.worker.review_starts();
+                            if starts.len() > before {
+                                return starts.last().unwrap().review.settles.clone();
+                            }
+                        }
+                        panic!("no review began in {:?}", calls(&flow.rig));
+                    }
+
+                    #[test]
+                    fn a_wrong_ruling_goes_with_the_next_review_only_to_a_machine_that_reads_it() {
+                        for (protocol, settles) in [
+                            (
+                                Some(REVIEW_SETTLES_SINCE),
+                                vec![settle("F1", "the test covers it")],
+                            ),
+                            (Some(REVIEW_SETTLES_SINCE - 1), vec![]),
+                            (None, vec![]),
+                        ] {
+                            let mut flow = arbitrated();
+                            let head = asked_on_a_pushed_head(&mut flow);
+                            let step =
+                                ruled_on(&flow, &head, "ruling F1 wrong: the test covers it");
+                            assert_eq!(step, GateStep::NotReady);
+                            flow.turn = 2;
+                            flow.head = head;
+                            flow.gate = gate_number(&flow);
+                            view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                            flow.accepted();
+                            assert_eq!(sent(&mut flow, protocol), settles, "{protocol:?}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_resumed_run_sends_what_the_director_and_a_person_settled() {
+                        let answered = serde_json::to_string(&Answered {
+                            run: RunId::new("rawphp/softfac", 7, 1).unwrap(),
+                            asked: Asked {
+                                pr: 12,
+                                decided: vec![Decided {
+                                    id: "F1".into(),
+                                    stands: false,
+                                    reason: "the caller checks it".into(),
+                                }],
+                                ..Asked::default()
+                            },
+                            answers: vec![Answer {
+                                id: "F2".into(),
+                                kind: ChoiceKind::Settle,
+                                text: "we accept this".into(),
+                                by: "tom".into(),
+                            }],
+                        })
+                        .unwrap();
+                        for (protocol, settles) in [
+                            (
+                                REVIEW_SETTLES_SINCE,
+                                vec![
+                                    settle("F1", "the caller checks it"),
+                                    settle("F2", "we accept this"),
+                                ],
+                            ),
+                            (REVIEW_SETTLES_SINCE - 1, vec![]),
+                        ] {
+                            let mut flow = Flow::ci();
+                            flow.rig.step(
+                                &flow.run,
+                                &Step::DirectorAnswered {
+                                    answered: answered.clone(),
+                                }
+                                .to_string(),
+                            );
+                            flow.accepted();
+                            assert_eq!(sent(&mut flow, Some(protocol)), settles, "{protocol}");
+                        }
+                    }
+                }
+
                 mod ruled_again {
                     use super::super::super::super::review_session_gaps::steps_like;
                     use super::*;

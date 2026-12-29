@@ -2295,8 +2295,19 @@ mod codex_builds {
     use super::*;
 
     #[test]
-    fn a_build_on_codex_is_the_newest_thing_this_build_speaks() {
+    fn a_build_on_codex_is_newer_than_installing_a_missing_cli() {
         assert_eq!(CODEX_BUILDS_SINCE, INSTALL_CLI_SINCE + 1);
-        assert_eq!(PROTOCOL, CODEX_BUILDS_SINCE);
+        const { assert!(PROTOCOL >= CODEX_BUILDS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod review_settles {
+    use super::*;
+
+    #[test]
+    fn settles_sent_to_a_review_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(REVIEW_SETTLES_SINCE, CODEX_BUILDS_SINCE + 1);
+        assert_eq!(PROTOCOL, REVIEW_SETTLES_SINCE);
     }
 }
