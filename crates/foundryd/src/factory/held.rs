@@ -26,7 +26,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 
-use crate::antigravity::{AgyEnv, AgyRead, agy_env, agy_read};
+use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
@@ -432,10 +432,31 @@ impl AntigravityWatch {
                     efforts: Vec::new(),
                 })
                 .collect(),
-            seat: AgentCan::default(),
+            seat: antigravity_seat(known.map(|read| read.version.as_str()), self.signed_in),
             build: AgentCan::default(),
             signed_in: self.signed_in,
         })
+    }
+}
+
+fn antigravity_seat(version: Option<&str>, signed_in: Option<bool>) -> AgentCan {
+    let why = match (version, signed_in) {
+        (None, _) => "Antigravity's version could not be read.".to_owned(),
+        (Some(version), _) if !new_enough(version) => format!(
+            "Antigravity CLI is {version}. A council seat needs {OLDEST_VERSION} or later. Run `agy update`."
+        ),
+        (Some(_), Some(false)) => "Antigravity is not signed in.".to_owned(),
+        (Some(_), None) => "Antigravity's sign-in could not be checked.".to_owned(),
+        (Some(_), Some(true)) => {
+            return AgentCan {
+                can: true,
+                why: None,
+            };
+        }
+    };
+    AgentCan {
+        can: false,
+        why: Some(why),
     }
 }
 

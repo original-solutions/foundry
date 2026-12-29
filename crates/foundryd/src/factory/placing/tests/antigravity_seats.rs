@@ -22,7 +22,7 @@ fn held(claude: Option<&str>, agents: Vec<AgentHeld>) -> MachineHeld {
             version: claude.map(str::to_owned),
         }),
         agents,
-        ..holds(&[LOGIN], false)
+        ..holds(&[LOGIN], true)
     }
 }
 
