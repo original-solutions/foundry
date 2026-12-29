@@ -279,7 +279,14 @@ struct Kept {
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
     gate_session_stalled: Option<(SessionId, Duration)>,
-    ci_failing: BTreeMap<CiRead, (u32, Duration)>,
+    ci_failing: BTreeMap<CiRead, CiFailing>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CiFailing {
+    attempt: u32,
+    since: Duration,
+    this_pass: bool,
 }
 
 impl Kept {
@@ -348,7 +355,11 @@ impl<T> KeptRead<T> {
 impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
-        self.runs.retain(|run, _| keep(run));
+        self.runs.retain(|run, kept| {
+            kept.ci_failing
+                .retain(|_, failing| std::mem::take(&mut failing.this_pass));
+            keep(run)
+        });
     }
 
     pub(super) fn owe_an_archive(&mut self) {
@@ -404,14 +415,20 @@ impl RunReads {
         now: Duration,
     ) -> Duration {
         let kept = self.runs.entry(run.clone()).or_default();
-        let failing = kept
+        let since = kept
             .ci_failing
             .get(&read)
-            .copied()
-            .filter(|(held, _)| *held == attempt)
-            .unwrap_or((attempt, now));
-        kept.ci_failing.insert(read, failing);
-        now.saturating_sub(failing.1)
+            .filter(|failing| failing.attempt == attempt)
+            .map_or(now, |failing| failing.since);
+        kept.ci_failing.insert(
+            read,
+            CiFailing {
+                attempt,
+                since,
+                this_pass: true,
+            },
+        );
+        now.saturating_sub(since)
     }
 
     pub(super) fn ci_read_answered(&mut self, run: &RunId, read: CiRead) {
