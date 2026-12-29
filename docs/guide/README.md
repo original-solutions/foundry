@@ -1,6 +1,6 @@
 # Foundry user guide
 
-Foundry runs Claude Code, Codex and Antigravity sessions on the machines of your fleet, and you watch and steer them from one web page. Every machine runs `foundryd`, which serves the same UI. Open it on any machine and you see the whole fleet.
+Foundry runs Claude Code, Codex, Antigravity and Grok sessions on the machines of your fleet, and you watch and steer them from one web page. Every machine runs `foundryd`, which serves the same UI. Open it on any machine and you see the whole fleet.
 
 To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub tokens for the factory, see [Installing foundryd](../install.md).
 
@@ -16,7 +16,7 @@ To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub
 ## Words this guide uses
 
 - **Workspace**: a folder with a branch of its own, made from a project for one task.
-- **Session**: Claude Code, Codex or Antigravity running in a workspace. A workspace can hold several.
+- **Session**: Claude Code, Codex, Antigravity or Grok running in a workspace. A workspace can hold several.
 - **Shell**: a plain command line in a workspace, next to its sessions.
 - **Terminal**: a session or a shell.
 - **The Director**: a read-only session that drafts answers for factory runs that stopped for you, and rules on disputed review findings. **Director** in the top bar, or in the jump palette on a phone, opens its page: its drafts, rulings and replies, oldest first, and a box to write to it. See [The Director](factory.md#the-director) and [its settings](settings.md#director).

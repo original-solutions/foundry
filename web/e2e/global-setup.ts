@@ -63,6 +63,7 @@ const agentScript = () =>
   (fresh ? [`login: ${JSON.stringify(firstRunLogin)}`, "steps:", ...sessionSteps.map((step) => `  ${step}`)] : sessionSteps).join("\n") + "\n";
 
 const agyScript = ["- sign_in", '- print: "fake agy ready"', ...Array(50).fill('- wait_prompt\n- stop: {last_assistant_message: "fake agy done"}')].join("\n") + "\n";
+const grokScript = ['- print: "fake grok ready"', ...Array(50).fill('- wait_prompt\n- stop: {last_assistant_message: "fake grok done"}')].join("\n") + "\n";
 
 export const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
@@ -119,6 +120,10 @@ export default async function globalSetup() {
     writeFileSync(agySteps, agyScript);
     writeFileSync(path.join(binDir, "agy"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} agy --script ${agySteps} "$@"\n`);
     chmodSync(path.join(binDir, "agy"), 0o755);
+    const grokSteps = path.join(home, "grok.yaml");
+    writeFileSync(grokSteps, grokScript);
+    writeFileSync(path.join(binDir, "grok"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} grok --script ${grokSteps} "$@"\n`);
+    chmodSync(path.join(binDir, "grok"), 0o755);
     const tailscale = path.join(home, "tailscale");
     writeFileSync(
       tailscale,
