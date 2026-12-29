@@ -1520,10 +1520,10 @@ impl Inner {
     }
 
     async fn grok_version(&self, id: SessionId) -> Result<Option<String>, SessionError> {
-        let home = self.data.join(format!("grok-version-{id}"));
+        let data = self.data.clone();
         let command = self.config.grok.clone();
-        let what = format!("{}: read the version of grok", home.display());
-        tokio::spawn(grok_version_in(command, home))
+        let what = format!("{}: read the version of grok", data.display());
+        tokio::spawn(async move { grok::version_for_start(command, &data, id).await })
             .await?
             .map_err(|source| SessionError::Io { what, source })
     }
@@ -3563,18 +3563,6 @@ fn is_busy(error: &StoreError) -> bool {
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
-}
-
-async fn grok_version_in(command: Vec<String>, home: PathBuf) -> io::Result<Option<String>> {
-    let made = home.clone();
-    tokio::task::spawn_blocking(move || crate::accounts::private_folder(&made)).await??;
-    let set = grok::env(&home);
-    let version = crate::grok_auth::grok_version(&grok::wrapped(command, &set), &set).await;
-    crate::accounts::remove(home).await;
-    if let Err(error) = &version {
-        tracing::warn!(%error, "the version of grok was not read for a start");
-    }
-    Ok(version.ok())
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
