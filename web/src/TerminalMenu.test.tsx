@@ -406,9 +406,9 @@ describe("the End dialog names the session's agent", () => {
     const r = session(ME, "s1", "w1", "t1", state, { model: "sonnet" });
     return { ...r, body: { ...r.body, ...(provider && { provider }) } } as AnyRecord;
   };
-  async function said(state: SessionState, provider?: string) {
+  async function said(state: SessionState, provider?: string, others: AnyRecord[] = []) {
     daemon();
-    const records = live.map((r) => (r.kind === "session" ? run(state, provider) : r));
+    const records = [...others, ...live.map((r) => (r.kind === "session" ? run(state, provider) : r))];
     const machines = fleet(records, settings(), {}, [ME]);
     const held = { ...emptyState, synced: true, records };
     await renderApp(
@@ -441,5 +441,11 @@ describe("the End dialog names the session's agent", () => {
     it.each(lines)("while %s", async (state, line) => {
       expect(await said(state, provider)).toContain(`End sonnet?${line(agent)} The workspace, its worktree and its branch stay.`);
     });
+  });
+
+  it("reads the session it ends, not another one's agent", async () => {
+    const other = session(ME, "s0", "w1", "t0", "idle", { model: "gpt-5-codex" });
+    const beside = [terminal(ME, "t0", "w1", "running"), { ...other, body: { ...other.body, provider: "codex" } } as AnyRecord];
+    expect(await said("idle", "antigravity", beside)).toContain("End sonnet?Antigravity closes, and so does its terminal.");
   });
 });
