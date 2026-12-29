@@ -25,6 +25,8 @@ Under the box, from left to right:
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
+When no Claude account is signed in on this machine, the line `No Claude account is signed in on <machine>.` shows under the box. **Sign in** beside it opens the same sign-in as [AI accounts](settings.md#ai-accounts), and the line goes once an account is signed in there.
+
 **Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 
 The **Workspace** field under the box holds the name. Leave it empty to use the one made from the task, or type your own. Foundry numbers a name made from a task when the project already has its branch, so a second "fix the login redirect" becomes `fix the login redirect 2`. It never changes a name you typed. If the project already has a workspace on that name's branch, the branch turns amber, a line asks for another name, and **Start** stays off.
@@ -39,7 +41,7 @@ A new fleet has no projects, so the first-run screen starts one step earlier: **
 
 ![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
 
-1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
+1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays. For a private repo, git on the machine needs a login that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
 
 To add more projects later, use **Projects** in the task box.

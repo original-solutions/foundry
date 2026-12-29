@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeOn, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -18,6 +18,7 @@ import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./
 import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
 import { FleetViewContext } from "./FleetView";
+import { useAllAttention } from "./flow/attention";
 import { hubOf, hubSkills, skillCommand, useSkillSuggest } from "./slashSkills";
 import { sendsNow } from "./shortcut";
 
@@ -138,6 +139,8 @@ export function Composer({
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
   const refusal = antigravityBlocked ?? grokBlocked;
+  const loggedOut = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && item.machine === runsOn);
+  const noClaude = provider === "claude" && runsOn !== undefined && loggedOut && noClaudeOn(view?.state.accounts, view?.state.settings.accounts, runsOn);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here });
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: agent ? [] : (machineSkills ?? allSkills), box });
@@ -530,6 +533,16 @@ export function Composer({
             )}
           </div>
         )}
+        {noClaude && (
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 text-sm">
+            <p role="status" className="text-amber-300">
+              No Claude account is signed in on {runsOnName}.
+            </p>
+            <button type="button" onClick={() => setSigningIn({ provider: "claude", selected: runsOn })} className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              Sign in
+            </button>
+          </div>
+        )}
 
         {plan && (
           <div className="space-y-2">
@@ -663,7 +676,7 @@ function byWhy(missed: { name: string; why: string }[]): { names: string[]; why:
 function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
   return (
     <p className="text-neutral-300">
-      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
+      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. If the repo is private, git on this machine also needs a login that can read it, such as the one <code className="font-mono text-neutral-200">gh auth login</code> makes. A wrong address is fixed in{" "}
       <button type="button" onClick={onProjects} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
         Projects
       </button>

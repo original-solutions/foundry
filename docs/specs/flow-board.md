@@ -356,7 +356,8 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
 | `factory_idle`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory |
 | `gate_infra` | run, else own (project) | item title | item detail | err | `Open` (primary) when the card has a terminal |
-| `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary) |
+| `machine_offline`, `disk_low`, `update_refused`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary) |
+| `claude_logged_out` | own (machine) | item title | item detail | err | `Open Settings` (primary) to Settings · AI accounts |
 | `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary) |
 | `scheduled_over_limit` | terminal, else the settled session's workspace, else own | item title | item detail | warn | `Resume` (primary) when offered; `Open` when there is a terminal to open |

@@ -163,9 +163,9 @@ function GoesLink({ goes, machine, project, className, primary, onClick }: { goe
         Open Settings
       </Link>
     );
-  if (goes === "settings_machines")
+  if (goes === "settings_machines" || goes === "settings_accounts")
     return (
-      <Link to="/settings/$category" params={{ category: "machines" }} onClick={onClick} className={className} data-primary={mark}>
+      <Link to="/settings/$category" params={{ category: goes === "settings_accounts" ? "accounts" : "machines" }} onClick={onClick} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
