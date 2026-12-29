@@ -7,11 +7,14 @@ import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { LucideGitMerge } from "./icons";
 import { BUTTON, look } from "./look";
 import { TONE } from "./needText";
+import { ResolveButton, ResolveRefusal } from "./ResolveButton";
 
 type Do = QueueAct["do"];
 type Sent = { act: QueueAct; seen: string };
 
 const OFFERED: Record<Do, RunQueue["state"][]> = { add: ["person"], next: ["waiting"], "take-out": ["testing", "waiting"] };
+
+const RESOLVES: RunQueue["state"][] = ["out", "person"];
 
 const placed = (place: number | undefined) => (place === undefined ? undefined : `${place} in the queue`);
 
@@ -38,7 +41,7 @@ const over = (state: Pick<MutationState<unknown, Error, Sent>, "status" | "varia
   return state.status === "error" && !OFFERED[state.variables.act.do].includes(queue.state);
 };
 
-export function QueueActions({ run, queue, url, pr, title, peek, check }: { run: string; queue: RunQueue; url: string; pr: number | undefined; title: string; peek: boolean; check: ReactNode }) {
+export function QueueActions({ run, queue, url, pr, title, peek, conflict = false, check }: { run: string; queue: RunQueue; url: string; pr: number | undefined; title: string; peek: boolean; conflict?: boolean; check: ReactNode }) {
   const [asking, setAsking] = useState<{ head: string; holds: QueueHold[] }>();
   const client = useQueryClient();
   const mutationKey = ["flow-queue", run];
@@ -59,6 +62,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, check }: { run:
   const last = states.at(-1);
   const failed = last?.status === "error" ? last.error : null;
   const offers = (what: Do) => OFFERED[what].includes(queue.state);
+  const resolves = conflict && RESOLVES.includes(queue.state);
   const press = (act: QueueAct) => {
     forgetNow(client, mutationKey);
     send.mutate({ act, seen });
@@ -84,6 +88,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, check }: { run:
             {pending === "add" ? "Adding…" : did("add") ? "Added" : "Add to queue"}
           </button>
         )}
+        {resolves && <ResolveButton run={run} />}
         {offers("next") && (
           <button type="button" disabled={marked || pending !== undefined} onClick={() => press({ do: "next" })} className={`${look(true)} disabled:opacity-60`}>
             {pending === "next" ? "Marking…" : marked ? "Marked to merge next" : "Merge next"}
@@ -103,6 +108,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, check }: { run:
           {failed.message}
         </p>
       )}
+      {resolves && <ResolveRefusal run={run} />}
       {asking && (
         <Modal open onOpenChange={(open) => !open && setAsking(undefined)} title={`Add PR #${pr} to the queue?`} description={title} wide>
           {asking.holds.length > 0 && (
