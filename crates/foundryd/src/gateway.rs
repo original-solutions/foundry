@@ -1039,6 +1039,7 @@ mod tests {
         fn fleet(&self) -> Fleet {
             Fleet {
                 me: self.me,
+                accounts: Vec::new(),
                 records: Vec::new(),
                 settings: SharedSettings::default(),
                 online: BTreeSet::from([self.me]),
@@ -1647,6 +1648,7 @@ mod tests {
                 assert_eq!(settings.removed().collect::<Vec<_>>(), vec![self.removed]);
                 Fleet {
                     me: self.me,
+                    accounts: Vec::new(),
                     records: Vec::new(),
                     settings,
                     online: BTreeSet::from([self.me, self.kept]),

@@ -1525,6 +1525,23 @@ fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) 
     held.order.iter().position(|key| key == identity)
 }
 
+fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
+    !record.kind.is_subscription() && place(settings, Provider::Claude, &record.identity).is_none()
+}
+
+pub(crate) fn starts_without_default(
+    records: &[AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+    out: LoggedOut,
+) -> bool {
+    chosen(records, settings, me, Provider::Claude, None).is_some_and(|record| {
+        !record.default_login
+            && matches!(record.status, AccountStatus::Ready | AccountStatus::AtLimit)
+            && (out == LoggedOut::NotLoggedIn || !last_resort(record, settings))
+    })
+}
+
 fn chosen<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
@@ -2021,10 +2038,6 @@ impl Login {
         let (records, settings) = held.read().await?;
         let mut candidate = chosen(&records, &settings, me, Provider::Claude, pick).cloned();
         let mut no_identity = false;
-        let last_resort = |record: &AccountRecord, settings: &SharedSettings| {
-            !record.kind.is_subscription()
-                && place(settings, Provider::Claude, &record.identity).is_none()
-        };
         if pick.is_none()
             && candidate
                 .as_ref()
