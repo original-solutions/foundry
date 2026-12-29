@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod contract_support;
+#[allow(dead_code)]
+#[path = "../src/link_walk.rs"]
+mod link_walk;
 #[path = "../src/sessions/opened.rs"]
 mod opened;
 

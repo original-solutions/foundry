@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-pub(super) const LINKS_AT_MOST: usize = 40;
+use crate::link_walk::{MOST_LINKS, walk};
 
 pub(super) type Files = BTreeMap<String, &'static str>;
 
@@ -32,49 +32,22 @@ pub(super) fn around_the_denied(mut files: Files) -> Result<Files, String> {
     Ok(files)
 }
 
-pub(super) fn with_links_followed(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut names = vec![path.to_path_buf()];
-    let mut at = 0;
-    while let Some(name) = names.get(at).cloned() {
-        at += 1;
-        let Some(next) = past_its_first_link(&name) else {
-            continue;
-        };
-        if names.contains(&next) {
-            continue;
-        }
-        if names.len() == LINKS_AT_MOST {
-            return Err(format!(
-                "{} leads through more than {LINKS_AT_MOST} links, so a Codex build's profile \
-                 cannot close every name it has.",
-                path.display()
-            ));
-        }
-        names.push(next);
+pub(super) fn with_links_followed(path: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let walked = walk(Path::new("/"), path, |_| true)
+        .map_err(|error| format!("{} could not be followed: {error}", path.display()))?;
+    let passed = walked.links.len();
+    let mut names = BTreeSet::from_iter(walked.links);
+    let goes_round = names.len() < passed;
+    if walked.end.is_none() && !goes_round {
+        return Err(format!(
+            "{} leads through more than {MOST_LINKS} links, so a Codex build's profile cannot \
+             close every name it has.",
+            path.display()
+        ));
     }
+    names.insert(path.to_path_buf());
+    names.extend(walked.end);
     Ok(names)
-}
-
-fn past_its_first_link(name: &Path) -> Option<PathBuf> {
-    let above: Vec<&Path> = name.ancestors().collect();
-    let (link, target) = above
-        .into_iter()
-        .rev()
-        .find_map(|above| Some((above, std::fs::read_link(above).ok()?)))?;
-    let rest = name.strip_prefix(link).ok()?;
-    Some(without_dots(&link.parent()?.join(target).join(rest)))
-}
-
-pub(super) fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        if part == Component::ParentDir {
-            plain.pop();
-        } else {
-            plain.push(part);
-        }
-    }
-    plain
 }
 
 fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {

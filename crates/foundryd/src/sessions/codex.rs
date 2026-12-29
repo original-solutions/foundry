@@ -685,6 +685,14 @@ pub(super) fn build_prompt(
     ))
 }
 
+pub(super) fn first_line(prompt: &str, path: &Path) -> Result<String, SessionError> {
+    let (line, body) = first_message(prompt, path)?;
+    if let Some(body) = body {
+        claude::write_new_private(path, body.as_bytes())?;
+    }
+    Ok(line)
+}
+
 fn one_try(curl_config: &Path) -> String {
     format!(
         "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 2 -K {} -X POST --data-binary @- \
@@ -1755,9 +1763,9 @@ pub(crate) mod tests {
             }
             assert_eq!(
                 opened::with_links_followed(&disk.root.join("ring")).unwrap(),
-                [disk.root.join("ring"), disk.root.join("gnir")]
+                BTreeSet::from([disk.root.join("ring"), disk.root.join("gnir")])
             );
-            for at in 0..=opened::LINKS_AT_MOST {
+            for at in 0..=crate::link_walk::MOST_LINKS {
                 let (link, target) = (format!("chain{at}"), format!("chain{}", at + 1));
                 std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
             }

@@ -16867,6 +16867,91 @@ mod council_review_routes {
         }
     }
 
+    mod antigravity_seats {
+        use foundry_proto::factory::ANTIGRAVITY_SEATS_OPEN;
+
+        use super::*;
+
+        fn seat(change: impl Fn(&mut Value)) -> CouncilSeatStart {
+            let mut seat = serde_json::json!({
+                "lens": "intent",
+                "model": "gemini-4-neon-low",
+                "effort": "",
+                "provider": "antigravity",
+            });
+            change(&mut seat);
+            serde_json::from_value(seat).unwrap()
+        }
+
+        fn refusal(seat: &CouncilSeatStart, open: bool) -> Option<String> {
+            let open = SeatsOpen {
+                codex: true,
+                grok: false,
+                antigravity: open,
+            };
+            match check_seat(seat, open) {
+                Ok(()) => None,
+                Err(ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, said)) => Some(said),
+                Err(_) => panic!("a refused seat is unprocessable"),
+            }
+        }
+
+        #[test]
+        fn a_seat_is_refused_while_antigravity_seats_are_closed() {
+            assert_eq!(
+                refusal(&seat(|_| {}), false).as_deref(),
+                Some("This build cannot run Antigravity seats yet.")
+            );
+        }
+
+        #[test]
+        fn an_open_seat_needs_no_effort() {
+            assert_eq!(refusal(&seat(|_| {}), true), None);
+            assert_eq!(
+                refusal(&seat(|seat| seat["effort"] = "low".into()), true),
+                None
+            );
+        }
+
+        #[test]
+        fn an_open_seat_still_names_one_model_and_at_most_one_effort() {
+            assert!(refusal(&seat(|seat| seat["model"] = "".into()), true).is_some());
+            assert!(refusal(&seat(|seat| seat["model"] = "two words".into()), true).is_some());
+            assert!(refusal(&seat(|seat| seat["effort"] = "two words".into()), true).is_some());
+        }
+
+        #[test]
+        fn a_seat_on_claude_or_codex_still_needs_an_effort() {
+            for provider in ["claude", "codex"] {
+                let seat = seat(|seat| seat["provider"] = provider.into());
+                assert!(refusal(&seat, true).is_some(), "{provider}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_council_with_a_seat_on_antigravity_follows_the_builds_const() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+            let body = council(|body| {
+                body["seats"][1]["provider"] = "antigravity".into();
+                body["seats"][1]["effort"] = "".into();
+            });
+
+            let (status, said) = answer(&api, Worker::Council(id), body).await;
+
+            if ANTIGRAVITY_SEATS_OPEN {
+                assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            } else {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+                assert!(
+                    said.contains("This build cannot run Antigravity seats yet."),
+                    "{said}"
+                );
+                assert!(!api.councils.has(id, "9-1-a1", HEAD));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_bad_head_base_run_seat_model_or_effort_is_422() {
         let dir = tempfile::tempdir().unwrap();

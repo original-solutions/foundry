@@ -592,7 +592,7 @@ impl Gate<'_, '_> {
         }
         let project = self.ctx.project;
         let seats = placing::For::project(&project.fleet_login, self.shared, project.id);
-        if let Some(reason) = placing::codex_seats_wait(self.ctx.view, &seats, machine) {
+        if let Some(reason) = placing::seats_wait(self.ctx.view, &seats, machine) {
             return Ok(Some(GateStep::Waiting {
                 reason: format!(
                     "waiting for its machine: {}: {reason}",

@@ -9211,6 +9211,36 @@ mod council_seat {
         );
     }
 
+    mod seat_turn_that_failed {
+        use foundry_proto::settings::CouncilLens;
+
+        use super::seat_name::seated;
+        use super::*;
+        use crate::api::council_review::{CouncilHost, FailedTurn, LiveCouncil};
+        use crate::api::session_job::Look;
+
+        #[tokio::test]
+        async fn the_live_council_says_why_a_seats_turn_failed() {
+            let daemon = Daemon::new(
+                "- hook: {event: StopFailure, error: server_error, last_assistant_message: \"half\"}\n- wait_input\n",
+            )
+            .await;
+            let seat = seated(&daemon, CouncilLens::Correctness).await;
+            let council = LiveCouncil::new(daemon.workspaces.clone(), daemon.sessions.clone());
+
+            let mut looked = council.look(seat, 1).await;
+            for _ in 0..400 {
+                if looked != Ok(Look::Running) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                looked = council.look(seat, 1).await;
+            }
+
+            assert_eq!(looked, Err(FailedTurn("server_error".into())));
+        }
+    }
+
     mod seat_name {
         use foundry_proto::settings::CouncilLens;
 
@@ -9218,7 +9248,7 @@ mod council_seat {
         use crate::api::council_review::{CouncilHost, LiveCouncil};
         use crate::test_log::Logged;
 
-        async fn seated(daemon: &Daemon, lens: CouncilLens) -> SessionId {
+        pub(super) async fn seated(daemon: &Daemon, lens: CouncilLens) -> SessionId {
             let project = daemon.project();
             let workspace = daemon.create_workspace(project, "seat").await;
             let start = crate::sessions::factory::CouncilStart {

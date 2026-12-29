@@ -502,7 +502,7 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
-fn event_name(hook: Hook) -> &'static str {
+pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
 
@@ -1261,27 +1261,43 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
-    let allowed = format!(
-        "printf '%s' {}",
-        shell_quote(&tool_allow(event).to_string())
-    );
-    check_saying(curl_config, event, unanswered, refusals, &allowed)
+    let answers = Answers {
+        allow: tool_allow(event),
+        says_allow: true,
+        deny: &|reason| tool_deny(event, reason),
+    };
+    check_command_by(curl_config, &answers, unanswered, refusals)
 }
 
 pub(super) fn codex_check_command(curl_config: &Path) -> String {
-    check_saying(curl_config, Hook::PreToolUse, UNANSWERED, None, ":")
+    let answers = Answers {
+        allow: tool_allow(Hook::PreToolUse),
+        says_allow: false,
+        deny: &|reason| tool_deny(Hook::PreToolUse, reason),
+    };
+    check_command_by(curl_config, &answers, UNANSWERED, None)
 }
 
-fn check_saying(
+pub(super) struct Answers<'a> {
+    pub allow: Value,
+    pub says_allow: bool,
+    pub deny: &'a dyn Fn(&str) -> Value,
+}
+
+pub(super) fn check_command_by(
     curl_config: &Path,
-    event: Hook,
+    answers: &Answers<'_>,
     unanswered: &str,
     refusals: Option<&Path>,
-    allowed: &str,
 ) -> String {
-    let allow = tool_allow(event).to_string();
-    let empty_deny = tool_deny(event, "").to_string();
-    let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    let allow = answers.allow.to_string();
+    let allowed = match answers.says_allow {
+        true => format!("printf '%s' {}", shell_quote(&allow)),
+        false => ":".to_owned(),
+    };
+    let empty_deny = (answers.deny)("").to_string();
+    let (deny_prefix, deny_end) =
+        empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
             "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
@@ -1298,8 +1314,8 @@ fn check_saying(
         config = shell_quote(&curl_config.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
         deny_prefix = shell_quote(deny_prefix),
-        deny_end = shell_quote("\"}}200"),
-        unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
+        deny_end = shell_quote(&format!("{deny_end}200")),
+        unanswered = shell_quote(&(answers.deny)(unanswered).to_string()),
     )
 }
 
