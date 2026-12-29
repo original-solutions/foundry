@@ -164,7 +164,7 @@ When a Grok subagent asks for your approval, Grok does not tell Foundry that it 
 
 - After you answer, the session stays **Needs you** until the main agent does its next step.
 - When the main agent does a step or ends its turn before you answer, the session stops showing **Needs you**, though the subagent still waits for you.
-- When the main agent's turn is already done, the session stays **Ready** and the request does not show.
+- When the main agent's turn is already done, the session stays **Ready** and the request does not show. A question that a subagent asks then does not show either.
 
 If you turned asking on, open the terminal to see whether a subagent waits for you.
 
