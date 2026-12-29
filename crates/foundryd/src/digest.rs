@@ -762,7 +762,7 @@ mod digest {
                 pr_url: None,
                 retryable: false,
                 card: None,
-                unchecked: false,
+                no_account: false,
                 approved_at: None,
                 raised_at: None,
                 sentence: None,

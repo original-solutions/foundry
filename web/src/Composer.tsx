@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeOn, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -139,8 +139,8 @@ export function Composer({
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
   const refusal = antigravityBlocked ?? grokBlocked;
-  const loggedOut = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && !item.unchecked && item.machine === runsOn);
-  const noClaude = provider === "claude" && runsOn !== undefined && loggedOut && noClaudeOn(view?.state.accounts, view?.state.settings.accounts, runsOn);
+  const noAccount = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && item.no_account && item.machine === runsOn);
+  const noClaude = provider === "claude" && noAccount;
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here });
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: agent ? [] : (machineSkills ?? allSkills), box });

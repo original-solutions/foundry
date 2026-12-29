@@ -2033,13 +2033,30 @@ impl Login {
     ) -> bool {
         let held = self.held.get();
         chosen(records, settings, me, Provider::Claude, None).is_some_and(|record| {
-            let at_default = held.map_or(record.default_login, |held| held.at_default()(record));
             let lapsed = held.is_some_and(|held| lock(&held.lapsed).contains(&record.id));
-            !at_default
+            !self.is_default(record)
                 && !lapsed
                 && matches!(record.status, AccountStatus::Ready | AccountStatus::AtLimit)
                 && (out == LoggedOut::NotLoggedIn || !last_resort(record, settings))
         })
+    }
+
+    pub(crate) fn has_only_default(
+        &self,
+        records: &[AccountRecord],
+        settings: &SharedSettings,
+        me: MachineId,
+    ) -> bool {
+        first_usable(records, settings, me, Provider::Claude, |record| {
+            !self.is_default(record)
+        })
+        .is_none()
+    }
+
+    fn is_default(&self, record: &AccountRecord) -> bool {
+        self.held
+            .get()
+            .map_or(record.default_login, |held| held.at_default()(record))
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
@@ -6397,6 +6414,29 @@ mod account_checks {
         });
 
         assert!(logged_out_listed(&rig));
+    }
+
+    #[tokio::test]
+    async fn only_a_default_login_at_the_default_location_leaves_the_machine_with_no_account() {
+        let rig = Rig::new(None);
+        for (at_location, expected) in [(true, true), (false, false)] {
+            for status in [
+                AccountStatus::Ready,
+                AccountStatus::SignedOut,
+                AccountStatus::AtLimit,
+            ] {
+                let mut record = AccountRecord {
+                    default_login: true,
+                    ..rig.account("a@example.com", status)
+                };
+                if at_location {
+                    record.directory = rig.default_location().display().to_string();
+                }
+                let settings = rig.store.lock().unwrap().settings().unwrap();
+                let only = rig.login.has_only_default(&[record], &settings, rig.me);
+                assert_eq!(only, expected, "{at_location} {status:?}");
+            }
+        }
     }
 
     #[tokio::test]

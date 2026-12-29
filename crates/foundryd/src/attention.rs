@@ -119,7 +119,8 @@ impl Source for crate::sessions::claude::Login {
                 !self.starts_without_default(&fleet.accounts, &fleet.settings, fleet.me, *out)
             })
             .map(|out| Item {
-                unchecked: out == LoggedOut::Unchecked,
+                no_account: out == LoggedOut::NotLoggedIn
+                    && self.has_only_default(&fleet.accounts, &fleet.settings, fleet.me),
                 ..fleet.item(
                     Kind::ClaudeLoggedOut,
                     fleet.me,
@@ -3621,12 +3622,74 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_item_marks_a_login_that_could_not_be_checked_and_not_one_that_is_out() {
-            for (answering, unchecked) in [(OUT, None), (UNREAD, Some(true))] {
-                let items = login_after(answering).await.items(&fleet(&World::new()));
+        async fn the_item_says_the_machine_has_no_account_only_when_none_but_the_default_is_listed()
+        {
+            type Change = fn(&mut Fleet, AccountRecord);
+            let signed_out = |account| AccountRecord {
+                status: AccountStatus::SignedOut,
+                ..account
+            };
+            let world = World::new();
+            let cases: [(&str, &str, Change, Option<bool>); 7] = [
+                ("none", OUT, |_, _| {}, Some(true)),
+                ("none, unchecked", UNREAD, |_, _| {}, None),
+                (
+                    "the default login",
+                    OUT,
+                    |fleet, account| {
+                        let default_login = true;
+                        fleet.accounts = vec![AccountRecord {
+                            default_login,
+                            ..account
+                        }];
+                    },
+                    Some(true),
+                ),
+                (
+                    "another account",
+                    OUT,
+                    |fleet, account| fleet.accounts = vec![account],
+                    None,
+                ),
+                (
+                    "a disabled account",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().disabled.insert(account.identity.clone());
+                        fleet.accounts = vec![account];
+                    },
+                    Some(true),
+                ),
+                (
+                    "another machine's",
+                    OUT,
+                    |fleet, account| {
+                        let owner = MachineId::random();
+                        fleet.accounts = vec![AccountRecord { owner, ..account }];
+                    },
+                    Some(true),
+                ),
+                (
+                    "a Codex account",
+                    OUT,
+                    |fleet, account| {
+                        let provider = Provider::Codex;
+                        fleet.accounts = vec![AccountRecord {
+                            provider,
+                            ..account
+                        }];
+                    },
+                    Some(true),
+                ),
+            ];
+            for (name, answering, change, expected) in cases {
+                let mut fleet = fleet(&world);
+                change(&mut fleet, signed_out(account(world.me, "me@example.com")));
+                let items = login_after(answering).await.items(&fleet);
                 let item = serde_json::to_value(&items[0]).unwrap();
-                let marked = item.get("unchecked").and_then(serde_json::Value::as_bool);
-                assert_eq!(marked, unchecked, "{answering}");
+                let says = item.get("no_account").and_then(serde_json::Value::as_bool);
+                assert_eq!(says, expected, "{name}");
             }
         }
 

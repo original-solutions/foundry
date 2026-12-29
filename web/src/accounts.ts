@@ -53,9 +53,6 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
   return { enabled: all.filter((i) => !disabled.has(i.identity)), disabled: all.filter((i) => disabled.has(i.identity)) };
 }
 
-export const noClaudeOn = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean =>
-  !groupAccounts(records, settings).enabled.some((identity) => identity.signins.some(({ machine: on, record }) => on === machine && !(record.default_login && record.status === "signed_out")));
-
 const heldGrok = (record: AccountRecord) => record.provider === "grok" && !record.removed;
 
 const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join());
