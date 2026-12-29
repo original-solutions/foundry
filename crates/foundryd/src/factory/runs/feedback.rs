@@ -29,9 +29,9 @@
 //!    writes and reads nothing. A read that fails writes its step too. GitHub is asked
 //!    from one second before each start: the issue's comments from `pr_open_since`, the pull
 //!    request's from the gate's pass (review-gate posts its round between the two). Reviews are
-//!    paged back only to the newest clean read's event time less a minute. An item the ledger names
-//!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an issue
-//!    comment whose forward may have typed, is never read as new, and an edit keeps its id.
+//!    paged back only to the newest clean read's event time less a minute. What the ledger names
+//!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
+//!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
 //!    (`slots.runs_free > 0`, which the round takes: two runs in one pass do not both take the
 //!    last) and a machine from `placing::place_claim` (reserved in
@@ -144,11 +144,11 @@
 //! the run waits for the next result line; one refused for good leaves the report, and a cut one
 //! is settled in a pass of its own. What cannot be sent holds no gate back, nor does a session that
 //! has ended or been away for [`UNREACHABLE_FOR`](super::progress::UNREACHABLE_FOR). Once the gate
-//! is asked for nothing is sent: `pr-open` reads what came since `comments-unread-from <ms>`.
-//! The activity is asked for from the run's first line cut to whole seconds, not a cursor. A read
-//! that found nothing new is kept until the snapshot's `updatedAt` of the issue moves or
-//! [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP) passes; one that found something to send is
-//! not. A reported pull request whose issue has not moved since that first line is not read for.
+//! is asked for nothing is sent: what comes then goes in after a failure is sent back, or else is
+//! read in `pr-open`, from the report or an earlier `comments-unread-from <ms>`. The activity is
+//! asked for from the run's first line in whole seconds, not a cursor. A read that found nothing
+//! new is kept until the issue's `updatedAt` in the snapshot moves or [`super::RUN_READS_BACKSTOP`]
+//! passes. A reported pull request whose issue has not moved since that first line is not read for.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -976,7 +976,7 @@ fn is_utc_second(text: &str) -> bool {
 
 /// What `forward` still has to send from one read of the instructors' activity: comments with
 /// no `comment_forwarded` in the ledger, oldest first and each id once, and the body edit whose
-/// time has no `body-edit-forwarded` step. A comment already dropped or sent as feedback is
+/// time has no `body-edit-forwarded` step. What was already dropped or sent as feedback is
 /// never sent later.
 fn unsent(seen: &Seen, activity: &Activity) -> (Vec<Comment>, Option<BodyEdit>) {
     let mut told: std::collections::BTreeSet<&str> = seen
@@ -1005,7 +1005,12 @@ fn unsent(seen: &Seen, activity: &Activity) -> (Vec<Comment>, Option<BodyEdit>) 
     let body_edit = activity
         .body_edit
         .clone()
-        .filter(|edit| !seen.body_edits.contains(&edit.edited_at));
+        .filter(|edit| !seen.body_edits.contains(&edit.edited_at))
+        .filter(|edit| {
+            !seen
+                .feedback_sent
+                .contains(&issue_body_feedback_id(&edit.edited_at))
+        });
     (comments, body_edit)
 }
 
@@ -1091,6 +1096,10 @@ fn second_before(ms: u64) -> String {
 /// request comment's.
 fn issue_comment_feedback_id(id: &str) -> String {
     format!("issue-comment:{id}")
+}
+
+fn issue_body_feedback_id(edited_at: &str) -> String {
+    format!("issue-body:{edited_at}")
 }
 
 // ----- what the ledger says of the reads -----
@@ -1692,7 +1701,7 @@ fn is_review_gate_item(item: &Item) -> bool {
                     .iter()
                     .all(|inline| inline.body.starts_with(REVIEW_GATE_FINDING_MARKER))
         }
-        ItemKind::Review { .. } | ItemKind::IssueComment => false,
+        ItemKind::Review { .. } | ItemKind::IssueComment | ItemKind::IssueBody => false,
     }
 }
 
@@ -1722,7 +1731,7 @@ fn new_feedback(
         .filter(|comment| {
             !seen.forwarded.contains(&comment.id)
                 && !seen.dropped.contains(&comment.id)
-                && !forward_may_have_typed(seen, &comment.id)
+                && !forward_may_have_typed(seen, &Outgoing::Comment(comment))
         })
         .map(|comment| Item {
             id: issue_comment_feedback_id(&comment.id),
@@ -1733,8 +1742,24 @@ fn new_feedback(
             inline: vec![],
             inline_unread: 0,
         });
+    let from_body = activity
+        .body_edit
+        .into_iter()
+        .filter(|edit| {
+            !seen.body_edits.contains(&edit.edited_at)
+                && !forward_may_have_typed(seen, &Outgoing::Edit(edit))
+        })
+        .map(|edit| Item {
+            id: issue_body_feedback_id(&edit.edited_at),
+            author: edit.editor,
+            kind: ItemKind::IssueBody,
+            created_at: edit.edited_at,
+            body: edit.body,
+            inline: vec![],
+            inline_unread: 0,
+        });
     let mut items: Vec<Item> = Vec::new();
-    for item in from_pr.chain(from_issue) {
+    for item in from_pr.chain(from_issue).chain(from_body) {
         if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
@@ -1744,9 +1769,9 @@ fn new_feedback(
     Ok(items)
 }
 
-fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
+fn forward_may_have_typed(seen: &Seen, outgoing: &Outgoing<'_>) -> bool {
     seen.sends
-        .get(&format!("forward-comment {comment_id}"))
+        .get(&outgoing.key())
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
@@ -1759,6 +1784,7 @@ fn to_message(item: &Item) -> messages::Feedback {
             },
             ItemKind::PrComment => messages::FeedbackKind::PrComment,
             ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+            ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
         },
         body: item.body.clone(),
         inline: item
@@ -2726,6 +2752,7 @@ mod tests {
                     },
                     ItemKind::PrComment => messages::FeedbackKind::PrComment,
                     ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+                    ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
                 },
                 body: item.body.clone(),
                 inline: item
@@ -3041,6 +3068,118 @@ mod tests {
                     format!("activity {ISSUE} {report} tom"),
                 ]
             );
+        }
+
+        mod a_body_edit_not_sent {
+            use super::*;
+
+            const LATER: &str = "2026-10-04T10:20:00Z";
+
+            fn edited(at: &str, body: &str) -> Activity {
+                Activity {
+                    comments: vec![],
+                    body_edit: Some(edit(at, "tom", body)),
+                    dropped: vec![],
+                }
+            }
+
+            fn key(at: &str) -> String {
+                format!("forward-body-edit body-edit-forwarded {at}")
+            }
+
+            #[test]
+            fn starts_one_round_with_its_editor_and_the_new_body() {
+                let world = World::new();
+                world.set_activity(edited(EDITED, "the new brief"));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                let decisions = world.decisions();
+                assert!(decisions.iter().all(|decision| decision["n"] == 1));
+                assert_eq!(
+                    decisions[0]["items"],
+                    json!([format!("issue-body:{EDITED}")])
+                );
+                let message = decisions[0]["message"].as_str().unwrap();
+                for words in ["Author: tom", "Kind: edited issue body", "the new brief"] {
+                    assert!(message.contains(words), "{words}: {message}");
+                }
+            }
+
+            #[test]
+            fn is_read_with_the_comments_in_the_order_they_were_made() {
+                let world = World::new();
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", "2026-10-04T10:14:00Z", "before"),
+                        issue_comment("42", "2026-10-04T10:16:00Z", "after"),
+                    ],
+                    ..edited(EDITED, "the new brief")
+                });
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 3, .. }));
+                assert_eq!(
+                    world.decisions()[0]["items"],
+                    json!([
+                        "issue-comment:41",
+                        format!("issue-body:{EDITED}"),
+                        "issue-comment:42"
+                    ])
+                );
+            }
+
+            #[test]
+            fn that_an_earlier_round_took_starts_no_other_and_a_later_edit_does() {
+                let world = world_between_report_and_pass(vec![Event::FeedbackForwarding {
+                    n: 1,
+                    run_ordinal: Some(1),
+                    items: vec![format!("issue-body:{EDITED}")],
+                    message: "the block".into(),
+                }]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                nothing_starts(&world);
+
+                world.set_activity(edited(LATER, "a newer brief"));
+                world.wait(TEN_MINUTES);
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(
+                    world.decisions()[0]["items"],
+                    json!([format!("issue-body:{LATER}")])
+                );
+            }
+
+            #[test]
+            fn is_not_sent_again_into_the_session_of_its_round_and_a_later_edit_is() {
+                let mut world = World::new();
+                world.set_activity(edited(EDITED, "the new brief"));
+                world.round();
+                world.rig.view = session_view(SessionState::Idle, Some((1, 1)));
+                world.rig.step(&world.run, "turn-read 1");
+                assert_eq!(forward_in(&world), outcome(0, false));
+                assert!(world.sends().is_empty());
+
+                world.set_activity(edited(LATER, "a newer brief"));
+                world.rig.worker.on_send(Ok(1));
+                assert_eq!(forward_in(&world), outcome(0, true));
+                assert_eq!(world.sends().len(), 1);
+            }
+
+            #[test]
+            fn whose_send_may_have_typed_starts_no_round() {
+                let world = world_between_report_and_pass(vec![step_event(&format!(
+                    "send-intent {} 1",
+                    key(EDITED)
+                ))]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                nothing_starts(&world);
+            }
+
+            #[test]
+            fn whose_send_was_refused_on_every_try_starts_a_round() {
+                let world = world_between_report_and_pass(vec![
+                    step_event(&format!("send-intent {} 1", key(EDITED))),
+                    step_event(&format!("send-refused {}", key(EDITED))),
+                ]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            }
         }
     }
 

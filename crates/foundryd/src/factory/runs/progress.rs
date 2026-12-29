@@ -313,7 +313,7 @@ pub struct Seen {
     /// Each send to the session by its key, as its `send-intent`, `send-refused` and
     /// `send-typed` steps say. A new session has none.
     pub sends: BTreeMap<String, SendTries>,
-    /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate. A forward's `send-intent` takes it back, and that send refused at every try gives it back.
+    /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate. A forward's `send-intent` takes it back, and that send refused at every try, or a `turn-read` right after the forward, gives it back.
     pub pr_reported: bool,
     pub pr_reported_ms: Option<u64>,
     pub gate_asked: bool,

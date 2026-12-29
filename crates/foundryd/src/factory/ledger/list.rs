@@ -83,8 +83,8 @@ pub struct RunInfo {
     /// A session may be running for it: the run records a launched session, or a launch that
     /// was sent.
     pub session: bool,
-    /// The session's work is done and waits for the gate: its pull request is reported, and no
-    /// instructor's comment or body edit has gone, or may have gone, into the session since.
+    /// The session's work is done and waits for the gate: its pull request is reported, and any
+    /// forward since was refused at every try, or had a `turn-read` recorded right after it.
     pub pr_reported: bool,
     /// The base branch the run's newest launch that names one recorded.
     pub base: Option<String>,

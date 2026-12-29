@@ -4890,6 +4890,43 @@ mod a_comment_made_while_the_session_works {
         assert_eq!(at.forwarded(), Vec::<String>::new());
         assert!(at.reads_the_issue_in_pr_open_from() <= at.t0 + 6_000);
     }
+
+    #[test]
+    fn an_edit_of_the_body_whose_session_is_away_for_long_starts_a_round_in_pr_open() {
+        let mut at = Building::new();
+        let edited_at = github_time(at.t0 + 6_000);
+        *at.tracker.body_edit.lock().unwrap() = Some(BodyEdit {
+            edited_at: edited_at.clone(),
+            editor: "tom".into(),
+            body: "the new brief".into(),
+        });
+        at.moved();
+        at.rig.worker.inner.on_send(Err(SendRefused::NotIdle));
+        at.answers(1, &reported());
+        at.pass();
+        assert_eq!(at.asked_for_the_gate(), Vec::<String>::new());
+        at.is_away(UNREACHABLE_FOR, 1, 1);
+        let said = at.pass();
+        assert!(!said.contains("waits"), "{said}");
+        assert_eq!(at.sent().len(), 1, "refused, and not tried again");
+
+        assert!(at.reads_the_issue_in_pr_open_from() <= at.t0 + 6_000);
+        at.rig
+            .hub
+            .edit(5, |issue| issue.labels = vec!["factory:pr-open".into()]);
+        at.is(SessionState::Idle, 1, 1);
+        let said = [at.pass(), at.pass(), at.pass()];
+
+        let rounds = events_named(&at.rig, &at.run, "feedback_relaunching");
+        assert!(!rounds.is_empty(), "{said:?}");
+        assert!(rounds.iter().all(|round| round["n"] == 1), "{rounds:?}");
+        assert_eq!(
+            rounds[0]["items"],
+            serde_json::json!([format!("issue-body:{edited_at}")])
+        );
+        let message = rounds[0]["message"].as_str().unwrap();
+        assert!(message.contains("the new brief"), "{message}");
+    }
 }
 
 mod the_fleets_gate_slots {
