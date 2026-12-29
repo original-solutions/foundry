@@ -5,6 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { agentLabel } from "./accounts";
 import { SCROLLBACK_LINES } from "./generated/limits";
 import { ApiError, forgetSession, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
@@ -117,14 +118,14 @@ function useForget(session: string, leave: () => void) {
   return { forget, asking, setAsking, send, failed };
 }
 
-function ForgetConfirm({ name, forget }: { name: string; forget: ReturnType<typeof useForget> }) {
+function ForgetConfirm({ name, provider, forget }: { name: string; provider?: string; forget: ReturnType<typeof useForget> }) {
   const pending = forget.forget.isPending;
   return (
     <Modal
       open={forget.asking}
       onOpenChange={(open) => !pending && forget.setAsking(open)}
       title={`Forget ${name}?`}
-      description="Foundry stops listing it, and Resume can no longer open it. Claude Code keeps its transcript."
+      description={`Foundry stops listing it, and Resume can no longer open it. ${agentLabel(provider)} keeps its transcript.`}
     >
       <div className="mt-4 flex justify-end gap-2">
         <Dialog.Close className={button} disabled={pending}>
@@ -205,7 +206,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
             >
               Forget
             </button>
-            <ForgetConfirm name={session.name} forget={forget} />
+            <ForgetConfirm name={session.name} provider={session.provider} forget={forget} />
           </>
         )}
       </div>

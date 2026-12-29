@@ -3,7 +3,7 @@ import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
 import { emptyState, fleet } from "./fleet";
-import { GROK_SINCE } from "./generated/limits";
+import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask, useNewTask } from "./NewTask";
@@ -1308,12 +1308,11 @@ describe("New task names the agent picked", () => {
   const agents: AgentHeld[] = [
     { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low", "high"] }] },
     { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in: true },
-    { provider: "grok" },
   ];
   const holds = (held: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents: held });
   const fleetOf = {
     here: ME,
-    state: { ...emptyState, synced: true, held: { [ME]: holds(agents), m2: holds([]) }, protocol: GROK_SINCE, protocols: { m2: GROK_SINCE } },
+    state: { ...emptyState, synced: true, held: { [ME]: holds(agents), m2: holds([]) }, protocol: ANTIGRAVITY_SINCE, protocols: { m2: ANTIGRAVITY_SINCE } },
   };
   const openDialog = async () => {
     fakeDaemon({ "/api/machines": () => json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] }) });
@@ -1334,7 +1333,7 @@ describe("New task names the agent picked", () => {
   it("reads Claude until another is picked, follows each pick, and goes back", async () => {
     const dialog = await openDialog();
     names(dialog, "Claude", "Claude Code");
-    for (const provider of ["Codex", "Antigravity", "Grok"]) {
+    for (const provider of ["Codex", "Antigravity"]) {
       pick(provider);
       names(dialog, provider, provider);
     }
