@@ -670,7 +670,7 @@ pub(super) fn antigravity_seat_decision(
     };
     let tool = text(payload.get("tool_name"));
     if tool != "read_file" {
-        return Err(Refusal::counted(format!(
+        return Err(Refusal::uncounted(format!(
             "This session reads with read_file only, so the tool {tool:?} was refused."
         )));
     }
@@ -680,16 +680,21 @@ pub(super) fn antigravity_seat_decision(
             "A read_file names an absolute Path in this session, so reading {given:?} was refused."
         )));
     }
-    let Some(real) = resolve(FsPath::new(&given)) else {
+    let Some(every_reading) = settled(worktree, &given) else {
         return Err(Refusal::counted(format!(
             "{given} could not be resolved, so this read was refused."
         )));
     };
-    let within = |root: PathBuf| std::fs::canonicalize(root).is_ok_and(|at| real.starts_with(at));
-    if within(worktree.to_path_buf())
-        || within(folder.join("messages"))
-        || is_own_antigravity_output(&real, home, &text(payload.get("session_id")))
-    {
+    let roots: Vec<PathBuf> = [worktree.to_path_buf(), folder.join("messages")]
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    let conversation = text(payload.get("session_id"));
+    let open = every_reading.iter().all(|real| {
+        roots.iter().any(|root| real.starts_with(root))
+            || is_own_antigravity_output(real, home, &conversation)
+    });
+    if open {
         return Ok(());
     }
     Err(Refusal::counted(format!(
@@ -820,6 +825,21 @@ fn tool_decision(
 
 const PROCESSES: &str = "/proc";
 
+fn settled(cwd: &FsPath, given: &str) -> Option<Vec<PathBuf>> {
+    let plain = |c: char| !c.is_whitespace() && c != '\u{feff}';
+    let exact = given.starts_with(plain) && given.ends_with(plain) && !given.starts_with('~');
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    if !exact || given.contains('\0') || !nfc.is_normalized(given) {
+        return None;
+    }
+    let path = cwd.join(given);
+    let mut settled = vec![resolve(&path)?];
+    if path.components().any(|part| part == Component::ParentDir) {
+        settled.push(resolve(&without_climbs(&path))?);
+    }
+    Some(settled)
+}
+
 struct Paths<'a> {
     reach: &'a claude::Reach,
     cwd: &'a FsPath,
@@ -827,18 +847,7 @@ struct Paths<'a> {
 
 impl Paths<'_> {
     fn settled(&self, given: &str) -> Option<Vec<PathBuf>> {
-        let plain = |c: char| !c.is_whitespace() && c != '\u{feff}';
-        let exact = given.starts_with(plain) && given.ends_with(plain) && !given.starts_with('~');
-        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
-        if !exact || given.contains('\0') || !nfc.is_normalized(given) {
-            return None;
-        }
-        let path = self.cwd.join(given);
-        let mut settled = vec![resolve(&path)?];
-        if path.components().any(|part| part == Component::ParentDir) {
-            settled.push(resolve(&without_climbs(&path))?);
-        }
-        Some(settled)
+        settled(self.cwd, given)
     }
 
     fn written(&self, given: &str) -> Result<(), String> {
@@ -2620,6 +2629,29 @@ mod antigravity_seat {
     }
 
     #[test]
+    fn a_climb_past_a_link_is_refused_when_either_way_of_reading_it_leaves_the_roots() {
+        let s = seat();
+        let deep = s.worktree.join("deep/er/est");
+        std::fs::create_dir_all(&deep).unwrap();
+        symlink(&deep, s.worktree.join("link")).unwrap();
+        symlink(s.root.join("sessions"), s.worktree.join("away")).unwrap();
+
+        s.refuses(&s.worktree.join("link/../../worktree-beside/secret"));
+        s.refuses(&s.worktree.join("away/../secret"));
+        let still_inside = s.worktree.join("link/../note.md");
+        assert_eq!(s.reads(&still_inside), Ok(()));
+    }
+
+    #[test]
+    fn a_path_antigravity_could_read_as_another_one_is_refused() {
+        let s = seat();
+        symlink(s.root.join("secret"), s.worktree.join("link")).unwrap();
+        for given in ["link ", "link\n", "link\u{feff}", "li\0nk", "cafe\u{301}"] {
+            s.refuses(&s.worktree.join(given));
+        }
+    }
+
+    #[test]
     fn a_read_with_no_absolute_path_is_refused() {
         let s = seat();
         for input in [
@@ -2640,7 +2672,7 @@ mod antigravity_seat {
     }
 
     #[test]
-    fn every_tool_but_read_file_is_refused_and_named() {
+    fn every_tool_but_read_file_is_refused_and_named_and_does_not_count_as_a_read() {
         let s = seat();
         let inside = s.worktree.join("src/main.rs");
         for tool in [
@@ -2664,12 +2696,11 @@ mod antigravity_seat {
                 "session_id": CONVERSATION,
             });
             let refusal = s.asks(&payload).expect_err(tool);
-            assert!(
-                refusal.counted && refusal.reason.contains(tool),
-                "{refusal:?}"
-            );
+            assert!(refusal.reason.contains(tool), "{refusal:?}");
+            assert!(!refusal.counted, "{refusal:?}");
         }
-        assert!(s.asks(&json!({"tool_input": {"Path": inside}})).is_err());
+        let unnamed = s.asks(&json!({"tool_input": {"Path": inside}}));
+        assert!(!unnamed.unwrap_err().counted);
     }
 
     #[test]
