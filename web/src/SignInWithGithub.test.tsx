@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Capabilities } from "./api";
@@ -64,10 +64,12 @@ describe("Sign in with GitHub", () => {
     );
   });
 
-  afterEach(() => {
+  async function endTest() {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
+  }
+
+  afterEach(endTest);
 
   function daemon(
     outcome: () => Response | Promise<Response> = () => json(200, signedIn),
@@ -82,6 +84,7 @@ describe("Sign in with GitHub", () => {
   }
 
   const pending = () => json(200, { state: "pending" });
+  const stuck = () => json(500, { error: "the sign-in's terminal could not be closed; cancel it again" });
   const show = (capabilities = speaking(true)) => renderApp(withFleet(<MachineKept machine={laptop} held={{ logins: ["octo"], skill: true, default: "octo", gateway: null, vims: null }} capabilities={capabilities} here={ME} />));
   const signIn = () => screen.getByRole("button", { name: "Sign in with GitHub" });
   const terminal = () => screen.findByTestId("sign-in-terminal-modal");
@@ -232,8 +235,6 @@ describe("Sign in with GitHub", () => {
   });
 
   describe("a cancel that is refused", () => {
-    const stuck = () => json(500, { error: "the sign-in's terminal could not be closed; cancel it again" });
-
     async function closed(cancelled: () => Response) {
       const fake = daemon(pending, undefined, cancelled);
       await show();
@@ -314,5 +315,25 @@ describe("Sign in with GitHub", () => {
     act(() => locked({}));
     expect(screen.getByTestId("sign-in-terminal-modal")).toBe(dialog);
     expect(cancels(fake)).toBe(0);
+  });
+
+  describe("a sign-in still open when its test ends", () => {
+    it.each([
+      ["a cancel that is answered", () => new Response(null, { status: 200 }), 1],
+      ["a cancel that is refused", stuck, 3],
+    ])("sends nothing to the next test's daemon: %s", async (_, cancelled, tries) => {
+      const ended = daemon(pending, undefined, cancelled);
+      await show();
+      fireEvent.click(signIn());
+      await terminal();
+      await endTest();
+      vi.useFakeTimers();
+      cleanup();
+      await vi.advanceTimersByTimeAsync(500);
+      const next = daemon();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cancels(next)).toBe(0);
+      expect(cancels(ended)).toBe(tries);
+    });
   });
 });
