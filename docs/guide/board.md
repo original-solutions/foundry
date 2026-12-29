@@ -134,7 +134,7 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 
 ![The Flow board with a peek open on a Gate card: its stages, the live tail of its session with Attach, its shell, its changes, and Open workspace and Stop at the foot](images/board-peek.png)
 
-- **Head.** The project's face, **#N** and **PR #N**, the title and, for a factory run, its stages: **Claimed**, **Built**, **Gate** and **Merge**, each with the time it was reached. The current one is amber, and **Gate** reads `now` while the gate runs. The stages ahead say when they are likely, such as `in ~15m`, and a line under them says how long the project's runs usually take. A run that takes longer than usual says there is no estimate.
+- **Head.** The project's face, **#N**, **PR #N** and the column the card is in now, such as **Building**, with a coloured dot. When the card has moved since you last viewed it, that also says from where, such as `moved from Building`. Then the title and, for a factory run, its stages: **Claimed**, **Built**, **Gate** and **Merge**, each with the time it was reached. The current one is amber, and **Gate** reads `now` while the gate runs. The stages ahead say when they are likely, such as `in ~15m`, and a line under them says how long the project's runs usually take. A run that takes longer than usual says there is no estimate.
 - **Need you.** On a **Need you** card, the whole reason, with its links, and the buttons that answer it. A stuck run that the council left findings open on lists them under **Council findings**, where you can [settle the ones that need no fix](factory.md#settle-a-council-finding). On a factory run in **Ready for merge**, **Merge** and **Open PR**, as on the card, with the same short reason in place of **Merge** when GitHub would not take the merge, then **Before you merge**: one line that says whether anything stands in the way, and what that rests on (GitHub's checks, reviews, comments still waiting and conflicts). Under it are the largest files, with a link to the rest on GitHub, and the issues that merging unlocks.
 - **At the gate.** On a **Gate** run, where it is in the gate: the attempt, the machine and the commit. Under that is each part so far (the test suite, GitHub's checks, the acceptance criteria, the review or the council's review, the Director's ruling), with whether it passed, how long it took and a link to the checks or the review. The part in progress is in bold. A run that waits for a gate machine lists the runs that hold the gate slots; click one to go to it. Earlier attempts say what they failed on. On a **Building** run that the gate sent back, the same part is headed **Last time at the gate**.
 - **Workspace.** How many terminals, the machine and the branch, then `live` while the page is connected. For a workspace on the fleet, buttons for **Changes**, **New session**, **New shell**, **Clear N ended** and **Archive**, as the card's menu offers them. Below them, a row per terminal. The most urgent row starts open, with the terminal's live tail, **Attach**, which opens it, and its **Steps**, **Rename**, **End** or **Clear**. Click another row to open that one instead. While its run gates, the tail says `read-only while the gate runs`.
@@ -145,6 +145,16 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 - **Open workspace** opens the most urgent terminal. **Stop** stops a live factory run at its building step, after asking.
 
 `Esc` or the close button closes the peek, and the card stays selected. `⌘`-click a card (`Ctrl`-click on Windows and Linux) to open its terminal without the peek. An **Up next** card opens its issue on GitHub in a new tab, and an alert card does what its first button does.
+
+The peek follows its card as the card moves. It closes when the card goes back to **Up next**.
+
+### Cards you viewed recently
+
+Once you have viewed a card, a row headed `RECENT` sits above the columns with the last eight you viewed, newest first. It stays hidden while the only card in it is the one you have open. Each shows its stage now and, when it has moved since you viewed it, where from, such as `from Building`.
+
+- Click one to select its card and open its peek, when it has one. The row keeps its order until you close the peek. `⌘`-click it (`Ctrl`-click on Windows and Linux) to open its terminal.
+- One whose card has left the board is dimmed and says **Merged**, **Closed** or **Gone**. Its **×** removes it.
+- **Clear** empties the row. It is kept in this browser only.
 
 ## What holds work back
 
@@ -175,7 +185,7 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 
 - `Space` opens or closes the peek.
 - `Enter` opens the card's most urgent terminal.
-- `J` and `K` move the selection down and up through the cards, column by column.
+- `J` and `K` move the selection down and up through the cards, column by column. An open peek moves along with it, and is hidden on a card that has none.
 
 With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing), and `W` shows [what holds work back](#what-holds-work-back).
 

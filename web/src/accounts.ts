@@ -79,6 +79,8 @@ const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex"
 
 export const providerLabel = (provider: string) => providerNames[provider] ?? provider;
 
+export const agentLabel = (provider = "claude") => (provider === "claude" ? "Claude Code" : providerLabel(provider));
+
 const payLabels: Partial<Record<AccountKind, string>> = { subscription: "Subscription", api_key: "API key", endpoint: "Endpoint" };
 
 export const payLabel = (kind: AccountKind): string | undefined => payLabels[kind];

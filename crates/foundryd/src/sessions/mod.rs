@@ -1497,6 +1497,38 @@ impl Inner {
         })
     }
 
+    async fn ready_grok(&self, id: SessionId, machine: &str) -> Result<(), SessionError> {
+        let command = self.config.grok.clone();
+        let missing = blocking(move || {
+            crate::accounts::lacks_program(&command, std::env::var_os("PATH").as_deref())
+        })
+        .await?;
+        if missing {
+            return Err(SessionError::Refused(format!(
+                "Grok is not installed on {machine}."
+            )));
+        }
+        match self.grok_version(id).await? {
+            Some(version) if !crate::grok_auth::new_enough(&version) => {
+                Err(SessionError::Refused(format!(
+                    "Grok on {machine} is {version}. Foundry needs {} or later. \
+                     Run `grok update` there.",
+                    crate::grok_auth::OLDEST_VERSION
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn grok_version(&self, id: SessionId) -> Result<Option<String>, SessionError> {
+        let data = self.data.clone();
+        let command = self.config.grok.clone();
+        let what = format!("{}: read the version of grok", data.display());
+        tokio::spawn(async move { grok::version_for_start(command, &data, id).await })
+            .await?
+            .map_err(|source| SessionError::Io { what, source })
+    }
+
     async fn prepare_grok(
         &self,
         id: SessionId,
@@ -1507,6 +1539,7 @@ impl Inner {
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
         let choice = parts.choice;
+        let shared = self.on_store(|store| store.settings_shared()).await?;
         let account = match parts.resume.map(|resume| &resume.account) {
             Some(Some(bound)) => {
                 self.login.resume_grok(bound).await?;
@@ -1519,12 +1552,12 @@ impl Inner {
             }
             None if parts.factory.is_some() => self.login.choose_grok_for_a_seat().await?,
             None => {
+                self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
                     .choose_grok(choice.account.as_ref(), choice.try_again)
                     .await?
             }
         };
-        let shared = self.on_store(|store| store.settings_shared()).await?;
         let home = PathBuf::from(&account.directory);
         let token = new_token();
         let (_, curl, given) = self.files(id);

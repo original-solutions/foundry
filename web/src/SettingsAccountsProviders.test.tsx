@@ -14,6 +14,7 @@ const open = vi.hoisted(() => ({ sessions: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
   ANTIGRAVITY_OPEN: false,
+  GROK_OPEN: false,
   CODEX_OPEN: {
     builds: false,
     seats: false,

@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { CheckIcon, PencilIcon, SearchIcon } from "./accountIcons";
 import { GROK_DEFAULT_MODEL, KNOWN_MODELS, providerLabel, type SessionProvider } from "./accounts";
@@ -21,12 +21,14 @@ function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderC
   const choices = typeof offered === "boolean" ? (offered ? (["claude", "codex"] as const) : []) : offered;
   const notes = typeof missing === "string" ? [missing] : (missing ?? []);
   const besideNotes = notes.length > 0 ? "max-md:[@media(max-height:420px)]:w-28" : "";
+  const twoColumns = "max-md:[@media(max-height:420px)]:grid max-md:[@media(max-height:420px)]:w-48 max-md:[@media(max-height:420px)]:grid-cols-2";
+  const namesBesideNotes = notes.length > 0 && choices.length > 2 ? twoColumns : besideNotes;
   const inOneRow = notes.length > 0 ? "" : "max-md:[@media(max-height:420px)]:flex-row";
   const namesWidth = notes.length > 0 ? "" : "max-md:[@media(max-height:420px)]:w-auto";
   return (
     <>
       {choices.length > 0 ? (
-        <div role="group" aria-label="Provider" className={`flex w-full shrink-0 flex-col items-start gap-0.5 ${besideNotes} ${inOneRow}`}>
+        <div role="group" aria-label="Provider" className={`flex w-full shrink-0 flex-col items-start gap-0.5 ${namesBesideNotes} ${inOneRow}`}>
           {choices.map((provider) => (
             <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} ${namesWidth} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
               {providerLabel(provider)}
@@ -39,11 +41,11 @@ function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderC
         </div>
       )}
       {notes.length > 0 && (
-        <div className="contents max-md:[@media(max-height:420px)]:flex max-md:[@media(max-height:420px)]:min-w-0 max-md:[@media(max-height:420px)]:flex-1 max-md:[@media(max-height:420px)]:flex-col max-md:[@media(max-height:420px)]:gap-0.5">
+        <div className="contents max-md:[@media(max-height:420px)]:block max-md:[@media(max-height:420px)]:min-w-0 max-md:[@media(max-height:420px)]:flex-1 max-md:[@media(max-height:420px)]:px-2.5 max-md:[@media(max-height:420px)]:text-[11px] max-md:[@media(max-height:420px)]:leading-[15px]">
           {notes.map((note) => (
-            <p key={note} className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim) max-md:[@media(max-height:420px)]:py-0">
-              {note}
-            </p>
+            <Fragment key={note}>
+              <p className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim) max-md:[@media(max-height:420px)]:inline max-md:[@media(max-height:420px)]:p-0">{note}</p>{" "}
+            </Fragment>
           ))}
         </div>
       )}

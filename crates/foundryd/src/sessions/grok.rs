@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs::Permissions;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,7 @@ const SEAT_ONLY: [&str; 8] = [
     "--sandbox",
     SANDBOX,
 ];
+const START_CHECKS: &str = "grok-version-starts";
 const SCRIPT: &str = r#"#!/bin/sh
 p=$(cat)
 [ -n "$FOUNDRY_HOOK_CONFIG" ] || exit 0
@@ -307,6 +309,45 @@ pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
 fn remove(seat: &Path) {
     if let Err(error) = crate::removal::gone(std::fs::remove_file(seat)) {
         tracing::warn!(seat = %seat.display(), %error, "the record of a Grok seat was not removed");
+    }
+}
+
+pub(crate) async fn version_in(
+    command: Vec<String>,
+    home: &Path,
+) -> io::Result<Result<String, String>> {
+    let folder = home.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_dir_all(&folder))?;
+        crate::accounts::private_folder(&folder)
+    })
+    .await??;
+    let set = env(home);
+    Ok(crate::grok_auth::grok_version(&wrapped(command, &set), &set).await)
+}
+
+pub(crate) async fn version_for_start(
+    command: Vec<String>,
+    data: &Path,
+    id: SessionId,
+) -> io::Result<Option<String>> {
+    let home = data.join(START_CHECKS).join(id.to_string());
+    let read = version_in(command, &home).await;
+    tokio::task::spawn_blocking(move || remove_check(&home)).await?;
+    let version = read?;
+    if let Err(error) = &version {
+        tracing::warn!(%error, "the version of grok was not read for a start");
+    }
+    Ok(version.ok())
+}
+
+pub(crate) fn sweep(data: &Path) {
+    remove_check(&data.join(START_CHECKS));
+}
+
+fn remove_check(folder: &Path) {
+    if let Err(error) = crate::removal::gone(std::fs::remove_dir_all(folder)) {
+        tracing::warn!(folder = %folder.display(), %error, "the folder of a start's grok --version was not deleted; trying again at the next daemon start");
     }
 }
 
@@ -1538,5 +1579,127 @@ mod tests {
             let argv = std::fs::read_to_string(report).unwrap();
             assert!(argv.lines().any(|name| name == SEAT), "{argv}");
         }
+    }
+}
+
+#[cfg(test)]
+mod version_check {
+    use std::path::PathBuf;
+
+    use uuid::Uuid;
+
+    use super::*;
+
+    const PRINTED: &str = "echo 'grok 1.0.116 (d45bc0d81417)'";
+
+    struct StandIn {
+        dir: tempfile::TempDir,
+    }
+
+    impl StandIn {
+        fn new(ends: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let script = format!(
+                "here=$(dirname \"$0\")\n\
+                 echo \"$*|$GROK_HOME|$GROK_DISABLE_AUTOUPDATER|$(ls -A \"$GROK_HOME\" | wc -l | tr -d ' ')|\
+                 $(ls -ld \"$GROK_HOME\" | cut -c1-10)\" >> \"$here/asked\"\n\
+                 : > \"$GROK_HOME/left-by-grok\"\n\
+                 {ends}\n"
+            );
+            std::fs::write(dir.path().join("grok"), script).unwrap();
+            Self { dir }
+        }
+
+        fn command(&self) -> Vec<String> {
+            let script = self.dir.path().join("grok");
+            vec!["/bin/sh".to_owned(), script.display().to_string()]
+        }
+
+        fn data(&self) -> PathBuf {
+            self.dir.path().join("data")
+        }
+
+        fn asked(&self) -> Vec<String> {
+            let asked = std::fs::read_to_string(self.dir.path().join("asked")).unwrap();
+            asked.lines().map(str::to_owned).collect()
+        }
+    }
+
+    fn ran_in(home: &Path) -> String {
+        format!("--version|{}|1|0|drwx------", home.display())
+    }
+
+    fn id(n: u128) -> SessionId {
+        SessionId(Uuid::from_u128(n))
+    }
+
+    #[tokio::test]
+    async fn it_runs_in_a_private_folder_emptied_of_what_an_earlier_check_left() {
+        let grok = StandIn::new(PRINTED);
+        let home = grok.data().join("check");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(home.join("old"), "").unwrap();
+
+        for _ in 0..2 {
+            let read = version_in(grok.command(), &home).await.unwrap();
+            assert_eq!(read, Ok("1.0.116".to_owned()));
+        }
+
+        assert_eq!(grok.asked(), [ran_in(&home), ran_in(&home)]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_made_is_an_error_and_grok_does_not_run() {
+        let grok = StandIn::new(PRINTED);
+        std::fs::write(grok.data(), "a file").unwrap();
+
+        assert!(
+            version_in(grok.command(), &grok.data().join("check"))
+                .await
+                .is_err()
+        );
+        assert!(
+            version_for_start(grok.command(), &grok.data(), id(1))
+                .await
+                .is_err()
+        );
+
+        assert!(!grok.dir.path().join("asked").exists());
+    }
+
+    #[tokio::test]
+    async fn each_start_has_its_own_folder_under_one_parent_and_leaves_none() {
+        for (ends, read) in [(PRINTED, Some("1.0.116")), ("exit 3", None)] {
+            let grok = StandIn::new(ends);
+            let parent = grok.data().join("grok-version-starts");
+
+            for n in [1, 2] {
+                let version = version_for_start(grok.command(), &grok.data(), id(n)).await;
+                assert_eq!(version.unwrap().as_deref(), read);
+            }
+
+            let ran = [1, 2].map(|n| ran_in(&parent.join(id(n).to_string())));
+            assert_eq!(grok.asked(), ran);
+            assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0, "{ends}");
+        }
+    }
+
+    #[test]
+    fn the_sweep_removes_what_starts_left_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        sweep(data);
+        let left = data.join("grok-version-starts").join(id(1).to_string());
+        let kept = data.join("grok-version");
+        for folder in [&left, &kept] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("left-by-grok"), "").unwrap();
+        }
+
+        sweep(data);
+
+        assert!(!data.join("grok-version-starts").exists());
+        assert!(kept.join("left-by-grok").exists());
     }
 }

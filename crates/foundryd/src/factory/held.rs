@@ -33,7 +33,6 @@ use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
 use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
-use crate::grok_auth::grok_version;
 use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
@@ -500,16 +499,9 @@ impl GrokWatch {
 }
 
 async fn read_grok(command: Vec<String>, home: PathBuf) -> Result<GrokRead, String> {
-    let folder = home.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::removal::gone(std::fs::remove_dir_all(&folder))?;
-        crate::accounts::private_folder(&folder)
-    })
-    .await
-    .map_err(|_| "the folder for grok --version was not made".to_owned())?
-    .map_err(|error| format!("cannot make {}: {error}", home.display()))?;
-    let set = grok::env(&home);
-    let version = grok_version(&grok::wrapped(command, &set), &set).await?;
+    let version = grok::version_in(command, &home)
+        .await
+        .map_err(|error| format!("cannot make {}: {error}", home.display()))??;
     Ok(GrokRead { version })
 }
 
