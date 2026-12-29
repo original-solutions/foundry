@@ -133,7 +133,7 @@ Before foundry sets the key, `check.yml` gains a job named `macos-check` on `mac
 
 Every machine then runs a `foundryd` release that has `gate_in_ci`. A machine on an older release ignores the key, gates locally and then waits for the checks, which is safe but slow, and would make the exit criterion fail for a reason that has nothing to do with this change.
 
-Foundry's `.dw/config.yml` then sets `gate_in_ci: true`, and lists every job in `check.yml` as a required check: `lint`, `test (1)` to `test (4)`, `release-cfg (1)`, `e2e`, `web` and `macos-check`. A person makes this change on `main`, since a factory session may not change `.dw/config.yml`.
+Foundry's `.dw/config.yml` then sets `gate_in_ci: true`, and lists every job in `check.yml` as a required check: `changes`, `lint`, `test (1)` to `test (4)`, `release-cfg (1)`, `e2e`, `web` and `macos-check`. `changes` runs first and reads which paths changed. A job those paths cannot break still runs and succeeds, on Linux, with nothing to do. A person makes this change on `main`, since a factory session may not change `.dw/config.yml`.
 
 The first factory runs after the change are the canary. One of them should have a red check, to show the failure reaches the session once and the retry passes, given the send-back stall seen on PR #400. The change is undone by removing the key from the config.
 
