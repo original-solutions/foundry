@@ -6111,7 +6111,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         for (protocol, settles) in [
                             (
                                 Some(REVIEW_SETTLES_SINCE),
-                                vec![settle("F1", "the test covers it")],
+                                vec![settle(
+                                    "F1",
+                                    "settled by softfac-arbiter: the test covers it",
+                                )],
                             ),
                             (Some(REVIEW_SETTLES_SINCE - 1), vec![]),
                             (None, vec![]),
@@ -6130,10 +6133,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
                     }
 
-                    #[test]
-                    fn a_resumed_run_sends_what_the_director_and_a_person_settled() {
+                    fn answered(asking: u32) -> String {
                         let answered = serde_json::to_string(&Answered {
-                            run: RunId::new("rawphp/softfac", 7, 1).unwrap(),
+                            run: RunId::new("rawphp/softfac", 7, asking).unwrap(),
                             asked: Asked {
                                 pr: 12,
                                 decided: vec![Decided {
@@ -6151,27 +6153,63 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             }],
                         })
                         .unwrap();
+                        Step::DirectorAnswered { answered }.to_string()
+                    }
+
+                    #[test]
+                    fn a_resumed_run_sends_what_the_director_and_a_person_settled() {
                         for (protocol, settles) in [
                             (
                                 REVIEW_SETTLES_SINCE,
                                 vec![
+                                    settle("F2", "settled by tom: we accept this"),
                                     settle("F1", "the caller checks it"),
-                                    settle("F2", "we accept this"),
                                 ],
                             ),
                             (REVIEW_SETTLES_SINCE - 1, vec![]),
                         ] {
                             let mut flow = Flow::ci();
-                            flow.rig.step(
-                                &flow.run,
-                                &Step::DirectorAnswered {
-                                    answered: answered.clone(),
-                                }
-                                .to_string(),
-                            );
+                            flow.rig.step(&flow.run, &answered(1));
                             flow.accepted();
                             assert_eq!(sent(&mut flow, Some(protocol)), settles, "{protocol}");
                         }
+                    }
+
+                    #[test]
+                    fn a_first_round_that_posts_nothing_leaves_the_settles_to_the_next_head() {
+                        let mut flow = Flow::ci();
+                        let head = flow.head.clone();
+                        let asking = RunId::new("rawphp/softfac", 7, 2).unwrap();
+                        flow.rig.step(
+                            &asking,
+                            &Step::ReviewSaved {
+                                k: 1,
+                                status: "open".into(),
+                                round: 1,
+                                score: "3".into(),
+                                head: head.clone(),
+                                blockers: 2,
+                                actions: 0,
+                                settled: 0,
+                                comment: COMMENT.into(),
+                                ids: vec!["F1".into(), "F2".into()],
+                            }
+                            .to_string(),
+                        );
+                        flow.rig.step(&flow.run, &answered(2));
+                        flow.posts_round(BOT, "open", 3, &head);
+                        flow.accepted();
+                        let first = sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
+                        assert_eq!(first.len(), 2);
+                        let state = format!("review-gate-state: round 1 head {head} settled 1\n");
+                        let step = flow.finishes(
+                            ReviewState::Done,
+                            Some(tail(&head, 14, "open", 1, (1, 0), &state)),
+                        );
+                        assert_eq!(step, sent_back_at(1));
+                        flow.again();
+                        assert_ne!(flow.head, head);
+                        assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)), first);
                     }
                 }
 

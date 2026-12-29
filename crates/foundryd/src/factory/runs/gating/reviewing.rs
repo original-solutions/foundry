@@ -1521,7 +1521,12 @@ impl Gate<'_, '_> {
         if !reads {
             return Ok(Vec::new());
         }
-        let mut settles = ruling::settled_rulings(&ctx.ledger.read(self.run)?, req.k);
+        let director = &ctx.settings.project.director;
+        let mut settles: Vec<ReviewSettle> =
+            ruling::settled_rulings(&ctx.ledger.read(self.run)?, req.k)
+                .into_iter()
+                .map(|settle| question::credited(director, settle))
+                .collect();
         settles.extend(question::kept_settles(ctx, self.run, self.pr, req.k)?);
         Ok(settles)
     }
