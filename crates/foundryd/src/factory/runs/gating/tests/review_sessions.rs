@@ -6337,6 +6337,38 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_start_tried_again_without_settles_takes_back_what_the_first_try_recorded()
+                    {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (again, settled, changed) in [
+                            (Some(reads - 1), 0, false),
+                            (Some(reads - 1), 1, true),
+                            (None, 0, false),
+                            (None, 1, true),
+                            (Some(reads), 2, false),
+                            (Some(reads), 3, true),
+                        ] {
+                            let mut flow = after_an_unposted_round(reads - 1, 0);
+                            flow.rig
+                                .worker
+                                .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+                            assert_eq!(sent(&mut flow, Some(reads)).len(), 2);
+                            assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            if again.is_none() {
+                                flow.show(SessionState::Finished);
+                                flow.rig.view = std::mem::take(&mut flow.rig.view)
+                                    .not_heard_speaking(machine());
+                            }
+                            let sends = again.map_or(0, sends_at);
+                            assert_eq!(sent(&mut flow, again).len(), sends, "{again:?}");
+                            assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            assert_eq!(log.settles_sent[&4].len(), sends, "{again:?}");
+                            ends_at(&mut flow, again, HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
                     fn a_finding_this_run_ruled_wrong_and_already_kept_is_recorded_and_counted_once()
                      {
                         for (settled, changed) in [(2, false), (3, true)] {

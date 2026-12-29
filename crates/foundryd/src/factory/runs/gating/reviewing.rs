@@ -1552,7 +1552,8 @@ impl Gate<'_, '_> {
             .filter(|settle| seen.insert(&settle.id))
             .map(|settle| settle.id.clone())
             .collect();
-        if ids.is_empty() || log.settles_sent.get(&req.k) == Some(&ids) {
+        let recorded = log.settles_sent.get(&req.k);
+        if ids.as_slice() == recorded.map_or(&[][..], Vec::as_slice) {
             return Ok(());
         }
         self.write(

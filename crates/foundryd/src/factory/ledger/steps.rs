@@ -1682,13 +1682,14 @@ fn parse_gate(text: &str) -> Option<Step> {
             k: canonical(rest)?,
         }),
         ("review-settles-sent", Some(rest)) => {
-            let (k, ids) = rest.split_once(' ')?;
-            if ids.contains(' ') {
-                return None;
-            }
+            let (k, ids) = match rest.split_once(' ') {
+                Some((_, ids)) if ids.contains(' ') => return None,
+                Some((k, ids)) => (k, review_ids(ids)?),
+                None => (rest, Vec::new()),
+            };
             Some(Step::ReviewSettlesSent {
                 k: canonical(k)?,
-                ids: review_ids(ids)?,
+                ids,
             })
         }
         ("review-could-not-run", Some(rest)) => {
@@ -2474,6 +2475,9 @@ impl fmt::Display for Step {
                 "review-session-requested {attempt} {k} {head} {target} {workspace}"
             ),
             Step::ReviewSessionStarted { k } => write!(f, "review-session-started {k}"),
+            Step::ReviewSettlesSent { k, ids } if ids.is_empty() => {
+                write!(f, "review-settles-sent {k}")
+            }
             Step::ReviewSettlesSent { k, ids } => {
                 write!(f, "review-settles-sent {k} {}", ids.join(","))
             }
@@ -3698,6 +3702,7 @@ mod tests {
                     k: 4,
                     ids: vec!["F2".into(), "F1".into()],
                 },
+                Step::ReviewSettlesSent { k: 4, ids: vec![] },
                 Step::ReviewCouldNotRun {
                     attempt: 1,
                     k: 3,
@@ -5060,6 +5065,7 @@ pub(crate) mod gate_forms {
             "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
         ),
         ("ReviewSessionStarted", "review-session-started 4"),
+        ("ReviewSettlesSent", "review-settles-sent 4"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F2,F1"),
         (
@@ -5166,7 +5172,8 @@ pub(crate) mod gate_forms {
         ("ReviewSessionStarted", "review-session-started 04"),
         ("ReviewSessionStarted", "review-session-started 4 extra"),
         ("ReviewSettlesSent", "review-settles-sent"),
-        ("ReviewSettlesSent", "review-settles-sent 4"),
+        ("ReviewSettlesSent", "review-settles-sent 4 "),
+        ("ReviewSettlesSent", "review-settles-sent 04"),
         ("ReviewSettlesSent", "review-settles-sent 04 F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1,F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1 F2"),
