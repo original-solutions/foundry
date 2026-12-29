@@ -10,6 +10,7 @@ import { fakeDaemon, json } from "../test-utils";
 import { FlowCard, MergeActions } from "./FlowCard";
 import { look } from "./look";
 import type { FlowCard as Placed } from "./place";
+import { QueueActions } from "./QueueActions";
 
 const PR = "https://github.com/o/r/pull/7";
 const RUN = "o__r__42__1";
@@ -412,6 +413,16 @@ describe("Resolve conflicts on out and person cards", () => {
       arrives(queued(queue, extra));
       for (const scope of scopes()) expect(actions(scope)).toEqual(buttons.filter((name) => name !== NAME));
     }
+  });
+
+  it.each(OFFERS)("is not in %s when QueueActions is not told of a conflict", (_name, queue) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <QueueActions run={RUN} queue={queue} url={PR} pr={7} title="Fix login" peek check={null} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Open PR" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
   });
 
   it.each(OFFERS)("posts at once from a card in %s, and reads Resolving… then Session asked on the card and in the peek", async (_name, queue) => {
