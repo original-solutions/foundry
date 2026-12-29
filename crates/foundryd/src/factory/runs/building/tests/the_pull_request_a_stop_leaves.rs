@@ -234,6 +234,14 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
     end_turn(&mut rig, 1, message);
     let step = pass(&rig, &first);
     assert_ended_as(&rig, &first, message, &step);
+    let ctx = rig.ctx();
+    let closing = ctx
+        .tracker()
+        .unwrap()
+        .open_pull_requests_closing(ctx.repo(), ISSUE)
+        .unwrap();
+    assert!(closing.is_empty(), "GitHub links it to the issue");
+    drop(ctx);
 
     rig.sim.comment_as("tom", "1. Postgres.");
     if !edits.is_empty() {
