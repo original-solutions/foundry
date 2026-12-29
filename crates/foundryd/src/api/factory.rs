@@ -140,9 +140,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, GROK_SEATS_OPEN,
-    HostKind, HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode,
-    Priority, ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
+    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
+    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -154,9 +154,10 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use super::accounts::can_run;
+use super::accounts::{can_run, can_start};
 use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
+use super::council_settings::SeatsOpen;
 use super::hidden::{self, Unreadable, all_unreadable, hide_strings};
 use super::{
     Api, ApiError, blocking, created, director_job, edit_status, made_without_setup, no_route,
@@ -1135,17 +1136,15 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_seat(seat: &CouncilSeatStart, codex_open: bool, grok_open: bool) -> Result<(), ApiError> {
-    match seat.provider {
-        Provider::Grok if grok_open => {}
-        Provider::Grok => {
-            return Err(unprocessable(
-                "This build cannot run Grok seats yet.".to_owned(),
-            ));
-        }
-        other => can_run(other, codex_open)?,
+fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
+    if let Some(why) = open.shut(seat.provider) {
+        return Err(unprocessable(why.to_owned()));
     }
+    can_start(seat.provider, open.codex, open.antigravity, open.grok)?;
     one_word("a model", &seat.model)?;
+    if seat.provider == Provider::Antigravity && seat.effort.is_empty() {
+        return Ok(());
+    }
     one_word("an effort", &seat.effort)
 }
 
@@ -1171,9 +1170,8 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "seats is not one seat for each lens".to_owned(),
         ));
     }
-    let codex_open = CODEX_OPEN.seats;
     for seat in &ask.seats {
-        check_seat(seat, codex_open, GROK_SEATS_OPEN)?;
+        check_seat(seat, SeatsOpen::BUILT)?;
     }
     if ask.next_free == 0 {
         return Err(unprocessable("next_free is not above 0".to_owned()));
@@ -16786,40 +16784,110 @@ mod council_review_routes {
                 "provider": "codex",
             }))
             .unwrap();
-        assert!(check_seat(&seat, false, true).is_err());
-        assert!(check_seat(&seat, true, false).is_ok());
+        let seats = |codex| SeatsOpen {
+            codex,
+            grok: false,
+            antigravity: false,
+        };
+        assert!(check_seat(&seat, seats(false)).is_err());
+        assert!(check_seat(&seat, seats(true)).is_ok());
+    }
+
+    mod council_seat_agents {
+        use foundry_proto::factory::Provider;
+
+        use super::super::{ApiError, SeatsOpen, check_seat};
+        use crate::factory::worker::CouncilSeatStart;
+
+        const SHUT: SeatsOpen = SeatsOpen {
+            codex: false,
+            grok: false,
+            antigravity: false,
+        };
+        const OPEN: SeatsOpen = SeatsOpen {
+            codex: true,
+            grok: true,
+            antigravity: true,
+        };
+
+        fn refusal(provider: Provider, effort: &str, open: SeatsOpen) -> Option<String> {
+            let seat = CouncilSeatStart {
+                lens: foundry_proto::settings::CouncilLens::Intent,
+                provider,
+                model: "a-model".into(),
+                effort: effort.into(),
+            };
+            match check_seat(&seat, open) {
+                Ok(()) => None,
+                Err(ApiError::Rejected(_, message)) => Some(message),
+                Err(_) => panic!("{provider:?} is refused another way"),
+            }
+        }
+
+        #[test]
+        fn a_seat_starts_when_the_flag_its_setting_is_read_with_is_open() {
+            for (provider, only, why) in [
+                (
+                    Provider::Codex,
+                    SeatsOpen {
+                        codex: true,
+                        ..SHUT
+                    },
+                    "This build cannot run Codex yet.",
+                ),
+                (
+                    Provider::Grok,
+                    SeatsOpen { grok: true, ..SHUT },
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    Provider::Antigravity,
+                    SeatsOpen {
+                        antigravity: true,
+                        ..SHUT
+                    },
+                    "This build cannot run Antigravity seats yet.",
+                ),
+            ] {
+                assert_eq!(refusal(provider, "high", only), None, "{provider:?}");
+                assert_eq!(refusal(provider, "high", SHUT).as_deref(), Some(why));
+            }
+            assert_eq!(refusal(Provider::Claude, "high", SHUT), None);
+            assert!(refusal(Provider::Unknown, "high", OPEN).is_some());
+        }
+
+        #[test]
+        fn only_an_antigravity_seat_starts_with_no_effort() {
+            assert_eq!(refusal(Provider::Antigravity, "", OPEN), None);
+            assert!(refusal(Provider::Antigravity, "two words", OPEN).is_some());
+            for provider in [Provider::Claude, Provider::Codex, Provider::Grok] {
+                assert!(refusal(provider, "", OPEN).is_some(), "{provider:?}");
+            }
+        }
     }
 
     mod grok_seat {
         use super::*;
 
-        fn seat(model: &str, effort: &str) -> CouncilSeatStart {
-            serde_json::from_value(serde_json::json!({
-                "lens": "intent",
-                "model": model,
-                "effort": effort,
-                "provider": "grok",
-            }))
-            .unwrap()
-        }
+        const OPEN: SeatsOpen = SeatsOpen {
+            codex: false,
+            grok: true,
+            antigravity: false,
+        };
 
         #[test]
-        fn a_seat_on_grok_is_taken_once_grok_seats_are_open_and_refused_in_words_before() {
-            let taken = check_seat(&seat("grok-build", "high"), false, true);
-            assert!(taken.is_ok());
-
-            let refused = check_seat(&seat("grok-build", "high"), true, false);
-            let Err(ApiError::Rejected(status, said)) = refused else {
-                panic!("a Grok seat was taken, or refused in another way");
+        fn an_open_grok_seat_still_needs_a_model_of_one_word() {
+            let seat = |model: &str| -> CouncilSeatStart {
+                serde_json::from_value(serde_json::json!({
+                    "lens": "intent",
+                    "model": model,
+                    "effort": "high",
+                    "provider": "grok",
+                }))
+                .unwrap()
             };
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(said, "This build cannot run Grok seats yet.");
-        }
-
-        #[test]
-        fn an_open_grok_seat_still_needs_a_model_and_an_effort_of_one_word() {
-            assert!(check_seat(&seat("two words", "high"), false, true).is_err());
-            assert!(check_seat(&seat("grok-build", ""), false, true).is_err());
+            assert!(check_seat(&seat("grok-build"), OPEN).is_ok());
+            assert!(check_seat(&seat("two words"), OPEN).is_err());
         }
 
         #[tokio::test]

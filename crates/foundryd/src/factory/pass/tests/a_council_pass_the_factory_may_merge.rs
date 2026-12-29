@@ -284,7 +284,12 @@ impl Tracker for AllHolds {
         })
     }
 
-    fn review_state(&self, _: &str, _: u64) -> Result<read::ReviewState, TrackerError> {
+    fn review_state(
+        &self,
+        _: &str,
+        _: u64,
+        _: &[String],
+    ) -> Result<read::ReviewState, TrackerError> {
         Ok(read::ReviewState::default())
     }
 

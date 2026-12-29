@@ -1065,6 +1065,7 @@ struct Hub {
     director_later: usize,
     holds: Vec<Hold>,
     hooks: Vec<Hook>,
+    review_bots: Vec<Vec<String>>,
 }
 
 type HookRun = Box<dyn FnOnce(&FakeGitHub) + Send>;
@@ -1721,6 +1722,10 @@ impl FakeGitHub {
             .and_then(|at| at.pr_comments.get(&pr))
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub fn review_bots(&self) -> Vec<Vec<String>> {
+        self.lock().review_bots.clone()
     }
 
     pub fn calls(&self) -> Vec<(Op, String)> {
@@ -2469,7 +2474,13 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
+    fn review_state(
+        &self,
+        repo: &str,
+        pr: u64,
+        bots: &[String],
+    ) -> Result<ReviewState, TrackerError> {
+        self.lock().review_bots.push(bots.to_vec());
         self.read(Op::ReviewState, pr.to_string(), repo, |at| {
             Ok(at.review_states.get(&pr).cloned().unwrap_or_default())
         })
