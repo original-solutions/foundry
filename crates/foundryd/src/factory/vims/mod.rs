@@ -928,6 +928,26 @@ fn read<T>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn what_vims_refused_is_said_with_no_secret_in_it() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let refusal = Refusal::new(
+            "INVALID_ARGUMENT",
+            format!("clone of https://x:hunter2@github.com/o/r with {token} failed"),
+        );
+
+        let said = refusal.said();
+
+        assert!(
+            said.starts_with("Vims refused it: INVALID_ARGUMENT: clone of "),
+            "{said}"
+        );
+        assert!(
+            !said.contains("hunter2") && !said.contains(&token),
+            "{said}"
+        );
+    }
+
     fn argv(fake: &FakeVims) -> Vec<String> {
         fake.calls().last().expect("a call").argv()
     }

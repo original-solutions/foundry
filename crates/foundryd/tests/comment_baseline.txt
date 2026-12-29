@@ -65,7 +65,7 @@ crates/foundryd/src/factory/pass.rs 553
 crates/foundryd/src/factory/placing.rs 113
 crates/foundryd/src/factory/runs/building.rs 581
 crates/foundryd/src/factory/runs/feedback.rs 728
-crates/foundryd/src/factory/runs/gating.rs 585
+crates/foundryd/src/factory/runs/gating.rs 580
 crates/foundryd/src/factory/runs/mod.rs 504
 crates/foundryd/src/factory/runs/progress.rs 418
 crates/foundryd/src/factory/runs/resume.rs 529

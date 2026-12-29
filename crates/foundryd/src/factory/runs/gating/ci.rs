@@ -18,7 +18,7 @@ use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
-use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen, parse_machine};
+use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{CiRead, RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
@@ -1202,7 +1202,7 @@ impl Gate<'_, '_> {
         }
         let has_session = req.session_id.is_some();
         if has_session
-            && let Some(machine) = parse_machine(&req.machine)
+            && let Some(machine) = req.machine_id()
             && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);

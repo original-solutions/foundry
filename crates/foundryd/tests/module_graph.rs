@@ -4027,6 +4027,7 @@ mod rules_still_copied_after_171 {
 
     fn reads_a_gates_machine(tokens: &[String]) -> usize {
         count(tokens, &["req", ".", "machine", ".", "parse"])
+            + count(tokens, &["parse_machine", "(", "&", "req", ".", "machine"])
     }
 
     #[test]
@@ -4034,7 +4035,17 @@ mod rules_still_copied_after_171 {
         assert_eq!(
             counted(reads_a_gates_machine),
             BTreeMap::new(),
-            "ask Req::target"
+            "ask Req::target, or Req::machine_id for a machine of the fleet"
+        );
+        let as_an_id: BTreeMap<String, usize> =
+            counted(|tokens| count(tokens, &["parse_machine", "("]))
+                .into_iter()
+                .filter(|(path, _)| path.starts_with("factory/runs/gating"))
+                .collect();
+        assert_eq!(
+            as_an_id,
+            pinned(&[("factory/runs/gating.rs", 1)]),
+            "ask Req::machine_id"
         );
         assert_eq!(
             files_with_string("the gate's machine {:?}"),
@@ -4048,12 +4059,13 @@ mod rules_still_copied_after_171 {
         for source in [
             "fn f() { let target: Target = req.machine.parse()?; }",
             "fn f() { req\n.machine\n.parse::<Target>().is_ok() }",
+            "fn f() { parse_machine(&req.machine)?; }",
         ] {
             assert_eq!(reads_a_gates_machine(&code_tokens(source)), 1, "{source}");
         }
         assert_eq!(
             reads_a_gates_machine(&code_tokens(
-                "fn f() { req.target()?; seen.machine.parse(); }"
+                "fn f() { req.target()?; req.machine_id()?; seen.machine.parse(); parse_machine(machine); }"
             )),
             0
         );

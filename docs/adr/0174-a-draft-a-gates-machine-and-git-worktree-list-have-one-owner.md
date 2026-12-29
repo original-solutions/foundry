@@ -7,7 +7,7 @@ Status: accepted, 2026-12-30
 Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-poisoned-lock-an-unread-secret-store-and-three-small-rules-have-one-owner.md), [167](0167-a-removal-an-edit-refusal-and-four-small-rules-have-one-owner.md) and [171](0171-a-machine-lookup-who-acts-and-a-cli-probe-have-one-owner.md) gave shared rules one owner each. More were still written out in several modules:
 
 - The build step and the gate step each put a pull request back to draft, and each decided what GitHub's answer means.
-- A gate request keeps its machine as text. Six places read it back.
+- A gate request keeps its machine as text. Six places read it back as a target, and ten as the id of a machine of the fleet.
 - Three steps worded why a run in another state is not theirs.
 - What Vims refused was worded eight times in three files.
 - Five modules ran `git worktree list` and read its output.
@@ -21,7 +21,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-po
   - A pull request that is closed by then is given back as closed. One that is a draft by then, or whose call succeeded, is recorded as drafted.
   - Otherwise, a failure with no answer from GitHub is an error, asked again. Any other failure is refused: the pull request is not a draft, or does not exist.
 - `go_stuck` and the action that moves a run back to draft still call `mark_pr_draft` alone, because they do not read what became of the pull request.
-- `Req::target` reads a gate's machine.
+- `Req::target` reads a gate's machine, which can be a host. `Req::machine_id` reads it as a machine of the fleet, and gives nothing for a host.
 - `not_this_steps_state` words a state that another step owns.
 - `Refusal::said` words what Vims refused, ready for a comment.
 - `Inner::worktrees` lists a clone's worktrees.
@@ -31,7 +31,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-po
 ## Code
 
 - `crates/foundryd/src/factory/runs/redraft.rs`: `redraft`, `Redrafted`
-- `crates/foundryd/src/factory/runs/gating.rs`: `target`
+- `crates/foundryd/src/factory/runs/gating.rs`: `target`, `machine_id`
 - `crates/foundryd/src/factory/runs/mod.rs`: `not_this_steps_state`
 - `crates/foundryd/src/factory/vims/mod.rs`: `said`
 - `crates/foundryd/src/workspaces/git.rs`: `worktrees`

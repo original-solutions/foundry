@@ -120,7 +120,7 @@
 //!      next turn is asked for first: written, the send was taken and the turn is read; never
 //!      written, it is resumed; failing for 15 minutes, `turn-unreadable`. With no retry left the
 //!      run is stuck (`gate-retries-used-up`) whatever the session, with the factory's fixed line
-//!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
+//!      in the comment and the output in the ledger only. Back to draft follows `redraft`'s rule
 //!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
 //!    - **Pass.** `gate_command` lines then `gate-passed <head> <count>` (cause `attempt`),
 //!      recorded before anything is marked ready. With `review_gate` on, a local setup exit 0
@@ -134,7 +134,7 @@
 //!      the checks were waited for is gated again, like any moved head, instead of stuck. A
 //!      recorded pass is finished only on the head it gated, with no exception: on every path the
 //!      open pull request's head is compared with the gated commit first, and a head that moved is
-//!      put back to draft when it is out of draft (by `building`'s rule), recorded, and gated
+//!      put back to draft when it is out of draft (by `redraft`'s rule), recorded, and gated
 //!      again, spending a retry unless free (CI, below; stuck when none is left). So nothing
 //!      ungated is marked ready, nor is anything left ready on a head that was not gated.
 //! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build session
@@ -310,11 +310,6 @@
 //! it to decide a cleanup. The gate's number is found by comparing `dir` with
 //! `gate::name(run, k)`. A dedicated gate-output event belongs in `ledger/events.rs` and is a
 //! follow-up outside this issue's files.
-//!
-//! Copied from `building.rs`: the back-to-draft rule, which `back_to_draft` repeats around
-//! `RunContext::mark_pr_draft`, so a change to one is to be made in both. Whether `gh` got no
-//! answer from GitHub is not copied: `github::gh` gives such a failure the kind
-//! `OtherKind::NoAnswer`, which both read.
 //!
 //! `start.rs` counts a gate in flight as a `gate_checkout` with no `gate_finished`, which
 //! disagrees with `gate_running` during a backoff: a gate that could not run has a checkout and
@@ -627,9 +622,7 @@ pub fn gate_work(events: &[RunEvent]) -> GateWork {
             work.sessions.push(id);
         }
     }
-    work.machine = log
-        .in_flight()
-        .find_map(|(_, req)| parse_machine(&req.machine));
+    work.machine = log.in_flight().find_map(|(_, req)| req.machine_id());
     work
 }
 
@@ -983,7 +976,7 @@ pub fn interrupted(
     let gone = if kind == ReqKind::Review {
         gate.gate_machine_gone(&req)
     } else {
-        parse_machine(&req.machine).and_then(|machine| {
+        req.machine_id().and_then(|machine| {
             gate::could_not_run(
                 None,
                 ctx.view.unreachable_for(Target::Machine(machine)),
@@ -1082,6 +1075,10 @@ enum ReqKind {
 }
 
 impl Req {
+    fn machine_id(&self) -> Option<MachineId> {
+        parse_machine(&self.machine)
+    }
+
     fn target(&self) -> Result<Target, RunError> {
         self.machine
             .parse()
