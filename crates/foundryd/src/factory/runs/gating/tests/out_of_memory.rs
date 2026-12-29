@@ -204,3 +204,32 @@ fn a_restart_between_the_output_and_the_next_step_gives_one_gate_that_could_not_
         nothing_sent_back(&rig, &run);
     }
 }
+
+#[test]
+fn a_secret_in_the_command_that_ran_out_of_memory_is_hidden_in_the_reason() {
+    let (mut rig, run, hub) = built();
+    let command = "cargo test --token hunter2";
+    rig.config.gate = vec![command.into()];
+    let tail = OOM_TAIL.replace("cargo test", command);
+    place(&mut rig, &run, 1, 1);
+    rig.tracker = Hiding::new(
+        hub.clone(),
+        Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+    );
+    show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
+    rig.worker.on_tail(Ok(tail));
+    assert!(try_go(&rig, &run).is_err());
+    assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 0);
+
+    rig.tracker = Hiding::new(
+        hub.clone(),
+        Arc::new(|text: &str| text.replace("hunter2", "***")),
+    );
+    assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
+    assert!(has_step(
+        &rig,
+        &run,
+        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `cargo test --token ***` ran"
+    ));
+    nothing_sent_back(&rig, &run);
+}
