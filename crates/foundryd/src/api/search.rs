@@ -6,15 +6,16 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 
-use super::{ApiError, answered, blocking, not_carried, on_store, parse_id, unprocessable};
-use crate::attention::{Acting, acting_for};
+use super::{
+    ApiError, acting_elsewhere, answered, blocking, not_carried, on_store, parse_id, unprocessable,
+};
 use crate::clock::Clock;
 use crate::coordinator::Coordinator;
 use crate::factory::github::{Gh, TrackerError};
@@ -23,7 +24,6 @@ use crate::lock::lock;
 use crate::secrets::redact;
 use crate::store::Store;
 use crate::sync::Peers;
-use crate::sync::call::CARRIED;
 
 const PATH: &str = "/api/issues/search";
 const Q_AT_MOST: usize = 200;
@@ -221,30 +221,19 @@ async fn search(
     {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     }
-    match acting_for(
-        search.coordinator.acting().await?,
-        search.peers.me(),
-        headers.contains_key(CARRIED),
-    ) {
-        Acting::Here => {}
-        Acting::NoLonger => {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so nothing was searched; send it \
-                 again"
-                    .to_owned(),
-            ));
-        }
-        Acting::Carry(acting) => {
-            let carried = search
-                .peers
-                .call(acting, PATH, Some("application/json"), &body)
-                .await;
-            return Ok(match carried {
-                Ok(answer) => answered(answer),
-                Err(refused) => not_carried(&refused),
-            });
-        }
+    let not_done = "this machine no longer acts as coordinator, so nothing was searched; send it \
+                    again";
+    if let Some(acting) =
+        acting_elsewhere(&search.coordinator, &search.peers, &headers, not_done).await?
+    {
+        let carried = search
+            .peers
+            .call(acting, PATH, Some("application/json"), &body)
+            .await;
+        return Ok(match carried {
+            Ok(answer) => answered(answer),
+            Err(refused) => not_carried(&refused),
+        });
     }
     let asked = if is_number(&text) {
         Asked::Number(text.trim_start_matches('#').parse().ok())

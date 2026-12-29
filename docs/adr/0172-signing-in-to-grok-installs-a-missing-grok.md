@@ -1,4 +1,4 @@
-# 171. Signing in to Grok installs a missing grok
+# 172. Signing in to Grok installs a missing grok
 
 Status: accepted, 2026-12-29
 

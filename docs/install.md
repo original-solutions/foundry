@@ -284,6 +284,8 @@ Write the login in the case GitHub shows it, because the factory looks the token
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
+Where a project sets `gate_in_ci`, the factory login's token also needs Actions write, which the `repo` scope includes and a fine-grained token grants as **Actions: Read and write**. On a repo where the factory calls GitHub as [a GitHub App](#a-github-app-key), the App needs that permission instead. Foundry uses it to cancel the GitHub Actions runs of a commit it sends back for review findings or a failed acceptance receipt, and to rerun them if that commit is gated again. Without it Foundry logs a warning and the runs finish as before.
+
 Then name the machine's default login:
 
 ```sh
@@ -303,6 +305,8 @@ Where the org has a GitHub App installed on its repos, the factory calls GitHub 
 ```
 
 The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, its key could not be used, or the machine holding the lease holds no App for the owner.
+
+Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
 
 ### The `factory-build` skill
 

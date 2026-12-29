@@ -6,6 +6,7 @@ import { diffLines, splitPath, totals } from "./changes";
 import { CHANGES_EVERY, changesQuery } from "./changesRead";
 import { CodeLine } from "./CodeLine";
 import { branchOf, type FactoryRun, type SessionView } from "./fleet";
+import { CloseIcon } from "./icons";
 import { couldNot, plural } from "./labels";
 import { anchor, onLine, type Anchor, type Note } from "./notes";
 import { lineName, NoteBox, NoteRow, SendBar } from "./LineNotes";
@@ -188,9 +189,7 @@ function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
             <ShipLine workspace={workspace.id} enabled every={SHIPPING_EVERY} className="mt-1.5" />
           </div>
           <Dialog.Close aria-label="Close changes" className="-mr-1 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100">
-            <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-            </svg>
+            <CloseIcon />
           </Dialog.Close>
         </header>
         {error ? (

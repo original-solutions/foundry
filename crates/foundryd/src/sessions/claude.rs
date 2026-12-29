@@ -1515,9 +1515,8 @@ pub(crate) fn machine_name(settings: &SharedSettings, me: MachineId) -> String {
 
 pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Option<String> {
     settings
-        .machines
-        .iter()
-        .find(|listed| listed.id == machine && !listed.name.is_empty())
+        .machine(machine)
+        .filter(|listed| !listed.name.is_empty())
         .map(|listed| listed.name.clone())
 }
 

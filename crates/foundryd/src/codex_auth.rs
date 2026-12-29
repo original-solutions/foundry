@@ -3,10 +3,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
-
 use crate::claude_auth::LoggedOut;
+use crate::process::exit_code_within;
 
 pub(crate) const HOME_VAR: &str = "CODEX_HOME";
 
@@ -58,34 +56,17 @@ async fn signed_in_within(
     let Some((program, args)) = codex.split_first() else {
         return Err(unchecked("spawn failed"));
     };
-    let spawned = tokio::process::Command::new(program)
+    let mut command = tokio::process::Command::new(program);
+    command
         .args(args)
         .args(["login", "status"])
         .env(HOME_VAR, home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn();
-    let Ok(mut child) = spawned else {
-        return Err(unchecked("spawn failed"));
-    };
-    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
-    let Ok(waited) = tokio::time::timeout(within, child.wait()).await else {
-        if let Some(group) = group {
-            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-        }
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        return Err(unchecked("timed out"));
-    };
-    match waited.map(|status| status.code()) {
-        Ok(Some(0)) => Ok(()),
-        Ok(Some(1)) => Err(LoggedOut::NotLoggedIn),
-        Ok(Some(code)) => Err(unchecked(&format!("exit code {code}"))),
-        Ok(None) => Err(unchecked("stopped by a signal")),
-        Err(_) => Err(unchecked("wait failed")),
+        .stdin(Stdio::null());
+    match exit_code_within(&mut command, within).await {
+        Ok(0) => Ok(()),
+        Ok(1) => Err(LoggedOut::NotLoggedIn),
+        Ok(code) => Err(unchecked(&format!("exit code {code}"))),
+        Err(case) => Err(unchecked(case)),
     }
 }
 
@@ -95,6 +76,7 @@ mod login_status {
     use std::time::Instant;
 
     use nix::sys::signal::kill;
+    use nix::unistd::Pid;
 
     use super::*;
 

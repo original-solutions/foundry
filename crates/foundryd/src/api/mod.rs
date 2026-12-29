@@ -140,8 +140,8 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::Provider;
-use foundry_proto::ids::SessionId;
-use foundry_proto::settings::{SettingValue, SharedSettings};
+use foundry_proto::ids::{MachineId, SessionId};
+use foundry_proto::settings::{Machine, SettingValue, SharedSettings};
 
 use crate::factory::vims::relay::Relay;
 use crate::placement::Queue;
@@ -166,6 +166,7 @@ mod carry;
 #[cfg(test)]
 #[cfg(not(macos_check))]
 pub(crate) use arbiter::run_name as review_run_name;
+use carry::acting_elsewhere;
 pub use carry::carries;
 pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
@@ -224,7 +225,7 @@ use actions::{
     unprocessable_field, unsettle_session,
 };
 pub(crate) use actions::{make_on, start_on};
-use error::{ApiError, Body, error};
+use error::{ApiError, Body, error, made_without_setup, unread_body};
 pub(crate) use error::{Blockers, edit_status};
 #[cfg(test)]
 pub(crate) use events::MachineList;
@@ -497,6 +498,12 @@ fn parse_id<T>(text: &str, what: &str, make: fn(uuid::Uuid) -> T) -> Result<T, A
     text.parse()
         .map(make)
         .map_err(|_| ApiError::NotFound(format!("no {what} {text:?} here")))
+}
+
+fn listed_machine(settings: &SharedSettings, id: MachineId) -> Result<&Machine, ApiError> {
+    settings
+        .machine(id)
+        .ok_or_else(|| ApiError::NotFound(format!("no machine {id} in the machine list")))
 }
 
 async fn provider_of(api: &Api, id: SessionId) -> Result<Option<Provider>, StoreError> {

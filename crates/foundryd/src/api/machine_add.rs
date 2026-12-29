@@ -77,7 +77,7 @@ async fn add(
         )));
     }
     let me = adding.keys.me();
-    let Some(own) = settings.machines.iter().find(|m| m.id == me) else {
+    let Some(own) = settings.machine(me) else {
         return Err(ApiError::Rejected(
             StatusCode::SERVICE_UNAVAILABLE,
             "this machine is not in its machine list yet; try again in a minute".to_owned(),

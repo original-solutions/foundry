@@ -78,7 +78,7 @@ pub(super) async fn check(
 async fn listed(api: &Api, id: &str) -> Result<MachineId, ApiError> {
     let machine = parse_id(id, "machine", MachineId)?;
     let settings = on_store(&api.store, |store| store.settings()).await?;
-    if settings.machines.iter().any(|m| m.id == machine) {
+    if settings.machine(machine).is_some() {
         Ok(machine)
     } else {
         Err(not_listed(id))

@@ -342,7 +342,7 @@ impl Peers {
         let settings = on_store(&self.inner.store, |store| store.settings())
             .await
             .map_err(|e| CallError::Refused(format!("cannot read the machine list: {e}")))?;
-        let Some(peer) = settings.machines.into_iter().find(|m| m.id == owner) else {
+        let Some(peer) = settings.machine(owner).cloned() else {
             return Err(CallError::NotListed(owner));
         };
         if !self.online().contains(&owner) {

@@ -5,6 +5,7 @@ import { prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, ActItems, claimPress, type Context, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { MoreIcon } from "../icons";
 import { idOf, lookAt } from "./changes";
 import { copyText } from "./CopyLink";
 import type { LabelChange } from "./labels";
@@ -236,11 +237,7 @@ export function CardMenuButton({ acts }: { acts: Act[] }) {
         onContextMenu={hold}
         className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) opacity-0 group-hover/card:opacity-100 hover:bg-(--flow-raised) hover:text-(--flow-text) focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text) data-[state=open]:opacity-100"
       >
-        <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">
-          <circle cx="3.5" cy="8" r="1.25" />
-          <circle cx="8" cy="8" r="1.25" />
-          <circle cx="12.5" cy="8" r="1.25" />
-        </svg>
+        <MoreIcon size="size-3.5" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className={menu} {...focus}>

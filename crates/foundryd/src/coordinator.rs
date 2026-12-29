@@ -1661,7 +1661,7 @@ fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
         .and_then(|held| store.last_links().map(|kept| (held, kept)));
     match read {
         Ok((held, mut kept)) => {
-            kept.retain(|machine, _| held.machines.iter().any(|m| m.id == *machine));
+            kept.retain(|machine, _| held.machine(*machine).is_some());
             kept
         }
         Err(error) => {

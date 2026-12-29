@@ -1,18 +1,16 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use tokio::process::Command;
 
-use crate::process::{PROBE_LIMIT, output_within};
+use crate::cli_version::{at_least, is_version};
+use crate::process::{PROBE_LIMIT, exit_code_within, stdout_within};
 
 pub const OLDEST_VERSION: &str = "1.6.4";
 
 const SSH_VAR: &str = "SSH_CONNECTION";
 const STATUS_WITHIN: Duration = Duration::from_secs(10);
 pub(crate) const VERSION_WITHIN: Duration = Duration::from_secs(10);
-const VERSION_BYTES: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgyEnv {
@@ -74,32 +72,13 @@ async fn status_code(agy: &[String], ssh: bool, within: Duration) -> Option<i32>
     let Some(mut command) = command(agy, &["login", "--status"], ssh) else {
         return unchecked("no agy command is set");
     };
-    let spawned = command
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn();
-    let Ok(mut child) = spawned else {
-        return unchecked("spawn failed");
-    };
-    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
-    let Ok(waited) = tokio::time::timeout(within, child.wait()).await else {
-        if let Some(group) = group {
-            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-        }
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        return unchecked("timed out");
-    };
-    match waited.map(|status| status.code()) {
-        Ok(Some(code @ (0 | 1))) => Some(code),
-        Ok(Some(code)) => {
+    match exit_code_within(&mut command, within).await {
+        Ok(code @ (0 | 1)) => Some(code),
+        Ok(code) => {
             unchecked(&format!("exit code {code}"));
             Some(code)
         }
-        Ok(None) => unchecked("stopped by a signal"),
-        Err(_) => unchecked("wait failed"),
+        Err(case) => unchecked(case),
     }
 }
 
@@ -114,7 +93,7 @@ async fn version_within(agy: &[String], ssh: bool, within: Duration) -> Result<S
     printed(agy, "--version", ssh, within)
         .await?
         .split_whitespace()
-        .find(|word| numbers(word).is_some())
+        .find(|word| is_version(word))
         .map(str::to_owned)
         .ok_or_else(|| "agy --version printed no version".to_owned())
 }
@@ -152,16 +131,7 @@ async fn printed(
     within: Duration,
 ) -> Result<String, String> {
     let mut command = command(agy, &[asked], ssh).ok_or("no agy command is set")?;
-    let output = match output_within(&mut command, within).await {
-        Some(Ok(output)) => output,
-        Some(Err(_)) => return Err(format!("agy {asked} did not start")),
-        None => return Err(format!("agy {asked} did not finish in time")),
-    };
-    match output.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        Some(code) => Err(format!("agy {asked} exited with code {code}")),
-        None => Err(format!("agy {asked} was stopped by a signal")),
-    }
+    stdout_within(&format!("agy {asked}"), &mut command, within).await
 }
 
 fn command(agy: &[String], last: &[&str], ssh: bool) -> Option<Command> {
@@ -190,21 +160,7 @@ fn in_folder_as(folder: String, over_ssh: bool) -> Vec<String> {
 }
 
 pub fn new_enough(version: &str) -> bool {
-    numbers(version) >= numbers(OLDEST_VERSION)
-}
-
-fn numbers(version: &str) -> Option<([u32; 3], bool)> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
-    if version.len() > VERSION_BYTES || !version.chars().all(allowed) {
-        return None;
-    }
-    let (release, _) = version.split_once('+').unwrap_or((version, ""));
-    let (dotted, early) = release.split_once('-').unwrap_or((release, ""));
-    let parts: Vec<u32> = dotted
-        .split('.')
-        .map(|part| part.parse().ok())
-        .collect::<Option<_>>()?;
-    Some((parts.try_into().ok()?, early.is_empty()))
+    at_least(version, OLDEST_VERSION)
 }
 
 #[cfg(test)]
@@ -636,7 +592,8 @@ mod dropped_text {
 mod limits {
     use std::time::Instant;
 
-    use nix::sys::signal::kill;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
 
     use super::stand_in::StandIn;
     use super::*;
