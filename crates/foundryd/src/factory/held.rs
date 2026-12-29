@@ -4099,7 +4099,7 @@ pub(crate) mod tests {
                 },
                 ..codex("0.179.0", listed())
             };
-            assert_eq!(agents(&rig), [wanted.clone()]);
+            assert_eq!(agents(&rig), std::slice::from_ref(&wanted));
             checks(&rig, 1).await;
             assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
             read_after(&rig, UNKNOWN_AFTER, 4).await;
