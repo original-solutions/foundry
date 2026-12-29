@@ -1029,7 +1029,6 @@ impl Step<'_, '_> {
         let Some(branch) = seen
             .last_branch
             .as_deref()
-            .or_else(|| progress::regate_branch(seen, self.run))
             .filter(|branch| is_safe_branch_name(branch))
         else {
             return Ok(());
