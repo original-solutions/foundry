@@ -3869,6 +3869,48 @@ describe("the recently viewed strip on Flow", () => {
     await waitFor(() => expect(pills()).toEqual(["#9 was 9 Gone"]));
   });
 
+  describe("while something the board is drawn from is still on its way", () => {
+    const waiting: AttentionItem = { id: "a1", kind: "session_waiting", project: "p1", machine: ME, machine_name: "studio", what: "Asks", todo: "answer", terminal: "t-w1", issue_url: null, pr_url: null, retryable: false };
+    const attention = () => json(200, { items: [waiting] });
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first")] })];
+    const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle")];
+    const attentionIn = () => screen.findByText("Asks");
+    function hold(answer: () => Response) {
+      let release = () => {};
+      const held = new Promise<Response>((done) => (release = () => done(answer())));
+      return { route: () => held, release: () => act(async () => release()) };
+    }
+
+    it("shows no Gone pill before the attention list is read, then shows it", async () => {
+      saw(1, 9);
+      const read = hold(attention);
+      await showFlow({ ...board(), machines }, undefined, {}, { "/api/attention": read.route });
+      await waitFor(() => expect(pills()).toEqual([ONE]));
+      await read.release();
+      await waitFor(() => expect(pills()).toEqual([ONE, "#9 was 9 Gone"]));
+    });
+
+    it("shows no Gone pill while a manual workspace's pull request is being read, then shows it", async () => {
+      saw(1, 9);
+      const read = hold(() => json(200, shipping()));
+      await showFlow({ ...board({ records }), machines }, undefined, {}, { "/api/attention": attention, "POST /api/workspaces/:id/pr": read.route });
+      await attentionIn();
+      expect(pills()).toEqual([ONE]);
+      await read.release();
+      await waitFor(() => expect(pills()).toEqual([ONE, "#9 was 9 Gone"]));
+    });
+
+    it("shows no Gone pill for a card this browser's remembered board lacks, then its live pill", async () => {
+      saw(1, 9);
+      const drawn = { ...board({ records }), machines };
+      const setView = await showLive({ ...drawn, remembering: true, stale: true }, { "/api/attention": attention, "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+      await attentionIn();
+      expect(pills()).toEqual([ONE]);
+      act(() => setView({ ...board({ records, factory: { p1: status("p1", { runs: [...runs, holding(9, ME, { title: "nine" })] }) } }), machines }));
+      expect(pills()).toEqual([ONE, "#9 nine Building"]);
+    });
+  });
+
   it("moves focus to the board when Clear or a dismissed pill takes it away", async () => {
     saw(1, 9);
     await showFlow(board());
