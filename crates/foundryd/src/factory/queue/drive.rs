@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    MergeQueue, QueueHold, QueueLine, QueueRecord, QueueStop, QueueStopWhy,
+    MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord, QueueStop, QueueStopWhy,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::MERGE_QUEUE_SINCE;
@@ -267,7 +267,22 @@ impl Driver<'_, '_> {
 
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
         let pulls = members::pulls(self.ctx, members, record, &Checks::new());
-        let shown = self.ctx.reads().queue.shown.clone();
+        let capped = members
+            .iter()
+            .filter(|member| {
+                let press = member
+                    .head
+                    .as_deref()
+                    .and_then(|head| pressed(record, member, head));
+                board::sent_back_twice_unwaived(member, press.map_or(&[], |press| &press.waives))
+            })
+            .map(|member| member.run.clone())
+            .collect();
+        let shown = {
+            let queue = &mut self.ctx.reads().queue;
+            queue.capped = capped;
+            queue.shown.clone()
+        };
         let branch = self.branch();
         board.runs = board::runs(
             members,
@@ -356,17 +371,10 @@ impl Driver<'_, '_> {
             self.shows(member, board::waits(&head, vec![hold]));
             return Ok(());
         }
-        let press = record
-            .and_then(|record| {
-                record
-                    .presses
-                    .iter()
-                    .find(|press| press.run == member.run && press.head == head)
-            })
-            .map(|press| Press {
-                head: press.head.clone(),
-                waives: press.waives.clone(),
-            });
+        let press = pressed(record, member, &head).map(|press| Press {
+            head: press.head.clone(),
+            waives: press.waives.clone(),
+        });
         let tested = self.tested(member, &head)?;
         let answers = |facts: &Facts| {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
@@ -1222,6 +1230,17 @@ fn stop_kept(stop: &Stop) -> QueueStopWhy {
         Stop::TipCheck { check, candidates } => QueueStopWhy::TipCheck { check, candidates },
         Stop::OtherContent { pull, commit } => QueueStopWhy::OtherContent { pull, commit },
     }
+}
+
+fn pressed<'a>(
+    record: Option<&'a QueueRecord>,
+    member: &Member,
+    head: &str,
+) -> Option<&'a QueuePress> {
+    record?
+        .presses
+        .iter()
+        .find(|press| press.run == member.run && press.head == head)
 }
 
 fn still_stopped(record: Option<&QueueRecord>) -> impl Iterator<Item = Notice> + '_ {

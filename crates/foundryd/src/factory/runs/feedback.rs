@@ -421,22 +421,29 @@ fn cause_step(event: &RunEvent) -> Option<CauseStep> {
     CauseStep::deserialize(event.cause.as_ref()?.get("step")?).ok()
 }
 
-pub(in crate::factory) fn resolves_unasked(ctx: &RunContext<'_>, run: &RunId) -> bool {
+pub(in crate::factory) fn resolves_unasked(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> bool {
     let project = &ctx.settings.project;
     let reads = ctx.reads();
     reads.should_auto_resolve(run)
         && !project.paused
         && !ctx.settings.fleet.paused
-        && (project.merge_queue.is_off() || reads.queue.shown(run).is_some_and(outside_the_queue))
+        && (project.merge_queue.is_off()
+            || !reads.queue.sent_back_twice(run)
+                && super::gating::gate_pass(events, ctx.config.review).is_some_and(|pass| {
+                    reads
+                        .queue
+                        .shown(run)
+                        .is_some_and(|card| card.head == pass.head && outside_the_queue(card))
+                }))
 }
 
 fn outside_the_queue(card: &RunQueue) -> bool {
     match card.state {
-        RunQueueState::Out => true,
-        RunQueueState::Person => !card
-            .holds
-            .iter()
-            .any(|hold| hold.key.starts_with("sent-back-twice:")),
+        RunQueueState::Out | RunQueueState::Person => true,
         RunQueueState::Testing | RunQueueState::Waiting | RunQueueState::Unknown => false,
     }
 }
@@ -1306,7 +1313,7 @@ fn read_and_decide(
     let now = clock_ms(ctx);
     let log = ReadLog::read(events);
     let unasked = waits_unasked(events);
-    let mut asked = conflicts_pending(events) && (!unasked || resolves_unasked(ctx, run));
+    let mut asked = conflicts_pending(events) && (!unasked || resolves_unasked(ctx, run, events));
     let due = log.due(generation, now, ctx.settings.fleet.feedback_seconds);
     let mut early = None;
     if !due {

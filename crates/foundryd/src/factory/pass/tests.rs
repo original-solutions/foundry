@@ -6070,9 +6070,19 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         }
 
         fn queue_shows(rig: &Rig, run: &RunId, state: RunQueueState, holds: &[&str]) {
+            queue_shows_at(rig, run, SHA, state, holds);
+        }
+
+        fn queue_shows_at(
+            rig: &Rig,
+            run: &RunId,
+            head: &str,
+            state: RunQueueState,
+            holds: &[&str],
+        ) {
             let card = RunQueue {
                 state,
-                head: SHA.into(),
+                head: head.into(),
                 place: None,
                 why: None,
                 next: false,
@@ -6279,6 +6289,21 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                             left_for_a_person(&rig, &run, &format!("{mode:?} {holds:?}"));
                         }
                     }
+                }
+            }
+
+            #[test]
+            fn a_card_for_an_older_head_starts_no_round() {
+                for mode in MODES {
+                    let (mut rig, run) = conflicting_under(mode);
+                    queue_shows_at(&rig, &run, MOVED, RunQueueState::Out, &[]);
+                    for _ in 0..2 {
+                        quiet_pass(&mut rig);
+                        left_for_a_person(&rig, &run, &format!("{mode:?}"));
+                    }
+                    queue_shows(&rig, &run, RunQueueState::Out, &[]);
+                    let report = quiet_pass(&mut rig);
+                    started(&rig, &run, &report);
                 }
             }
 
