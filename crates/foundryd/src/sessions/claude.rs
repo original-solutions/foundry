@@ -1203,14 +1203,28 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
+    let refusals = refusals.map(|refusals| shell_quote(&refusals.to_string_lossy()));
+    check_script(
+        &shell_quote(&curl_config.to_string_lossy()),
+        event,
+        unanswered,
+        refusals.as_deref(),
+    )
+}
+
+pub(super) fn check_script(
+    config: &str,
+    event: Hook,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
     let allow = tool_allow(event).to_string();
     let empty_deny = tool_deny(event, "").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
-            "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
+            "{{ printf '%s' {} >> {refusals}; }} 2>/dev/null; ",
             shell_quote(super::factory::SEAT_REFUSAL),
-            shell_quote(&refusals.to_string_lossy()),
         )
     });
     format!(
@@ -1219,7 +1233,6 @@ fn check_command(
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
          *) {noted}printf '%s' {unanswered};; esac",
-        config = shell_quote(&curl_config.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),

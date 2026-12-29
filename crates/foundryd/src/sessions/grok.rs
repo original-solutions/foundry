@@ -1,14 +1,21 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use foundry_proto::factory::Provider;
+use foundry_proto::ids::SessionId;
+use foundry_proto::record::Session;
 use serde_json::{Map, Value, json};
+use toml::Table;
 
 use super::state::Hook;
 use super::{SessionError, claude, codex};
 
 pub const HOOK_CONFIG: &str = "FOUNDRY_HOOK_CONFIG";
+pub const SEAT: &str = "FOUNDRY_SEAT";
+pub const SEAT_CHECK: &str = "x-foundry-check";
+pub const SEAT_CHECKED: &str = "seat";
 
 const HOME: &str = "GROK_HOME";
 const SET: [(&str, &str); 6] = [
@@ -33,6 +40,20 @@ const EVENTS: [Hook; 8] = [
 ];
 const EVENTS_OF_GROK: [&str; 2] = ["PostToolUseFailure", "StopCancelled"];
 const ENTRY_SECONDS: u32 = 3;
+const SEAT_ENTRY_SECONDS: u32 = 30;
+const SANDBOX: &str = "foundry-seat";
+const PROFILES: &str = "sandbox.toml";
+const SEATS: &str = "foundry-seats";
+const SEAT_ONLY: [&str; 8] = [
+    "--tools",
+    "read_file,grep,list_dir",
+    "--disable-web-search",
+    "--no-memory",
+    "--no-subagents",
+    "--no-plan",
+    "--sandbox",
+    SANDBOX,
+];
 const SCRIPT: &str = r#"#!/bin/sh
 p=$(cat)
 [ -n "$FOUNDRY_HOOK_CONFIG" ] || exit 0
@@ -47,12 +68,20 @@ pub struct Launch {
     pub lessons: Option<String>,
     pub conversation: Option<String>,
     pub first: Option<String>,
+    pub seat: Option<PathBuf>,
 }
 
 impl Launch {
+    pub fn folder<'a>(&'a self, worktree: &'a Path) -> &'a Path {
+        self.seat.as_deref().unwrap_or(worktree)
+    }
+
     pub fn argv(&self, command: &[String]) -> Vec<String> {
         let mut argv = command.to_vec();
         argv.extend(["--trust", "--permission-mode", "bypassPermissions"].map(String::from));
+        if self.seat.is_some() {
+            argv.extend(SEAT_ONLY.map(String::from));
+        }
         for (flag, value) in [
             ("-m", &self.model),
             ("--effort", &self.effort),
@@ -92,7 +121,8 @@ pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
     let inherited: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .filter(|name| {
-            name == HOOK_CONFIG || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            [HOOK_CONFIG, SEAT].contains(&name.as_str())
+                || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         })
         .collect();
     let removed: BTreeSet<&str> = codex::REMOVED
@@ -101,6 +131,171 @@ pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
         .filter(|name| set.iter().all(|(set, _)| set != name))
         .collect();
     claude::without(&Vec::from_iter(removed), argv)
+}
+
+pub fn write_seat_hooks(home: &Path) -> Result<(), SessionError> {
+    let check = claude::check_script(
+        &format!("\"${HOOK_CONFIG}\" -H '{SEAT_CHECK}: {SEAT_CHECKED}'"),
+        Hook::PreToolUse,
+        claude::SEAT_UNCHECKED,
+        Some(&format!("\"${SEAT}\"")),
+    );
+    let script = format!(
+        "#!/bin/sh\n[ -n \"${SEAT}\" ] || {{ cat >/dev/null; exit 0; }}\n{check}\nexit 0\n"
+    );
+    let folder = home.join("hooks");
+    keep(&folder, "foundry-seat.sh", script.as_bytes(), 0o755)?;
+    let hooks = json!({"hooks": {"PreToolUse": [{"hooks": [{
+        "type": "command",
+        "command": "./foundry-seat.sh",
+        "timeout": SEAT_ENTRY_SECONDS,
+        "failClosed": true,
+    }]}]}});
+    let hooks = format!("{hooks:#}\n");
+    keep(&folder, "foundry-seat.json", hooks.as_bytes(), 0o600)
+}
+
+pub fn write_seat_profile(
+    home: &Path,
+    worktree: &Path,
+    messages: &Path,
+    first: Option<&Path>,
+) -> Result<(), SessionError> {
+    no_profile_outranks(&home.join(PROFILES))?;
+    let session = messages.parent().unwrap_or(messages);
+    let read = [Some(worktree), Some(session), first]
+        .into_iter()
+        .flatten()
+        .map(granted)
+        .collect::<Result<Vec<_>, _>>()?;
+    let vendor = home.join("vendor");
+    if claude::private_dir(&vendor)? != vendor {
+        return Err(SessionError::Refused(format!(
+            "{} leads to another folder, so a council seat cannot start on this Grok account.",
+            vendor.display()
+        )));
+    }
+    let profile = Table::from_iter([
+        ("extends".to_owned(), "strict".into()),
+        ("restrict_network".to_owned(), false.into()),
+        ("workspace_write".to_owned(), false.into()),
+        ("read_only".to_owned(), read.into()),
+        ("read_write".to_owned(), vec![granted(&vendor)?].into()),
+    ]);
+    let profiles = Table::from_iter([(SANDBOX.to_owned(), profile.into())]);
+    let text = as_toml(&Table::from_iter([(
+        "profiles".to_owned(),
+        profiles.into(),
+    )]))?;
+    let folder = claude::private_dir(&messages.join(".grok"))?;
+    claude::write_new_private(&folder.join(PROFILES), text.as_bytes())
+}
+
+fn as_toml(table: &Table) -> Result<String, SessionError> {
+    toml::to_string(table).map_err(|source| SessionError::Io {
+        what: "write a Grok seat's file as TOML".into(),
+        source: std::io::Error::other(source),
+    })
+}
+
+fn no_profile_outranks(path: &Path) -> Result<(), SessionError> {
+    let refused = |why: &str| {
+        Err(SessionError::Refused(format!(
+            "{} {why}, so a council seat cannot start on this Grok account.",
+            path.display()
+        )))
+    };
+    let own = match std::fs::read_to_string(path) {
+        Ok(text) => text.parse::<Table>().ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => None,
+    };
+    match own.as_ref().map(|own| own.get("profiles")) {
+        Some(None) => Ok(()),
+        Some(Some(toml::Value::Table(profiles))) if profiles.contains_key(SANDBOX) => {
+            refused(&format!("defines {SANDBOX} itself"))
+        }
+        Some(Some(toml::Value::Table(_))) => Ok(()),
+        _ => refused("cannot be read"),
+    }
+}
+
+fn granted(path: &Path) -> Result<toml::Value, SessionError> {
+    let whole = std::fs::canonicalize(path).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the folder", path.display()),
+        source,
+    })?;
+    whole
+        .to_str()
+        .filter(|name| !name.contains(['*', '?', '[']) && name.trim() == *name)
+        .map(toml::Value::from)
+        .ok_or_else(|| {
+            SessionError::Refused(format!(
+                "Grok's sandbox cannot name the folder {whole:?}, so a council seat cannot start."
+            ))
+        })
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Seat {
+    pub effort: String,
+    pub first: SessionId,
+}
+
+impl Seat {
+    pub fn keep(&self, home: &Path, id: SessionId) -> Result<(), SessionError> {
+        let text = as_toml(&Table::from_iter([
+            ("effort".to_owned(), self.effort.as_str().into()),
+            ("first".to_owned(), self.first.to_string().into()),
+        ]))?;
+        claude::private_dir(&home.join(SEATS))?;
+        claude::write_new_private(&seat_path(home, id), text.as_bytes())
+    }
+
+    pub fn kept(home: &Path, id: SessionId) -> Option<Self> {
+        let text = std::fs::read_to_string(seat_path(home, id)).ok()?;
+        let kept: Table = text.parse().ok()?;
+        Some(Self {
+            effort: kept.get("effort")?.as_str()?.to_owned(),
+            first: uuid::Uuid::parse_str(kept.get("first")?.as_str()?)
+                .ok()
+                .map(SessionId)?,
+        })
+    }
+}
+
+fn seat_path(home: &Path, id: SessionId) -> PathBuf {
+    home.join(SEATS).join(format!("{id}.toml"))
+}
+
+pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
+    seat_path(home, id).try_exists().unwrap_or(true)
+}
+
+pub fn remove_seat(session: &Session) {
+    if let (Provider::Grok, Some(account)) = (session.provider, &session.account) {
+        remove(&seat_path(Path::new(&account.directory), session.id));
+    }
+}
+
+pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for home in entries(accounts).map(|entry| entry.path()) {
+        for entry in entries(&home.join(SEATS)) {
+            let name = entry.file_name();
+            let id = name.to_str().and_then(|name| name.strip_suffix(".toml"));
+            let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
+            if id.is_some_and(|id| !keep.contains(&SessionId(id))) {
+                remove(&entry.path());
+            }
+        }
+    }
+}
+
+fn remove(seat: &Path) {
+    if let Err(error) = crate::removal::gone(std::fs::remove_file(seat)) {
+        tracing::warn!(seat = %seat.display(), %error, "the record of a Grok seat was not removed");
+    }
 }
 
 pub fn write_hooks(home: &Path) -> Result<(), SessionError> {

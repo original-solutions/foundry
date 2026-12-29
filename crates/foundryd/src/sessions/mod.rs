@@ -1572,6 +1572,7 @@ impl Inner {
                     lessons,
                     conversation: parts.resume.map(|resume| resume.conversation.clone()),
                     first,
+                    seat: None,
                 },
                 set,
             ),
