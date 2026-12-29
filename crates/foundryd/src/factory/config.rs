@@ -2803,7 +2803,7 @@ factory:
         use super::the_tests_macos_check_leaves_out::macos_modules;
         use super::*;
         use std::collections::BTreeMap;
-        use std::path::Path;
+        use std::path::{Path, PathBuf};
         use std::process::Command;
 
         const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
@@ -2906,7 +2906,7 @@ factory:
         fn repo() -> (tempfile::TempDir, String) {
             let dir = tempfile::tempdir().unwrap();
             git(dir.path(), &["init", "-q"]);
-            let base = commit(dir.path(), "README.md");
+            let base = commit(dir.path(), "LICENSE");
             (dir, base)
         }
 
@@ -2938,7 +2938,17 @@ factory:
             }
         }
 
+        const GH: &str = r#"gh() {
+            printf '%s\n' "$@" >"$GH_ASKED"
+            [ "$GH_ANSWER" != none ] && printf '%s\n' "$GH_ANSWER"
+        }
+        "#;
+
         fn flags_set(dir: &Path, event: &Event) -> Vec<&'static str> {
+            flags_set_on(dir, event, "success\npending")
+        }
+
+        fn flags_set_on(dir: &Path, event: &Event, conclusions: &str) -> Vec<&'static str> {
             let step = flags_step();
             assert_eq!(step["shell"].as_str(), Some("bash"));
             let output = dir.join(".git/flags");
@@ -2946,8 +2956,11 @@ factory:
             let mut script = Command::new("bash");
             script
                 .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
-                .arg(step["run"].as_str().unwrap())
+                .arg(format!("{GH}{}", step["run"].as_str().unwrap()))
                 .current_dir(dir)
+                .env("GH_ASKED", dir.join(".git/asked"))
+                .env("GH_ANSWER", conclusions)
+                .env("GITHUB_REPOSITORY", "o/r")
                 .env("GITHUB_OUTPUT", &output);
             for (name, value) in step["env"].as_mapping().unwrap() {
                 let value = match value.as_str().unwrap() {
@@ -2956,6 +2969,7 @@ factory:
                     "${{ github.event.pull_request.base.sha }}" => event.base,
                     "${{ github.event.pull_request.head.sha }}" => event.head,
                     "${{ github.sha }}" => event.sha,
+                    "${{ github.token }}" => "not-a-token",
                     value => {
                         assert!(!value.contains("${{"), "no value for {value}");
                         value
@@ -2991,18 +3005,35 @@ factory:
         #[test]
         fn sets_the_flags_of_the_suites_a_path_can_break() {
             const RUST: &[&str] = &["rust", "e2e"];
+            const WEB: &[&str] = &["web", "e2e"];
+            const BOTH: &[&str] = &["rust", "web", "e2e"];
             const MACOS: &[&str] = &["rust", "e2e", "macos"];
             const RELEASE_CFG: &[&str] = &["rust", "e2e", "release_cfg", "macos"];
-            let cases: [(&str, &[&str]); 33] = [
-                ("docs/install.md", &[]),
-                ("docs/web/notes.md", &[]),
+            let cases: [(&str, &[&str]); 48] = [
+                ("README.md", WEB),
+                ("docs/install.md", BOTH),
+                ("docs/adr/0001-no-code-comments.md", BOTH),
+                ("docs/code-map.md", BOTH),
+                ("docs/codex-contract.md", BOTH),
+                ("docs/web/notes.md", WEB),
+                ("docs/adrift.md", WEB),
+                ("docs/guide/images/board.png", WEB),
+                ("docs/runbooks/board.png", &[]),
+                ("docs/specs/board.html", &[]),
+                ("guide/README.md", &[]),
                 ("AGENTS.md", &[]),
                 (".dw/notes.md", &[]),
-                ("docs/specs/ci-gate.md", &[]),
-                ("docs/specs/flow-board/flow.html", &["e2e"]),
+                ("docs/specs/ci-gate.md", WEB),
+                ("docs/specs/flow-board/flow.html", WEB),
                 ("docs/specs/ai-accounts/accounts.png", &["e2e"]),
-                ("web/src/App.vue", &["web", "e2e"]),
-                ("web/src/caf\u{e9}.ts", &["web", "e2e"]),
+                ("web/src/App.vue", BOTH),
+                ("web/src/caf\u{e9}.ts", BOTH),
+                ("web/src/routing.ts", BOTH),
+                ("web/src/branch_cases.json", BOTH),
+                ("crates/foundryd/src/factory/status.rs", BOTH),
+                ("crates/foundryd/src/attention.rs", BOTH),
+                ("crates/foundryd/src/raise.rs", BOTH),
+                ("crates/foundryd/src/factory/raise.rs", RUST),
                 ("crates/foundryd/src/factory/gate.rs", RUST),
                 ("crates/foundryd/src/api/director.rs", RUST),
                 ("crates/foundryd/src/session_keys.rs", RUST),
@@ -3026,7 +3057,7 @@ factory:
                 (".github/workflows/release.yml", &FLAGS),
                 (".github/actions/setup/action.yml", &FLAGS),
                 (".dw/config.yml", &FLAGS),
-                ("docs/Cargo.toml.md", &[]),
+                ("docs/Cargo.toml.md", WEB),
             ];
             let (dir, mut base) = repo();
             for (path, flags) in cases {
@@ -3066,7 +3097,7 @@ factory:
             let base = commit(dir.path(), "crates/foundryd/src/secrets.rs");
             assert_eq!(
                 flags_set(dir.path(), &pull_request(&base, &head)),
-                ["web", "e2e"]
+                ["rust", "web", "e2e"]
             );
         }
 
@@ -3076,7 +3107,184 @@ factory:
             commit(dir.path(), "crates/foundryd/src/secrets.rs");
             let candidate = commit(dir.path(), "web/a.ts");
             let event = push("refs/heads/foundry-queue/2515-1", &candidate);
-            assert_eq!(flags_set(dir.path(), &event), ["web", "e2e"]);
+            assert_eq!(flags_set(dir.path(), &event), ["rust", "web", "e2e"]);
+        }
+
+        #[test]
+        fn every_flag_is_set_when_a_check_did_not_pass_on_the_commit_a_change_is_built_on() {
+            let (dir, fork) = repo();
+            let head = commit(dir.path(), "docs/specs/a.png");
+            git(dir.path(), &["checkout", "-q", "--detach", &fork]);
+            let base = commit(dir.path(), "docs/specs/b.png");
+            for event in [
+                pull_request(&base, &head),
+                push("refs/heads/foundry-queue/2515-1", &head),
+            ] {
+                for (conclusions, flags) in [
+                    ("success\nsuccess", &[][..]),
+                    ("success\npending", &[][..]),
+                    ("success\nfailure\npending", &FLAGS[..]),
+                    ("timed_out\nsuccess", &FLAGS[..]),
+                    ("success\ncancelled", &FLAGS[..]),
+                    ("", &FLAGS[..]),
+                    ("none", &FLAGS[..]),
+                ] {
+                    assert_eq!(
+                        flags_set_on(dir.path(), &event, conclusions),
+                        flags,
+                        "{} on {conclusions:?}",
+                        event.name
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join(".git/asked")).unwrap(),
+                        format!(
+                            "api\nrepos/o/r/commits/{fork}/check-runs?per_page=100&filter=latest&app_id=15368\n--jq\n.check_runs[] | .conclusion // \"pending\"\n"
+                        )
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn reads_check_runs_and_can_write_nothing() {
+            let permissions = serde_yaml_ng::to_string(&jobs()["changes"]["permissions"]).unwrap();
+            assert_eq!(permissions, "contents: read\nchecks: read\n");
+        }
+
+        fn root() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .to_path_buf()
+        }
+
+        fn sources(dir: &Path, kinds: &[&str], found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let name = entry.file_name();
+                if entry.file_type().unwrap().is_dir() {
+                    if name != "node_modules" && name != "dist" && name != "target" {
+                        sources(&path, kinds, found);
+                    }
+                } else if kinds
+                    .iter()
+                    .any(|kind| path.extension() == Some(kind.as_ref()))
+                {
+                    found.push(path);
+                }
+            }
+        }
+
+        fn repo_file(root: &Path, from: &Path, relative: &str) -> Option<String> {
+            let mut path = from.to_path_buf();
+            for part in relative.split('/') {
+                match part {
+                    ".." => {
+                        path.pop();
+                    }
+                    part => path.push(part),
+                }
+            }
+            let inside = path.strip_prefix(root).ok()?.to_str()?.to_string();
+            path.is_file().then_some(inside)
+        }
+
+        fn quoted<'a>(text: &'a str, start: &'a str) -> impl Iterator<Item = &'a str> {
+            text.split('"').filter(move |part| part.starts_with(start))
+        }
+
+        fn assert_each_sets(flag: &str, paths: &BTreeSet<String>) {
+            let (dir, mut base) = repo();
+            for path in paths {
+                let head = commit(dir.path(), path);
+                let flags = flags_set(dir.path(), &pull_request(&base, &head));
+                assert!(flags.contains(&flag), "{path} sets {flags:?}, not {flag}");
+                base = head;
+            }
+        }
+
+        #[test]
+        fn every_file_outside_crates_that_a_rust_test_reads_sets_the_rust_flag() {
+            let root = root();
+            let mut files = Vec::new();
+            sources(&root.join("crates"), &["rs"], &mut files);
+            let mut read = BTreeSet::new();
+            for file in files {
+                let inside = file.strip_prefix(root.join("crates")).unwrap();
+                let package = root.join("crates").join(inside.iter().next().unwrap());
+                let text = std::fs::read_to_string(&file).unwrap();
+                for literal in quoted(&text, "../") {
+                    read.extend(repo_file(&root, file.parent().unwrap(), literal));
+                    read.extend(repo_file(&root, &package, literal));
+                }
+            }
+            read.retain(|path| !path.starts_with("crates/"));
+            for known in [
+                "docs/install.md",
+                "docs/codex-contract.md",
+                "web/src/branch_cases.json",
+                "web/src/generated/rest.ts",
+            ] {
+                assert!(read.contains(known), "{known} is not in {read:?}");
+            }
+            assert_each_sets("rust", &read);
+        }
+
+        #[test]
+        fn every_file_outside_crates_the_code_map_and_the_adrs_name_sets_the_rust_flag() {
+            let root = root();
+            let map = std::fs::read_to_string(root.join("docs/code-map.md")).unwrap();
+            let mut named: BTreeSet<String> = map
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter(|name| ["web/", "docs/"].iter().any(|top| name.starts_with(top)))
+                .map(str::to_string)
+                .collect();
+            for adr in std::fs::read_dir(root.join("docs/adr")).unwrap() {
+                let text = std::fs::read_to_string(adr.unwrap().path()).unwrap();
+                let code = text.split_once("\n## Code\n").map_or("", |(_, code)| code);
+                named.extend(
+                    code.lines()
+                        .filter_map(|line| line.strip_prefix("- `")?.split('`').next())
+                        .map(str::to_string),
+                );
+            }
+            named.retain(|path| !path.starts_with("crates/") && root.join(path).is_file());
+            let web = named.iter().filter(|path| path.starts_with("web/"));
+            assert!(web.count() > 40, "the web files are read: {named:?}");
+            named.retain(|path| !path.starts_with("web/"));
+            assert!(named.contains("docs/specs/grok.md"), "{named:?}");
+            assert_each_sets("rust", &named);
+        }
+
+        #[test]
+        fn every_crates_file_a_web_test_reads_sets_the_web_flag() {
+            let root = root();
+            let mut files = Vec::new();
+            sources(&root.join("web"), &["ts", "tsx", "js"], &mut files);
+            let mut read = BTreeSet::new();
+            for file in files {
+                let text = std::fs::read_to_string(&file).unwrap();
+                for literal in quoted(&text, "../").filter(|path| path.contains("../crates/")) {
+                    let folder = file.parent().unwrap();
+                    if let Some(path) = repo_file(&root, folder, literal) {
+                        read.insert(path);
+                        continue;
+                    }
+                    let found: Vec<String> = text
+                        .split('"')
+                        .filter(|part| part.ends_with(".rs"))
+                        .filter_map(|part| repo_file(&root, folder, &format!("{literal}/{part}")))
+                        .collect();
+                    assert!(!found.is_empty(), "{file:?} reads no file under {literal}");
+                    read.extend(found);
+                }
+            }
+            assert!(read.len() >= 3, "{read:?}");
+            assert_each_sets("web", &read);
         }
 
         #[test]
