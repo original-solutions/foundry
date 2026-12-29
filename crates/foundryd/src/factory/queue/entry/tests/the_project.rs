@@ -86,6 +86,14 @@ fn a_project_with_no_required_check_says_so() {
 }
 
 #[test]
+fn a_project_with_no_ruleset_runs_on_the_checks_its_config_requires() {
+    let fake = good();
+    fake.put_branch_rules(REPO, "main", BranchRules::default());
+    let checks = project(&fake, REPO).unwrap().checks;
+    assert_eq!(checks, ["lint"]);
+}
+
+#[test]
 fn a_ruleset_the_merging_login_can_bypass_or_that_does_not_say_is_the_reason() {
     let fake = good();
     for says in ["always", "pull_requests_only"] {

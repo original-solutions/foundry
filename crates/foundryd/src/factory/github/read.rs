@@ -13316,6 +13316,31 @@ mod tests {
         }
 
         #[test]
+        fn a_private_repo_whose_plan_has_no_rulesets_has_no_rules_and_any_other_refusal_is_an_error() {
+            for stderr in [
+                "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+                "gh: Upgrade to GitHub Team or make this repository public to enable this feature. (HTTP 403)\n",
+            ] {
+                let fake = FakeTracker::answering([Answer::fail(1, stderr)]);
+                assert_eq!(
+                    branch_rules(&fake, REPO, "main").unwrap(),
+                    BranchRules::default(),
+                    "{stderr}"
+                );
+            }
+            for stderr in [
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "gh: Upgrade to GitHub Pro to see this. (HTTP 403)",
+                "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 500)",
+                "gh: API rate limit exceeded (HTTP 403)",
+                "gh: Not Found (HTTP 404)",
+            ] {
+                let fake = FakeTracker::answering([Answer::fail(1, stderr)]);
+                assert!(branch_rules(&fake, REPO, "main").is_err(), "{stderr}");
+            }
+        }
+
+        #[test]
         fn a_ruleset_gives_its_name_and_whether_the_login_can_bypass_it() {
             let recorded = json!({
                 "id": 42,
