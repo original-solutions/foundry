@@ -1000,7 +1000,7 @@ mod start {
         );
     }
 
-    fn with_a_codex_seat() -> MachineHeld {
+    pub(super) fn with_a_codex_seat() -> MachineHeld {
         MachineHeld {
             agents: vec![AgentHeld {
                 provider: Provider::Codex,
@@ -1017,7 +1017,7 @@ mod start {
         }
     }
 
-    fn openai_key() -> AccountRecord {
+    pub(super) fn openai_key() -> AccountRecord {
         let id = AccountId::random();
         AccountRecord {
             id,
@@ -1047,7 +1047,7 @@ mod start {
         };
     }
 
-    fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
+    pub(super) fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
         let gate = Some((flow.k, SessionState::Finished));
         let view = built_at(&flow.run, SessionState::Idle, gate, None, flow.turn);
         flow.rig.view = keys
@@ -3004,6 +3004,7 @@ mod seat_agent {
     use foundry_proto::factory::AgentModel;
     use foundry_proto::settings::SeatAgent;
 
+    use super::start::{its_machine_has, openai_key, with_a_codex_seat};
     use super::*;
 
     fn agent(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
@@ -3021,8 +3022,10 @@ mod seat_agent {
 
     fn started_with(council: CouncilSettings) -> Vec<(CouncilLens, Provider, String, String)> {
         let mut flow = begin(Review::Council);
+        flow.requested();
         flow.settings.council = council;
-        flow.started();
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
         flow.starts()[0]
             .seats
             .iter()

@@ -4,8 +4,12 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use foundry_proto::factory::CODEX_OPEN;
-use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
+use foundry_proto::factory::{
+    ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, GROK_SEATS_OPEN, Provider,
+};
+use foundry_proto::settings::{
+    CouncilLens, CouncilSeat, CouncilSettings, Edit, SeatAgent, is_effort,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -31,6 +35,32 @@ pub(crate) struct CouncilSaved {
     settings: CouncilSettings,
 }
 
+#[derive(Clone, Copy)]
+struct SeatsOpen {
+    codex: bool,
+    grok: bool,
+    antigravity: bool,
+}
+
+impl SeatsOpen {
+    const BUILT: Self = Self {
+        codex: CODEX_OPEN.seats,
+        grok: GROK_SEATS_OPEN,
+        antigravity: ANTIGRAVITY_SEATS_OPEN,
+    };
+
+    fn shut(self, provider: Provider) -> Option<&'static str> {
+        match provider {
+            Provider::Codex if !self.codex => Some("This build cannot run Codex yet."),
+            Provider::Grok if !self.grok => Some("This build cannot run Grok seats yet."),
+            Provider::Antigravity if !self.antigravity => {
+                Some("This build cannot run Antigravity seats yet.")
+            }
+            _ => None,
+        }
+    }
+}
+
 fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
     match seat.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -43,7 +73,7 @@ fn read_seat(
     lens: CouncilLens,
     sent: &Value,
     stored: &CouncilSeat,
-    codex_open: bool,
+    open: SeatsOpen,
 ) -> Result<CouncilSeat, ApiError> {
     let name = lens.as_str();
     let Value::Object(seat) = sent else {
@@ -53,7 +83,7 @@ fn read_seat(
     };
     if let Some(key) = seat
         .keys()
-        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex"))
+        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex" | "agent"))
     {
         return Err(unprocessable(format!(
             "a council seat takes model, effort and codex only; {name} sends \"{key}\""
@@ -77,18 +107,115 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
+    let (agent, codex) = on_one_agent(name, seat, stored, open)?;
+    Ok(CouncilSeat {
+        model,
+        effort,
+        codex,
+        agent,
+    })
+}
+
+fn read_agent(
+    name: &str,
+    sent: &Value,
+    stored: Option<&SeatAgent>,
+    open: SeatsOpen,
+) -> Result<SeatAgent, ApiError> {
+    let agent_field = format!("{name}_agent");
+    let model_field = format!("{name}_agent_model");
+    let effort_field = format!("{name}_agent_effort");
+    let (provider, a_model) = match sent["provider"].as_str() {
+        Some("codex") => (Provider::Codex, "a Codex model"),
+        Some("grok") => (Provider::Grok, "a Grok model"),
+        Some("antigravity") => (Provider::Antigravity, "an Antigravity model"),
+        _ => {
+            return Err(unprocessable_field(
+                "A seat's agent is one of codex, grok or antigravity.".to_owned(),
+                &agent_field,
+            ));
+        }
+    };
+    let text = |key: &str| match &sent[key] {
+        Value::Null => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(()),
+    };
+    let model_rule = || unprocessable_field(one_word_rule("a model"), &model_field);
+    let model = text("model").map_err(|()| model_rule())?.ok_or_else(|| {
+        unprocessable_field(format!("Choose {a_model} for this seat."), &model_field)
+    })?;
+    let effort =
+        text("effort").map_err(|()| unprocessable_field(known_efforts(), &effort_field))?;
+    let agent = SeatAgent {
+        provider,
+        model,
+        effort,
+    };
+    if stored == Some(&agent) {
+        return Ok(agent);
+    }
+    one_word("a model", &agent.model).map_err(|_| model_rule())?;
+    match &agent.effort {
+        Some(effort) if !is_effort(effort) => {
+            return Err(unprocessable_field(known_efforts(), &effort_field));
+        }
+        None if provider != Provider::Antigravity => {
+            return Err(unprocessable_field(
+                "Choose an effort for this seat.".to_owned(),
+                &effort_field,
+            ));
+        }
+        _ => {}
+    }
+    match open.shut(provider) {
+        Some(why) => Err(unprocessable_field(why.to_owned(), &agent_field)),
+        None => Ok(agent),
+    }
+}
+
+fn on_one_agent(
+    name: &str,
+    seat: &Map<String, Value>,
+    stored: &CouncilSeat,
+    open: SeatsOpen,
+) -> Result<(Option<SeatAgent>, Option<AgentModel>), ApiError> {
+    let sent_codex = seat.get("codex");
+    let names_codex = sent_codex.is_some_and(|codex| !codex.is_null());
+    if let Some(sent) = seat.get("agent").filter(|agent| !agent.is_null()) {
+        if names_codex {
+            return Err(unprocessable_field(
+                "A seat runs on one agent. Send agent or codex, not both.".to_owned(),
+                &format!("{name}_agent"),
+            ));
+        }
+        let held = stored.codex.as_ref().map(|codex| SeatAgent {
+            provider: Provider::Codex,
+            model: codex.model.clone(),
+            effort: Some(codex.effort.clone()),
+        });
+        let agent = read_agent(name, sent, stored.agent.as_ref().or(held.as_ref()), open)?;
+        return Ok(match (agent.provider, agent.effort) {
+            (Provider::Codex, Some(effort)) => (
+                None,
+                Some(AgentModel {
+                    model: agent.model,
+                    effort,
+                }),
+            ),
+            (_, effort) => (Some(SeatAgent { effort, ..agent }), None),
+        });
+    }
     let codex = codex_sent(
-        seat.get("codex"),
+        sent_codex,
         stored.codex.as_ref(),
         "Choose a Codex model and an effort for this seat.",
         &format!("{name}_codex"),
-        codex_open,
+        open.codex,
     )?;
-    Ok(CouncilSeat {
-        codex,
-        model,
-        effort,
-    })
+    let kept = !names_codex && !seat.contains_key("agent");
+    Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
 async fn save(
@@ -120,9 +247,14 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let codex_open = CODEX_OPEN.seats;
-    let seat =
-        |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens), codex_open);
+    let seat = |lens: CouncilLens| {
+        read_seat(
+            lens,
+            &sent[lens.as_str()],
+            stored.seat(lens),
+            SeatsOpen::BUILT,
+        )
+    };
     let settings = CouncilSettings {
         correctness: seat(CouncilLens::Correctness)?,
         shipping_risk: seat(CouncilLens::ShippingRisk)?,

@@ -8,8 +8,8 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_SINCE,
     CODEX_SEATS_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE,
-    OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilLens, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
@@ -56,6 +56,18 @@ pub(super) fn breaks(
     }
     if let Some(verdict) = learning_verdict(held, edit) {
         return Ok(verdict);
+    }
+    if let Edit::SetCouncil { settings } = edit
+        && let Some(provider) = adds_seat_agent(held, settings)
+        && let Some(why) = agent_behind(
+            provider,
+            held,
+            facts.me,
+            &facts.protocols,
+            MULTI_PROVIDER_SEATS_SINCE,
+        )
+    {
+        return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
     if let Some(needs) = adding_codex_needs(held, edit)
         && let Some(why) = codex_behind(held, facts.me, &facts.protocols, needs)
@@ -197,8 +209,11 @@ pub(super) fn codex_listing_refusal(
     protocol: Option<u16>,
 ) -> Result<Option<String>, StoreError> {
     let builds = held_builds_codex(held).is_some();
+    let agent = seat_agent(&held.council).is_some();
     let seat = has_codex_seat(&held.council);
-    let needs = if builds {
+    let needs = if agent {
+        MULTI_PROVIDER_SEATS_SINCE
+    } else if builds {
         CODEX_BUILDS_SINCE
     } else if seat {
         CODEX_SEATS_SINCE
@@ -206,7 +221,7 @@ pub(super) fn codex_listing_refusal(
         AGENT_PROVIDERS_SINCE
     };
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(builds || seat || holds_codex(store, held)?)
+        || !(agent || builds || seat || holds_codex(store, held)?)
     {
         return Ok(None);
     }
@@ -259,6 +274,23 @@ fn sets_codex_seat(held: &SharedSettings, council: &CouncilSettings) -> bool {
     })
 }
 
+fn seat_agent(council: &CouncilSettings) -> Option<Provider> {
+    CouncilLens::ALL
+        .iter()
+        .find_map(|lens| council.seat(*lens).agent.as_ref())
+        .map(|agent| agent.provider)
+}
+
+fn adds_seat_agent(held: &SharedSettings, council: &CouncilSettings) -> Option<Provider> {
+    CouncilLens::ALL.iter().find_map(|lens| {
+        let agent = &council.seat(*lens).agent;
+        agent
+            .as_ref()
+            .filter(|_| *agent != held.council.seat(*lens).agent)
+            .map(|agent| agent.provider)
+    })
+}
+
 fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     match edit {
         Edit::SetCouncil { settings } => {
@@ -280,6 +312,15 @@ fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
         };
         carries.then_some(AGENT_PROVIDERS_SINCE)
     })
+}
+
+fn passing_agent_needs(held: &SharedSettings, edit: &Edit) -> Option<(Provider, u16)> {
+    if let Edit::SetCouncil { settings } = edit
+        && let Some(provider) = seat_agent(settings)
+    {
+        return Some((provider, MULTI_PROVIDER_SEATS_SINCE));
+    }
+    passing_codex_needs(held, edit).map(|needs| (Provider::Codex, needs))
 }
 
 fn adds_codex(held: &SharedSettings, edit: &Edit) -> bool {
@@ -326,22 +367,44 @@ pub(crate) fn codex_behind(
     protocols: &BTreeMap<MachineId, u16>,
     needs: u16,
 ) -> Option<String> {
+    agent_behind(Provider::Codex, held, me, protocols, needs)
+}
+
+fn agent_behind(
+    provider: Provider,
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+    needs: u16,
+) -> Option<String> {
     let (machine, speaks) = held.behind(me, protocols, needs)?;
     let name = held.machine_name(machine);
     Some(match speaks {
-        Some(_) => cannot_run_codex(&name),
+        Some(_) => cannot_run(provider, &name),
         None => format!(
-            "Foundry cannot tell yet whether {name} can run Codex. Bring it online, or remove it \
-             from the fleet, then try again."
+            "Foundry cannot tell yet whether {name} can run {}. Bring it online, or remove it \
+             from the fleet, then try again.",
+            agent_name(provider)
         ),
     })
 }
 
-fn cannot_run_codex(name: &str) -> String {
+fn cannot_run(provider: Provider, name: &str) -> String {
     format!(
-        "{name} runs an older Foundry, which cannot run Codex. Update it, or remove it from the \
-         fleet, then try again."
+        "{name} runs an older Foundry, which cannot run {}. Update it, or remove it from the \
+         fleet, then try again.",
+        agent_name(provider)
     )
+}
+
+fn agent_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::Grok => "Grok",
+        Provider::Unknown => "this agent",
+    }
 }
 
 pub(super) fn relay_refusal(
@@ -422,6 +485,7 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HeldCodex<'a> {
     pub settings: &'a SharedSettings,
+    pub agent: Provider,
     pub needs: u16,
 }
 
@@ -465,7 +529,11 @@ impl<'a> Held<'a> {
             machines,
             queue,
             schedule_effort,
-            codex: passing_codex_needs(settings, edit).map(|needs| HeldCodex { settings, needs }),
+            codex: passing_agent_needs(settings, edit).map(|(agent, needs)| HeldCodex {
+                settings,
+                agent,
+                needs,
+            }),
         }
     }
 }
@@ -683,7 +751,7 @@ pub(super) fn passed_on_refusal_of(
     if let Some(codex) = held.codex
         && held_back_for_codex(speaks, held)
     {
-        return cannot_run_codex(&codex.settings.machine_name(acting));
+        return cannot_run(codex.agent, &codex.settings.machine_name(acting));
     }
     if held_back_for_pool(edit, speaks, held) {
         return format!(

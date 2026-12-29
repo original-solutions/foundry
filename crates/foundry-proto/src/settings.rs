@@ -472,6 +472,16 @@ impl CouncilLens {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SeatAgent {
+    pub provider: Provider,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub effort: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct CouncilSeat {
@@ -484,11 +494,25 @@ pub struct CouncilSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub codex: Option<AgentModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub agent: Option<SeatAgent>,
 }
 
 impl CouncilSeat {
     fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.codex.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.codex.is_none()
+            && self.agent.is_none()
+    }
+
+    pub fn resolved_agent(&self) -> Option<(Provider, &str, Option<&str>)> {
+        match (&self.agent, &self.codex) {
+            (Some(agent), _) => Some((agent.provider, &agent.model, agent.effort.as_deref())),
+            (None, Some(codex)) => Some((Provider::Codex, &codex.model, Some(&codex.effort))),
+            (None, None) => None,
+        }
     }
 }
 

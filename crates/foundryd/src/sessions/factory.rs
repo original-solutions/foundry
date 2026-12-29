@@ -128,8 +128,12 @@ pub struct CouncilStart {
 
 impl CouncilStart {
     pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
-        let (provider, model, effort) = match &settings.council.seat(lens).codex {
-            Some(codex) => (Provider::Codex, codex.model.clone(), codex.effort.clone()),
+        let (provider, model, effort) = match settings.council.seat(lens).resolved_agent() {
+            Some((provider, model, effort)) => (
+                provider,
+                model.to_owned(),
+                effort.unwrap_or_default().to_owned(),
+            ),
             None => {
                 let factory = settings.factory.clone().unwrap_or_default();
                 let (model, effort) = settings.council.model_and_effort(lens, &factory);
