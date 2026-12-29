@@ -4400,6 +4400,8 @@ mod a_comment_made_while_the_session_works {
     use super::following_a_building_run::building_with_report;
     use super::*;
     use crate::factory::github::read::{BodyEdit, Comment};
+    use crate::factory::runs::progress::UNREACHABLE_FOR;
+    use crate::factory::worker::FleetViewBuilder;
     use crate::wall::system_ms;
 
     const GATE_ASKED: [&str; 9] = [
@@ -4451,11 +4453,29 @@ mod a_comment_made_while_the_session_works {
         }
 
         fn is(&mut self, state: SessionState, turn: u64, prompts: u64) {
+            self.seen_over(StoreView::builder(), state, turn, prompts);
+        }
+
+        fn is_away(&mut self, away: Duration, turn: u64, prompts: u64) {
+            let away = StoreView::builder().unreachable(builder_machine(), away);
+            self.seen_over(away, SessionState::Unreachable, turn, prompts);
+        }
+
+        fn seen_over(
+            &mut self,
+            view: FleetViewBuilder,
+            state: SessionState,
+            turn: u64,
+            prompts: u64,
+        ) {
             let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
             let session = SessionId(uuid::Uuid::from_u128(0x56));
-            self.rig.view = StoreView::builder()
+            let view = match state {
+                SessionState::Unreachable => view,
+                _ => view.online(builder_machine()),
+            };
+            self.rig.view = view
                 .online(me())
-                .online(builder_machine())
                 .sample(sample(builder_machine(), 1))
                 .held(
                     builder_machine(),
@@ -4504,13 +4524,17 @@ mod a_comment_made_while_the_session_works {
         }
 
         fn comments(&self, id: u64, body: &str) {
+            self.comments_unseen(id, body);
+            self.moved();
+        }
+
+        fn comments_unseen(&self, id: u64, body: &str) {
             self.tracker.comments.lock().unwrap().push(Comment {
                 id: id.to_string(),
                 author: "tom".into(),
                 created_at: github_time(self.t0 + 5_000 + id * 1_000),
                 body: body.into(),
             });
-            self.moved();
         }
 
         fn pass(&mut self) -> String {
@@ -4566,6 +4590,23 @@ mod a_comment_made_while_the_session_works {
                 .collect()
         }
 
+        fn reads_the_issue_in_pr_open_from(&self) -> u64 {
+            self.rig
+                .ledger
+                .write(
+                    &self.run,
+                    &Event::StateChanged {
+                        from: State::Building,
+                        to: State::PrOpen,
+                    },
+                    &Cause::new(CauseStep::Gate, "gate-passed"),
+                )
+                .unwrap();
+            read_progress(&self.rig.ledger.read(&self.run).unwrap())
+                .pr_open_since
+                .unwrap()
+        }
+
         fn after_the_turn_was_read(&self) -> Vec<Call> {
             let calls = self.rig.worker.inner.calls();
             let read = calls
@@ -4583,6 +4624,15 @@ mod a_comment_made_while_the_session_works {
             at.pass();
             assert!(at.sent().is_empty(), "a session at work is not sent to");
             at.answers(1, &reported());
+            at
+        }
+
+        fn reported_with_a_comment_not_sent() -> Self {
+            let mut at = Self::reported_over_a_comment();
+            at.rig.worker.inner.on_send(Err(SendRefused::NotIdle));
+            at.pass();
+            assert_eq!(events_named(&at.rig, &at.run, "pr_opened").len(), 1);
+            assert_eq!(at.asked_for_the_gate(), Vec::<String>::new());
             at
         }
     }
@@ -4783,6 +4833,62 @@ mod a_comment_made_while_the_session_works {
 
         assert_eq!(at.asked_for_the_gate().len(), 1, "{said}");
         assert_eq!(at.tracker.reads.load(Ordering::SeqCst), reads);
+    }
+
+    #[test]
+    fn one_made_after_the_last_snapshot_and_before_the_report_is_read_in_pr_open() {
+        let mut at = Building::new();
+        at.is(SessionState::Working, 0, 1);
+        at.pass();
+        at.comments_unseen(1, "use the other rule");
+        let made = at.t0 + 6_000;
+        at.rig
+            .clock
+            .advance(crate::factory::pass::SNAPSHOT_EVERY - Duration::from_secs(1));
+
+        at.answers(1, &reported());
+        let said = at.pass();
+        assert_eq!(at.asked_for_the_gate().len(), 1, "{said}");
+        assert_eq!(at.sent(), Vec::<String>::new());
+
+        assert!(at.reads_the_issue_in_pr_open_from() <= made);
+    }
+
+    #[test]
+    fn one_whose_session_is_away_is_waited_for_and_sent_once_the_session_is_back() {
+        let mut at = Building::reported_with_a_comment_not_sent();
+        at.is_away(Duration::from_secs(60), 1, 1);
+        for _ in 0..3 {
+            let said = at.pass();
+            assert_eq!(at.asked_for_the_gate(), Vec::<String>::new(), "{said}");
+            assert_eq!(at.sent().len(), 1, "{said}");
+        }
+
+        at.is(SessionState::Idle, 1, 1);
+        at.takes_the_next();
+        for _ in 0..3 {
+            at.pass();
+        }
+
+        assert_eq!(at.sent().len(), 2, "one refused, then one taken");
+        assert_eq!(at.forwarded(), ["1"]);
+        assert_eq!(at.asked_for_the_gate(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn one_whose_session_is_away_for_long_leaves_the_gate_and_is_read_in_pr_open() {
+        let mut at = Building::reported_with_a_comment_not_sent();
+        at.is_away(Duration::from_secs(60), 1, 1);
+        at.pass();
+        assert_eq!(at.asked_for_the_gate(), Vec::<String>::new());
+
+        at.is_away(UNREACHABLE_FOR, 1, 1);
+        let said = at.pass();
+
+        assert!(!said.contains("waits"), "{said}");
+        assert_eq!(at.sent().len(), 1);
+        assert_eq!(at.forwarded(), Vec::<String>::new());
+        assert!(at.reads_the_issue_in_pr_open_from() <= at.t0 + 6_000);
     }
 }
 

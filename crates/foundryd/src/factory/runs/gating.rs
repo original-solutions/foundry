@@ -1916,6 +1916,7 @@ impl Log {
             | Step::AgentDiedResumed { .. }
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
+            | Step::CommentsUnreadFrom { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
             | Step::BodyEditRefused { .. }

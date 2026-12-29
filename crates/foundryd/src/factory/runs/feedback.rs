@@ -19,9 +19,9 @@
 //!    with a re-gate under way (`gate_regate`, or a `regate_relaunching` decision of the runner's) is left alone:
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
-//! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earlier of the
-//!    newest pull request report and the gate's pass, and `Seen::pr_open_reached_ms`, that pass) is
-//!    read, and only when a read is due. Every read writes one ledger step,
+//! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earliest of
+//!    the newest report, its `comments-unread-from` and the gate's pass, `Seen::pr_open_reached_ms`)
+//!    is read, and only when a read is due. Every read writes one ledger step,
 //!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
 //!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
@@ -142,13 +142,13 @@
 //! What is written while the session works goes in before the pull request it reports is gated:
 //! the send or the gate, never both. The send takes the report back from its `send-intent` on, so
 //! the run waits for the next result line; one refused for good leaves the report, and a cut one
-//! is settled in a pass of its own. What cannot be sent, or an ended session, holds no gate back.
-//! What is written once the gate is asked for is not sent: it is read in `pr-open`.
-//! The activity is asked for from the run's first line cut to whole seconds, never a moving
-//! cursor. With the pass's snapshot holding the issue, a read that found nothing new is kept
-//! until the issue's `updatedAt` there moves or [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP)
-//! passes, and a reported pull request whose issue has not moved since that line is not read for.
-//! A read that found something to send is not kept, so what one pass leaves goes in the next.
+//! is settled in a pass of its own. What cannot be sent holds no gate back, nor does a session that
+//! has ended or been away for [`UNREACHABLE_FOR`](super::progress::UNREACHABLE_FOR). Once the gate
+//! is asked for nothing is sent: `pr-open` reads what came since `comments-unread-from <ms>`.
+//! The activity is asked for from the run's first line cut to whole seconds, not a cursor. A read
+//! that found nothing new is kept until the snapshot's `updatedAt` of the issue moves or
+//! [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP) passes; one that found something to send is
+//! not. A reported pull request whose issue has not moved since that first line is not read for.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -295,6 +295,7 @@ use super::progress::{
     read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
+use super::resumed::lost_for_long;
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, agent_of, archive_old, decision_detail,
     note_step, stuck_step,
@@ -670,18 +671,24 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         skipped: None,
         held_back,
     };
+    let since = comment_floor(&events)
+        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
+    let last_seen = watched
+        .as_deref()
+        .filter(|at| is_utc_second(at) && *at > since.as_str())
+        .unwrap_or(&since);
     if pending.is_none()
         && let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
+        leave_unseen(ctx, run, &seen, last_seen)?;
         return Ok(done(0, false, false));
     }
-    let since = comment_floor(&events)
-        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
     let unmoved_since_the_floor = watched
         .as_deref()
         .is_some_and(|at| is_utc_second(at) && at < since.as_str());
     if seen.pr_reported && pending.is_none() && unmoved_since_the_floor {
+        leave_unseen(ctx, run, &seen, last_seen)?;
         return Ok(done(0, false, false));
     }
     let activity =
@@ -738,11 +745,13 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let session = session_id(&thread)?;
     let Some(state) = ctx.view.session_state(session) else {
+        leave_unread(ctx, run, &seen, &since)?;
         return skip(Skip::SessionGone);
     };
     if cannot_take_a_message(ctx, &seen, session) {
         tell_issue(ctx, run, &notices(Vec::new()))?;
-        if seen.pr_reported && state.is_ended() {
+        if seen.pr_reported && (state.is_ended() || lost_for_long(ctx, &seen)) {
+            leave_unread(ctx, run, &seen, &since)?;
             return skip(Skip::SessionGone);
         }
         return Ok(done(0, false, true));
@@ -844,6 +853,47 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // Last: telling the issue must not hold back what the session needs.
     tell_issue(ctx, run, &notices(refused))?;
     Ok(done(sent, edit_sent, held_back))
+}
+
+fn leave_unseen(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    last_seen: &str,
+) -> Result<(), RunError> {
+    let looked_ms = ctx.snapshot.as_deref().map(|snapshot| {
+        let age = snapshot.age(ctx.clock.now()).as_millis();
+        ctx.ledger
+            .now_ms()
+            .saturating_sub(u64::try_from(age).unwrap_or(u64::MAX))
+    });
+    if looked_ms >= seen.pr_reported_ms {
+        return Ok(());
+    }
+    leave_unread(ctx, run, seen, last_seen)
+}
+
+fn leave_unread(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    from: &str,
+) -> Result<(), RunError> {
+    let (Some(reported), Some(from)) =
+        (seen.pr_reported_ms, crate::factory::ledger::parse_ts(from))
+    else {
+        return Ok(());
+    };
+    if from < seen.comments_unread_from.unwrap_or(reported) {
+        ctx.record(
+            run,
+            Event::StepChanged {
+                step: Step::CommentsUnreadFrom { ms: from }.to_string(),
+            },
+            &Cause::new(CauseStep::Forward, "comments-unread"),
+        )?;
+    }
+    Ok(())
 }
 
 /// A message that is to go into the session.
@@ -6484,7 +6534,15 @@ mod tests {
 
     /// The build session idle in the build workspace, its newest turn (turn 1, one prompt) read.
     fn building_view(state: SessionState, turn: Option<(u64, u64)>) -> StoreView {
-        let mut builder = fleet()
+        building_over(fleet(), state, turn)
+    }
+
+    fn building_over(
+        fleet: FleetViewBuilder,
+        state: SessionState,
+        turn: Option<(u64, u64)>,
+    ) -> StoreView {
+        let mut builder = fleet
             .workspace(workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()))
             .session(session_record(m1(), the_session(), old(), state));
         if let Some((turn, prompts)) = turn {
@@ -6698,6 +6756,52 @@ mod tests {
                 assert_eq!(activity_reads(&world), Vec::<String>::new(), "{asked}");
                 assert!(world.seen().pr_reported, "{asked}");
             }
+        }
+
+        #[test]
+        fn is_not_made_after_the_workspace_of_a_requested_gate_was_archived() {
+            let world = forwarding();
+            instructor_activity(&world);
+            reported(&world);
+            for step in [
+                format!("gate-requested 1 1 {HEAD} {HEAD} 00000000-0000-0000-0000-000000000002"),
+                "gate-archived 1".to_string(),
+            ] {
+                world.rig.step(&world.run, &step);
+            }
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
+            assert_eq!(sends(&world), 0);
+            assert_eq!(activity_reads(&world), Vec::<String>::new());
+        }
+
+        fn unreachable_for(away: Duration) -> World {
+            let mut world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.view = building_over(
+                StoreView::builder().unreachable(m1(), away),
+                SessionState::Unreachable,
+                Some((1, 1)),
+            );
+            world
+        }
+
+        #[test]
+        fn is_waited_for_while_the_machine_of_the_session_is_away_for_a_short_time() {
+            let world = unreachable_for(UNREACHABLE_FOR - Duration::from_millis(1));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, true));
+            assert!(step.holds_the_gate());
+        }
+
+        #[test]
+        fn is_not_waited_for_once_the_machine_of_the_session_is_away_for_long() {
+            let world = unreachable_for(UNREACHABLE_FOR);
+            let step = forward_in(&world);
+            assert_eq!(step, skipped(Skip::SessionGone));
+            assert!(!step.holds_the_gate());
+            assert_eq!(sends(&world), 0);
         }
 
         #[test]

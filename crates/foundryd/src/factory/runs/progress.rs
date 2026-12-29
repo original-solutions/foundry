@@ -37,6 +37,7 @@ use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{CheckRead, Event, ModelOption, names};
 use crate::factory::ledger::read::field;
+pub use crate::factory::ledger::steps::SendTries;
 use crate::factory::ledger::steps::{Reported, RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -312,10 +313,11 @@ pub struct Seen {
     /// Each send to the session by its key, as its `send-intent`, `send-refused` and
     /// `send-typed` steps say. A new session has none.
     pub sends: BTreeMap<String, SendTries>,
-    /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate.
+    /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate. A forward's `send-intent` takes it back, and that send refused at every try gives it back.
     pub pr_reported: bool,
     pub pr_reported_ms: Option<u64>,
     pub gate_asked: bool,
+    pub comments_unread_from: Option<u64>,
     /// The ordinal in the newest `result-line-reminding` step: a reminder send was started.
     pub reminding: Option<u32>,
     /// A `result-line-reminded` step: the session has had its one reminder.
@@ -418,7 +420,7 @@ pub struct Seen {
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
     /// Epoch ms of the first `pr-open` since the last feedback relaunch: the earlier of the newest
-    /// PR report and the gate pass (or the line's time). Issue comments are read from here, PR
+    /// PR report, its `comments-unread-from` and the gate pass (or the line's time). Issue comments are read from here, PR
     /// comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts between them.
     /// A feedback relaunch resets both; a trip to `building` or a re-gate does not move them.
     pub pr_open_since: Option<u64>,
@@ -941,6 +943,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         round,
                     });
                 }
+                if let Step::CommentsUnreadFrom { ms } = typed {
+                    let had = seen.comments_unread_from.unwrap_or(ms);
+                    seen.comments_unread_from = Some(had.min(ms));
+                }
                 if typed == Step::ResultLineReminded {
                     seen.reminded = true;
                 }
@@ -953,12 +959,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let Step::SendRefused { key } = &typed
                     && let Some(sent) = seen.sends.get_mut(key)
                 {
-                    sent.refused = (sent.refused + 1).min(sent.tries);
+                    sent.was_refused();
                 }
                 if let Step::SendTyped { key } = &typed
                     && let Some(sent) = seen.sends.get_mut(key)
                 {
-                    sent.typed = true;
+                    sent.was_typed();
                 }
                 if matches!(typed, Step::GateSending { .. } | Step::SendTyped { .. })
                     && working(seen.state)
@@ -1265,7 +1271,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
                     seen.pr_open_reached_ms = Some(reached);
-                    seen.pr_open_since = Some(reported.ms().map_or(reached, |r| r.min(reached)));
+                    let from = [reported.ms(), seen.comments_unread_from];
+                    seen.pr_open_since = Some(from.into_iter().flatten().fold(reached, u64::min));
                 }
                 seen.state = to;
                 seen.relaunch = None;
@@ -1278,6 +1285,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.questions_commenting = None;
                     reported.cleared();
                     seen.gate_asked = false;
+                    seen.comments_unread_from = None;
                     seen.sent_back_kind = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
@@ -1314,6 +1322,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.thread_id = Some(id);
                 }
                 seen.sends.clear();
+                reported.launched();
                 seen.turn_read = None;
                 seen.questions_intent_since_launch = false;
                 seen.worktree = worktree;
@@ -1377,6 +1386,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.last_pr = Some(PullRequest { pr, url });
                     reported.opened(ms);
                     seen.gate_asked = false;
+                    seen.comments_unread_from = None;
                     // The clock goes on: unlike the runner, a reported pull request does not stop
                     // it. A gate that runs, a wait in the gate queue or a wait for the checks does.
                 }
@@ -1778,46 +1788,6 @@ pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
         names.branches.extend(branch);
     }
     names
-}
-
-/// The tries of one send to the session under its newest count. A new count is written only
-/// when no try may have typed, so it starts the tries again.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SendTries {
-    /// The prompt count of the newest `send-intent`: the count every try goes under while one
-    /// may have typed.
-    pub count: u64,
-    /// The `send-intent` steps under `count`, one per try.
-    pub tries: u32,
-    /// The `send-refused` steps after them: tries that typed nothing.
-    pub refused: u32,
-    /// A `send-typed` step: the message is known typed.
-    pub typed: bool,
-}
-
-impl SendTries {
-    /// A try under `count` has no refusal after it: its answer was lost, or it failed after the
-    /// worker read the count, so it may have typed the message. A later refusal is of a later
-    /// try and does not change that.
-    pub fn may_have_typed(&self) -> bool {
-        self.refused < self.tries
-    }
-
-    /// A try may have typed the message and it is not known typed: the session's next prompt
-    /// may be this message, so no other send to it goes until this one is settled.
-    pub fn pending(&self) -> bool {
-        self.may_have_typed() && !self.typed
-    }
-
-    fn tried(&mut self, count: u64) {
-        if self.tries == 0 || self.count != count {
-            *self = SendTries {
-                count,
-                ..SendTries::default()
-            };
-        }
-        self.tries += 1;
-    }
 }
 
 // ----- the readers the run steps share -----
@@ -2557,6 +2527,45 @@ mod tests {
         }
 
         #[test]
+        fn is_reported_again_by_a_turn_read_right_after_a_forwarded_body_edit() {
+            let edit = "body-edit-forwarded 2026-07-29T10:00:00Z";
+            let read = seen_of(&[
+                reported_at(1),
+                step(2, &format!("send-intent forward-{edit} 1")),
+                step(3, &format!("send-typed forward-{edit}")),
+                step(4, edit),
+                step(5, "turn-read 2"),
+            ]);
+            assert!(read.pr_reported);
+            assert_eq!(read.pr_reported_ms, Some(1));
+        }
+
+        #[test]
+        fn is_not_reported_by_a_refusal_of_a_send_to_the_session_before_the_newest() {
+            let taken_back = vec![
+                reported_at(1),
+                step(2, "send-intent forward-comment 101 1"),
+                launched(3),
+            ];
+            let refused = step(4, "send-refused forward-comment 101");
+            let seen = seen_of(&plus(&taken_back, vec![refused]));
+            assert!(!seen.pr_reported);
+            assert!(seen.sends.is_empty());
+        }
+
+        #[test]
+        fn is_not_reported_by_a_refusal_after_one_a_try_already_had() {
+            let seen = seen_of(&[
+                reported_at(1),
+                step(2, "send-intent forward-comment 101 1"),
+                step(3, "send-intent forward-comment 101 1"),
+                step(4, "send-refused forward-comment 101"),
+            ]);
+            assert!(!seen.pr_reported);
+            assert!(seen.sends["forward-comment 101"].may_have_typed());
+        }
+
+        #[test]
         fn is_not_reported_by_a_turn_read_whose_answer_the_session_was_asked_for_again() {
             for asked in [
                 "result-line-reminding 2",
@@ -2589,6 +2598,9 @@ mod tests {
                 "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
                 "checks-waiting 1 1000",
                 "gate-could-not-run 1 1 5 - disk full",
+                "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+                "gate-session-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+                "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
             ] {
                 assert!(
                     seen_of(&[reported_at(1), step(2, asked)]).gate_asked,
@@ -6050,6 +6062,59 @@ mod tests {
                 assert_eq!(seen.pr_open_since, Some(2));
             }
 
+            fn with_a_step_after_the_report(text: &str) -> Vec<Line> {
+                let mut lines = pass();
+                let at = lines
+                    .iter()
+                    .position(|line| line.event == "pr_opened")
+                    .unwrap();
+                lines.insert(at + 1, step(2, text));
+                lines
+            }
+
+            #[test]
+            fn starts_at_the_moment_comments_are_unread_from_when_it_is_before_the_report() {
+                let seen = seen_of(&with_a_step_after_the_report("comments-unread-from 1"));
+                assert_eq!(seen.pr_open_since, Some(1));
+                assert_eq!(seen.pr_open_reached_ms, Some(5));
+            }
+
+            #[test]
+            fn starts_at_the_report_when_comments_are_unread_from_a_later_moment() {
+                let seen = seen_of(&with_a_step_after_the_report("comments-unread-from 3"));
+                assert_eq!(seen.pr_open_since, Some(2));
+            }
+
+            #[test]
+            fn starts_at_the_earliest_moment_comments_are_unread_from() {
+                let mut lines = with_a_step_after_the_report("comments-unread-from 1");
+                let at = lines
+                    .iter()
+                    .position(|line| line.event == "pr_opened")
+                    .unwrap();
+                lines.insert(at + 2, step(2, "comments-unread-from 2"));
+                assert_eq!(seen_of(&lines).pr_open_since, Some(1));
+            }
+
+            #[test]
+            fn starts_at_the_second_report_though_comments_were_unread_at_the_first() {
+                let seen = seen_of(&[
+                    launched(1),
+                    reported(3),
+                    step(3, "comments-unread-from 2"),
+                    checkout(4, BASE),
+                    command(5),
+                    sent_back(6),
+                    reported(10),
+                    checkout(11, BASE),
+                    command(12),
+                    passed(13),
+                    step(14, "gate-results-posted"),
+                    moved(15, "building", "pr-open"),
+                ]);
+                assert_eq!(seen.pr_open_since, Some(10));
+            }
+
             #[test]
             fn starts_at_the_gate_pass_when_no_report_is_on_record() {
                 assert_eq!(seen_of(&without_a_report()).pr_open_since, Some(5));
@@ -7784,6 +7849,9 @@ mod tests {
                 }
                 "CommentDropped" => {
                     seen.dropped.insert(rest);
+                }
+                "CommentsUnreadFrom" => {
+                    seen.comments_unread_from = Some(rest.parse().unwrap());
                 }
                 "SendRefused"
                 | "SendTyped"

@@ -83,8 +83,8 @@ pub struct RunInfo {
     /// A session may be running for it: the run records a launched session, or a launch that
     /// was sent.
     pub session: bool,
-    /// The session reported its pull request since the run last entered `building`: its work
-    /// is done and waits for the gate.
+    /// The session's work is done and waits for the gate: its pull request is reported, and no
+    /// instructor's comment or body edit has gone, or may have gone, into the session since.
     pub pr_reported: bool,
     /// The base branch the run's newest launch that names one recorded.
     pub base: Option<String>,
@@ -140,6 +140,7 @@ impl Facts {
                     }
                 }
                 names::SESSION_LAUNCHED => {
+                    facts.reported.launched();
                     if let Some(Event::SessionLaunched { base, .. }) = decoded() {
                         facts.thread = true;
                         if let Some(base) = base {
@@ -1011,6 +1012,23 @@ mod tests {
             assert!(!write(step("send-intent forward-comment 101 1")));
             assert!(!write(step("send-intent forward-comment 101 2")));
             assert!(write(step("send-refused forward-comment 101")));
+        }
+
+        #[test]
+        fn is_a_report_a_refusal_after_a_new_session_does_not_give_back() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            assert!(write(Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            }));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(launched(None, None)));
+            assert!(!write(step("send-refused forward-comment 101")));
         }
     }
 
