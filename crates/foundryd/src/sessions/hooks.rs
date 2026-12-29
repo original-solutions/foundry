@@ -687,7 +687,12 @@ pub(super) fn grok_seat_decision(
         .unwrap_or_else(|| messages.to_owned());
     let within = Within::from_folder(&base, worktree, messages);
     let path = match input.get(names) {
-        None | Some(serde_json::Value::Null) if tool == "grep" => ".",
+        None | Some(serde_json::Value::Null) if tool == "grep" || !names_more(input) => ".",
+        None | Some(serde_json::Value::Null) => {
+            return Err(Refusal::counted(format!(
+                "A {tool} takes its path as {names}, and this call names something else, so it was refused."
+            )));
+        }
         Some(serde_json::Value::String(path)) if path.is_empty() => ".",
         Some(serde_json::Value::String(path)) => path,
         _ => {
@@ -709,6 +714,17 @@ pub(super) fn grok_seat_decision(
     stays_inside("glob", glob, false).map_err(Refusal::counted)?;
     let path = serde_json::Value::from(path);
     heads_inside(&within, "glob", Some(&path), glob, BUDGET, answer_by)
+}
+
+fn names_more(input: &serde_json::Value) -> bool {
+    use serde_json::Value::{Bool, Null, Number, Object};
+    match input {
+        Null => false,
+        Object(fields) => !fields
+            .values()
+            .all(|value| matches!(value, Null | Bool(_) | Number(_))),
+        _ => true,
+    }
 }
 
 fn is_read_as_written(path: &str) -> bool {

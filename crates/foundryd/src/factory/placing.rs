@@ -155,11 +155,13 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        let seats =
-            CouncilLens::ALL.map(|lens| match settings.council.seat(lens).codex.is_some() {
-                true => Provider::Codex,
-                false => Provider::Claude,
-            });
+        let seats = CouncilLens::ALL.map(|lens| {
+            settings
+                .council
+                .seat(lens)
+                .resolved_agent()
+                .map_or(Provider::Claude, |(provider, ..)| provider)
+        });
         For {
             allowed,
             ..For::any(login)
