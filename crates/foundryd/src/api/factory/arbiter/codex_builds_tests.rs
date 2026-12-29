@@ -109,7 +109,7 @@ impl Machine {
         assert!(store.apply_settings(settings).unwrap());
     }
 
-    fn interrupted(&self) -> SessionId {
+    fn interrupted(&self, provider: Provider) -> SessionId {
         let id = SessionId::random();
         let me = self.api.peers.me();
         let mut store = crate::lock::lock(&self.api.store);
@@ -119,7 +119,7 @@ impl Machine {
             version,
             deleted: false,
             body: Session {
-                provider: Provider::Codex,
+                provider,
                 id,
                 workspace: self.id,
                 terminal: TerminalId::random(),
@@ -148,7 +148,8 @@ impl Machine {
     }
 
     async fn resumed(&self, provider: &str) -> (StatusCode, String) {
-        let id = self.interrupted();
+        let stored = serde_json::from_value(serde_json::json!(provider)).unwrap();
+        let id = self.interrupted(stored);
         said(crate::api::factory::resume(&self.api, id, &body(provider), true).await).await
     }
 
@@ -232,11 +233,39 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
 async fn the_switch_refuses_codex_before_any_account_is_looked_at() {
     let machine = Machine::new().await;
     machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
-    let session = machine.interrupted();
+    let session = machine.interrupted(Provider::Codex);
     for worker in [Worker::Start(machine.id), Worker::Resume(session)] {
         let (status, said) = answer(&machine.api, worker, body("codex")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
         assert!(said.contains("This build cannot run Codex yet."), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_request_names() {
+    let unnamed = {
+        let mut asked: serde_json::Value = serde_json::from_slice(&body("claude")).unwrap();
+        asked.as_object_mut().unwrap().remove("provider");
+        Bytes::from(asked.to_string())
+    };
+    for sent in [unnamed, body("claude")] {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+        let session = machine.interrupted(Provider::Codex);
+        let (status, said) =
+            self::said(crate::api::factory::resume(&machine.api, session, &sent, false).await)
+                .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        assert!(said.contains("This build cannot run Codex yet."), "{said}");
+        assert_eq!(machine.sessions(), 0);
+
+        let machine = Machine::new().await;
+        let session = machine.interrupted(Provider::Codex);
+        let (status, said) =
+            self::said(crate::api::factory::resume(&machine.api, session, &sent, true).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+        assert!(said.contains(NO_KEY), "{said}");
+        assert_eq!(machine.sessions(), 0);
     }
 }
 

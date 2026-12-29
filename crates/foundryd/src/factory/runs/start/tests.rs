@@ -3484,13 +3484,24 @@ mod the_launch {
             use std::sync::atomic::Ordering;
 
             use super::*;
-            use crate::sandbox::CREDENTIALS_REASON;
+            use crate::sandbox::{CREDENTIALS_REASON, LISTING_REASON};
 
             #[test]
             fn a_launch_refused_for_a_link_for_fifteen_minutes_is_stuck_with_that_reason() {
                 let refusal = format!(
                     "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
                 );
+                stuck_after_fifteen_minutes(&refusal, CREDENTIALS_REASON, ".aws");
+            }
+
+            #[test]
+            fn a_launch_whose_folders_are_not_listed_for_fifteen_minutes_is_stuck_with_that_reason()
+            {
+                let refusal = format!("{LISTING_REASON}: they were not listed in 30 s");
+                stuck_after_fifteen_minutes(&refusal, LISTING_REASON, "bwrap");
+            }
+
+            fn stuck_after_fifteen_minutes(refusal: &str, reason: &str, unsaid: &str) {
                 let mut rig = Rig::new();
                 rig.worker.on_create(Ok(ws_id()));
                 let run = claim_run(&rig);
@@ -3499,7 +3510,7 @@ mod the_launch {
                 let cell = clocked(&mut rig);
                 let refuse = |rig: &Rig| {
                     rig.worker
-                        .on_start_session(Err(WorkerError::Held(refusal.clone())));
+                        .on_start_session(Err(WorkerError::Held(refusal.to_owned())));
                 };
                 refuse(&rig);
                 assert!(advance(&rig.ctx(), &run).is_err());
@@ -3508,15 +3519,15 @@ mod the_launch {
                 assert_eq!(
                     pass(&rig, &run),
                     StartStep::Stuck {
-                        reason: CREDENTIALS_REASON.into()
+                        reason: reason.into()
                     }
                 );
                 let events = rig.events(&run);
                 let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
                 assert_eq!(stuck.data["reason"], refusal);
                 let comment = stuck_comment(&rig);
-                assert!(comment.contains(CREDENTIALS_REASON), "{comment}");
-                assert!(!comment.contains(".aws"), "{comment}");
+                assert!(comment.contains(reason), "{comment}");
+                assert!(!comment.contains(unsaid), "{comment}");
             }
         }
 

@@ -4193,6 +4193,51 @@ mod tests {
         }
 
         #[test]
+        fn a_skill_kept_in_a_linked_codex_folder_is_read_and_all_beside_it_stays_denied() {
+            let h = hub();
+            let real = h.root.join("codex-config");
+            let skill = real.join("skills/kept");
+            for made in [&skill, &real.join("sessions")] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(real.join("config.toml"), "x").unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: kept\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let codex = h.home.join(".codex");
+            symlink(&real, &codex).unwrap();
+            symlink(&skill, h.root.join("real-hub/kept")).unwrap();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert!(seen.sources.contains(&skill), "{:?}", seen.sources);
+
+            let mut settings = json!({});
+            deny_read(
+                &mut settings,
+                &codex,
+                &h.root.join("elsewhere-worktree"),
+                Some(&seen),
+            );
+
+            let of_real: Vec<String> = list(&settings, "deny")
+                .into_iter()
+                .filter(|rule| rule.contains("codex-config"))
+                .collect();
+            let shut: Vec<String> = ["auth.json", "config.toml", "sessions"]
+                .iter()
+                .map(|name| real.join(name))
+                .flat_map(|path| {
+                    [
+                        permission_rule("Read", &path, ""),
+                        folder_rule("Read", &path),
+                    ]
+                })
+                .collect();
+            assert_eq!(of_real, shut);
+        }
+
+        #[test]
         fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
             let h = hub();
             let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();

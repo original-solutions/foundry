@@ -16,7 +16,7 @@ pub(super) use super::opened::Files;
 use super::opened::around_the_denied;
 use super::state::Hook;
 use super::{SessionError, claude};
-use crate::sandbox::SANDBOX_REASON;
+use crate::sandbox::LISTING_REASON;
 
 pub(super) const KEY_VAR: &str = "FOUNDRY_PROVIDER_KEY";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
@@ -410,7 +410,7 @@ pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionErro
     match places.walk {
         Some(walk) => walk
             .run(move || Ok(around_the_denied(files)))
-            .map_err(|why| SessionError::Sandbox(format!("{SANDBOX_REASON}; {why}")))?,
+            .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))?,
         None => around_the_denied(files),
     }
     .map_err(SessionError::Refused)
@@ -1610,7 +1610,7 @@ pub(crate) mod tests {
             .unwrap_err();
 
             assert!(
-                matches!(&refused, SessionError::Sandbox(why) if why.contains("were not listed in")),
+                matches!(&refused, SessionError::Sandbox(why) if why.starts_with(LISTING_REASON) && why.contains("were not listed in")),
                 "{refused}"
             );
         }
