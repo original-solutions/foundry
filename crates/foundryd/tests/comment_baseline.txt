@@ -63,7 +63,7 @@ crates/foundryd/src/factory/messages.rs 289
 crates/foundryd/src/factory/mod.rs 365
 crates/foundryd/src/factory/pass.rs 553
 crates/foundryd/src/factory/placing.rs 113
-crates/foundryd/src/factory/runs/building.rs 600
+crates/foundryd/src/factory/runs/building.rs 596
 crates/foundryd/src/factory/runs/feedback.rs 729
 crates/foundryd/src/factory/runs/gating.rs 592
 crates/foundryd/src/factory/runs/mod.rs 504

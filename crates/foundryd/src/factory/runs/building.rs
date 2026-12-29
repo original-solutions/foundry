@@ -46,9 +46,6 @@
 //!   worktree's HEAD), the launch-branch of a worktree path, a Paradev Cloud launch branch,
 //!   `earlierAttempts` and `otherRunHas`. A Foundry workspace is made on its branch, so a
 //!   session has no other.
-//! - The pull request the session leaves when it stops or asks (`recordLeftPullRequest`, the
-//!   `pr_left` line) is not written: the next attempt's launch finds the open pull request
-//!   itself (task 22).
 //! - The reminder is sent with the turn's prompt count, so a reminder whose line was typed is
 //!   refused with the count risen instead of typed twice (the runner's command id). A refusal
 //!   that typed nothing and will be refused again (`BodyWithoutPath`, `SecretsUnreadable`) is
@@ -93,13 +90,12 @@
 //!   GitHub never answers about is ended by `limits.minutes`.
 //! - The runner's case of a run with no ordinal and no result line, stuck at once, has no
 //!   counterpart: a turn always has a number. Its cases about a run a person stopped
-//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, the
-//!   pull request a session leaves, a branch an earlier attempt's session made and a Paradev
-//!   Cloud launch branch are the `stop` and `resume` steps', or T3's (tasks 24 and 28); the
-//!   runner's `watch` is the text check, which another task owns. A merged or closed pull
-//!   request and a closed issue (`advance: a closed issue`) are carried out by the shared
-//!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
-//!   here are Foundry's own.
+//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, a
+//!   branch an earlier attempt's session made and a Paradev Cloud launch branch are the `stop`
+//!   and `resume` steps', or T3's (tasks 24 and 28); the runner's `watch` is the text check,
+//!   which another task owns. A merged or closed pull request and a closed issue (`advance: a
+//!   closed issue`) are carried out by the shared [`end_run`], [`abandon`] and
+//!   [`end_own_merge`]; the cases here are Foundry's own.
 
 use std::time::Duration;
 
@@ -119,11 +115,12 @@ use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, abandon, apply_actions,
     closed_issue, closed_issue_live, end_own_merge, end_run, finish_building, finish_decision,
     finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
-    record_send_typed, recorded_decision, recorded_reason, send_once, session_id,
-    settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
+    record_left_by_stop, record_send_typed, recorded_decision, recorded_reason, send_once,
+    session_id, settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::arbiter;
+use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
@@ -669,10 +666,11 @@ fn release_old_claim(
 
 /// Ends a run whose questions are on the issue: the session is ended, its workspace archived by
 /// force, and the ledger finished as `needs-info`. Nothing is written on GitHub: the questions,
-/// the label and the release were done before `state_changed`, which is what says so. An archive
-/// that fails is an error with nothing written, so the next call ends the run.
+/// the label and the release were done before `state_changed`, which is what says so. The pull
+/// request it left is recorded first (`pr_left`). If that or the archive fails, it is retried.
 fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     stop_session(ctx, at)?;
+    record_left_by_stop(ctx, &at.run, at.step)?;
     if let Some(workspace) = &at.worktree {
         let workspace = workspace_id(workspace)?;
         if !machine_gone(ctx, workspace, at.machine.as_deref()) {
@@ -687,6 +685,39 @@ fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
         &Cause::new(CauseStep::Advance, "questions-asked"),
         None,
     )?;
+    Ok(())
+}
+
+pub(super) fn record_left_pull(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+) -> Result<(), RunError> {
+    if seen.last_pr.is_some() || !seen.left.is_empty() {
+        return Ok(());
+    }
+    let Some(branch) = seen
+        .last_branch
+        .as_deref()
+        .filter(|branch| is_safe_branch_name(branch))
+    else {
+        return Ok(());
+    };
+    let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
+    let pulls = ctx
+        .tracker()?
+        .open_pull_requests_on_head(ctx.repo(), branch)?;
+    if let Some(pull) = start::newest_resumable_own_pull(ctx, pulls, base) {
+        ctx.record(
+            run,
+            Event::PrLeft {
+                pr: pull.number,
+                url: pull.url,
+            },
+            &Cause::new(step, "pr-left"),
+        )?;
+    }
     Ok(())
 }
 
@@ -3229,6 +3260,8 @@ mod tests {
             }
         }
     }
+
+    mod the_pull_request_a_stop_leaves;
 
     // ----- the runner's `advance: a run left in needs-info` -----
 
