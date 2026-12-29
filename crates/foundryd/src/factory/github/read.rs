@@ -1679,6 +1679,19 @@ struct RawContext {
     context: String,
 }
 
+fn plan_has_no_rulesets(error: &TrackerError) -> bool {
+    let TrackerError::Other {
+        kind: OtherKind::Failed,
+        message,
+    } = error
+    else {
+        return false;
+    };
+    ["Upgrade to GitHub ", " to enable this feature", "HTTP 403"]
+        .iter()
+        .all(|said| message.contains(said))
+}
+
 pub fn branch_rules<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -1694,7 +1707,10 @@ pub fn branch_rules<G: Gh + ?Sized>(
         "--paginate".into(),
     ];
     let expected = "JSON arrays of a branch's rules";
-    let raw: Vec<RawRule> = gh_pages(gh, &args, expected)?;
+    let raw: Vec<RawRule> = match gh_pages(gh, &args, expected) {
+        Err(error) if plan_has_no_rulesets(&error) => return Ok(BranchRules::default()),
+        read => read?,
+    };
     let mut rules = BranchRules::default();
     for rule in raw {
         if !rules.rulesets.contains(&rule.ruleset_id) {
@@ -13316,7 +13332,8 @@ mod tests {
         }
 
         #[test]
-        fn a_private_repo_whose_plan_has_no_rulesets_has_no_rules_and_any_other_refusal_is_an_error() {
+        fn a_private_repo_whose_plan_has_no_rulesets_has_no_rules_and_any_other_refusal_is_an_error()
+         {
             for stderr in [
                 "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
                 "gh: Upgrade to GitHub Team or make this repository public to enable this feature. (HTTP 403)\n",
