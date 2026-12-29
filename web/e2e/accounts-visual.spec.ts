@@ -274,7 +274,9 @@ async function openDialog(page: Page, theme: Theme, session = "fix-login", works
   await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  const palette = page.getByRole("dialog", { name: "Jump to" });
+  await palette.waitFor();
+  await palette.getByRole("option", { name: session }).waitFor();
   await page.keyboard.type(session);
   await page.keyboard.press("Tab");
   await page.getByRole("option", { name: new RegExp(`^New session in ${workspace}`) }).click();
