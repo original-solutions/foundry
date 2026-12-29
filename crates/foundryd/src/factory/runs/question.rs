@@ -579,6 +579,22 @@ mod review_settles {
     }
 
     #[test]
+    fn an_attempt_completed_before_the_newest_answer_does_not_end_its_settles() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &answered_to(1, Vec::new(), Vec::new()));
+        rig.moved(&run(1), State::Building, State::PrOpen);
+        rig.step(&run(2), &reviewed(1, 5));
+        let answers = vec![answer("F5", ChoiceKind::Settle, "this one too")];
+        rig.step(&run(3), &answered_to(2, Vec::new(), answers));
+        let settles = [ReviewSettle {
+            id: "F5".into(),
+            reason: "settled by tom: this one too".into(),
+        }];
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), settles);
+        assert_eq!(kept_settles(&rig.ctx(), &run(4), 12, 1).unwrap(), settles);
+    }
+
+    #[test]
     fn a_second_question_before_a_posted_round_keeps_the_first_answers_settles() {
         let rig = Rig::on_fake();
         rig.step(&run(1), &reviewed(1, 5));

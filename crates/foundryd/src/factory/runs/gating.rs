@@ -1195,6 +1195,7 @@ struct Log {
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
     review_facts: BTreeMap<u32, (String, Option<String>)>,
+    settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
     checks_spent: Duration,
@@ -2011,6 +2012,9 @@ impl Log {
                 if let Some(req) = self.req(Some(k)) {
                     req.review_started = true;
                 }
+            }
+            Step::ReviewSettlesSent { k, ids } => {
+                self.settles_sent.insert(k, ids);
             }
             Step::CouncilBase { k, base } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {

@@ -133,19 +133,42 @@ fn unshown_pass(log: &Log, round: &SavedRound) -> bool {
         && !log.review_passed.contains(&round.k)
 }
 
-fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a Saved>> {
+fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a SavedRound>> {
     let mut states = Vec::new();
     for round in log.saved.iter().rev() {
         if round.k == req.k {
             break;
         }
-        states.push(Some(&round.saved));
+        states.push(Some(round));
         if !unshown_pass(log, round) {
             return states;
         }
     }
     states.push(None);
     states
+}
+
+struct MaySettle {
+    ruled: u64,
+    kept: Vec<String>,
+}
+
+impl MaySettle {
+    fn since(&self, log: &Log, named: Option<&SavedRound>) -> u64 {
+        let counted = named
+            .and_then(|round| log.settles_sent.get(&round.k))
+            .map_or(&[][..], Vec::as_slice);
+        let new = self.kept.iter().filter(|id| !holds(counted, id)).count();
+        self.ruled + new as u64
+    }
+}
+
+fn ids_of(settles: Vec<ReviewSettle>) -> Vec<String> {
+    settles.into_iter().map(|settle| settle.id).collect()
+}
+
+fn holds(ids: &[String], id: &str) -> bool {
+    ids.iter().any(|held| held.eq_ignore_ascii_case(id))
 }
 
 fn summary(saved: &Saved, findings: &[String]) -> String {
@@ -1273,6 +1296,7 @@ impl Gate<'_, '_> {
             Ok(tip) => tip.to_lowercase(),
             Err(error) => return self.request_waits(req, &error),
         };
+        self.settles_sent(req, log, &review.settles)?;
         let review = ReviewSetup { base_sha, ..review };
         let start = ReviewStart {
             project: ctx.project.id,
@@ -1519,13 +1543,37 @@ impl Gate<'_, '_> {
         Some(speaks >= REVIEW_SETTLES_SINCE)
     }
 
-    fn arbiter_settled(&self, req: &Req) -> Result<u64, RunError> {
-        let ruled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
-        if self.reads_settles(req) == Some(false) {
-            return Ok(ruled);
+    fn settles_sent(&self, req: &Req, log: &Log, settles: &[ReviewSettle]) -> Result<(), RunError> {
+        let mut ids: Vec<String> = Vec::new();
+        for settle in settles {
+            if !holds(&ids, &settle.id) {
+                ids.push(settle.id.clone());
+            }
         }
-        let kept = question::kept_settles(self.ctx, self.run, self.pr, req.k)?;
-        Ok(ruled + kept.len() as u64)
+        if ids.is_empty() || log.settles_sent.get(&req.k) == Some(&ids) {
+            return Ok(());
+        }
+        self.write(
+            &Step::ReviewSettlesSent { k: req.k, ids },
+            "review-settles-sent",
+            Some(req.attempt),
+        )?;
+        Ok(())
+    }
+
+    fn may_settle(&self, req: &Req) -> Result<MaySettle, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        let ruled = ruling::arbiter_settled(&events, req.k);
+        if self.reads_settles(req) == Some(false) {
+            return Ok(MaySettle {
+                ruled,
+                kept: Vec::new(),
+            });
+        }
+        let counted = ids_of(ruling::settled_rulings(&events, req.k));
+        let mut kept = ids_of(question::kept_settles(self.ctx, self.run, self.pr, req.k)?);
+        kept.retain(|id| !holds(&counted, id));
+        Ok(MaySettle { ruled, kept })
     }
 
     fn settles(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
@@ -1619,18 +1667,18 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let arbiter_settled = self.arbiter_settled(&req)?;
+        let may_settle = self.may_settle(&req)?;
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()
-            .map(|state_must_name| {
+            .map(|named| {
                 review::verdict(
                     text.as_bytes(),
                     &review::Round {
                         gated: &req.sha,
                         head: &req.sha,
-                        state_must_name,
-                        arbiter_settled,
+                        state_must_name: named.map(|round| &round.saved),
+                        arbiter_settled: may_settle.since(&log, named),
                     },
                 )
             })
