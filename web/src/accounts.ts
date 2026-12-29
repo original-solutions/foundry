@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -126,10 +126,14 @@ export const antigravityOn = (fleet: AgentFleet | undefined, here: string | unde
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   GROK_OPEN ? agentSince("grok", GROK_SINCE, undefined, fleet, here, machine) : undefined;
 
-export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
+function speaksSince(since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
   const speaks = protocolOf(fleet, here, machine);
-  return speaks !== undefined && speaks >= INSTALL_CLI_SINCE;
+  return speaks !== undefined && speaks >= since;
 }
+
+export const installsClis = (fleet: AgentFleet | undefined, here: string | undefined, machine: string) => speaksSince(INSTALL_CLI_SINCE, fleet, here, machine);
+
+export const installsGrok = (fleet: AgentFleet | undefined, here: string | undefined, machine: string) => speaksSince(INSTALL_GROK_SINCE, fleet, here, machine);
 
 export interface CodexPick {
   models: string[];

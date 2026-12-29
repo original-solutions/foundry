@@ -53,7 +53,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::{CODEX_OPEN, KeysMode};
+use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -138,7 +138,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start(INSTALLERS) {
+    match start(INSTALLERS, GROK_OPEN) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -148,7 +148,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start(installers: Installers) -> Result<(), DaemonError> {
+fn start(installers: Installers, grok_open: bool) -> Result<(), DaemonError> {
     search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
@@ -177,7 +177,7 @@ fn start(installers: Installers) -> Result<(), DaemonError> {
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port, installers));
+    let result = runtime.block_on(serve(home.clone(), port, installers, grok_open));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
@@ -351,6 +351,7 @@ pub(crate) struct Seams {
     pub agy: Option<Vec<String>>,
     pub grok: Option<Vec<String>>,
     pub installers: Option<Installers>,
+    pub grok_open: Option<bool>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -409,7 +410,12 @@ fn node_config(
     })
 }
 
-async fn serve(home: PathBuf, port: u16, installers: Installers) -> Result<(), DaemonError> {
+async fn serve(
+    home: PathBuf,
+    port: u16,
+    installers: Installers,
+    grok_open: bool,
+) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
     // trial first copies its secrets out of the login keychain, which can wait on a prompt for
@@ -424,6 +430,7 @@ async fn serve(home: PathBuf, port: u16, installers: Installers) -> Result<(), D
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     config.seams.installers = Some(installers);
+    config.seams.grok_open = Some(grok_open);
     let Node {
         me,
         store,
@@ -892,9 +899,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             })
         }))),
     });
-    let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
-        .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
-        .merge(api::github_sign_in::bare(github_sign_ins));
+    let sign_in_routes =
+        api::accounts::sign_in_bare(sign_ins, seams.grok_open.unwrap_or(GROK_OPEN))
+            .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
+            .merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -2385,6 +2393,19 @@ CODEX
 chmod 755 "$HOME/.local/bin/codex"
 "#;
 
+        const INSTALLS_GROK: &str = r#"bin="${GROK_BIN_DIR:-$HOME/.grok/bin}"
+mkdir -p "$bin"
+cat > "$bin/grok" <<'GROK'
+#!/bin/sh
+case "$*" in
+'login --oauth') echo '{"signed":"in"}' > "$GROK_HOME/auth.json" ;;
+*--version) echo 'grok 1.0.116 (d45bc0d81417)' ;;
+*) exit 64 ;;
+esac
+GROK
+chmod 755 "$bin/grok"
+"#;
+
         #[test]
         fn runs_the_daemon_the_next_test_starts() {
             let Some(script) = std::env::var_os(INSTALLER) else {
@@ -2396,7 +2417,7 @@ chmod 755 "$HOME/.local/bin/codex"
                 // thread reads or writes the environment.
                 unsafe { std::env::set_var(name, value) };
             }
-            start(Installers::stand_in(Path::new(&script))).unwrap();
+            start(Installers::stand_in(Path::new(&script)), true).unwrap();
         }
 
         struct Service {
@@ -2503,7 +2524,7 @@ chmod 755 "$HOME/.local/bin/codex"
             }
         }
 
-        fn machine_with_a_bare_home() -> TempDir {
+        fn machine_with_a_bare_home(installs: &str) -> TempDir {
             let named = |parent: &Path| tempfile::Builder::new().prefix("fd").tempdir_in(parent);
             let root = named(Path::new("/tmp"))
                 .or_else(|_| named(&std::env::temp_dir()))
@@ -2520,32 +2541,44 @@ chmod 755 "$HOME/.local/bin/codex"
                     std::fs::copy(from, at(to)).unwrap();
                 }
             }
-            std::fs::write(at("install.sh"), INSTALLS_CODEX).unwrap();
+            std::fs::write(at("install.sh"), installs).unwrap();
             std::fs::write(at("tailscale"), "#!/bin/sh\nexit 1\n").unwrap();
             let runs = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(at("tailscale"), runs).unwrap();
             root
         }
 
-        fn codex_held(state: &Value, machine: &str) -> Option<bool> {
+        fn held(state: &Value, machine: &str, provider: &str) -> Option<bool> {
             let held = state["held"].get(machine)?;
             let agents = held["agents"].as_array().cloned().unwrap_or_default();
-            Some(agents.iter().any(|agent| agent["provider"] == "codex"))
+            Some(agents.iter().any(|agent| agent["provider"] == provider))
         }
 
         #[test]
         fn installs_codex_signs_in_and_reports_it_without_a_restart() {
-            let root = machine_with_a_bare_home();
+            installs_signs_in_and_reports("codex", INSTALLS_CODEX);
+        }
+
+        #[test]
+        fn installs_grok_signs_in_and_reports_it_without_a_restart() {
+            installs_signs_in_and_reports("grok", INSTALLS_GROK);
+        }
+
+        fn installs_signs_in_and_reports(provider: &str, installs: &str) {
+            let root = machine_with_a_bare_home(installs);
             let mut service = Service::started(root.path());
             let me = service.call("GET", "/api/machines", None).unwrap();
             let machine = me["me"].as_str().unwrap().to_owned();
             let lacks = wait_for("what the machine holds", || {
-                codex_held(&service.state(), &machine)
+                held(&service.state(), &machine, provider)
             });
-            assert!(!lacks, "the machine has Codex before anything installs it");
+            assert!(
+                !lacks,
+                "the machine has {provider} before anything installs it"
+            );
 
             let sign_ins = format!("/api/machines/{machine}/accounts/sign-in");
-            let asked = json!({"provider": "codex", "label": "Work"});
+            let asked = json!({"provider": provider, "label": "Work"});
             let started = service.call("POST", &sign_ins, Some(asked)).unwrap();
             let sign_in = format!("{sign_ins}/{}", started["sign_in"].as_str().unwrap());
             service.sign_in = Some(sign_in.clone());
@@ -2555,8 +2588,8 @@ chmod 755 "$HOME/.local/bin/codex"
             });
             assert_eq!(outcome["state"], "signed_in", "{outcome}");
 
-            wait_for("the machine to report Codex", || {
-                codex_held(&service.state(), &machine)?.then_some(())
+            wait_for("the machine to report what it installed", || {
+                held(&service.state(), &machine, provider)?.then_some(())
             });
             let state = service.state();
             let accounts: Vec<&Value> = state["accounts"]

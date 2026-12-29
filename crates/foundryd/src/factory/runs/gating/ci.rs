@@ -6,13 +6,12 @@ use foundry_proto::state::SessionState;
 
 use super::{
     ARCHIVE_TRIES, Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate,
-    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say,
-    checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names, gone,
+    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_decided, checks_read,
+    checks_say, checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names,
+    gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
-};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, Tracker, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -190,6 +189,10 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
+        let ci_decided = checks_decided(seen, |_, of| of == Some(attempt));
+        if !ci_decided && self.conflict_holds(log, attempt, &pull)? {
+            return self.conflicted(attempt, pull, turn);
+        }
         if let Some(step) = self.gate_session(
             log,
             &Gated::in_ci(wait, &self.ctx.config.required_checks),
@@ -199,14 +202,6 @@ impl Gate<'_, '_> {
         )? {
             return Ok(step);
         }
-        let ci_decided = seen
-            .checks_failed
-            .as_ref()
-            .is_some_and(|failed| failed.attempt == Some(attempt))
-            || seen
-                .checks_timed_out
-                .as_ref()
-                .is_some_and(|timed| timed.attempt == Some(attempt));
         if !ci_decided {
             if log.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) {
                 if let Some(step) = self.drop_session(attempt, log)? {
@@ -214,34 +209,8 @@ impl Gate<'_, '_> {
                 }
                 return self.send_back(attempt, Kind::Review, turn);
             }
-            if self.ctx.config.review_gate
-                && let Some(req) = log
-                    .reviews
-                    .reqs
-                    .iter()
-                    .rev()
-                    .find(|req| {
-                        req.attempt == attempt
-                            && req.session
-                            && !req.cnr
-                            && !req.dropped
-                            && req.ended.is_some()
-                    })
-                    .filter(|req| {
-                        log.saved.iter().any(|round| {
-                            round.k == req.k
-                                && round.saved.status == "open"
-                                && round.saved.head.eq_ignore_ascii_case(&wait.sha)
-                        })
-                    })
-                    .cloned()
-            {
-                return self.settle_review(req, turn);
-            }
-            if self.council()
-                && let Some(req) = log.council_with_findings(attempt, &wait.sha)
-            {
-                return self.settle_council(req.clone(), turn);
+            if let Some(step) = self.settle_open_verdict(log, attempt, &wait.sha, turn)? {
+                return Ok(step);
             }
         }
         let state = self.ctx.view.session_state(self.session);
@@ -384,8 +353,8 @@ impl Gate<'_, '_> {
         {
             return self.checks_ran_out(timed.missing).map(Err);
         }
-        if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull.clone(), turn).map(Err);
+        if self.conflict_holds(log, attempt, pull)? {
+            return self.conflicted(attempt, pull.clone(), turn).map(Err);
         }
         let checks = match self
             .ctx
@@ -710,6 +679,9 @@ impl Gate<'_, '_> {
         }
         if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
             return Ok(step);
+        }
+        if self.conflict_holds(&log, setup.attempt, pull)? {
+            return self.conflicted(setup.attempt, pull.clone(), turn);
         }
         let gated = Gated {
             attempt: setup.attempt,
@@ -1250,7 +1222,7 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, reason)
     }
 
-    fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
+    pub(super) fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
         log.gates
             .reqs
             .iter()
