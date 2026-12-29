@@ -34,7 +34,7 @@ use crate::factory::worker::{
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSettle, Setup};
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
 const UNSURE_REASON: &str =
@@ -64,15 +64,46 @@ pub enum Dispute {
 }
 
 pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
-    let mut settled = 0;
+    settled_rulings(events, round).len() as u64
+}
+
+pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    rulings_since(events, |k| k != round)
+}
+
+pub(super) fn owed_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    let unsent = rounds_sent_none(events);
+    rulings_since(events, |k| k != round && !unsent.contains(&k))
+}
+
+pub(super) fn rounds_sent_none(events: &[RunEvent]) -> BTreeSet<u32> {
+    let mut rounds = BTreeSet::new();
+    for step in events.iter().filter_map(step_text) {
+        if let Step::ReviewSettlesSent { k, ids } = Step::parse(&step) {
+            if ids.is_empty() {
+                rounds.insert(k);
+            } else {
+                rounds.remove(&k);
+            }
+        }
+    }
+    rounds
+}
+
+fn rulings_since(events: &[RunEvent], ends: impl Fn(u32) -> bool) -> Vec<ReviewSettle> {
+    let mut settled = Vec::new();
     for step in events
         .iter()
         .filter_map(step_text)
         .map(|text| Step::parse(&text))
     {
         match step {
-            Step::ReviewSaved { k, .. } if k != round => settled = 0,
-            step => settled += settled_by(step).map_or(0, |(_, ids)| ids.len() as u64),
+            Step::ReviewSaved { k, .. } if ends(k) => settled.clear(),
+            step => settled.extend(
+                settled_by(step)
+                    .into_iter()
+                    .flat_map(|(_, settles)| settles),
+            ),
         }
     }
     settled
@@ -80,13 +111,13 @@ pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
 
 pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {
     let step = step_text(event).map(|text| Step::parse(&text));
-    let Some((k, ids)) = step.and_then(settled_by) else {
+    let Some((k, settles)) = step.and_then(settled_by) else {
         return Vec::new();
     };
-    ids.into_iter().map(|id| (k, id)).collect()
+    settles.into_iter().map(|settle| (k, settle.id)).collect()
 }
 
-fn settled_by(step: Step) -> Option<(u32, Vec<String>)> {
+fn settled_by(step: Step) -> Option<(u32, Vec<ReviewSettle>)> {
     let Step::RulingSaved {
         k,
         comment: Some(_),
@@ -100,8 +131,12 @@ fn settled_by(step: Step) -> Option<(u32, Vec<String>)> {
     }
     let wrong = rulings
         .into_iter()
-        .filter(|ruling| ruling.ruling == Ruled::Wrong);
-    Some((k, wrong.map(|ruling| ruling.id).collect()))
+        .filter(|ruling| ruling.ruling == Ruled::Wrong)
+        .map(|ruling| ReviewSettle {
+            id: ruling.id,
+            reason: ruling.reason,
+        });
+    Some((k, wrong.collect()))
 }
 
 #[derive(Clone, Debug)]
@@ -2157,6 +2192,164 @@ mod director_words {
             RULED_AGAIN_REASON,
             "The build session disputed a finding the Director already ruled on in this run."
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod review_settles {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{arbiter_settled, owed_rulings, settled_rulings};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::{Ruled, Ruling, Step};
+    use crate::workspaces::ReviewSettle;
+
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-2";
+
+    fn step(ms: u64, step: Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("rawphp/softfac", 8, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn saved(ms: u64, k: u32) -> RunEvent {
+        step(
+            ms,
+            Step::ReviewSaved {
+                k,
+                status: "open".into(),
+                round: k.into(),
+                score: "3".into(),
+                head: "cb6b77800000000000000000000000000000000a".into(),
+                blockers: 1,
+                actions: 0,
+                settled: 0,
+                comment: "https://github.com/rawphp/softfac/pull/12#issuecomment-1".into(),
+                ids: vec!["F1".into()],
+            },
+        )
+    }
+
+    fn ruled(ms: u64, k: u32, comment: Option<&str>, rulings: &[(&str, Ruled, &str)]) -> RunEvent {
+        step(
+            ms,
+            Step::RulingSaved {
+                k,
+                comment: comment.map(str::to_owned),
+                rulings: rulings
+                    .iter()
+                    .map(|(id, ruling, reason)| Ruling {
+                        id: (*id).into(),
+                        ruling: *ruling,
+                        reason: (*reason).into(),
+                    })
+                    .collect(),
+            },
+        )
+    }
+
+    fn settle(id: &str, reason: &str) -> ReviewSettle {
+        ReviewSettle {
+            id: id.into(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn the_wrong_rulings_since_the_last_saved_round_are_the_ones_counted() {
+        let events = [
+            saved(1, 1),
+            ruled(
+                2,
+                1,
+                Some(COMMENT),
+                &[("F1", Ruled::Wrong, "an earlier round")],
+            ),
+            saved(3, 2),
+            ruled(
+                4,
+                2,
+                Some(COMMENT),
+                &[
+                    ("F2", Ruled::Wrong, "the caller checks it"),
+                    ("F3", Ruled::Stands, "it is still there"),
+                ],
+            ),
+            ruled(5, 2, Some(COMMENT), &[("F4", Ruled::Wrong, "out of scope")]),
+        ];
+        let expected = vec![
+            settle("F2", "the caller checks it"),
+            settle("F4", "out of scope"),
+        ];
+        assert_eq!(settled_rulings(&events, 3), expected);
+        assert_eq!(arbiter_settled(&events, 3), 2);
+    }
+
+    #[test]
+    fn a_saved_result_of_the_same_round_does_not_end_the_window() {
+        let events = [
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            saved(2, 2),
+        ];
+        assert_eq!(settled_rulings(&events, 2), [settle("F1", "r")]);
+        assert_eq!(arbiter_settled(&events, 2), 1);
+        assert_eq!(settled_rulings(&events, 3), []);
+        assert_eq!(arbiter_settled(&events, 3), 0);
+    }
+
+    #[test]
+    fn a_saved_round_that_was_sent_no_settles_leaves_the_ruling_owed_and_not_counted() {
+        let chose = |ms, k, ids: &[&str]| {
+            let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+            step(ms, Step::ReviewSettlesSent { k, ids })
+        };
+        let mut events = vec![
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            chose(2, 2, &[]),
+            saved(3, 2),
+        ];
+        assert_eq!(owed_rulings(&events, 3), [settle("F1", "r")]);
+        assert_eq!(arbiter_settled(&events, 3), 0);
+        events.extend([chose(4, 3, &["F1"]), saved(5, 3)]);
+        assert_eq!(owed_rulings(&events, 3), [settle("F1", "r")]);
+        assert_eq!(owed_rulings(&events, 4), []);
+    }
+
+    #[test]
+    fn a_saved_round_with_no_recorded_choice_ends_what_is_owed() {
+        let events = [
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            saved(2, 2),
+        ];
+        assert_eq!(owed_rulings(&events, 3), []);
+    }
+
+    #[test]
+    fn a_ruling_not_posted_or_with_an_unsure_line_settles_nothing() {
+        for event in [
+            ruled(1, 1, None, &[("F1", Ruled::Wrong, "r")]),
+            ruled(
+                1,
+                1,
+                Some(COMMENT),
+                &[("F1", Ruled::Wrong, "r"), ("F2", Ruled::Unsure, "r")],
+            ),
+        ] {
+            let events = [event];
+            assert_eq!(settled_rulings(&events, 2), []);
+            assert_eq!(arbiter_settled(&events, 2), 0);
+        }
     }
 }
 
