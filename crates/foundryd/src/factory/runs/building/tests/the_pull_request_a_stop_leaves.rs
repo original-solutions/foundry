@@ -1,7 +1,9 @@
 use super::*;
 use crate::factory::messages::ResumeFrom;
+use crate::factory::runs::resume::{self, ResumeStep};
 use crate::factory::runs::start::{self, ClaimOutcome, StartStep, Wait};
-use crate::factory::worker::Target;
+use crate::factory::runs::stop::{self, StopOutcome, StopStep};
+use crate::factory::worker::{AlwaysHeld, Target};
 use crate::workspaces::Checkout;
 use foundry_proto::settings::SharedSettings;
 
@@ -261,6 +263,46 @@ fn is_not_looked_for_after_a_malformed_result_line_or_the_time_limit() {
     rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
     clock_to(&cell, LIMIT_MS + 1);
     assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+    assert!(lookups(&rig).is_empty());
+    assert_eq!(left(&rig, &run), []);
+}
+
+#[test]
+fn is_not_looked_for_after_a_stop_by_a_person() {
+    let (rig, run) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    let ctx = rig.ctx();
+    let request = stop::request(ctx.ledger, &AlwaysHeld(1), &run).unwrap();
+    assert_eq!(request.outcome, StopOutcome::Recorded);
+    assert_eq!(
+        stop::advance(&ctx, &run).unwrap(),
+        StopStep::Stuck {
+            reason: messages::STOPPED_BY_HAND.into()
+        }
+    );
+    drop(ctx);
+    assert_eq!(last_event(&rig, &run).data["outcome"], "stuck");
+    assert!(lookups(&rig).is_empty());
+    assert_eq!(left(&rig, &run), []);
+}
+
+#[test]
+fn is_not_looked_for_after_a_resume_that_is_refused() {
+    let mut rig = Rig::new();
+    let run = run_id(1);
+    rig.moved(&run, State::Ready, State::Triage);
+    rig.write(&run, launch(Some(BRANCH), None, Some("main")));
+    rig.moved(&run, State::Triage, State::Building);
+    rig.sim.set_labels(&["factory:building"]);
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    rig.view = StoreView::builder().online(rig.machine).build();
+    assert_eq!(
+        resume::advance(&rig.ctx(), &run).unwrap(),
+        ResumeStep::Stuck {
+            reason: messages::CANNOT_CONFIRM.into()
+        }
+    );
+    assert_eq!(last_event(&rig, &run).data["outcome"], "stuck");
     assert!(lookups(&rig).is_empty());
     assert_eq!(left(&rig, &run), []);
 }
