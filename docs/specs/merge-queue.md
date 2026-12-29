@@ -226,7 +226,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 - **Two retries of one failure.** A workflow that re-runs failed jobs acts on pull request runs only. On `foundry-queue/` branches it and Q10's second build would both retry the same failure.
 - **A flaky test costs more here**, because it rebuilds the window. A second build of the same content leaves the candidates behind it standing, and a second failure does not. The trial counts these.
 - **A session that steers the order from a title.** Titles are fenced, the answer is numbers checked against a list, and order cannot affect what may merge.
-- **A build session can still merge** with its own token, as council.md's Risks says. The ruleset is the guard, and this spec does not change it.
+- **A build session can still merge** with its own token, as council.md's Risks says. The ruleset is the guard, and this spec does not change it. A private repository on a GitHub plan without rulesets has no such guard: GitHub accepts a merge from a build session or a person there, and Foundry's checks cover only the merges the queue sends.
 
 ## Testing
 
