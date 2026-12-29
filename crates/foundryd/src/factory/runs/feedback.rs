@@ -279,7 +279,7 @@
 //! `a_refused_comment_followed_by_a_sendable_edit_sends_the_edit` and
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{RunEvent, RunId, RunQueue, RunQueueState};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
@@ -422,10 +422,23 @@ fn cause_step(event: &RunEvent) -> Option<CauseStep> {
 }
 
 pub(in crate::factory) fn resolves_unasked(ctx: &RunContext<'_>, run: &RunId) -> bool {
-    ctx.reads().should_auto_resolve(run)
-        && ctx.settings.project.merge_queue.is_off()
-        && !ctx.settings.project.paused
+    let project = &ctx.settings.project;
+    let reads = ctx.reads();
+    reads.should_auto_resolve(run)
+        && !project.paused
         && !ctx.settings.fleet.paused
+        && (project.merge_queue.is_off() || reads.queue.shown(run).is_some_and(outside_the_queue))
+}
+
+fn outside_the_queue(card: &RunQueue) -> bool {
+    match card.state {
+        RunQueueState::Out => true,
+        RunQueueState::Person => !card
+            .holds
+            .iter()
+            .any(|hold| hold.key.starts_with("sent-back-twice:")),
+        RunQueueState::Testing | RunQueueState::Waiting | RunQueueState::Unknown => false,
+    }
 }
 
 fn regating(seen: &Seen) -> bool {
