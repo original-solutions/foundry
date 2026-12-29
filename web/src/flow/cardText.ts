@@ -36,9 +36,10 @@ export function sessionLook(session: { state: SessionState; since?: number; prov
   const age = session.since === undefined ? undefined : ageText(now - session.since);
   const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
   const name = session.seat ?? (home !== undefined && gateWorkspace(home) ? "gate" : (session.provider ?? "claude"));
-  if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: session.model, age };
+  const model = session.model === name ? undefined : session.model;
+  if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model, age };
   const look = SESSION[session.state];
-  return { dot: look.dot, name, label: look.label, labelLook: look.text, model: session.model, age };
+  return { dot: look.dot, name, label: look.label, labelLook: look.text, model, age };
 }
 
 export function shadowLook(shadow: FlowShadow, card: Placed, now: number): RowLook {
