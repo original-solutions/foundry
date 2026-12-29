@@ -31,6 +31,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
 - A proof stands in for "the tip is the base". The queue sends a merge only when two things were true at its last read: the tree of GitHub's merge of the gated head on the default branch's tip equals the tree of a candidate that passed every required check, and the default branch's tip is still the commit that merge was made on. A candidate built on the tip itself is its own merge. One built on another candidate counts only when GitHub's merge of the gated head on the tip has the same tree. GitHub's `merge_commit_sha` is not that merge, because GitHub does not make it again when the default branch moves (#2247). The queue asks for a new one.
 - One gap stays open. The merge call pins the head and not the base, so a person's merge between the last read and the send can land a combination nobody tested. The queue reads what landed, says on the board when the combination was not tested, and builds the rest again on the new tip.
 - CN11's shadow evidence is not needed to set `auto`. The evidence is the two-week trial in the spec's exit criterion, read from the ledger's `queue-` steps.
+- A private repository on a GitHub plan without rulesets has no branch rules. GitHub answers that read with a 403 that says to upgrade, and the queue reads it as an empty set, so such a project needs `required_checks`. Foundry's own checks are then the only guard: GitHub refuses no merge there, whoever sends it. Any other failure of the read still stops the queue.
 - `autonomy: merge` and a merge queue are never both on. The queue refuses a project whose `autonomy` is not `pr`, and CN8's own merge is not sent while the queue is on.
 - Every machine that could take the coordinator's lease must speak `MERGE_QUEUE_SINCE` before a person can set `press` or `auto`, an offline machine included. An older one that joins later stops the queue. An older coordinator would not know the queue and would merge past it.
 
@@ -40,6 +41,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
 - `crates/foundryd/src/factory/queue/drive/merge.rs`: `merge`, `judged_again`, `lands_as_tested`, `ask_landing`, `read_what_landed`
 - `crates/foundryd/src/factory/queue/rules.rs`: `decide`, `Hold`, `Landing`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `QueueOrdered`, `QueueSentBack`
+- `crates/foundryd/src/factory/github/read.rs`: `branch_rules`, `plan_has_no_rulesets`
 - `crates/foundryd/src/coordinator/edit_rules.rs`: `merge_queue_verdict`
 - `crates/foundryd/src/api/factory.rs`: `queue_cannot_run`
 - `crates/foundry-proto/src/messages.rs`: `MERGE_QUEUE_SINCE`

@@ -1001,7 +1001,7 @@ struct MergeAnswer {
     sha: String,
 }
 
-fn github_refusal(error: &TrackerError) -> Option<(u16, String)> {
+pub(super) fn github_refusal(error: &TrackerError) -> Option<(u16, String)> {
     let TrackerError::Other {
         kind: OtherKind::Failed,
         message,

@@ -109,7 +109,7 @@ What Foundry needs is small: a branch for each pull request being tested, and a 
 | The candidate touches no protected path that the reviewed diff did not. Git can carry an edit into a file another pull request has renamed. Read once the candidate is built, from GitHub's comparison with its parent; one that cannot be read whole counts as touching one. It is a hold as in Q3, under `press` too. A press that names it waives those paths, or the unreadable comparison, for every later candidate of that head | yes, once it has a candidate | yes |
 | The proof (Q8) | | yes |
 
-The project's own conditions stop the queue rather than any one pull request, and the column names the one that failed: the set of required checks is not empty; every active ruleset on the branch reports that the merging login cannot bypass it (CN8, 8); none requires branches to be up to date, because GitHub would then refuse each pull request after the first; and `autonomy` is `pr`. Settings refuses to turn the queue on while one fails.
+The project's own conditions stop the queue rather than any one pull request, and the column names the one that failed: the set of required checks is not empty; every active ruleset on the branch reports that the merging login cannot bypass it (CN8, 8); none requires branches to be up to date, because GitHub would then refuse each pull request after the first; and `autonomy` is `pr`. Settings refuses to turn the queue on while one fails. A private repository whose GitHub plan has no rulesets has none to read: GitHub answers with a 403 that says to upgrade, and that counts as no rules, so its required checks are `required_checks` alone (#2503).
 
 CN8's other conditions are not asked: a clean council pass, `WIN: high` and `RISK: low` seats, `merge.max_lines`, no finding settled by a person, a build outside Vims, and a base equal to the reviewed one. The proof stands in for the base. The rest are Tom's choice of 2026-12-24, and loosen [ADR 0148](../adr/0148-the-factory-merges-only-under-the-councils-merge-rule.md) for a project that sets `auto`.
 
@@ -226,7 +226,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 - **Two retries of one failure.** A workflow that re-runs failed jobs acts on pull request runs only. On `foundry-queue/` branches it and Q10's second build would both retry the same failure.
 - **A flaky test costs more here**, because it rebuilds the window. A second build of the same content leaves the candidates behind it standing, and a second failure does not. The trial counts these.
 - **A session that steers the order from a title.** Titles are fenced, the answer is numbers checked against a list, and order cannot affect what may merge.
-- **A build session can still merge** with its own token, as council.md's Risks says. The ruleset is the guard, and this spec does not change it.
+- **A build session can still merge** with its own token, as council.md's Risks says. The ruleset is the guard, and this spec does not change it. A private repository on a GitHub plan without rulesets has no such guard: GitHub accepts a merge from a build session or a person there, and Foundry's checks cover only the merges the queue sends.
 
 ## Testing
 
