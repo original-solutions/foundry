@@ -1576,6 +1576,10 @@ impl Sessions {
             .map(drop)
     }
 
+    pub async fn antigravity_factory_ready(&self) -> Result<(), SessionError> {
+        self.inner.antigravity_seat_env().await.map(drop)
+    }
+
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
         if !lock(&self.inner.factory).seats.contains_key(&session) {
             return 0;

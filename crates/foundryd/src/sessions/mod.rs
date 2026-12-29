@@ -1427,6 +1427,18 @@ impl Inner {
         Ok(env)
     }
 
+    async fn antigravity_seat_env(&self) -> Result<crate::antigravity::AgyEnv, SessionError> {
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let machine = shared.machine_name(self.me);
+        let env = self.ready_antigravity(&machine).await?;
+        if env.signed_in != Some(true) {
+            return Err(SessionError::Refused(format!(
+                "Foundry could not check that Antigravity is signed in on {machine}."
+            )));
+        }
+        Ok(env)
+    }
+
     async fn prepare_antigravity(
         &self,
         id: SessionId,

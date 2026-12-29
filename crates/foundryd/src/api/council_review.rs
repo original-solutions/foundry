@@ -117,6 +117,8 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
     fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
+    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
@@ -244,6 +246,16 @@ impl CouncilHost for LiveCouncil {
                 .codex_factory_ready()
                 .await
                 .map_err(|error| refused(Failed::Session(error), Provider::Codex))
+        })
+    }
+
+    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .antigravity_factory_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Antigravity))
         })
     }
 
@@ -741,21 +753,40 @@ impl Job {
                 }
             }
         }
+        if asked
+            .iter()
+            .any(|seat| seat.provider == Provider::Antigravity)
+        {
+            match self.host.antigravity_ready().await {
+                Ok(()) => {}
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could(
+                        CouncilNoRun::StartFailed,
+                        format!("an Antigravity seat is not ready: {why}"),
+                        None,
+                    );
+                }
+            }
+        }
         asked.sort_by_key(on_codex);
         let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
         for seat in asked {
             let lens = seat.lens;
             let brief = match seat.provider {
-                Provider::Codex => match tokio::fs::canonicalize(worktree).await {
-                    Ok(whole) => council::codex_brief(lens, &whole),
-                    Err(error) => {
-                        let why = format!("the worktree is not resolved: {error}");
-                        return could(CouncilNoRun::Unprepared, why, None);
+                Provider::Codex | Provider::Antigravity => {
+                    match tokio::fs::canonicalize(worktree).await {
+                        Ok(whole) if seat.provider == Provider::Codex => {
+                            council::codex_brief(lens, &whole)
+                        }
+                        Ok(whole) => council::antigravity_brief(lens, &whole),
+                        Err(error) => {
+                            let why = format!("the worktree is not resolved: {error}");
+                            return could(CouncilNoRun::Unprepared, why, None);
+                        }
                     }
-                },
-                Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => {
-                    council::brief(lens)
                 }
+                Provider::Claude | Provider::Grok | Provider::Unknown => council::brief(lens),
             };
             let start = CouncilStart {
                 provider: seat.provider,
@@ -1037,6 +1068,10 @@ pub(crate) mod test_hosts {
             Box::pin(async { Ok(()) })
         }
 
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
             Box::pin(async { Look::Gone })
         }
@@ -1080,6 +1115,10 @@ pub(crate) mod test_hosts {
 
         fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
             Unfound.codex_ready()
+        }
+
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.antigravity_ready()
         }
 
         fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
@@ -1651,6 +1690,7 @@ mod tests {
         facts_limit: usize,
         scripts: Vec<Script>,
         codex: Option<Refused>,
+        antigravity: Option<Refused>,
         seen: Mutex<Seen>,
     }
 
@@ -1663,11 +1703,19 @@ mod tests {
         }
 
         fn limited(repo: &Repo, scripts: Vec<Script>, facts_limit: usize) -> Scripted {
-            Scripted::of(repo, scripts, facts_limit, None)
+            Scripted::of(repo, scripts, facts_limit, None, None)
         }
 
         fn without_codex(repo: &Repo, scripts: Vec<Script>, codex: Refused) -> Scripted {
-            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex))
+            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex), None)
+        }
+
+        fn without_antigravity(
+            repo: &Repo,
+            scripts: Vec<Script>,
+            antigravity: Refused,
+        ) -> Scripted {
+            Scripted::of(repo, scripts, FACTS_LIMIT, None, Some(antigravity))
         }
 
         fn of(
@@ -1675,6 +1723,7 @@ mod tests {
             scripts: Vec<Script>,
             facts_limit: usize,
             codex: Option<Refused>,
+            antigravity: Option<Refused>,
         ) -> Scripted {
             Scripted(Arc::new(Inner {
                 worktree: repo.path.clone(),
@@ -1682,6 +1731,7 @@ mod tests {
                 facts_limit,
                 scripts,
                 codex,
+                antigravity,
                 seen: Mutex::default(),
             }))
         }
@@ -1761,6 +1811,11 @@ mod tests {
 
         fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
             let refused = self.0.codex.clone();
+            Box::pin(async move { refused.map_or(Ok(()), Err) })
+        }
+
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = self.0.antigravity.clone();
             Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
@@ -1971,6 +2026,92 @@ mod tests {
                 };
                 assert_eq!(start.provider, provider);
                 assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        mod antigravity_seats {
+            use super::*;
+
+            fn on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+                let mut start = start(repo);
+                for seat in &mut start.seats {
+                    if lenses.contains(&seat.lens) {
+                        seat.provider = Provider::Antigravity;
+                        seat.effort = String::new();
+                    }
+                }
+                start
+            }
+
+            async fn read_of(
+                host: &Scripted,
+                repo: &Repo,
+                start: CouncilReviewStart,
+            ) -> CouncilReviewRead {
+                let limit = Duration::from_secs(20);
+                review_of(host, repo, start, limit, limit).await.1
+            }
+
+            #[tokio::test]
+            async fn a_seat_starts_on_antigravity_with_the_brief_that_names_full_paths() {
+                let repo = repo();
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let done = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
+                let worktree = std::fs::canonicalize(&repo.path).unwrap();
+                let mut started = host.started();
+                started.sort_by_key(|(_, start, _)| start.lens as u8);
+                for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
+                    let (provider, brief) = if lens == CouncilLens::ALL[1] {
+                        let brief = council::antigravity_brief(lens, &worktree);
+                        (Provider::Antigravity, brief)
+                    } else {
+                        (Provider::Claude, council::brief(lens))
+                    };
+                    assert_eq!(start.provider, provider);
+                    assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_while_antigravity_is_not_ready() {
+                for at in 0..CouncilLens::ALL.len() {
+                    let repo = repo();
+                    let host = Scripted::without_antigravity(
+                        &repo,
+                        vec![answers(yes(), None); 3],
+                        Refused::Other("Antigravity is not signed in on w1.".to_owned()),
+                    );
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[at..=at])).await;
+
+                    assert_eq!(
+                        read,
+                        could(
+                            CouncilNoRun::StartFailed,
+                            "an Antigravity seat is not ready: Antigravity is not signed in on w1."
+                                .to_owned(),
+                            None,
+                        )
+                    );
+                    assert!(host.started().is_empty(), "the Antigravity seat is {at}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_asks_nothing_of_antigravity() {
+                let repo = repo();
+                let host = Scripted::without_antigravity(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Other("not signed in".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
         }
 
