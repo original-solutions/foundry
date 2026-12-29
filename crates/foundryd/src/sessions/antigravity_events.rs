@@ -15,11 +15,13 @@ use serde_json::{Map, Value};
 
 use super::state::{Hook, INTERRUPT};
 use crate::plain_file::{Access, identity, open_plain};
+use crate::secrets::redact;
 
 pub const JOURNAL: &str = "events.jsonl";
 pub const LESSONS: &str = "lessons.json";
 const TRANSCRIPT: &str = "transcript_full.jsonl";
 const TEXT_AT_MOST: usize = 4 * 1024;
+const ERROR_AT_MOST: usize = 200;
 const WRITTEN_AT_MOST: usize = 1024 * 1024;
 const LINE_AT_MOST: u64 = 4 * 1024 * 1024;
 const LESSONS_AT_MOST: u64 = 4 * 1024 * 1024;
@@ -257,7 +259,7 @@ impl SeatEvents {
         let failed = text(payload.get("terminationReason"))
             .is_some_and(|reason| reason.eq_ignore_ascii_case("error"));
         let answer = if failed {
-            let error = ("error", Some("unknown".into()));
+            let error = ("error", Some(error_of(&payload).into()));
             given(Hook::StopFailure, &payload, [error, at_rest])
         } else {
             let said = text(payload.get("transcriptPath"))
@@ -289,6 +291,18 @@ impl SeatEvents {
             line.insert("session_id".to_owned(), conversation.into());
         }
         Some((Hook::Interrupt, line.into()))
+    }
+}
+
+fn error_of(payload: &Map<String, Value>) -> String {
+    let error = text(payload.get("error")).unwrap_or_default();
+    let line = redact(error)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.is_empty() {
+        true => "unknown".to_owned(),
+        false => line[..line.floor_char_boundary(ERROR_AT_MOST)].to_owned(),
     }
 }
 
@@ -880,6 +894,26 @@ mod tests {
                 assert_eq!(given["hook_event_name"], "StopFailure");
                 assert_eq!(given["error"], "unknown");
                 assert_eq!(given.get("last_assistant_message"), None);
+            }
+        }
+
+        #[test]
+        fn a_failed_turn_says_antigravitys_error_on_one_short_line_with_no_secret() {
+            let told = |error: Value| {
+                let mut failed = payload("Stop");
+                failed["terminationReason"] = json!("ERROR");
+                failed["error"] = error;
+                let (_, given) = SeatEvents::default().translate(failed).unwrap();
+                given["error"].as_str().unwrap().to_owned()
+            };
+            assert_eq!(told(json!("model\n  overloaded")), "model overloaded");
+            assert_eq!(
+                told(json!("dial https://me:hunter2@example.com/v1 failed")),
+                "dial https://***@example.com/v1 failed"
+            );
+            assert_eq!(told(json!("é".repeat(5000))), "é".repeat(100));
+            for none in [json!(""), json!(" \n"), json!(null), json!(7)] {
+                assert_eq!(told(none), "unknown");
             }
         }
 

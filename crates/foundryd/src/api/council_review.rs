@@ -101,6 +101,9 @@ pub(crate) enum Unsent {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedTurn(pub(crate) String);
+
 pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn prepare(
         &self,
@@ -119,7 +122,7 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
     fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
 
@@ -259,10 +262,10 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            look_at(
+            let looked = look_at(
                 || async {
                     sessions
                         .turn_text(session, turn)
@@ -271,7 +274,15 @@ impl CouncilHost for LiveCouncil {
                 },
                 || sessions.all_factory_sessions().contains(&session),
             )
-            .await
+            .await;
+            if !matches!(looked, Look::Ended(_)) {
+                return Ok(looked);
+            }
+            let ended = sessions.turn_text(session, turn).await;
+            match ended.and_then(|text| text.api_error) {
+                Some(cause) => Err(FailedTurn(redact(&cause))),
+                None => Ok(looked),
+            }
         })
     }
 
@@ -897,9 +908,18 @@ impl Job {
                     continue;
                 }
                 match self.host.look(*session, turn).await {
-                    Look::Ended(message) => answers[at] = Some(message),
-                    Look::Running => {}
-                    Look::Gone => {
+                    Ok(Look::Ended(message)) => answers[at] = Some(message),
+                    Ok(Look::Running) => {}
+                    Err(FailedTurn(cause)) => {
+                        let seat = at + 1;
+                        tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
+                        return Err(could(
+                            CouncilNoRun::Ended,
+                            format!("seat {seat}'s turn {turn} failed: {cause}"),
+                            Some(turn),
+                        ));
+                    }
+                    Ok(Look::Gone) => {
                         return Err(could(
                             CouncilNoRun::Ended,
                             format!("seat {} ended before its turn {turn} answer", at + 1),
@@ -1072,8 +1092,12 @@ pub(crate) mod test_hosts {
             Box::pin(async { Ok(()) })
         }
 
-        fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
-            Box::pin(async { Look::Gone })
+        fn look(
+            &self,
+            _session: SessionId,
+            _turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
+            Box::pin(async { Ok(Look::Gone) })
         }
 
         fn send(
@@ -1121,7 +1145,11 @@ pub(crate) mod test_hosts {
             Unfound.antigravity_ready()
         }
 
-        fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+        fn look(
+            &self,
+            session: SessionId,
+            turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
             Unfound.look(session, turn)
         }
 
@@ -1657,6 +1685,7 @@ mod tests {
         one: Option<String>,
         two: Option<String>,
         gone: Option<u64>,
+        failed: Option<(u64, &'static str)>,
         refused_reads: u32,
         start: Option<Refused>,
         start_refused_once: bool,
@@ -1819,7 +1848,11 @@ mod tests {
             Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
-        fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+        fn look(
+            &self,
+            session: SessionId,
+            turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
             let script = self.script(session);
             let sent = self.sent().iter().any(|(id, _)| *id == session);
             let worktree = self.0.worktree.clone();
@@ -1831,14 +1864,19 @@ mod tests {
                     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "seat"]);
                 }
                 if script.gone == Some(turn) {
-                    return Look::Gone;
+                    return Ok(Look::Gone);
+                }
+                if let Some((failed, cause)) = script.failed
+                    && failed == turn
+                {
+                    return Err(FailedTurn(cause.to_owned()));
                 }
                 let answer = match turn {
                     1 => script.one,
                     _ if sent => script.two,
                     _ => None,
                 };
-                answer.map_or(Look::Running, Look::Ended)
+                Ok(answer.map_or(Look::Running, Look::Ended))
             })
         }
 
@@ -2559,6 +2597,37 @@ mod tests {
             assert_eq!(kind, CouncilNoRun::Ended);
             assert_eq!(turn, Some(1));
             all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_turn_failed_is_ended_with_the_cause_of_the_failure() {
+            for turn in [1, 2] {
+                let repo = repo();
+                let failed = Script {
+                    failed: Some((turn, "model overloaded")),
+                    ..answers(yes(), Some(yes()))
+                };
+                let host = Scripted::new(
+                    &repo,
+                    vec![
+                        answers(no_with("FINDING: new | - | x"), Some(yes())),
+                        failed,
+                        answers(yes(), Some(yes())),
+                    ],
+                );
+
+                let (_, read) = review(&host, &repo).await;
+
+                assert_eq!(
+                    could_not_run(&read),
+                    (
+                        CouncilNoRun::Ended,
+                        format!("seat 2's turn {turn} failed: model overloaded"),
+                        Some(turn)
+                    )
+                );
+                all_started_are_ended(&host);
+            }
         }
 
         #[tokio::test]
