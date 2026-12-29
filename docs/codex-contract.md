@@ -86,11 +86,11 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 **The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. Three tests of "C4, one attempt" have changed since, so their lines below say `not run yet`. A spent quota and a plan's limit were not produced, as the accounts had room.
 
-**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". Run them on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
+**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0`, `unbounded_connection_retries = false` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". Run them on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
 
 - The build's lines of C1, C2, C7 and C10 passed.
 - In each of the build's lines of C4, the test printed a `PostModelRequest` that says `failed`. The lines themselves still say `failed`, because their tests also wait for a `Stop`, which Codex does not send and the spec no longer needs.
-- The build's lines of "C4, one attempt" passed. Since #2535 its tests expect what the spec's row says.
+- The build's lines of "C4, one attempt" passed. Its tests of a refused connection and of a failed name lookup still expect 7 attempts, where the spec's row now says one (#2546), so #2551 changes them first. It also changes `codex_failed_turn`, which still waits for the seventh attempt.
 
 The spent-quota lines are the exception. With a key that has room, C4's test prints no failed call and the test of "C4, one attempt" says `not produced`. Either is enough: until a run records the text, the spec's fallback applies.
 

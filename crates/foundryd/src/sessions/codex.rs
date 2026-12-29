@@ -205,7 +205,11 @@ impl Profile<'_> {
                     .chain(lessons.map(str::to_owned))
                     .collect::<Vec<_>>();
                 set("developer_instructions", words.join("\n\n").into());
-                set("features", table([("network_proxy", true.into())]));
+                let features = [
+                    ("network_proxy", true.into()),
+                    ("unbounded_connection_retries", false.into()),
+                ];
+                set("features", table(features));
                 set("tui", table([("resume_cwd", "current".into())]));
                 set(PERMISSIONS, BUILD_PERMISSIONS.into());
                 let build = table([
@@ -1388,7 +1392,10 @@ pub(crate) mod tests {
                      Lessons go in one file."
                 )
             );
-            assert_eq!(profile["features"]["network_proxy"].as_bool(), Some(true));
+            let features = &profile["features"];
+            assert_eq!(features["network_proxy"].as_bool(), Some(true));
+            let endless = features["unbounded_connection_retries"].as_bool();
+            assert_eq!(endless, Some(false));
             let network = &profile["permissions"]["foundry-build"]["network"];
             assert_eq!(network["enabled"].as_bool(), Some(true));
             assert_eq!(network["allow_local_binding"].as_bool(), Some(true));
