@@ -3725,7 +3725,7 @@ mod tests {
                 served.peers.clone(),
                 coordinator,
             )
-            .with_source(source);
+            .with_source(source.clone());
             let kinds = async || {
                 let items = attention.items().await.unwrap();
                 items.iter().map(|item| item.kind).collect::<Vec<_>>()
@@ -3743,6 +3743,13 @@ mod tests {
                 .unwrap();
 
             assert!(!kinds().await.contains(&Kind::ClaudeLoggedOut));
+
+            let mut held = lock(&attention.held);
+            let revision = held.snap.as_ref().unwrap().revision;
+            let joined = BTreeSet::from([served.me, MachineId::random()]);
+            let hit = attention.cached(&mut held, revision, &joined).unwrap();
+            assert_eq!(hit.fleet.online, joined);
+            assert_eq!(source.items(&hit.fleet), Vec::new());
         }
 
         #[test]

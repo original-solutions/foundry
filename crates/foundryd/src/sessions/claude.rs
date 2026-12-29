@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::{
-    GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
-    removed_claude, removed_of, url_name,
+    GITHUB_SIGN_INS, Keys, PROVIDERS, is_at, is_default_login, kept_of, key_name, live_any,
+    live_here, live_of, removed_claude, removed_of, url_name,
 };
 use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
@@ -1656,16 +1656,13 @@ struct Held {
 
 impl Held {
     fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
-        let is_default = self.is_default_dir();
-        move |record| record.default_login && is_default(&record.directory)
+        let dir = self.default_dir.clone();
+        move |record| is_default_login(record, dir.as_deref())
     }
 
     fn is_default_dir(&self) -> impl Fn(&str) -> bool + use<> {
-        let dir = self
-            .default_dir
-            .as_ref()
-            .map(|dir| dir.display().to_string());
-        move |directory| dir.as_deref() == Some(directory)
+        let dir = self.default_dir.clone();
+        move |directory| is_at(directory, dir.as_deref())
     }
 
     async fn read(&self) -> Result<(Vec<AccountRecord>, SharedSettings), SessionError> {

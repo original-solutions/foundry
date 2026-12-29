@@ -39,6 +39,14 @@ pub(crate) fn removed_of(settings: &SharedSettings, provider: Provider) -> BTree
         .unwrap_or_default()
 }
 
+pub(crate) fn is_default_login(record: &AccountRecord, default_dir: Option<&Path>) -> bool {
+    record.default_login && is_at(&record.directory, default_dir)
+}
+
+pub(crate) fn is_at(directory: &str, dir: Option<&Path>) -> bool {
+    dir.is_some_and(|dir| dir.display().to_string() == directory)
+}
+
 pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
     removed_of(settings, Provider::Claude)
 }
@@ -1349,12 +1357,8 @@ impl Inner {
     }
 
     async fn is_lapsed_default(&self, record: &AccountRecord) -> bool {
-        let at_default = self
-            .default_dir
-            .get()
-            .is_some_and(|dir| dir.display().to_string() == record.directory);
-        record.default_login
-            && at_default
+        let default_dir = self.default_dir.get().map(PathBuf::as_path);
+        is_default_login(record, default_dir)
             && (record.status == AccountStatus::SignedOut
                 || matches!(
                     claude_auth::logged_in(&self.claude, None).await,
