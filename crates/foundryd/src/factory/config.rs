@@ -3037,7 +3037,7 @@ factory:
             const BOTH: &[&str] = &["rust", "web", "e2e"];
             const MACOS: &[&str] = &["rust", "e2e", "macos"];
             const RELEASE_CFG: &[&str] = &["rust", "e2e", "release_cfg", "macos"];
-            let cases: [(&str, &[&str]); 49] = [
+            let cases: [(&str, &[&str]); 52] = [
                 ("README.md", BOTH),
                 ("docs/specs/README.md", BOTH),
                 ("docs/install.md", BOTH),
@@ -3070,6 +3070,9 @@ factory:
                 ("crates/foundryd/src/lib.rs", MACOS),
                 ("crates/foundryd/src/main.rs", MACOS),
                 ("crates/foundryd/src/process.rs", MACOS),
+                ("crates/foundryd/src/accounts.rs", MACOS),
+                ("crates/foundryd/src/storage.rs", MACOS),
+                ("crates/foundryd/src/test_env.rs", MACOS),
                 ("crates/foundryd/src/workspaces/writable.rs", MACOS),
                 ("crates/foundryd/src/secrets.rs", RELEASE_CFG),
                 ("crates/foundryd/src/daemon/listen.rs", RELEASE_CFG),
@@ -3461,6 +3464,28 @@ factory:
             }
             assert!(read.len() >= 3, "{read:?}");
             assert_each_sets("web", &read);
+        }
+
+        #[test]
+        fn every_daemon_file_with_code_only_macos_builds_or_runs_sets_the_macos_flag() {
+            const MACOS_ONLY: [&str; 2] = [
+                concat!("target_os", " = \"macos\""),
+                concat!("not(target_os", " = \"linux\")"),
+            ];
+            let files: BTreeSet<String> = rs_files_with(&crate_dir().join("src"), |text| {
+                MACOS_ONLY.iter().any(|code| text.contains(code))
+            })
+            .iter()
+            .map(|file| {
+                let inside = file.strip_prefix(crate_dir()).unwrap();
+                format!("crates/foundryd/{}", inside.display())
+            })
+            .collect();
+            for known in ["accounts", "secrets", "storage", "test_env"] {
+                let known = format!("crates/foundryd/src/{known}.rs");
+                assert!(files.contains(&known), "{known} is not in {files:?}");
+            }
+            assert_each_sets("macos", &files);
         }
 
         #[test]
