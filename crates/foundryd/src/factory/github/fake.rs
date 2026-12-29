@@ -5269,6 +5269,66 @@ mod merge_queue {
         }
     }
 
+    mod the_push_runs_of_a_queue_branch {
+        use super::*;
+
+        const OTHER: &str = "foundry-queue/13-1";
+
+        fn running() -> FakeGitHub {
+            let hub = hub();
+            for (id, branch) in [(1, CANDIDATE), (2, OTHER)] {
+                hub.put_ref_run(
+                    REPO,
+                    a_run(id, branch, "in_progress"),
+                    vec![a_job("check", "in_progress", None)],
+                );
+            }
+            hub
+        }
+
+        fn state(hub: &FakeGitHub, branch: &str) -> (RefCheckState, String) {
+            let names = ["check".to_owned()];
+            let check = hub
+                .ref_checks(REPO, TIP, "push", branch, &names)
+                .unwrap()
+                .remove(0);
+            (check.state, check.conclusion)
+        }
+
+        #[test]
+        fn a_cancel_ends_only_the_unfinished_runs_of_its_branch_and_is_recorded() {
+            let hub = running();
+            let before = state(&hub, OTHER);
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(1));
+            assert_eq!(
+                state(&hub, CANDIDATE),
+                (RefCheckState::Failed, "cancelled".into())
+            );
+            assert_eq!(state(&hub, OTHER), before);
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(0));
+            let asked = (Op::CancelQueueRuns, CANDIDATE.to_string());
+            assert_eq!(hub.writes(), vec![asked.clone(), asked]);
+        }
+
+        #[test]
+        fn a_branch_that_is_not_a_candidates_is_left_without_a_call() {
+            let hub = running();
+            for branch in ["foundry-queue-build/12-1", "main"] {
+                assert_eq!(hub.cancel_queue_runs(REPO, branch), Ok(0));
+            }
+            assert!(hub.cancel_queue_runs(REPO, "foundry-queue/a/b").is_err());
+            assert!(hub.calls().is_empty());
+        }
+
+        #[test]
+        fn a_cancel_can_be_refused() {
+            let hub = running();
+            hub.fail(Op::CancelQueueRuns, 1);
+            assert!(hub.cancel_queue_runs(REPO, CANDIDATE).is_err());
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(1));
+        }
+    }
+
     #[test]
     fn a_run_on_a_queue_branch_never_changes_how_the_tip_reads() {
         let hub = hub();
