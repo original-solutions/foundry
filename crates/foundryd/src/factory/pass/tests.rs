@@ -6148,6 +6148,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                     None,
                     Some(RunQueueState::Testing),
                     Some(RunQueueState::Waiting),
+                    Some(RunQueueState::Unknown),
                 ] {
                     let why = format!("{mode:?} {card:?}");
                     if let Some(state) = card {
