@@ -6416,6 +6416,28 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             }
 
             #[test]
+            fn starts_when_a_slot_frees_for_one_out_of_the_queue() {
+                for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                    let (mut rig, run) = mergeable_run();
+                    rig.project_settings(|p| p.merge_queue = mode);
+                    rig.fleet_settings(|f| f.max_runs = 0);
+                    conflicting(&rig);
+                    queue_shows(&rig, &run, RunQueueState::Out, &[]);
+                    let report = quiet_pass(&mut rig);
+                    assert_eq!(asked_by(&rig, &run), vec![CauseStep::Pass], "{report:?}");
+                    assert_eq!(rounds(&rig, &run), Vec::<serde_json::Value>::new());
+                    let status = report.status.as_ref().unwrap();
+                    let [waits] = &status.feedback_waiting[..] else {
+                        panic!("{mode:?}: {report:?}");
+                    };
+                    assert_eq!(waits.run.as_ref(), Some(&run), "{mode:?}");
+                    assert_eq!(waits.reason, NO_SLOT, "{mode:?}");
+                    let report = slot_frees(&mut rig);
+                    started(&rig, &run, &report);
+                }
+            }
+
+            #[test]
             fn is_not_started_when_the_read_before_it_finds_its_reason_gone() {
                 type Change = fn(&mut Rig, &RunId);
                 let resolved: Change = |rig, _| github_says(rig, "MERGEABLE", "CLEAN");

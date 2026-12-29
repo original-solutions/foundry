@@ -648,6 +648,7 @@ mod candidate_files {
 mod sent_back_twice_starts_no_round_unasked {
     use super::*;
     use crate::factory::github::Mergeable;
+    use crate::factory::ledger::events::{Cause, CauseStep};
     use crate::factory::queue::rules::BETWEEN_ASKS_MS;
     use crate::factory::queue_records::OUT_LABEL;
     use crate::factory::runs::{feedback, stop};
@@ -845,6 +846,30 @@ mod sent_back_twice_starts_no_round_unasked {
             queue.restart();
             shows(&queue, RunQueueState::Out, &[]);
             assert!(!starts_its_round(&queue), "restarted, stopped: {stopped}");
+        }
+    }
+
+    #[test]
+    fn below_the_cap_a_round_that_waits_can_still_start() {
+        for asked_by in [CauseStep::Pass, CauseStep::Operator] {
+            let mut queue = sent_back_once();
+            conflicts(&queue);
+            let asked = Event::StepChanged {
+                step: Step::ConflictsAsked.to_string(),
+            };
+            let cause = Cause::new(asked_by, "test");
+            let ledger = &queue.rig.ledger;
+            ledger.write(&queue.run(12), &asked, &cause).unwrap();
+            if asked_by == CauseStep::Pass {
+                a_check_fails(&queue);
+            }
+            for restarted in [false, true] {
+                if restarted {
+                    queue.restart();
+                }
+                shows(&queue, RunQueueState::Out, &[]);
+                assert!(starts_its_round(&queue), "{asked_by:?} {restarted}");
+            }
         }
     }
 
