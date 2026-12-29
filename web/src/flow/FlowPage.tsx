@@ -197,7 +197,7 @@ export function FlowPage({
   const showCard = useShowCard();
   const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
-  const [chosen, setChosen] = useState<{ key: string; id: string }>();
+  const [chosen, setChosen] = useState<{ key: string; id: string; peek: boolean }>();
   const [stepped, setStepped] = useState<{ key?: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const [facing, setFacing] = useState<{ key: string; id: string }>();
@@ -220,10 +220,14 @@ export function FlowPage({
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
   };
   const selected = chosen && followed(board, chosen.key, chosen.id);
+  const follow = (card: Placed) => setChosen({ key: card.key, id: idOf(card), peek: hasPeek(card) });
   const choose = (card: Placed) => {
-    if (card.key !== selected?.key) setChosen({ key: card.key, id: idOf(card) });
+    if (card.key !== selected?.key) follow(card);
   };
-  if (peekOpen && selected !== undefined && !hasPeek(selected)) setPeekOpen(false);
+  if (selected !== undefined && hasPeek(selected) !== chosen?.peek) {
+    follow(selected);
+    setPeekOpen(false);
+  }
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });
