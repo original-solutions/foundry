@@ -17,6 +17,7 @@ import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from ".
 import { forgetColumn } from "./columnInView";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
+import { RECENT_KEY } from "./recent";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { look } from "./look";
 import { useFlowBoard } from "./useFlowBoard";
@@ -3674,5 +3675,212 @@ describe("dismissed Need you cards", () => {
     await showDismissed([], { items: [DEMO], dismissed: [] });
     expect(await within(need()).findByRole("heading", { name: "demo factory is idle" })).toBeDefined();
     expect(within(need()).queryByRole("button", { name: /^Dismissed/ })).toBeNull();
+  });
+});
+
+describe("the recently viewed strip on Flow", () => {
+  const runs = [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" }), holding(3, ME, { title: "three" })];
+  const board = (over: Partial<FleetState> = {}) => fleet({ factory: { p1: status("p1", { runs, ready: [ready(10)] }) }, ...over });
+  const recent = () => screen.queryByRole("region", { name: "Recently viewed" });
+  const pills = () => (recent() === null ? [] : within(recent()!).queryAllByRole("listitem").map((pill) => pill.textContent?.replace(/\s+/g, " ").trim()));
+  const pill = (name: string) => within(recent()!).getByRole("button", { name: new RegExp(name) });
+  const card = (name: string) => screen.getByRole("article", { name });
+  const peek = () => screen.queryByRole("complementary", { name: "Peek" });
+  const peeked = () => peek()?.querySelector("span")?.textContent;
+  const press = (key: string) => fireEvent.keyDown(document.body, { key });
+  const saw = (...issues: number[]) => {
+    const entries = issues.map((issue) => ({ key: `o__r__${issue}__1`, id: `p1#${issue}`, title: `was ${issue}`, viewedColumn: "building", project: "p1", issue }));
+    localStorage.setItem(RECENT_KEY, JSON.stringify(entries));
+  };
+  const kept = () => (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as { id: string }[]).map((entry) => entry.id);
+  const ONE = "#1 one Building";
+  const TWO = "#2 two Building";
+  const THREE = "#3 three Building";
+
+  it("shows no strip before a card is viewed", async () => {
+    await showFlow(board());
+    expect(recent()).toBeNull();
+  });
+
+  it("puts a card picked on the board first at once, and sits between the slots and the columns", async () => {
+    await showFlow(board());
+    fireEvent.click(card("one"));
+    expect(pills()).toEqual([ONE]);
+    fireEvent.click(card("two"));
+    expect(pills()).toEqual([TWO, ONE]);
+    fireEvent.click(card("one"));
+    expect(pills()).toEqual([ONE, TWO]);
+    expect(strip().compareDocumentPosition(recent()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(recent()!.compareDocumentPosition(screen.getByRole("region", { name: "Need you" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("records a ready card whose issue a click opens", async () => {
+    vi.stubGlobal("open", vi.fn());
+    await showFlow(board({ settings: settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }] }) }));
+    fireEvent.click(card("issue 10"));
+    expect(pills()).toEqual(["#10 issue 10 Up next"]);
+  });
+
+  it("records nothing while j and k only step, then the card Space opens", async () => {
+    await showFlow(board());
+    press("j");
+    press("j");
+    expect(recent()).toBeNull();
+    press("j");
+    press(" ");
+    expect(peek()).not.toBeNull();
+    expect(pills()).toEqual([TWO]);
+  });
+
+  it("records the card j reached with the peek open once Space closes it", async () => {
+    await showFlow(board());
+    fireEvent.click(card("one"));
+    press("j");
+    expect(peeked()).toBe("o__r__2__1");
+    expect(pills()).toEqual([ONE]);
+    press(" ");
+    expect(peek()).toBeNull();
+    expect(pills()).toEqual([TWO, ONE]);
+  });
+
+  it("records each card the walk through Need you shows, after the one the peek showed", async () => {
+    saw(3, 2, 1);
+    const held = (issue: number) => heldUp({ run: `o__r__${issue}__1`, title: `held ${issue}`, reason: "why" });
+    await showFlow(board({ factory: { p1: status("p1", { runs, held_up: [held(7), held(8)] }) } }));
+    fireEvent.click(pill("one"));
+    await waitFor(() => expect(peeked()).toBe("o__r__1__1"));
+    fireEvent.click(screen.getByRole("button", { name: "Go through what needs you, one by one" }));
+    expect(kept()).toEqual(["p1#7", "p1#1", "p1#3", "p1#2"]);
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "NEED YOU" }), { key: "j" });
+    expect(kept()).toEqual(["p1#8", "p1#7", "p1#1", "p1#3", "p1#2"]);
+  });
+
+  it("records the card named by card=", async () => {
+    saw(1);
+    const { router } = await showFlow(board());
+    act(() => void router.navigate({ to: "/", search: { card: "o__r__2__1" } }));
+    await waitFor(() => expect(peeked()).toBe("o__r__2__1"));
+    expect(pills()).toEqual([TWO, ONE]);
+  });
+
+  it("selects, focuses and peeks a clicked pill's card, and keeps the order until the peek closes", async () => {
+    saw(3, 2, 1);
+    const { router } = await showFlow(board());
+    fireEvent.click(pill("one"));
+    await waitFor(() => expect(peeked()).toBe("o__r__1__1"));
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(card("one"));
+    expect(pill("one").getAttribute("aria-current")).toBe("true");
+    fireEvent.click(pill("two"));
+    await waitFor(() => expect(peeked()).toBe("o__r__2__1"));
+    expect(pills()).toEqual([THREE, TWO, ONE]);
+    expect(router.state.location.search).toEqual({});
+    fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
+    expect(peek()).toBeNull();
+    expect(pills()).toEqual([TWO, THREE, ONE]);
+  });
+
+  it("leaves a browsed pill where it is when another card is picked on the board", async () => {
+    saw(3, 2, 1);
+    await showFlow(board());
+    fireEvent.click(pill("one"));
+    await waitFor(() => expect(peeked()).toBe("o__r__1__1"));
+    fireEvent.click(card("two"));
+    expect(pills()).toEqual([TWO, THREE, ONE]);
+  });
+
+  describe("opening a terminal", () => {
+    const manual = () => board({ records: [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")] });
+    const show = () => showFlow({ ...manual(), machines: [machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] })] });
+    const saveManual = () => {
+      saw(3);
+      const [three] = JSON.parse(localStorage.getItem(RECENT_KEY)!) as unknown[];
+      localStorage.setItem(RECENT_KEY, JSON.stringify([three, { key: "w1", id: "w1", title: "first", viewedColumn: "building" }]));
+    };
+
+    it.each([["metaKey"], ["ctrlKey"]])("promotes a pill and opens its lead terminal on %s-click", async (key) => {
+      saveManual();
+      const { router } = await show();
+      fireEvent.click(pill("first"), { [key]: true });
+      expect(kept()).toEqual(["w1", "p1#3"]);
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t-w1"));
+    });
+
+    it("promotes the browsed pill when Enter opens its lead terminal", async () => {
+      saveManual();
+      const { router } = await show();
+      fireEvent.click(pill("first"));
+      await waitFor(() => expect(peek()).not.toBeNull());
+      expect(kept()).toEqual(["p1#3", "w1"]);
+      press("Enter");
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t-w1"));
+      expect(kept()).toEqual(["w1", "p1#3"]);
+    });
+  });
+
+  it("opens the cut column and lifts the filter that hides a clicked pill's card", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `job ${i + 1}` }));
+    saw(8);
+    setFlowFilter({ machine: OTHER });
+    await showFlow({ ...board({ factory: { p1: status("p1", { runs: many }) } }), machines: [machine(ME, "studio"), machine(OTHER, "mini")] });
+    expect(screen.queryByRole("article", { name: "job 8" })).toBeNull();
+    fireEvent.click(pill("job 8"));
+    await waitFor(() => expect(document.activeElement).toBe(card("job 8")));
+    expect(peeked()).toBe("o__r__8__1");
+    expect(screen.getByLabelText<HTMLSelectElement>("Filter by machine").value).toBe("");
+  });
+
+  it("keeps the peek and the selection on a card whose key changes as it moves, and says where it moved from", async () => {
+    const setView = await showLive(board());
+    fireEvent.click(card("one"));
+    const shown = peek();
+    act(() => setView(board({ factory: { p1: status("p1", { runs: runs.slice(1), held_up: [heldUp({ run: "o__r__1__2", title: "one", reason: "why" })] }) } })));
+    expect(peek()).toBe(shown);
+    expect(peeked()).toBe("o__r__1__2");
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    expect(within(screen.getByRole("region", { name: "Need you" })).getByRole("article", { name: "one" })).toBeDefined();
+    expect(pills()).toEqual(["#1 one Need you from Building"]);
+    fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
+    expect(document.activeElement).toBe(card("one"));
+    expect(pills()).toEqual(["#1 one Need you"]);
+  });
+
+  it("holds back a pill whose card is not on the board until the factory's state is in, then says it is gone", async () => {
+    saw(9);
+    const setView = await showLive(board({ factory: undefined, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }], project_factory: { p1: { on: true } } as never }) }));
+    expect(recent()).toBeNull();
+    act(() => setView(board()));
+    await waitFor(() => expect(pills()).toEqual(["#9 was 9 Gone"]));
+  });
+
+  it("moves focus to the board when Clear or a dismissed pill takes it away", async () => {
+    saw(1, 9);
+    await showFlow(board());
+    await waitFor(() => expect(pills()).toEqual([ONE, "#9 was 9 Gone"]));
+    fireEvent.click(within(recent()!).getByRole("button", { name: "Dismiss was 9 from recently viewed" }));
+    expect(pills()).toEqual([ONE]);
+    expect(document.activeElement?.tagName).toBe("ARTICLE");
+    fireEvent.click(within(recent()!).getByRole("button", { name: "Clear recently viewed" }));
+    expect(recent()).toBeNull();
+    expect(document.activeElement?.tagName).toBe("ARTICLE");
+  });
+
+  it("gives way to the Blocked view a pill opens on a phone, and has that card first when it is back", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    localStorage.setItem(RECENT_KEY, JSON.stringify([1, 11].map((issue) => ({ key: issue === 1 ? "o__r__1__1" : "p1#11", id: `p1#${issue}`, title: "", viewedColumn: issue === 1 ? "building" : "next", project: "p1", issue }))));
+    await showFlow(board({ factory: { p1: status("p1", { runs, ready: [ready(11, [1])] }) } }));
+    expect(pills()).toEqual([ONE, "#11 issue 11 Up next"]);
+    fireEvent.click(pill("issue 11"));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined());
+    expect(recent()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(pills()).toEqual(["#11 issue 11 Up next", ONE]));
+  });
+
+  it("is hidden on the launchpad", async () => {
+    saw(9);
+    await showFlow(fleet({}));
+    expect(launchpads.seen.length).toBeGreaterThan(0);
+    expect(recent()).toBeNull();
   });
 });
