@@ -3443,7 +3443,7 @@ mod tests {
         };
         use foundry_proto::ids::AccountId;
         use foundry_proto::messages::PROTOCOL;
-        use foundry_proto::settings::CouncilLens;
+        use foundry_proto::settings::{CouncilLens, CouncilSeat};
 
         use super::*;
 
@@ -3522,15 +3522,21 @@ mod tests {
             view.build()
         }
 
+        pub(super) fn seat_of(
+            settings: &mut SharedSettings,
+            lens: CouncilLens,
+        ) -> &mut CouncilSeat {
+            let council = &mut settings.council;
+            match lens {
+                CouncilLens::Correctness => &mut council.correctness,
+                CouncilLens::ShippingRisk => &mut council.shipping_risk,
+                CouncilLens::Intent => &mut council.intent,
+            }
+        }
+
         fn on_codex(mut settings: SharedSettings, lenses: &[CouncilLens]) -> SharedSettings {
             for lens in lenses {
-                let council = &mut settings.council;
-                let seat = match lens {
-                    CouncilLens::Correctness => &mut council.correctness,
-                    CouncilLens::ShippingRisk => &mut council.shipping_risk,
-                    CouncilLens::Intent => &mut council.intent,
-                };
-                seat.codex = Some(AgentModel {
+                seat_of(&mut settings, *lens).codex = Some(AgentModel {
                     model: "gpt-5.5-codex".into(),
                     effort: "high".into(),
                 });
@@ -3800,10 +3806,14 @@ mod tests {
     mod codex_builds;
 
     mod grok_seat {
-        use foundry_proto::factory::{AccountStatus, AgentCan, AgentHeld, ClaudeCode, Provider};
+        use foundry_proto::factory::{
+            AccountStatus, AgentCan, AgentHeld, AgentModel, ClaudeCode, Provider,
+        };
+        use foundry_proto::settings::{CouncilLens, CouncilSeat, SeatAgent};
 
-        use super::codex_seats::{able, key, named, view};
+        use super::codex_seats::{able, key, named, seat_of, view};
         use super::*;
+        use crate::sessions::factory::CouncilStart;
 
         const NEEDS: [Need; 2] = [Need::Council, Need::Shadow];
         const ONE_GROK: [Provider; 3] = [Provider::Claude, Provider::Grok, Provider::Claude];
@@ -3862,6 +3872,97 @@ mod tests {
                 for need in NEEDS {
                     assert_eq!(placed(&view, &settings, ONE_GROK, need), Ok(second));
                 }
+            }
+        }
+
+        fn seat_on(provider: Provider) -> CouncilSeat {
+            CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider,
+                    model: "a-model".into(),
+                    effort: Some("high".into()),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        #[test]
+        fn a_council_whose_settings_name_a_grok_seat_goes_only_to_a_machine_that_can_run_one() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            for lens in CouncilLens::ALL {
+                let mut settings = named(two().2, &[(b, "b"), (c, "c")]);
+                *seat_of(&mut settings, lens) = seat_on(Provider::Grok);
+                let who = For::project(LOGIN, &settings, ProjectId::random());
+                for (first, second) in [(b, c), (c, b)] {
+                    let view = view(
+                        &[
+                            (first, held(vec![agent(Provider::Grok, unable("no"))])),
+                            (second, held(vec![agent(Provider::Grok, able())])),
+                        ],
+                        [],
+                    );
+                    for need in NEEDS {
+                        assert_eq!(
+                            place_check(
+                                &view,
+                                &settings,
+                                who.clone(),
+                                need,
+                                &|_| 0,
+                                &ForGates::default()
+                            )
+                            .map_err(|refused| refused.reasons),
+                            Ok(second),
+                            "{lens:?} {need:?}"
+                        );
+                    }
+                    assert_eq!(seats_wait(&view, &who, first).as_deref(), Some("no"));
+                    assert_eq!(seats_wait(&view, &who, second), None);
+                }
+            }
+        }
+
+        #[test]
+        fn a_seat_is_placed_on_the_agent_it_starts_on() {
+            let project = ProjectId::random();
+            let codex = || {
+                Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "high".into(),
+                })
+            };
+            for (seat, provider) in [
+                (CouncilSeat::default(), Provider::Claude),
+                (seat_on(Provider::Claude), Provider::Claude),
+                (seat_on(Provider::Codex), Provider::Codex),
+                (seat_on(Provider::Grok), Provider::Grok),
+                (
+                    CouncilSeat {
+                        codex: codex(),
+                        ..CouncilSeat::default()
+                    },
+                    Provider::Codex,
+                ),
+                (
+                    CouncilSeat {
+                        codex: codex(),
+                        ..seat_on(Provider::Grok)
+                    },
+                    Provider::Grok,
+                ),
+            ] {
+                let mut settings = two().2;
+                for lens in CouncilLens::ALL {
+                    *seat_of(&mut settings, lens) = seat.clone();
+                }
+                let start = CouncilStart::for_seat(project, CouncilLens::Intent, &settings);
+                assert_eq!(start.provider, provider, "{seat:?}");
+                let who = For::project(LOGIN, &settings, project);
+                assert_eq!(
+                    who,
+                    who.clone().seats_on(&settings, [provider; 3]),
+                    "{seat:?}"
+                );
             }
         }
 

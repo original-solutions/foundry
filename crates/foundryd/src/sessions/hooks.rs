@@ -4996,6 +4996,25 @@ mod grok_seat {
     }
 
     #[test]
+    fn a_read_or_a_listing_with_no_path_means_the_folder_the_seat_runs_in() {
+        let s = seat();
+        for (tool, input) in [
+            ("read_file", json!({})),
+            ("read_file", json!({"target_file": null})),
+            ("read_file", json!({"offset": 1, "limit": 20})),
+            ("list_dir", json!({})),
+            ("list_dir", json!({"target_directory": null})),
+            ("list_dir", json!(null)),
+        ] {
+            assert_eq!(s.asked(tool, input.clone()), Ok(()), "{tool} {input}");
+            let mut elsewhere = s.call(tool, input.clone());
+            elsewhere["cwd"] = json!(s.root);
+            let refusal = s.refused(&elsewhere).expect_err(tool);
+            assert!(refusal.counted, "{tool} {input}");
+        }
+    }
+
+    #[test]
     fn a_relative_path_is_read_from_the_folder_the_payload_names() {
         let s = seat();
         let mut payload = s.call("read_file", json!({"target_file": "first.md"}));
@@ -5037,10 +5056,14 @@ mod grok_seat {
     fn a_read_that_names_nothing_readable_is_refused() {
         let s = seat();
         for (tool, input) in [
-            ("read_file", json!({})),
             ("read_file", json!({"file_path": s.worktree})),
+            (
+                "read_file",
+                json!({"target_file": null, "path": "/etc/passwd"}),
+            ),
             ("read_file", json!({"target_file": 1})),
-            ("list_dir", json!({})),
+            ("list_dir", json!({"path": s.root})),
+            ("list_dir", json!({"paths": [s.root]})),
             ("list_dir", json!({"target_directory": [s.worktree]})),
             ("grep", json!({"pattern": "x", "path": [s.worktree]})),
         ] {
