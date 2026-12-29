@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::progress::{Seen, read_progress, step_text};
@@ -301,6 +302,33 @@ pub(super) fn answered_paragraph(
     Ok(None)
 }
 
+#[derive(Default)]
+pub(super) struct FindingIds(BTreeSet<String>);
+
+impl FindingIds {
+    pub(super) fn holds(&self, id: &str) -> bool {
+        self.0.contains(&id.to_ascii_uppercase())
+    }
+
+    pub(super) fn insert(&mut self, id: &str) -> bool {
+        self.0.insert(id.to_ascii_uppercase())
+    }
+}
+
+impl<'a> Extend<&'a str> for FindingIds {
+    fn extend<I: IntoIterator<Item = &'a str>>(&mut self, ids: I) {
+        self.0.extend(ids.into_iter().map(str::to_ascii_uppercase));
+    }
+}
+
+impl<'a> FromIterator<&'a str> for FindingIds {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(ids: I) -> Self {
+        let mut held = Self::default();
+        held.extend(ids);
+        held
+    }
+}
+
 pub(super) fn kept_settles(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -309,7 +337,7 @@ pub(super) fn kept_settles(
 ) -> Result<Vec<ReviewSettle>, RunError> {
     let mut posted = 0;
     let mut settles = Vec::new();
-    let mut decided: Vec<String> = Vec::new();
+    let mut decided = FindingIds::default();
     for attempt in (1..=run.attempt()).rev() {
         let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
         let events = ctx.ledger.read(&held)?;
@@ -324,12 +352,8 @@ pub(super) fn kept_settles(
                 break;
             }
             let kept = answered.settled(&ctx.settings.project.director);
-            settles.extend(kept.into_iter().filter(|settle| {
-                !decided
-                    .iter()
-                    .any(|newer| newer.eq_ignore_ascii_case(&settle.id))
-            }));
-            decided.extend(answered.ids().map(str::to_owned));
+            settles.extend(kept.into_iter().filter(|settle| !decided.holds(&settle.id)));
+            decided.extend(answered.ids());
         }
     }
     Ok(settles)

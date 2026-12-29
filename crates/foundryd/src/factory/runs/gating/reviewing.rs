@@ -24,6 +24,7 @@ use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
+use crate::factory::runs::question::FindingIds;
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, question, ruling, workspace_id};
 use crate::factory::text::short_sha;
@@ -157,8 +158,9 @@ impl MaySettle {
     fn since(&self, log: &Log, named: Option<&SavedRound>) -> u64 {
         let counted = named
             .and_then(|round| log.settles_sent.get(&round.k))
-            .map_or(&[][..], Vec::as_slice);
-        let new = self.kept.iter().filter(|id| !holds(counted, id)).count();
+            .map(|ids| finding_ids(ids))
+            .unwrap_or_default();
+        let new = self.kept.iter().filter(|id| !counted.holds(id)).count();
         self.ruled + new as u64
     }
 }
@@ -167,8 +169,8 @@ fn ids_of(settles: Vec<ReviewSettle>) -> Vec<String> {
     settles.into_iter().map(|settle| settle.id).collect()
 }
 
-fn holds(ids: &[String], id: &str) -> bool {
-    ids.iter().any(|held| held.eq_ignore_ascii_case(id))
+fn finding_ids(ids: &[String]) -> FindingIds {
+    ids.iter().map(String::as_str).collect()
 }
 
 fn summary(saved: &Saved, findings: &[String]) -> String {
@@ -1544,12 +1546,12 @@ impl Gate<'_, '_> {
     }
 
     fn settles_sent(&self, req: &Req, log: &Log, settles: &[ReviewSettle]) -> Result<(), RunError> {
-        let mut ids: Vec<String> = Vec::new();
-        for settle in settles {
-            if !holds(&ids, &settle.id) {
-                ids.push(settle.id.clone());
-            }
-        }
+        let mut seen = FindingIds::default();
+        let ids: Vec<String> = settles
+            .iter()
+            .filter(|settle| seen.insert(&settle.id))
+            .map(|settle| settle.id.clone())
+            .collect();
         if ids.is_empty() || log.settles_sent.get(&req.k) == Some(&ids) {
             return Ok(());
         }
@@ -1570,9 +1572,9 @@ impl Gate<'_, '_> {
                 kept: Vec::new(),
             });
         }
-        let counted = ids_of(ruling::settled_rulings(&events, req.k));
+        let counted = finding_ids(&ids_of(ruling::settled_rulings(&events, req.k)));
         let mut kept = ids_of(question::kept_settles(self.ctx, self.run, self.pr, req.k)?);
-        kept.retain(|id| !holds(&counted, id));
+        kept.retain(|id| !counted.holds(id));
         Ok(MaySettle { ruled, kept })
     }
 
