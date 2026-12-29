@@ -477,7 +477,7 @@ describe("the open terminal's stage on Flow", () => {
     await on(boardOf(card("o__r__7__1", "building")), { width: 360 });
     expect(screen.getByRole("link", { name: "Building" })).toBe(pill());
     expect(pill()?.querySelector(".sr-only")?.textContent).toBe("Building");
-    expect(pill()?.className).toMatch(/(^| )pointer-coarse:p-3( |$)/);
+    expect(pill()?.className).toMatch(/(^| )pointer-coarse:size-10( |$)/);
   });
 
   it("keeps the stage's word on a header with room", async () => {

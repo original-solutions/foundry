@@ -28,6 +28,7 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     focus() {}
     reset() {}
+    resize() {}
     write() {}
     onData() {
       return { dispose() {} };
@@ -69,7 +70,7 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} proposeDimensions() { return undefined; } } }));
 
 type Answer = Response | Promise<Response>;
 
