@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import { ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
@@ -21,10 +21,11 @@ vi.mock("./TerminalPane", () => ({
 }));
 
 beforeEach(() => FakeSocket.install());
-afterEach(() => {
+async function endThisTest() {
   opened.antigravity = true;
   vi.unstubAllGlobals();
-});
+}
+afterEach(endThisTest);
 
 const HELP = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run /logout in an Antigravity session, then sign in again.";
 const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
@@ -282,5 +283,20 @@ describe("the Antigravity sign-in", () => {
     await page();
     await signIn();
     expect((await screen.findByTestId("sign-in-failed-modal")).textContent).toContain("Antigravity is still signed out.");
+  });
+
+  it("sends no cancel to the next test's daemon when it is still open as its test ends", async () => {
+    const { reads } = answering();
+    await page();
+    await signIn();
+    await screen.findByTestId("sign-in-terminal-modal");
+    await endThisTest();
+    vi.useFakeTimers();
+    cleanup();
+    await vi.advanceTimersByTimeAsync(500);
+    const next = answering();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ends(next.reads)).toEqual([]);
+    expect(ends(reads)).toEqual([w5Cancel]);
   });
 });
