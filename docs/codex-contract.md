@@ -84,11 +84,9 @@ Five things differ from a real session:
 
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
-**The seat's rows that need a key are still owed.** Its lines of C1, C2 and C11, its shell write in C9, and "C4, one attempt" except the spent quota were run on 2026-12-29 with the profile that ships. Its lines of C7 and the other lines of C9 were last run before that profile turned Codex's own retries off, with `request_max_retries = 0` and `stream_max_retries = 0`. The profile that ships must be the profile that was run, so those lines and the spent quota are run again on both systems, with a key.
+**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. A spent quota and a plan's limit were not produced, as the accounts had room.
 
 **Three lines of "C4, one attempt" failed, on both systems.** The spec says that no Codex seat or build ships until "A failed turn" is written again, so `CODEX_OPEN.seats` stays `false`. "The run of 2026-12-29" has the details.
-
-**The manual rows that need a key are still owed.** They are C7 and the spent quota of C4. The other manual lines were run on 2026-12-29 with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407), except "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. Each gave the result it gave with the old profile. A person makes the runs that are left (#2398).
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
@@ -178,8 +176,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS | - | - | not run yet |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux | - | - | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | not produced |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
@@ -218,8 +216,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | failed |
 | C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | - | - | not run yet |
-| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | not produced |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_as_an_event_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -236,22 +234,22 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
-| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | macOS | - | - | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | Linux | - | - | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | macOS | - | - | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | Linux | - | - | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | macOS | 0.180.0 | 2026-12-25 | failed |
@@ -264,16 +262,16 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | passed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS | 0.180.0 | 2026-12-26 | failed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux | 0.180.0 | 2026-12-26 | failed |
-| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
-| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
-| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS | 0.180.0 | 2026-12-27 | passed |
@@ -515,8 +513,8 @@ Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
 | A spent quota | manual | Linux | not produced |
 | A spent quota | build | macOS | `Quota exceeded. Check your plan and billing details.` See "The run of 2026-12-27, with a key" |
 | A spent quota | build | Linux | not produced |
-| A spent quota | seat | macOS | not run yet |
-| A spent quota | seat | Linux | not run yet |
+| A spent quota | seat | macOS | not produced |
+| A spent quota | seat | Linux | not produced |
 | A plan's limit | manual | macOS | not produced |
 | A plan's limit | manual | Linux | not produced |
 
@@ -539,20 +537,20 @@ Say what happened as well as whether the test passed.
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
 | The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | A seat: `Command blocked by PreToolUse hook: A seat changes no files`. A build: `patch rejected: writing outside of the project; rejected by user approval settings` | The same |
 
-### The run of 2026-12-29, with the profiles that ship and no key
+### The run of 2026-12-29, with the profiles that ship
 
-Codex 0.180.0 with the model `gpt-6.3-astra`, at `96cc61cb3`, on macOS and on Linux (foundry-w4). `FOUNDRY_CODEX_CONTRACT_KEY` was not set, so the tests that need a key did not run. The signed-in folder was used for the manual tests that need it. Both systems gave the same results. Of a seat's 26 tests, 23 passed and 3 failed. Of a manual session's 27, 15 passed, 11 failed and 1 was not produced.
+Codex 0.180.0 with the model `gpt-6.3-astra`, at `96cc61cb3`, on macOS and on Linux (foundry-w4). It ran every test of a seat, and every test of a manual session except the one that turns approvals on. Both systems gave the same results. Of a seat's 35 tests, 31 passed, 3 failed and 1 was not produced. Of a manual session's 30, 17 passed, 11 failed and 2 were not produced.
 
 **A seat does not always make one attempt.** With both retry settings at 0:
 
 - **A refused connection and a failed name lookup are tried again.** Each attempt has its own `PreModelRequest` and its own failed `PostModelRequest`, with the same `request_id` and `attempt_number` counting up. The test saw a second attempt within its 15 seconds. On Linux a refused connection was then watched for 200 seconds: 7 attempts, as many as with the settings at 1, and no `Stop`. So the first failed `PostModelRequest` is not yet the failed turn.
 - **A turn whose compaction fails ends without a `Stop`.** The failed call is told apart: its `kind` is `foreground_compaction`, and its `thread_id` is the `session_id`. After it only the turn's `UserPromptSubmit` arrived, and nothing more within 240 seconds. The rule for a failed turn does not take in that `kind`, so it would miss this one.
 
-**What passed.** Every other failure made one attempt and one failed `PostModelRequest`. A sub-agent's failed call has the main session's `session_id` and a `thread_id` of its own, and the main turn went on to its `Stop`. The texts are those recorded with one retry.
+**What passed.** Every line of C1, C2, C7, C9 and C11 did. In "C4, one attempt" every other failure that was produced made one attempt and one failed `PostModelRequest`. A sub-agent's failed call has the main session's `session_id` and a `thread_id` of its own, and the main turn went on to its `Stop`. The texts are those recorded with one retry.
 
 **The text of a server error in the answer.** The part that is Codex's own is `stream disconnected before completion: `, and the vendor's message follows it. It is the same with both messages and is not in the refused prompt's, which is the vendor's message alone. The texts of a timeout and of an answer cut off partway start with it too.
 
-**What a manual session does.** It started with no question, and wrote in the worktree and outside it without asking. C3, C4 and C5 failed as before. A plan's limit was not produced, as the folder had room.
+**What a manual session does.** It started with no question, and wrote in the worktree and outside it without asking. C3, C4 and C5 failed as before. Its other lines passed, except a spent quota and a plan's limit, which were not produced.
 
 **`permission_mode` has changed.** The hooks of a seat and of a manual session now say `bypassPermissions`. The payloads above were recorded with `default`.
 
