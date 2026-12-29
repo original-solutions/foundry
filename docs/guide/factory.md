@@ -147,7 +147,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
 8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
 9. GitHub says the pull request can be merged, with no conflict.
-10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`.
+10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`. A review-gate finding's thread does not count as unresolved when its only comment is by the project's own GitHub App and the finding is a `nit`, or is marked `fixed in <sha>` or `settled:`. A reply makes the thread count again.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 12. The gate results for this commit list no acceptance criterion under **Needs a person before merge**. When they do, the card says how many, and a person who merges the pull request is confirming them. A new commit is judged on its own gate results.
 
@@ -215,7 +215,7 @@ Foundry refuses `When I press` and `Automatic` until all of these hold, and says
 
 - Every machine that could coordinate the fleet, one that is offline too, runs a build that has the queue. Until then the setting says `Waits for <machines> to update.`
 - `factory.autonomy` in the repo's `.dw/config.yml` is `pr`. The queue takes the place of `autonomy: merge`, and the two cannot both be on.
-- At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count.
+- At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count. A private repo on GitHub's free plan has no rulesets, so name its checks in `required_checks`. GitHub does not refuse a merge there: Foundry's own checks are the only guard.
 - No active ruleset on the default branch lets the login that merges bypass it, and none requires branches to be up to date before merging.
 
 Foundry does not check the next three for you:

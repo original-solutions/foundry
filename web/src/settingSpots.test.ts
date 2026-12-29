@@ -10,11 +10,22 @@ import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./setti
 import { setTheme } from "./theme";
 
 const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
+const seatsOn = vi.hoisted(() => ({ grok: false, antigravity: false }));
 
-vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
+vi.mock("./generated/limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./generated/limits")>()),
+  CODEX_OPEN: open,
+  get GROK_SEATS_OPEN() {
+    return seatsOn.grok;
+  },
+  get ANTIGRAVITY_SEATS_OPEN() {
+    return seatsOn.antigravity;
+  },
+}));
 
 afterEach(() => {
   Object.assign(open, { builds: false, seats: false, sessions: false });
+  Object.assign(seatsOn, { grok: false, antigravity: false });
 });
 
 const factory: FactorySettings = { paused: false, pool: "defer_bulk", poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" };
@@ -373,5 +384,44 @@ describe("Codex in the settings search", () => {
       expect(spotOn("factory")("agent")).toBeUndefined();
       expect(spotOn("council")("intent_agent")).toBeDefined();
     });
+  });
+});
+
+describe("council agents in the settings search", () => {
+  const council: CouncilSettings = {
+    correctness: { model: "opus", agent: { provider: "grok", model: "grok-4.5", effort: "high" } },
+    shipping_risk: { agent: { provider: "antigravity", model: "gemini-3.6-flash-high" } },
+  };
+  const listed = () =>
+    settingsToFind({ ...base, council })
+      .filter((s) => s.where === "Council")
+      .map((s) => [s.label, s.value]);
+  const claude = (seat: string, model = "Factory's") => [
+    [`${seat} model`, model],
+    [`${seat} effort`, "Factory's"],
+  ];
+
+  it("lists each seat's model and effort alone while every switch is shut", () => {
+    expect(listed()).toEqual([...claude("Correctness", "opus"), ...claude("Shipping risk"), ...claude("Intent")]);
+    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
+  });
+
+  it("lists each seat's agent with the fields that agent takes while both are open", () => {
+    Object.assign(seatsOn, { grok: true, antigravity: true });
+    expect(listed()).toEqual([
+      ["Correctness agent", "Grok"],
+      ["Correctness Grok model", "grok-4.5"],
+      ["Correctness Grok effort", "high"],
+      ["Shipping risk agent", "Antigravity"],
+      ["Shipping risk Antigravity model", "gemini-3.6-flash-high"],
+      ["Intent agent", "Claude"],
+      ...claude("Intent"),
+    ]);
+  });
+
+  it("reads a spot only for a field of an open agent", () => {
+    seatsOn.grok = true;
+    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+    for (const key of ["intent_antigravity_model", "intent_codex_model", "intent_codex_effort"]) expect(spotOn("council")(key)).toBeUndefined();
   });
 });

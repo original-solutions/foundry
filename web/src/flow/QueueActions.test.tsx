@@ -10,6 +10,7 @@ import { fakeDaemon, json } from "../test-utils";
 import { FlowCard, MergeActions } from "./FlowCard";
 import { look } from "./look";
 import type { FlowCard as Placed } from "./place";
+import { QueueActions } from "./QueueActions";
 
 const PR = "https://github.com/o/r/pull/7";
 const RUN = "o__r__42__1";
@@ -129,11 +130,11 @@ describe("a queued card has no Merge", () => {
     ["person", person],
     ["out", out],
     ["in a state from a newer Foundry", unknown],
-  ] as [string, RunQueue][])("shows Open PR and neither Merge nor Resolve conflicts while %s, on a conflicting pull request too", (_name, queue) => {
+  ] as [string, RunQueue][])("shows Open PR and no Merge while %s, on a conflicting pull request too", (_name, queue) => {
     const { arrives } = board(queued(queue));
     for (const extra of [{}, { conflict: true }, today]) {
       arrives(queued(queue, extra));
-      for (const name of ["Merge", "Resolve conflicts"]) expect(missing(name)).toBeNull();
+      expect(missing("Merge")).toBeNull();
       const open = within(card()).getByRole("link", { name: "Open PR" });
       expect(open.getAttribute("href")).toBe(PR);
       expect(open.className).toBe(look(false));
@@ -371,5 +372,168 @@ describe("Take out of the queue", () => {
     fireEvent.click(press(NAME, drawer()));
     await waitFor(() => expect(press("Taken out", drawer()).disabled).toBe(true));
     expect(press("Marked to merge next").disabled).toBe(true);
+  });
+});
+
+describe("Resolve conflicts on out and person cards", () => {
+  const NAME = "Resolve conflicts";
+  const RESOLVE = `/api/factory/runs/${RUN}/resolve-conflicts`;
+  const REFUSAL = "this run is not waiting for merge";
+  const conflicting = (queue: RunQueue) => queued(queue, { conflict: true });
+  const scopes = () => [card(), drawer()];
+  const actions = (scope: HTMLElement) => [...(scope.querySelector("[data-actions]") as HTMLElement).children].map((child) => child.textContent);
+  const OFFERS = [
+    ["out", out, [NAME, "Open PR"]],
+    ["person", person, ["Add to queue", NAME, "Open PR"]],
+  ] as [string, RunQueue, string[]][];
+
+  it.each(OFFERS)("is on the card and in the peek of a conflicting pull request in %s", (_name, queue, buttons) => {
+    board(conflicting(queue), true);
+    for (const scope of scopes()) {
+      expect(actions(scope)).toEqual(buttons);
+      const resolve = press(NAME, scope);
+      expect(resolve.className).toBe(`${look(true)} gap-1.5 disabled:opacity-60`);
+      expect(resolve.disabled).toBe(false);
+      expect(resolve.querySelector("svg[data-icon='git-pull-request-arrow']")).not.toBeNull();
+    }
+  });
+
+  it.each([
+    ["testing", testing],
+    ["waiting", waiting],
+    ["a state from a newer Foundry", unknown],
+  ] as [string, RunQueue][])("is not on a conflicting pull request in %s", (_name, queue) => {
+    board(conflicting(queue), true);
+    for (const scope of scopes()) expect(missing(NAME, scope)).toBeNull();
+  });
+
+  it.each(OFFERS)("is not on a pull request in %s that does not conflict", (_name, queue, buttons) => {
+    const { arrives } = board(queued(queue), true);
+    for (const extra of [{}, { conflict: false }]) {
+      arrives(queued(queue, extra));
+      for (const scope of scopes()) expect(actions(scope)).toEqual(buttons.filter((name) => name !== NAME));
+    }
+  });
+
+  it.each(OFFERS)("is not in %s when QueueActions is not told of a conflict", (_name, queue) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <QueueActions run={RUN} queue={queue} url={PR} pr={7} title="Fix login" peek check={null} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Open PR" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it.each(OFFERS)("posts at once from a card in %s, and reads Resolving… then Session asked on the card and in the peek", async (_name, queue) => {
+    const { reply, answer } = unanswered();
+    const daemon = fakeDaemon({}, reply);
+    board(conflicting(queue), true);
+    fireEvent.click(press(NAME, drawer()));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    for (const scope of scopes()) await waitFor(() => expect(press("Resolving…", scope).disabled).toBe(true));
+    answer(json(200, { asked: true }));
+    for (const scope of scopes()) await waitFor(() => expect(press("Session asked", scope).disabled).toBe(true));
+    fireEvent.click(press("Session asked"));
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", RESOLVE]]);
+  });
+
+  it.each(OFFERS)("shows a refusal on the card and in the peek of a card in %s, and clears it on a retry", async (_name, queue) => {
+    const { reply, answer } = unanswered();
+    const daemon = fakeDaemon({}, json(409, { error: REFUSAL }), reply);
+    board(conflicting(queue), true);
+    fireEvent.click(press(NAME));
+    for (const scope of scopes()) {
+      const alert = await within(scope).findByRole("alert");
+      expect(alert.textContent).toBe(REFUSAL);
+      expect(alert.className).toContain("text-(--flow-err)");
+      expect(press(NAME, scope).disabled).toBe(false);
+    }
+    fireEvent.click(press(NAME, drawer()));
+    for (const scope of scopes()) await waitFor(() => expect(press("Resolving…", scope).disabled).toBe(true));
+    expect(screen.queryByRole("alert")).toBeNull();
+    answer(json(200, { asked: true }));
+    for (const scope of scopes()) await waitFor(() => expect(press("Session asked", scope).disabled).toBe(true));
+    expect(daemon.calls.map((c) => c.url)).toEqual([RESOLVE, RESOLVE]);
+  });
+
+  it("keeps Session asked when the queue moves the card from out to person", async () => {
+    fakeDaemon({}, json(200, { asked: true }));
+    const { arrives } = board(conflicting(out), true);
+    fireEvent.click(press(NAME));
+    await waitFor(() => expect(press("Session asked").disabled).toBe(true));
+    arrives(conflicting(person));
+    for (const scope of scopes()) expect(press("Session asked", scope).disabled).toBe(true);
+  });
+
+  it.each([
+    ["was asked for", () => json(200, { asked: true }), "Session asked", 0],
+    ["was refused", () => json(409, { error: REFUSAL }), NAME, 1],
+  ] as [string, () => Response, string, number][])("forgets a press that %s once the card stops offering it", async (_name, reply, reads, alerts) => {
+    fakeDaemon({}, reply());
+    const { arrives } = board(conflicting(out), true);
+    fireEvent.click(press(NAME));
+    await waitFor(() => expect(within(drawer()).queryAllByRole("alert")).toHaveLength(alerts));
+    await waitFor(() => expect(press(reads)).toBeDefined());
+    arrives(queued(out));
+    for (const scope of scopes()) expect(actions(scope)).toEqual(["Open PR"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    arrives(conflicting(out));
+    for (const scope of scopes()) expect(press(NAME, scope).disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    ["is asked for once the queue moves on", conflicting(waiting), () => json(200, { asked: true })],
+    ["is asked for once the conflict clears", queued(out), () => json(200, { asked: true })],
+    ["is refused once the queue moves on", conflicting(waiting), () => json(409, { error: REFUSAL })],
+  ] as [string, Placed, () => Response][])("forgets a press that %s", async (_name, without, settles) => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    const { arrives } = board(conflicting(out), true);
+    fireEvent.click(press(NAME));
+    for (const scope of scopes()) await waitFor(() => expect(press("Resolving…", scope)).toBeDefined());
+    arrives(without);
+    for (const scope of scopes()) expect(missing("Resolving…", scope)).toBeNull();
+    await act(async () => {
+      answer(settles());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    arrives(conflicting(out));
+    for (const scope of scopes()) expect(press(NAME, scope).disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a press that is still unanswered when the card offers it again", async () => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    const { arrives } = board(conflicting(out), true);
+    fireEvent.click(press(NAME));
+    for (const scope of scopes()) await waitFor(() => expect(press("Resolving…", scope)).toBeDefined());
+    arrives(conflicting(waiting));
+    arrives(conflicting(out));
+    for (const scope of scopes()) expect(press("Resolving…", scope).disabled).toBe(true);
+    answer(json(200, { asked: true }));
+    for (const scope of scopes()) await waitFor(() => expect(press("Session asked", scope).disabled).toBe(true));
+  });
+
+  it("keeps its refusal apart from Add to queue's on a person card", async () => {
+    const QUEUE_REFUSAL = "The queue is paused.";
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, json(409, { error: QUEUE_REFUSAL }), json(409, { error: REFUSAL }), reply);
+    board(conflicting(person));
+    const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent);
+    fireEvent.click(press("Add to queue"));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Add to queue" }));
+    await waitFor(() => expect(alerts()).toEqual([QUEUE_REFUSAL]));
+    expect(press(NAME).disabled).toBe(false);
+    fireEvent.click(press(NAME));
+    await waitFor(() => expect(alerts()).toEqual([QUEUE_REFUSAL, REFUSAL]));
+    expect(press("Add to queue").disabled).toBe(false);
+    fireEvent.click(press(NAME));
+    await waitFor(() => expect(press("Resolving…").disabled).toBe(true));
+    expect(alerts()).toEqual([QUEUE_REFUSAL]);
+    expect(press("Add to queue").disabled).toBe(false);
+    await act(async () => answer(json(200, { asked: true })));
   });
 });

@@ -1,7 +1,7 @@
 import type { FactorySettings, PoolMode } from "./api";
 import type { MachineView } from "./fleet";
 import { CODEX_OPEN, EFFORTS, FACTORY_DEFAULTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
-import type { AgentHeldModel, AgentModel, MachineHeld } from "./generated/wire";
+import type { AgentHeldModel, AgentModel, MachineHeld, Provider } from "./generated/wire";
 import type { Field } from "./reviewDiff";
 
 export type AgentChoice = "claude" | "codex";
@@ -39,13 +39,13 @@ export function codexSent(open: boolean, texts: CodexTexts, chosen: boolean): { 
   return chosen ? { codex: null } : {};
 }
 
-export function codexModels(held: Record<string, MachineHeld>, machines: Pick<MachineView, "id" | "listed">[]): Required<AgentHeldModel>[] {
+export function reportedModels(provider: Provider, held: Record<string, MachineHeld>, machines: Pick<MachineView, "id" | "listed">[]): Required<AgentHeldModel>[] {
   const someListed = machines.some((m) => m.listed);
   const left = new Set(someListed ? machines.filter((m) => !m.listed).map((m) => m.id) : []);
   const reported = new Map<string, Set<string>>();
   for (const [id, machine] of Object.entries(held)) {
     if (left.has(id)) continue;
-    for (const { model, efforts } of machine.agents?.find((a) => a.provider === "codex")?.models ?? []) {
+    for (const { model, efforts } of machine.agents?.find((a) => a.provider === provider)?.models ?? []) {
       const known = reported.get(model) ?? new Set<string>();
       for (const effort of efforts?.length ? efforts : EFFORTS) known.add(effort);
       reported.set(model, known);

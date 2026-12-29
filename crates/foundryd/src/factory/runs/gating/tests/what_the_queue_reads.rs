@@ -1,4 +1,4 @@
-use super::council::{AC, Flow, begin, begin_attempt, passed, publish};
+use super::council::{AC, BOT, Flow, begin, begin_attempt, passed, publish};
 use super::review_sessions::review_session::{Flow as Gated, result};
 use super::*;
 use crate::factory::config::Review;
@@ -437,4 +437,15 @@ fn a_merge_block_with_a_problem_and_a_protected_path_of_the_project_hold_it() {
     let held = keys(auto(&flow));
     assert_eq!(held.len(), 1);
     assert!(held[0].starts_with("merge-block:"), "{held:?}");
+}
+
+#[test]
+fn the_review_threads_are_read_with_the_projects_own_app() {
+    for bot in [None, Some(BOT.to_owned())] {
+        let mut flow = councilled();
+        flow.rig.project.bot.clone_from(&bot);
+        facts(&flow.rig, &flow.run);
+        let own: Vec<String> = bot.into_iter().collect();
+        assert_eq!(flow.rig.fake.review_bots(), [own]);
+    }
 }

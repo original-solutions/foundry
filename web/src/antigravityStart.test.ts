@@ -10,6 +10,7 @@ import { json, mockFetch } from "./test-utils";
 const opened = vi.hoisted(() => ({ antigravity: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
+  GROK_OPEN: false,
   get ANTIGRAVITY_OPEN() {
     return opened.antigravity;
   },

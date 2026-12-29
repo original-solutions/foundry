@@ -44,7 +44,7 @@ export type ClaudeCode = { version?: string, };
 
 export type CompactAt = number;
 
-export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, };
+export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, };
 
@@ -249,6 +249,8 @@ export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, effort?: string, limit_minutes?: number, on_limit?: OnLimit, limit_stamp?: Stamp, };
 
 export type ScheduleId = string;
+
+export type SeatAgent = { provider: Provider, model: string, effort?: string, };
 
 export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, };
 

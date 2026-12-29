@@ -154,9 +154,10 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use super::accounts::can_run;
+use super::accounts::{can_run, can_start};
 use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
+use super::council_settings::SeatsOpen;
 use super::hidden::{self, Unreadable, all_unreadable, hide_strings};
 use super::{
     Api, ApiError, blocking, created, director_job, edit_status, made_without_setup, no_route,
@@ -1135,9 +1136,15 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_seat(seat: &CouncilSeatStart, codex_open: bool) -> Result<(), ApiError> {
-    can_run(seat.provider, codex_open)?;
+fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
+    if let Some(why) = open.shut(seat.provider) {
+        return Err(unprocessable(why.to_owned()));
+    }
+    can_start(seat.provider, open.codex, open.antigravity, open.grok)?;
     one_word("a model", &seat.model)?;
+    if seat.provider == Provider::Antigravity && seat.effort.is_empty() {
+        return Ok(());
+    }
     one_word("an effort", &seat.effort)
 }
 
@@ -1163,9 +1170,8 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "seats is not one seat for each lens".to_owned(),
         ));
     }
-    let codex_open = CODEX_OPEN.seats;
     for seat in &ask.seats {
-        check_seat(seat, codex_open)?;
+        check_seat(seat, SeatsOpen::BUILT)?;
     }
     if ask.next_free == 0 {
         return Err(unprocessable("next_free is not above 0".to_owned()));
@@ -10942,7 +10948,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
                 fn merged_hold(
                     &self,
@@ -11002,7 +11008,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn issue_labels(
                 &self,
@@ -11778,7 +11784,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -12275,7 +12281,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, instructor_words);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs, instructor_words);
 
                 fn retry_stuck(
                     &self,
@@ -14600,7 +14606,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -16778,8 +16784,86 @@ mod council_review_routes {
                 "provider": "codex",
             }))
             .unwrap();
-        assert!(check_seat(&seat, false).is_err());
-        assert!(check_seat(&seat, true).is_ok());
+        let seats = |codex| SeatsOpen {
+            codex,
+            grok: false,
+            antigravity: false,
+        };
+        assert!(check_seat(&seat, seats(false)).is_err());
+        assert!(check_seat(&seat, seats(true)).is_ok());
+    }
+
+    mod council_seat_agents {
+        use foundry_proto::factory::Provider;
+
+        use super::super::{ApiError, SeatsOpen, check_seat};
+        use crate::factory::worker::CouncilSeatStart;
+
+        const SHUT: SeatsOpen = SeatsOpen {
+            codex: false,
+            grok: false,
+            antigravity: false,
+        };
+        const OPEN: SeatsOpen = SeatsOpen {
+            codex: true,
+            grok: true,
+            antigravity: true,
+        };
+
+        fn refusal(provider: Provider, effort: &str, open: SeatsOpen) -> Option<String> {
+            let seat = CouncilSeatStart {
+                lens: foundry_proto::settings::CouncilLens::Intent,
+                provider,
+                model: "a-model".into(),
+                effort: effort.into(),
+            };
+            match check_seat(&seat, open) {
+                Ok(()) => None,
+                Err(ApiError::Rejected(_, message)) => Some(message),
+                Err(_) => panic!("{provider:?} is refused another way"),
+            }
+        }
+
+        #[test]
+        fn a_seat_starts_when_the_flag_its_setting_is_read_with_is_open() {
+            for (provider, only, why) in [
+                (
+                    Provider::Codex,
+                    SeatsOpen {
+                        codex: true,
+                        ..SHUT
+                    },
+                    "This build cannot run Codex yet.",
+                ),
+                (
+                    Provider::Grok,
+                    SeatsOpen { grok: true, ..SHUT },
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    Provider::Antigravity,
+                    SeatsOpen {
+                        antigravity: true,
+                        ..SHUT
+                    },
+                    "This build cannot run Antigravity seats yet.",
+                ),
+            ] {
+                assert_eq!(refusal(provider, "high", only), None, "{provider:?}");
+                assert_eq!(refusal(provider, "high", SHUT).as_deref(), Some(why));
+            }
+            assert_eq!(refusal(Provider::Claude, "high", SHUT), None);
+            assert!(refusal(Provider::Unknown, "high", OPEN).is_some());
+        }
+
+        #[test]
+        fn only_an_antigravity_seat_starts_with_no_effort() {
+            assert_eq!(refusal(Provider::Antigravity, "", OPEN), None);
+            assert!(refusal(Provider::Antigravity, "two words", OPEN).is_some());
+            for provider in [Provider::Claude, Provider::Codex, Provider::Grok] {
+                assert!(refusal(provider, "", OPEN).is_some(), "{provider:?}");
+            }
+        }
     }
 
     #[tokio::test]
