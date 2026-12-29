@@ -285,6 +285,16 @@ fn start_pass(rig: &Rig, run: &RunId) -> StartStep {
     start::advance(&rig.ctx(), run, &SharedSettings::default()).unwrap()
 }
 
+fn ready_again(rig: &Rig, edits: &[(&str, &str)]) {
+    rig.sim.comment_as("tom", "1. Postgres.");
+    if !edits.is_empty() {
+        rig.sim.set_body("Do the thing, on Postgres.");
+    }
+    rig.sim.set_labels(&["factory:ready"]);
+    rig.sim
+        .set_approval(approval_answer(READY_AGAIN, "tom", edits));
+}
+
 fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
     let (mut rig, first) = built();
     rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
@@ -300,14 +310,11 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
     assert!(closing.is_empty(), "GitHub links it to the issue");
     drop(ctx);
 
-    rig.sim.comment_as("tom", "1. Postgres.");
-    if !edits.is_empty() {
-        rig.sim.set_body("Do the thing, on Postgres.");
-    }
-    rig.sim.set_labels(&["factory:ready"]);
-    rig.sim
-        .set_approval(approval_answer(READY_AGAIN, "tom", edits));
+    ready_again(&rig, edits);
+    assert_claimed_and_continued(&mut rig);
+}
 
+fn assert_claimed_and_continued(rig: &mut Rig) {
     let second = match start::claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
         ClaimOutcome::Claimed { run } => run,
         other => panic!("{other:?}"),
@@ -317,7 +324,7 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
     rig.worker.on_create(Ok(workspace()));
     rig.worker.on_start_session(Ok(session()));
     assert_eq!(
-        start_pass(&rig, &second),
+        start_pass(rig, &second),
         StartStep::Waiting(Wait::Workspace)
     );
     rig.view = StoreView::builder()
@@ -325,7 +332,7 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
         .workspace(workspace_record(rig.machine, workspace(), "fac/8-2"))
         .build();
     assert_eq!(
-        start_pass(&rig, &second),
+        start_pass(rig, &second),
         StartStep::Started { session: session() }
     );
     let calls = rig.worker.calls().split_off(before);
@@ -381,4 +388,66 @@ fn is_continued_when_the_issue_text_was_edited_between_the_attempts() {
     for message in [NEEDS_INFO, STUCK] {
         assert_the_second_attempt_continues(message, &[(EDITED, "tom")]);
     }
+}
+
+#[test]
+fn is_looked_for_by_the_claim_that_takes_the_place_of_a_run_whose_lookup_failed() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, first) = built();
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        rig.sim.fail("pr list", 2);
+        assert!(advance(&rig.ctx(), &first).is_err());
+        ready_again(&rig, &[]);
+
+        assert!(
+            matches!(
+                start::claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)),
+                Err(RunError::Tracker(_))
+            ),
+            "{message}"
+        );
+        assert!(!rig.finished(&first), "{message}");
+        assert!(rig.events(&run_id(2)).is_empty(), "{message}");
+        assert_eq!(rig.sim.labels(), ["factory:ready"], "{message}");
+
+        assert_claimed_and_continued(&mut rig);
+        assert_eq!(left(&rig, &first), [(12, URL12.to_owned())], "{message}");
+        assert!(
+            rig.names(&first)
+                .ends_with(&["pr_left".to_owned(), "finished".to_owned()])
+        );
+    }
+}
+
+#[test]
+fn is_looked_for_by_the_claim_when_the_questions_were_posted_but_the_move_was_not_recorded() {
+    let (mut rig, first) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    end_turn(&mut rig, 1, NEEDS_INFO);
+    rig.sim.lose("--remove-assignee", 1);
+    assert!(advance(&rig.ctx(), &first).is_err());
+    assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+    assert!(lookups(&rig).is_empty());
+    ready_again(&rig, &[]);
+    assert_claimed_and_continued(&mut rig);
+}
+
+#[test]
+fn is_recorded_once_when_the_archive_fails_after_it() {
+    let (mut rig, run) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    end_turn(&mut rig, 1, NEEDS_INFO);
+    rig.worker
+        .on_archive(Err(WorkerError::Failed("the machine said no".into())));
+    assert!(matches!(
+        advance(&rig.ctx(), &run).unwrap_err(),
+        RunError::Worker(_)
+    ));
+    assert_eq!(left(&rig, &run), [(12, URL12.to_owned())]);
+    assert!(!rig.finished(&run));
+    let step = pass(&rig, &run);
+    assert_ended_as(&rig, &run, NEEDS_INFO, &step);
+    assert_eq!(left(&rig, &run), [(12, URL12.to_owned())]);
+    assert_eq!(lookups(&rig).len(), 1);
 }
