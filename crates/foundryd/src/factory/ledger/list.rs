@@ -18,7 +18,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{Event, PrEnd, names};
 use super::read::events;
-use super::steps::Step;
+use super::steps::{Reported, Step};
 use crate::factory::lifecycle::State;
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
@@ -104,7 +104,7 @@ struct Facts {
     approved: bool,
     thread: bool,
     launch_sent: bool,
-    pr_reported: bool,
+    reported: Reported,
     base: Option<String>,
     finished: bool,
 }
@@ -119,7 +119,9 @@ impl Facts {
                     let Some(Event::StepChanged { step }) = decoded() else {
                         continue;
                     };
-                    match Step::parse(&step) {
+                    let step = Step::parse(&step);
+                    facts.reported.step(&step);
+                    match step {
                         Step::Approved { .. } => facts.approved = true,
                         Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
                             facts.launch_sent = true;
@@ -134,7 +136,7 @@ impl Facts {
                     };
                     facts.state = to;
                     if to == Some(State::Building) {
-                        facts.pr_reported = false;
+                        facts.reported.cleared();
                     }
                 }
                 names::SESSION_LAUNCHED => {
@@ -147,10 +149,10 @@ impl Facts {
                 }
                 names::PR_OPENED => {
                     if let Some(Event::PrOpened { .. }) = decoded() {
-                        facts.pr_reported = true;
+                        facts.reported.opened(event.ms);
                     }
                 }
-                names::GATE_SENT_BACK => facts.pr_reported = false,
+                names::GATE_SENT_BACK => facts.reported.cleared(),
                 names::FINISHED => facts.finished = true,
                 _ => {}
             }
@@ -165,7 +167,7 @@ impl Facts {
             unreadable: false,
             confirmed: self.approved || self.thread,
             session: self.thread || self.launch_sent,
-            pr_reported: self.pr_reported,
+            pr_reported: self.reported.ms().is_some(),
             base: self.base,
         }
     }

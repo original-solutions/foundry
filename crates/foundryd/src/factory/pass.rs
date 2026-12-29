@@ -2253,9 +2253,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                     let may_place = matches!(ruled, ruling::Ruling::Ask(_));
                     said = format!("{said}; {}", self.gate(&ctx, run, may_place, Some(ruled))?);
                 } else if gated {
-                    said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
-                }
-                if !gated && !gating::gate_running(&k.events) {
+                    let forwarded = feedback::forward(&ctx, run)?;
+                    if forwarded.holds_the_gate() {
+                        said = format!("{said}; the gate waits: {forwarded:?}");
+                    } else {
+                        said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
+                    }
+                } else if !gating::gate_running(&k.events) {
                     let forwarded = feedback::forward(&ctx, run)?;
                     if forwarded.comments > 0 || forwarded.body_edit {
                         said = format!("{said}; forwarded {forwarded:?}");

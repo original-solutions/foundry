@@ -37,7 +37,7 @@ use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{CheckRead, Event, ModelOption, names};
 use crate::factory::ledger::read::field;
-use crate::factory::ledger::steps::{RoundKind, Step};
+use crate::factory::ledger::steps::{Reported, RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
@@ -812,6 +812,7 @@ fn working(state: Option<State>) -> bool {
 /// [`Ledger::read`]: crate::factory::ledger::Ledger::read
 pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut seen = Seen::default();
+    let mut reported = Reported::default();
     let mut round_machines: BTreeMap<(RoundKind, u32), String> = BTreeMap::new();
     let mut launch_pull_request: Option<(String, String)> = None;
     let mut waits = Waits::default();
@@ -857,6 +858,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     continue;
                 };
                 let typed = Step::parse(&step);
+                reported.step(&typed);
+                if typed.asks_for_the_gate() {
+                    seen.gate_asked = true;
+                }
                 match &typed {
                     Step::Approved { at } if seen.approved_at.is_none() => {
                         seen.approved_at = Some(at.clone());
@@ -1260,8 +1265,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
                     seen.pr_open_reached_ms = Some(reached);
-                    seen.pr_open_since =
-                        Some(seen.pr_reported_ms.map_or(reached, |r| r.min(reached)));
+                    seen.pr_open_since = Some(reported.ms().map_or(reached, |r| r.min(reached)));
                 }
                 seen.state = to;
                 seen.relaunch = None;
@@ -1272,8 +1276,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if to == Some(State::Building) {
                     seen.questions_posted = false;
                     seen.questions_commenting = None;
-                    seen.pr_reported = false;
-                    seen.pr_reported_ms = None;
+                    reported.cleared();
+                    seen.gate_asked = false;
                     seen.sent_back_kind = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
@@ -1371,8 +1375,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         seen.opened.push(pr);
                     }
                     seen.last_pr = Some(PullRequest { pr, url });
-                    seen.pr_reported = true;
-                    seen.pr_reported_ms = Some(ms);
+                    reported.opened(ms);
+                    seen.gate_asked = false;
                     // The clock goes on: unlike the runner, a reported pull request does not stop
                     // it. A gate that runs, a wait in the gate queue or a wait for the checks does.
                 }
@@ -1392,6 +1396,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::SESSION_INTERRUPTED => {
+                if resume_interrupted(event) {
+                    seen.gate_asked = false;
+                }
                 let Some(Event::SessionInterrupted {
                     resumes,
                     relaunch,
@@ -1461,6 +1468,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::GATE_CHECKOUT => {
                 seen.gate_checkout_ms = Some(ms);
+                seen.gate_asked = true;
                 let Some(Event::GateCheckout {
                     attempt, base_sha, ..
                 }) = decoded()
@@ -1475,6 +1483,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 last_checkout = Some((attempt, base_sha));
             }
             names::GATE_COMMAND => {
+                seen.gate_asked = true;
                 let Some(Event::GateCommand {
                     attempt,
                     command,
@@ -1518,8 +1527,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // The session is at work again: the run is a building run with no pull request
                 // reported until the session reports it again, so it is time-limited, watched
                 // and read.
-                seen.pr_reported = false;
-                seen.pr_reported_ms = None;
+                reported.cleared();
+                seen.gate_asked = false;
                 // The stint the gate paused begins again; a run that is not building waits for
                 // its next state change to decide. A clock already running keeps the time it
                 // counted.
@@ -1677,6 +1686,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             _ => {}
         }
     }
+    seen.pr_reported = reported.ms().is_some();
+    seen.pr_reported_ms = reported.ms();
     seen.waiting_after = waits.after;
     seen.last_wait = waits.last;
     seen.refused_forward_wait = match (seen.idle_forward_wait, &idle_open) {
@@ -2530,6 +2541,37 @@ mod tests {
                 ])
                 .pr_reported
             );
+        }
+
+        #[test]
+        fn is_reported_again_by_a_turn_read_with_nothing_recorded_since_the_forward() {
+            let forwarded = vec![
+                reported_at(1),
+                step(2, "send-intent forward-comment 101 1"),
+                step(3, "send-typed forward-comment 101"),
+                line(4, "comment_forwarded", json!({"comment_id": "101"})),
+            ];
+            let read = seen_of(&plus(&forwarded, vec![step(5, "turn-read 2")]));
+            assert!(read.pr_reported);
+            assert_eq!(read.pr_reported_ms, Some(1));
+        }
+
+        #[test]
+        fn is_not_reported_by_a_turn_read_whose_answer_the_session_was_asked_for_again() {
+            for asked in [
+                "result-line-reminding 2",
+                "server-error-retry 1 3 2",
+                "send-intent forward-comment 102 2",
+            ] {
+                let seen = seen_of(&[
+                    reported_at(1),
+                    step(2, "send-intent forward-comment 101 1"),
+                    step(3, "send-typed forward-comment 101"),
+                    step(4, asked),
+                    step(5, "turn-read 2"),
+                ]);
+                assert!(!seen.pr_reported, "{asked}");
+            }
         }
 
         #[test]

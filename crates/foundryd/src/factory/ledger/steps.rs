@@ -1205,6 +1205,115 @@ impl Step {
             _ => None,
         }
     }
+
+    pub fn asks_for_the_gate(&self) -> bool {
+        matches!(
+            self,
+            Step::GateQueued { .. }
+                | Step::GateWaiting { .. }
+                | Step::GateRequested { .. }
+                | Step::GateSessionRequested { .. }
+                | Step::CiWaiting { .. }
+                | Step::ChecksWaiting { .. }
+                | Step::GateCouldNotRun { .. }
+                | Step::GateHeadMoved { .. }
+                | Step::GateMovedWhilePending { .. }
+                | Step::GatePassed { .. }
+                | Step::GateFailing { .. }
+                | Step::GateReadyMarked { .. }
+                | Step::ReviewRequested { .. }
+                | Step::ReviewSessionRequested { .. }
+                | Step::RulingRequested { .. }
+                | Step::CouncilRequested { .. }
+        )
+    }
+}
+
+const FORWARD_KEY: &str = "forward-";
+
+#[derive(Debug, Default)]
+pub struct Reported {
+    ms: Option<u64>,
+    overtaken: Option<Overtaken>,
+}
+
+#[derive(Debug)]
+struct Overtaken {
+    key: String,
+    count: u64,
+    tries: u32,
+    refused: u32,
+    typed: bool,
+    ms: u64,
+}
+
+impl Reported {
+    pub fn ms(&self) -> Option<u64> {
+        self.ms
+    }
+
+    pub fn opened(&mut self, ms: u64) {
+        *self = Reported {
+            ms: Some(ms),
+            overtaken: None,
+        };
+    }
+
+    pub fn cleared(&mut self) {
+        *self = Reported::default();
+    }
+
+    pub fn step(&mut self, step: &Step) {
+        if self.overtaken.as_ref().is_some_and(|over| over.typed) {
+            match step {
+                Step::BodyEditForwarded { .. } => {}
+                Step::TurnRead { .. } => self.restored(),
+                _ => self.overtaken = None,
+            }
+            return;
+        }
+        match step {
+            Step::SendIntent { key, count } => self.sending(key, *count),
+            Step::SendRefused { key } => {
+                if let Some(over) = self.overtaken.as_mut().filter(|over| over.key == *key) {
+                    over.refused += 1;
+                    if over.refused >= over.tries {
+                        self.restored();
+                    }
+                }
+            }
+            Step::SendTyped { key } => {
+                if let Some(over) = self.overtaken.as_mut().filter(|over| over.key == *key) {
+                    over.typed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn restored(&mut self) {
+        self.ms = self.overtaken.take().map(|over| over.ms);
+    }
+
+    fn sending(&mut self, key: &str, count: u64) {
+        if let Some(over) = self.overtaken.as_mut().filter(|over| over.key == key) {
+            if over.count != count {
+                (over.count, over.tries, over.refused) = (count, 0, 0);
+            }
+            over.tries += 1;
+        } else if key.starts_with(FORWARD_KEY)
+            && let Some(ms) = self.ms.take()
+        {
+            self.overtaken = Some(Overtaken {
+                key: key.to_owned(),
+                count,
+                tries: 1,
+                refused: 0,
+                typed: false,
+                ms,
+            });
+        }
+    }
 }
 
 fn parse_gate(text: &str) -> Option<Step> {

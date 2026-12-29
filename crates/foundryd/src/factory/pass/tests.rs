@@ -4496,9 +4496,10 @@ mod a_comment_made_while_the_session_works {
 
         fn moved(&self) {
             let moves = self.moves.fetch_add(1, Ordering::SeqCst);
-            self.rig.hub.edit(5, |issue| {
-                issue.updated_at = format!("2026-10-04T10:30:{moves:02}Z");
-            });
+            let at = self.now.load(Ordering::SeqCst) + 10_000 + moves * 1_000;
+            self.rig
+                .hub
+                .edit(5, |issue| issue.updated_at = github_time(at));
             self.rig.clock.advance(crate::factory::pass::SNAPSHOT_EVERY);
         }
 

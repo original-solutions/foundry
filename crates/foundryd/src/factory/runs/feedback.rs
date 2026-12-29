@@ -122,7 +122,8 @@
 //!   or refused branch, cut before its move to `stuck`): this step finishes those.
 //! - Call [`forward`] for a run in `building` every pass, before or after `building::advance`
 //!   (it holds back while the session's newest turn is unread). It sends at most one message
-//!   per run per pass.
+//!   per run per pass. When `building::advance` says the run is ready for its gate, call it
+//!   before the gate is asked for, and ask for none while [`ForwardStep::holds_the_gate`].
 //!
 //! [`forward`] ports the runner's `forward` (`src/runner/building.ts`) with `forward.test.ts`:
 //! each new instructor comment on the issue and each edit of its body goes into the building
@@ -135,15 +136,19 @@
 //! `forward-comment <id>` or `forward-body-edit <step>`, the prompt count the session's turn
 //! shows, then `comment_forwarded` or `body-edit-forwarded <edited_at>`. A run is skipped (no
 //! read, no write) when it is finished, has a relaunch, an interruption or a rate limit decided,
-//! has no session or no events, is not `building` (a gate pass, a stop asked for, a stuck path
-//! or questions posted, begun or done), or has a gate failure being sent into its session. A
-//! closed issue abandons the run, unless the run's own merge closed it. The activity is asked
-//! for from the run's first line cut to whole seconds, never a moving cursor. With the pass's
-//! snapshot holding the issue, the issue is open by it, and a read of the activity that found
-//! nothing new is kept: the activity is read again only once the issue's `updatedAt` in the
-//! snapshot has moved, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
-//! then the forward finds nothing new. A read that found something to send is not kept, so
-//! what one pass leaves goes in the next.
+//! has no session or no events, is not `building` (a gate asked for or passed, a stop asked for,
+//! a stuck path or questions posted, begun or done), or has a gate failure being sent into its
+//! session. A closed issue abandons the run, unless the run's own merge closed it.
+//! What is written while the session works goes in before the pull request it reports is gated:
+//! the send or the gate, never both. The send takes the report back from its `send-intent` on, so
+//! the run waits for the next result line; one refused for good leaves the report, and a cut one
+//! is settled in a pass of its own. What cannot be sent, or an ended session, holds no gate back.
+//! What is written once the gate is asked for is not sent: it is read in `pr-open`.
+//! The activity is asked for from the run's first line cut to whole seconds, never a moving
+//! cursor. With the pass's snapshot holding the issue, a read that found nothing new is kept
+//! until the issue's `updatedAt` there moves or [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP)
+//! passes, and a reported pull request whose issue has not moved since that line is not read for.
+//! A read that found something to send is not kept, so what one pass leaves goes in the next.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -527,6 +532,15 @@ pub struct ForwardStep {
     pub held_back: bool,
 }
 
+impl ForwardStep {
+    pub fn holds_the_gate(&self) -> bool {
+        self.comments > 0
+            || self.body_edit
+            || self.held_back
+            || matches!(self.skipped, Some(Skip::Abandoned | Skip::SendSettled))
+    }
+}
+
 /// Why [`forward`] left a run alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -541,6 +555,7 @@ pub enum Skip {
     NotBuilding,
     /// A gate failure was being sent into the session.
     GateSendPending,
+    SendSettled,
     /// A person closed the issue: the run is ended.
     Abandoned,
     /// The run's own merged pull request closed the issue.
@@ -607,6 +622,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let mut seen = seen;
     let mut pending = pending_forward(&seen);
+    let mut settled = false;
     if let Some(key) = &pending
         && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
     {
@@ -619,11 +635,15 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             key,
         )?;
         pending = None;
+        settled = true;
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
     if seen.owed_send().is_some() {
         return skip(Skip::GateSendPending);
+    }
+    if seen.pr_reported && seen.gate_asked {
+        return skip(Skip::NotBuilding);
     }
     // Only a run that would read the issue's activity asks whether the issue is closed. A run
     // whose own merge closed the issue gets nothing more sent.
@@ -635,12 +655,13 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
-    if seen.pr_reported || super::gating::gate_running(&events) {
+    if super::gating::gate_running(&events) {
         return skip(Skip::NotBuilding);
     }
+    if settled {
+        return skip(Skip::SendSettled);
+    }
     let issue = run.issue();
-    // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
-    // nothing new saw it, nothing new has come.
     let watched = ctx.snapped(issue).map(|snapped| snapped.updated_at.clone());
     let now = ctx.clock.now();
     let done = |comments, body_edit, held_back| ForwardStep {
@@ -657,6 +678,12 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let since = comment_floor(&events)
         .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
+    let unmoved_since_the_floor = watched
+        .as_deref()
+        .is_some_and(|at| is_utc_second(at) && at < since.as_str());
+    if seen.pr_reported && pending.is_none() && unmoved_since_the_floor {
+        return Ok(done(0, false, false));
+    }
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
@@ -709,21 +736,20 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         return Ok(done(0, false, false));
     }
-    // Something is to be sent: to a session the fleet shows, and only when it can take a
-    // message now.
     let session = session_id(&thread)?;
-    if ctx.view.session_state(session).is_none() {
+    let Some(state) = ctx.view.session_state(session) else {
         return skip(Skip::SessionGone);
-    }
+    };
     if cannot_take_a_message(ctx, &seen, session) {
         tell_issue(ctx, run, &notices(Vec::new()))?;
+        if seen.pr_reported && state.is_ended() {
+            return skip(Skip::SessionGone);
+        }
         return Ok(done(0, false, true));
     }
     let mut at = progress_from(run, CauseStep::Forward, &seen, State::Building);
     let mut refused: Vec<Notice> = Vec::new();
     let (mut sent, mut edit_sent, mut held_back) = (0, false, false);
-    // One message goes in per pass: the count of prompts the next send is guarded by is read
-    // from the fleet, which shows it a pass later.
     for item in queue {
         let (actions, payload, cause) = match item {
             Outgoing::Comment(comment) => (
@@ -8848,6 +8874,29 @@ mod tests {
             assert_eq!(forwarded_ids(&world), ["101"]);
             assert!(world.seen().forwarded.contains("101"));
             assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        #[test]
+        fn a_reported_pull_request_waits_a_pass_for_the_cut_send_it_settled() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+
+            let settled = forward_in(&world);
+
+            assert!(settled.holds_the_gate(), "{settled:?}");
+            assert!(world.seen().pr_reported);
+            assert_eq!(sends(&world), 1);
+            allow(&world, 1);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(!world.seen().pr_reported);
         }
 
         #[test]
