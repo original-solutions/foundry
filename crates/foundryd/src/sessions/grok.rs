@@ -1018,6 +1018,20 @@ mod tests {
             ];
 
             #[test]
+            fn a_seat_loses_both_github_tokens_and_a_manual_session_keeps_them() {
+                let left_out = |set: &[(String, String)]| {
+                    let argv = wrapped(vec!["grok".into()], set);
+                    ["GH_TOKEN", "GITHUB_TOKEN"].map(|token| {
+                        argv.windows(2)
+                            .any(|pair| pair == ["-u".to_owned(), token.to_owned()])
+                    })
+                };
+                let mark = (super::super::super::SEAT.to_owned(), "/m".to_owned());
+                assert_eq!(left_out(&[mark]), [true, true]);
+                assert_eq!(left_out(&[]), [false, false]);
+            }
+
+            #[test]
             fn a_seat_starts_with_read_tools_and_the_sandbox_before_its_model() {
                 let rest = [
                     "-m",
