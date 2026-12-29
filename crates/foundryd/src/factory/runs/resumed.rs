@@ -735,7 +735,7 @@ fn text_changed(issue: u64) -> String {
     format!("the text of issue {issue} changed since it was approved")
 }
 
-fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
+pub(super) fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     placed_on(seen).is_some_and(|target| is_lost(ctx.view.unreachable_for(target)))
 }
 

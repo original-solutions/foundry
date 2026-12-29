@@ -1160,12 +1160,13 @@ pub fn gate_failed_within(failure: &GateFailure, body_path: &str, room: usize) -
 const FEEDBACK_PATH_LIMIT: usize = 200;
 
 /// What a piece of feedback is: a review in a state GitHub names, a comment on the pull
-/// request, or a comment on the issue.
+/// request, a comment on the issue, or an edit of the issue's body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
     Review { state: String },
     PrComment,
     IssueComment,
+    IssueBody,
     Conflict,
     QueueChecks,
 }
@@ -1201,6 +1202,7 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         },
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
+        FeedbackKind::IssueBody => "edited issue body",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
         FeedbackKind::QueueChecks => "failed test in the merge queue",
     }
@@ -3619,6 +3621,10 @@ mod tests {
                     "pull request comment",
                 ),
                 (issue_comment("rawphp", "x"), "issue comment"),
+                (
+                    entry("rawphp", FeedbackKind::IssueBody, "x"),
+                    "edited issue body",
+                ),
             ];
             for (item, kind) in cases {
                 let block = feedback_text(URL, &[item]);

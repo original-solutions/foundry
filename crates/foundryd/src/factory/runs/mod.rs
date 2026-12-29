@@ -1271,7 +1271,7 @@ pub(super) fn pending_send<'a>(seen: &'a Seen, key: &str) -> Option<&'a str> {
 
 pub(super) fn pending_forward(seen: &Seen) -> Option<String> {
     pending_send(seen, "")
-        .filter(|key| key.starts_with("forward-"))
+        .filter(|key| crate::factory::ledger::steps::is_forward(key))
         .map(str::to_owned)
 }
 
