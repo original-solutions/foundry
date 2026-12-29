@@ -138,6 +138,7 @@ fn compared(paths: &[&str], complete: bool) -> Comparison {
             })
             .collect(),
         complete,
+        holds_base: true,
     }
 }
 

@@ -614,7 +614,7 @@ impl Driver<'_, '_> {
             } else {
                 format!("#{pull}")
             };
-            let acted = self.asked(self.act(project, member, action, &checks));
+            let acted = self.asked(self.act(project, member, action, &checks, &commit));
             if acted.is_ok() {
                 self.settled(&merge::about(pull), Ok(()))?;
             }
@@ -650,6 +650,7 @@ impl Driver<'_, '_> {
         member: &mut Member,
         action: Action,
         checks: &Checks,
+        tip: &str,
     ) -> Result<(), RunError> {
         let run = member.run.clone();
         let write = |step: &Step| candidate::write(self.ctx, &run, step);
@@ -669,6 +670,7 @@ impl Driver<'_, '_> {
                     head: &head,
                     k: build,
                     on: &on,
+                    tip,
                     failed,
                     misses,
                 },
@@ -833,6 +835,14 @@ impl Driver<'_, '_> {
         Ok(checks)
     }
 
+    fn checks_on_the_head(&self, head: &str, names: &[String]) -> Result<Vec<RefCheck>, RunError> {
+        let checks = self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), head, names)?;
+        Ok(checks.into_iter().map(RefCheck::from).collect())
+    }
+
     fn answers(
         &self,
         project: &Project,
@@ -846,7 +856,11 @@ impl Driver<'_, '_> {
             };
             let commit = content.commit.clone();
             let branch = candidate::branch(member.pull, k);
-            let read = self.checks_on(&commit, &branch, &project.checks);
+            let read = if member.joined_under() == Some(commit.as_str()) {
+                self.checks_on_the_head(&commit, &project.checks)
+            } else {
+                self.checks_on(&commit, &branch, &project.checks)
+            };
             let about = format!("#{} checks", member.pull);
             match read {
                 Ok(checks) => {

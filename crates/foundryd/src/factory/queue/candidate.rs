@@ -49,6 +49,7 @@ pub(super) struct Asked<'a> {
     pub(super) head: &'a str,
     pub(super) k: u32,
     pub(super) on: &'a str,
+    pub(super) tip: &'a str,
     pub(super) failed: Option<Failure>,
     pub(super) misses: u32,
 }
@@ -110,6 +111,18 @@ fn make(ctx: &RunContext<'_>, pull: u64, asked: &Asked<'_>) -> Result<Outcome, R
             words: said(ctx, &message),
         }))
     };
+    if asked.on == asked.tip
+        && ctx
+            .tracker()?
+            .compare_commits(repo, asked.on, asked.head)?
+            .holds_base
+    {
+        let tree = ctx.tracker()?.commit_shape(repo, asked.head)?.tree;
+        return Ok(Outcome::Built {
+            commit: asked.head.to_owned(),
+            tree,
+        });
+    }
     match ctx.tracker()?.create_queue_ref(repo, &scratch, asked.on)? {
         QueueRef::Made => {}
         QueueRef::Exists => return Err(taken(&scratch)),

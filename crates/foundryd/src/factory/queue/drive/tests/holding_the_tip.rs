@@ -1,4 +1,5 @@
 use super::*;
+use crate::factory::github::Comparison;
 
 const NO_CALLS: [(Op, String); 0] = [];
 
@@ -50,6 +51,20 @@ fn a_front_head_that_holds_the_tip_is_its_own_candidate() {
     );
     assert_eq!(made_on_github(&queue), NO_CALLS);
     assert_eq!(queue.refs(), Vec::<String>::new());
+}
+
+#[test]
+fn a_front_head_that_holds_the_tip_and_changes_more_files_than_github_lists_is_its_own_candidate() {
+    let queue = holding(&[12]);
+    let part = Comparison {
+        files: Vec::new(),
+        complete: false,
+        holds_base: true,
+    };
+    queue.rig.fake.put_comparison(REPO, TIP, &head(12), part);
+    queue.pass();
+    assert_eq!(queue.built(12).unwrap().1, head(12));
+    assert_eq!(made_on_github(&queue), NO_CALLS);
 }
 
 #[test]

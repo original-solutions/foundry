@@ -4449,6 +4449,7 @@ pub struct ComparedFile {
 pub struct Comparison {
     pub files: Vec<ComparedFile>,
     pub complete: bool,
+    pub holds_base: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -4482,8 +4483,10 @@ pub fn compare_commits<G: Gh + ?Sized>(
     if raw.files.iter().any(unreadable) {
         return Err(parse_error(&args, "a path and a status for each file"));
     }
+    let holds_base = raw.merge_base.eq_ignore_ascii_case(base);
     Ok(Comparison {
-        complete: raw.files.len() < MAX_COMPARED_FILES && raw.merge_base.eq_ignore_ascii_case(base),
+        complete: raw.files.len() < MAX_COMPARED_FILES && holds_base,
+        holds_base,
         files: raw.files,
     })
 }
@@ -4664,7 +4667,11 @@ fn ref_check(name: &str, runs: &[(RefRun, Vec<RefJob>)]) -> RefCheck {
 
 fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String) {
     let (state, word) = actions_outcome(status, conclusion);
-    let state = match state {
+    (ref_state(state, conclusion), word)
+}
+
+fn ref_state(state: CheckState, conclusion: Option<&str>) -> RefCheckState {
+    match state {
         CheckState::Failed if matches!(conclusion, Some("cancelled" | "timed_out")) => {
             RefCheckState::Interrupted
         }
@@ -4672,8 +4679,18 @@ fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String
         CheckState::Pending => RefCheckState::Pending,
         CheckState::Passed => RefCheckState::Passed,
         CheckState::Missing => RefCheckState::Missing,
-    };
-    (state, word)
+    }
+}
+
+impl From<CheckStatus> for RefCheck {
+    fn from(check: CheckStatus) -> Self {
+        Self {
+            state: ref_state(check.state, Some(&check.conclusion)),
+            name: check.name,
+            conclusion: check.conclusion,
+            run: check.url,
+        }
+    }
 }
 
 pub fn ref_checks<G: Gh + ?Sized>(
@@ -14716,6 +14733,7 @@ mod merge_queue {
                     file("gone.rs", None, "removed"),
                 ],
                 complete: true,
+                holds_base: true,
             })
         );
         assert_eq!(
@@ -14741,6 +14759,50 @@ mod merge_queue {
             let gh = FakeTracker::answering([compared(merge_base, many(count))]);
             let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
             assert_eq!((read.files.len(), read.complete), (count, complete));
+        }
+    }
+
+    #[test]
+    fn a_comparison_says_whether_the_head_holds_the_base_however_many_files_it_lists() {
+        for (merge_base, count, holds_base) in [
+            (SHA, 0, true),
+            (SHA, 300, true),
+            (SHA, 301, true),
+            (TREE, 0, false),
+            (TREE, 1, false),
+        ] {
+            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
+            let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
+            assert_eq!((read.files.len(), read.holds_base), (count, holds_base));
+        }
+    }
+
+    #[test]
+    fn a_heads_own_check_reads_as_a_candidates_check() {
+        for (state, conclusion, read) in [
+            (CheckState::Passed, "success", RefCheckState::Passed),
+            (CheckState::Pending, "in_progress", RefCheckState::Pending),
+            (CheckState::Missing, "", RefCheckState::Missing),
+            (CheckState::Failed, "failure", RefCheckState::Failed),
+            (CheckState::Failed, "cancelled", RefCheckState::Interrupted),
+            (CheckState::Failed, "timed_out", RefCheckState::Interrupted),
+        ] {
+            let page = Some("https://github.com/rawphp/softfac/actions/runs/7".to_owned());
+            let check = CheckStatus {
+                name: "linux".into(),
+                state,
+                conclusion: conclusion.into(),
+                url: page.clone(),
+            };
+            assert_eq!(
+                RefCheck::from(check),
+                RefCheck {
+                    name: "linux".into(),
+                    state: read,
+                    conclusion: conclusion.into(),
+                    run: page,
+                }
+            );
         }
     }
 
