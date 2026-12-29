@@ -19117,6 +19117,7 @@ mod grok_sessions {
             fn begun_in(&self, record: &AccountRecord, first: Option<SessionId>) -> SessionId {
                 let body = Session {
                     workspace: self.workspace,
+                    model: MODEL.into(),
                     ..self.grok.ended_on(record)
                 };
                 let old = put(&self.grok.f, self.grok.f.me, false, body);
