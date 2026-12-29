@@ -1727,7 +1727,9 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
-        let arbiter = self.trackers.arbiter_posting(&watched.director);
+        let arbiter =
+            self.trackers
+                .arbiter_posting(&watched.director, &watched.repo, &watched.logins);
         let director = self
             .trackers
             .director_posting(&watched.repo, &watched.logins);
@@ -8151,17 +8153,18 @@ mod tests {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn a_project_naming_no_director_never_posts_a_ruling() {
+            async fn a_project_naming_no_director_posts_a_ruling_as_its_own_login() {
                 let dir = tempfile::tempdir().unwrap();
                 let host = holding_three_logins(dir.path());
                 tokio::task::spawn_blocking(move || {
                     let (tracker, _) = host
                         .tracker(&director_watched(""))
                         .expect("a tracker for the held login");
-                    let Err(github::NoPoster::Never(why)) = tracker.arbiter_poster() else {
-                        panic!("a ruling poster with no Director login");
-                    };
-                    assert!(why.contains("Director"), "{why}");
+                    let poster = tracker.arbiter_poster().unwrap();
+                    assert_eq!(
+                        (poster.login.as_str(), poster.token.as_str()),
+                        ("softfac-bot", "ghp_loginTokenValue0123456789")
+                    );
                 })
                 .await
                 .unwrap();

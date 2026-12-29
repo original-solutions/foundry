@@ -4731,7 +4731,7 @@ mod the_launch {
 
         #[test]
         fn a_kept_wrong_ruling_is_not_posted_by_a_login_the_director_may_not_share() {
-            for (login, words) in [("tom", "instructor"), ("", "names no Director login")] {
+            for (login, words) in [("tom", "instructor"), ("softfac-app[bot]", "[bot]")] {
                 let (mut rig, posted) = directed_rig();
                 rig.settings.project.director = login.into();
                 stop(&rig, &asked(&["F1"], &[("F2", false)]));
@@ -4745,6 +4745,18 @@ mod the_launch {
                 assert!(posted.lock().unwrap().is_empty(), "{login}");
                 assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty(), "{login}");
             }
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_posted_by_the_project_connection_when_no_director_is_named() {
+            let (mut rig, posted) = directed_rig();
+            rig.settings.project.director = String::new();
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+            let posted = posted.lock().unwrap();
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(posted[0].contains("F2"), "{posted:?}");
         }
 
         #[test]

@@ -381,7 +381,12 @@ impl Trackers {
         Ok(github::Poster { login, token })
     }
 
-    pub(crate) fn arbiter_posting(&self, login: &str) -> github::ArbiterPosting {
+    pub(crate) fn arbiter_posting(
+        &self,
+        login: &str,
+        _repo: &str,
+        _logins: &[String],
+    ) -> github::ArbiterPosting {
         let (trackers, login) = (self.clone(), login.to_owned());
         Arc::new(move || trackers.arbiter_poster(&login))
     }
@@ -643,7 +648,8 @@ mod arbiter {
         secrets
             .set("github:foundry-arbiter", "ghp_arbiter")
             .unwrap();
-        let poster = trackers(secrets).arbiter_posting("foundry-arbiter")().unwrap();
+        let poster =
+            trackers(secrets).arbiter_posting("foundry-arbiter", REPO, &logins())().unwrap();
         assert_eq!(
             poster,
             Poster {
@@ -656,7 +662,8 @@ mod arbiter {
     #[test]
     fn the_posting_bound_to_the_settings_login_reads_no_other_login_s_secret() {
         let (secrets, read) = both_held();
-        let poster = trackers(secrets).arbiter_posting("foundry-arbiter")().unwrap();
+        let poster =
+            trackers(secrets).arbiter_posting("foundry-arbiter", REPO, &logins())().unwrap();
         assert_eq!(poster.login, "foundry-arbiter");
         let read = read.lock().unwrap().clone();
         assert!(!read.is_empty());
@@ -666,24 +673,42 @@ mod arbiter {
         );
     }
 
+    const REPO: &str = "rawphp/softfac";
+
+    fn logins() -> Vec<String> {
+        vec!["other-bot".to_owned()]
+    }
+
     #[test]
-    fn a_project_naming_no_director_login_never_posts_a_ruling_and_reads_no_secret() {
+    fn a_project_naming_no_director_login_posts_a_ruling_with_its_own_connection() {
         let (secrets, read) = both_held();
-        match trackers(secrets).arbiter_posting("")() {
-            Err(NoPoster::Never(why)) => assert_eq!(
-                why,
-                "the project names no Director login in Settings → Projects"
-            ),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(*read.lock().unwrap(), Vec::<String>::new());
+        let poster = trackers(secrets).arbiter_posting("", REPO, &logins())().unwrap();
+        assert_eq!(
+            (poster.login.as_str(), poster.token.as_str()),
+            ("other-bot", "ghp_other")
+        );
+        let read = read.lock().unwrap().clone();
+        assert!(
+            !read.contains(&"github:foundry-arbiter".to_owned()),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_naming_no_director_login_and_holding_no_login_posts_no_ruling() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github:foundry-arbiter", "ghp_arbiter")
+            .unwrap();
+        let posting = trackers(secrets).arbiter_posting("", REPO, &logins())();
+        assert!(posting.is_err(), "{posting:?}");
     }
 
     #[test]
     fn a_director_login_with_no_secret_is_a_missing_secret_and_names_it() {
         let secrets = MemorySecrets::default();
-        secrets.set("github:tomkaczocha", "ghp_other").unwrap();
-        match trackers(secrets).arbiter_posting("foundry-arbiter")() {
+        secrets.set("github:other-bot", "ghp_other").unwrap();
+        match trackers(secrets).arbiter_posting("foundry-arbiter", REPO, &logins())() {
             Err(NoPoster::Missing(why)) => assert_eq!(
                 why,
                 "the fleet holds no secret github:foundry-arbiter for the Director"
@@ -710,7 +735,7 @@ mod arbiter {
 
     #[test]
     fn a_store_that_cannot_be_read_is_a_later_and_quotes_no_error() {
-        match trackers(Unreadable).arbiter_posting("foundry-arbiter")() {
+        match trackers(Unreadable).arbiter_posting("foundry-arbiter", REPO, &logins())() {
             Err(NoPoster::Later(error)) => {
                 let text = format!("{error:?} {error}");
                 assert!(!text.contains("ghp_leak"), "{text}");
