@@ -11,12 +11,23 @@ import { ME, OTHER, settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp, type Reply } from "./test-utils";
 
 const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
+const seatsOn = vi.hoisted(() => ({ grok: false, antigravity: false }));
 
-vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
+vi.mock("./generated/limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./generated/limits")>()),
+  CODEX_OPEN: open,
+  get GROK_SEATS_OPEN() {
+    return seatsOn.grok;
+  },
+  get ANTIGRAVITY_SEATS_OPEN() {
+    return seatsOn.antigravity;
+  },
+}));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   Object.assign(open, { builds: false, seats: false, sessions: false });
+  Object.assign(seatsOn, { grok: false, antigravity: false });
 });
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "medium" };
@@ -571,6 +582,230 @@ describe("a council seat on Codex", () => {
       pick("Shipping risk", "Agent", "codex");
       expect(screen.queryByText(NOTE)).toBeNull();
       pick("Intent", "Agent", "codex");
+      expect(screen.getByText(NOTE)).toBeDefined();
+    });
+  });
+});
+
+describe("a council seat on any open agent", () => {
+  const NOTE = "One vendor: these seats can share blind spots.";
+  const codex = { model: "gpt-5.6-sol", effort: "high" };
+  const grok = { provider: "grok", model: "grok-4.5", effort: "high" } as const;
+  const antigravity = { provider: "antigravity", model: "gemini-3.6-flash-high" } as const;
+
+  const field = (lens: Lens, label: string) => within(seat(lens)).getByLabelText(label) as HTMLSelectElement | HTMLInputElement;
+  const pick = (lens: Lens, label: string, value: string) => fireEvent.change(field(lens, label), { target: { value } });
+  const agents = (lens: Lens) => [...(field(lens, "Agent") as HTMLSelectElement).options].map((o) => o.textContent);
+  const labels = (lens: Lens) =>
+    [...seat(lens).querySelectorAll("label")].map((l) => l.textContent);
+  const edited = () => within(bar()!).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"));
+  const body = (calls: { method: string; body: unknown }[]) => posted(calls)[0]!.body;
+
+  async function showSeats(council?: CouncilSettings, ...answers: Response[]) {
+    const { calls } = await show(council, loading, ...answers);
+    return calls;
+  }
+
+  it("offers no agent and posts no agent while every switch is shut, whatever the fleet holds", async () => {
+    const calls = await showSeats({ intent: { model: "opus", agent: grok } }, json(200, { settings: {} }));
+    for (const lens of LENSES) expect(labels(lens)).toEqual(["Model", "Effort"]);
+    expect(screen.getByText(NOTE)).toBeDefined();
+    fireEvent.change(effort("Intent"), { target: { value: "low" } });
+    await save();
+    expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: { model: "opus", effort: "low" } });
+  });
+
+  it.each([
+    ["Codex", { seats: true }, {}, ["Claude", "Codex"]],
+    ["Grok", {}, { grok: true }, ["Claude", "Grok"]],
+    ["Antigravity", {}, { antigravity: true }, ["Claude", "Antigravity"]],
+    ["all three", { seats: true }, { grok: true, antigravity: true }, ["Claude", "Codex", "Grok", "Antigravity"]],
+  ])("offers Claude and only what is open with %s open, and starts every seat on Claude", async (_, codexOpen, others, names) => {
+    Object.assign(open, codexOpen);
+    Object.assign(seatsOn, others);
+    await showSeats();
+    for (const lens of LENSES) {
+      expect(agents(lens)).toEqual(names);
+      expect(field(lens, "Agent").value).toBe("claude");
+      expect(labels(lens)).toEqual(["Agent", "Model", "Effort"]);
+    }
+  });
+
+  describe("while all are open", () => {
+    beforeEach(() => {
+      open.seats = true;
+      Object.assign(seatsOn, { grok: true, antigravity: true });
+    });
+
+    it("asks a Grok seat for a model and an effort, and posts both in agent beside the Claude ones", async () => {
+      const answer: CouncilSettings = { correctness: { model: "opus", agent: grok }, shipping_risk: {}, intent: {} };
+      const calls = await showSeats({ correctness: { model: "opus" } }, json(200, { settings: answer }));
+      pick("Correctness", "Agent", "grok");
+      expect(labels("Correctness")).toEqual(["Agent", "Grok model", "Grok effort"]);
+      expect([...(field("Correctness", "Grok effort") as HTMLSelectElement).options].map((o) => o.textContent)).toEqual(["Choose an effort", ...EFFORTS]);
+      pick("Correctness", "Grok model", " grok-4.5 ");
+      pick("Correctness", "Grok effort", "high");
+      expect(edited()).toEqual(["Correctness agent", "Correctness Grok model", "Correctness Grok effort"]);
+      expect(change("Correctness agent")).toContain("Claude → Grok");
+      await save();
+      expect(body(calls)).toEqual(answer);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(field("Correctness", "Agent").value).toBe("grok");
+      expect(field("Correctness", "Grok model").value).toBe("grok-4.5");
+      expect(field("Correctness", "Grok effort").value).toBe("high");
+    });
+
+    it("asks an Antigravity seat for a model alone, and posts no effort", async () => {
+      const answer: CouncilSettings = { correctness: {}, shipping_risk: { agent: antigravity }, intent: {} };
+      const calls = await showSeats(undefined, json(200, { settings: answer }));
+      pick("Shipping risk", "Agent", "antigravity");
+      expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
+      pick("Shipping risk", "Antigravity model", antigravity.model);
+      expect(edited()).toEqual(["Shipping risk agent", "Shipping risk Antigravity model"]);
+      expect(change("Shipping risk agent")).toContain("Claude → Antigravity");
+      await save();
+      expect(body(calls)).toEqual(answer);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(field("Shipping risk", "Antigravity model").value).toBe(antigravity.model);
+    });
+
+    describe("with models reported for Antigravity", () => {
+      const holding = (...models: AgentHeldModel[]): MachineHeld => ({ logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol" }] }, { provider: "antigravity", models }] });
+      const machines = [ME, OTHER, "gone"].map((id) => ({ id, name: id, listed: id !== "gone" })) as MachineView[];
+      const reported = { [ME]: holding({ model: "gemini-4-neon-low" }), [OTHER]: holding({ model: "gemini-4-neon-low" }, { model: "gemini-4-neon-high" }), gone: holding({ model: "gemini-lost" }) };
+      const options = () => [...(field("Intent", "Antigravity model") as HTMLSelectElement).options].map((o) => o.textContent);
+
+      async function showHeld(held: Record<string, MachineHeld>, council?: CouncilSettings, ...answers: Response[]) {
+        const daemon = fakeDaemon({ "GET /api/factory": loaded }, ...answers);
+        const state = { ...emptyState, synced: true, held, settings: settings(council && { council }) };
+        await renderApp(<SettingsCouncil {...pageProps({ state, machines })} />);
+        await screen.findByRole("region", { name: "Intent" });
+        return daemon.calls;
+      }
+
+      it("offers every model a machine of the fleet reports for Antigravity, and posts the one picked", async () => {
+        const answer: CouncilSettings = { correctness: {}, shipping_risk: {}, intent: { agent: { provider: "antigravity", model: "gemini-4-neon-high" } } };
+        const calls = await showHeld(reported, undefined, json(200, { settings: answer }));
+        pick("Intent", "Agent", "antigravity");
+        expect(options()).toEqual(["Choose a model", "gemini-4-neon-low", "gemini-4-neon-high"]);
+        expect(field("Intent", "Antigravity model").value).toBe("");
+        pick("Intent", "Antigravity model", "gemini-4-neon-high");
+        await save();
+        expect(body(calls)).toEqual(answer);
+      });
+
+      it("still shows a stored model no machine reports", async () => {
+        await showHeld(reported, { intent: { agent: antigravity } });
+        expect(field("Intent", "Antigravity model").value).toBe(antigravity.model);
+        expect(options()).toEqual(["Choose a model", "gemini-4-neon-low", "gemini-4-neon-high", antigravity.model]);
+      });
+
+      it("takes a typed model when no machine reports one, and always for Grok", async () => {
+        await showHeld({ [ME]: holding() });
+        pick("Intent", "Agent", "antigravity");
+        expect(field("Intent", "Antigravity model").tagName).toBe("INPUT");
+        pick("Intent", "Agent", "grok");
+        expect(field("Intent", "Grok model").tagName).toBe("INPUT");
+      });
+    });
+
+    it("keeps every seat's own agent when another seat is saved", async () => {
+      const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: antigravity }, intent: { codex } };
+      const calls = await showSeats(held, json(200, { settings: held }));
+      pick("Correctness", "Grok effort", "low");
+      await save();
+      expect(body(calls)).toEqual({ ...held, correctness: { agent: { ...grok, effort: "low" } } });
+    });
+
+    it.each([
+      ["keeps", "another seat is saved", "Correctness", "Grok effort", "low", { correctness: { agent: { ...grok, effort: "low" } } }],
+      ["drops", "its model is changed", "Shipping risk", "Antigravity model", "gemini-3.6-pro", { shipping_risk: { agent: { ...antigravity, model: "gemini-3.6-pro" } } }],
+    ] as const)("%s the effort an Antigravity seat was stored with when %s", async (_verb, _when, lens, label, value, sent) => {
+      const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: { ...antigravity, effort: "medium" } }, intent: {} };
+      const calls = await showSeats(held, json(200, { settings: { ...held, ...sent } }));
+      expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
+      pick(lens, label, value);
+      await save();
+      expect(body(calls)).toEqual({ ...held, ...sent });
+    });
+
+    it("gives a seat that moves to Antigravity no effort from the agent it left", async () => {
+      const calls = await showSeats({ intent: { effort: "max", agent: grok } }, json(200, { settings: {} }));
+      pick("Intent", "Agent", "antigravity");
+      pick("Intent", "Antigravity model", antigravity.model);
+      await save();
+      expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: { effort: "max", agent: antigravity } });
+    });
+
+    it("posts a null agent when a person puts a seat back on Claude, and shows the Claude model it kept", async () => {
+      const calls = await showSeats({ intent: { model: "opus", agent: grok } }, json(200, { settings: { intent: { model: "opus" } } }));
+      pick("Intent", "Agent", "claude");
+      expect(model("Intent").textContent).toBe("opus");
+      expect(edited()).toEqual(["Intent agent"]);
+      await save();
+      expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: { model: "opus", agent: null } });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(field("Intent", "Agent").value).toBe("claude");
+    });
+
+    it.each([
+      ["Codex to Grok", { codex }, "grok", { "Grok model": "grok-4.5", "Grok effort": "high" }, { agent: grok }],
+      ["Grok to Codex", { agent: grok }, "codex", { "Codex model": codex.model, "Codex effort": codex.effort }, { codex }],
+      ["Grok to Antigravity", { agent: grok }, "antigravity", { "Antigravity model": antigravity.model }, { agent: antigravity }],
+    ])("names one agent alone when a seat moves from %s", async (_, held, to, typed, sent) => {
+      const calls = await showSeats({ intent: held }, json(200, { settings: { intent: sent } }));
+      pick("Intent", "Agent", to);
+      for (const [label, value] of Object.entries(typed)) pick("Intent", label, value);
+      await save();
+      expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: sent });
+    });
+
+    const GROK_HALF = "Choose a Grok model and an effort for this seat.";
+    const ANTIGRAVITY_HALF = "Choose an Antigravity model for this seat.";
+    it.each([
+      ["a Grok seat with neither", "grok", {}, "Grok model", GROK_HALF],
+      ["a Grok seat with a model of spaces", "grok", { "Grok model": "  ", "Grok effort": "low" }, "Grok model", GROK_HALF],
+      ["a Grok seat with a model alone", "grok", { "Grok model": "grok-4.5" }, "Grok effort", GROK_HALF],
+      ["an Antigravity seat with no model", "antigravity", {}, "Antigravity model", ANTIGRAVITY_HALF],
+    ])("sends nothing for %s, and says so on the field that is missing until it is filled", async (_, agent, given, missing, said) => {
+      const calls = await showSeats();
+      pick("Intent", "Agent", agent);
+      for (const [label, value] of Object.entries(given)) pick("Intent", label, value);
+      await save();
+      expect(posted(calls)).toEqual([]);
+      expect(row(field("Intent", missing)).textContent).toContain(said);
+      expect(within(bar()!).getByText(said)).toBeDefined();
+      pick("Intent", missing, "max");
+      expect(seat("Intent").textContent).not.toContain(said);
+    });
+
+    it("says each agent's own half-choice sentence once beside Save", async () => {
+      await showSeats();
+      pick("Correctness", "Agent", "grok");
+      pick("Shipping risk", "Agent", "grok");
+      pick("Intent", "Agent", "antigravity");
+      await save();
+      expect(within(bar()!).getAllByText(GROK_HALF)).toHaveLength(1);
+      expect(within(bar()!).getAllByText(ANTIGRAVITY_HALF)).toHaveLength(1);
+    });
+
+    it.each([
+      ["intent_agent", "grok", "Agent"],
+      ["intent_agent_model", "grok", "Grok model"],
+      ["intent_agent_effort", "grok", "Grok effort"],
+      ["intent_agent_model", "antigravity", "Antigravity model"],
+    ])("puts the daemon's refusal of %s on a %s seat's own row", async (named, agent, label) => {
+      const held = agent === "grok" ? grok : antigravity;
+      await showSeats({ intent: { agent: held } }, json(422, { error: "The daemon said no.", field: named }));
+      pick("Intent", `${agent === "grok" ? "Grok" : "Antigravity"} model`, "another");
+      await save();
+      expect(row(field("Intent", label)).textContent).toContain("The daemon said no.");
+    });
+
+    it("shows the one-vendor note with three seats on one agent, and not with mixed agents", async () => {
+      await showSeats({ correctness: { agent: grok }, shipping_risk: { agent: grok }, intent: { agent: antigravity } });
+      expect(screen.queryByText(NOTE)).toBeNull();
+      pick("Intent", "Agent", "grok");
       expect(screen.getByText(NOTE)).toBeDefined();
     });
   });
