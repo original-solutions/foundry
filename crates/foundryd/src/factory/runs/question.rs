@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::progress::{Seen, read_progress, step_text};
@@ -335,7 +335,7 @@ pub(super) fn kept_settles(
     pr: u64,
     round: u32,
 ) -> Result<Vec<ReviewSettle>, RunError> {
-    let mut posted = 0;
+    let mut rounds = BTreeMap::new();
     let mut settles = Vec::new();
     let mut decided = FindingIds::default();
     for attempt in (1..=run.attempt()).rev() {
@@ -345,10 +345,12 @@ pub(super) fn kept_settles(
         if !own && completed(&events) {
             break;
         }
-        posted = posted.max(last_posted(&events, own.then_some(round)));
+        rounds.extend(posted_rounds(&events, own.then_some(round)));
         if let Some(answered) = last_answered(&events) {
-            let asked_on = last_posted(&ctx.ledger.read(&answered.run)?, None);
-            if answered.asked.pr != pr || posted > asked_on {
+            let asked_on = posted_rounds(&ctx.ledger.read(&answered.run)?, None);
+            let asked_on = asked_on.into_keys().max().unwrap_or(0);
+            let already_sent = rounds.iter().any(|(at, sent)| *sent && *at > asked_on);
+            if answered.asked.pr != pr || already_sent {
                 break;
             }
             let kept = answered.settled(&ctx.settings.project.director);
@@ -359,16 +361,17 @@ pub(super) fn kept_settles(
     Ok(settles)
 }
 
-fn last_posted(events: &[RunEvent], except: Option<u32>) -> u64 {
-    events
-        .iter()
-        .filter_map(step_text)
-        .filter_map(|step| match Step::parse(&step) {
-            Step::ReviewSaved { k, round, .. } if Some(k) != except => Some(round),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0)
+fn posted_rounds(events: &[RunEvent], except: Option<u32>) -> BTreeMap<u64, bool> {
+    let unsent = ruling::rounds_sent_none(events);
+    let mut rounds = BTreeMap::new();
+    for step in events.iter().filter_map(step_text) {
+        if let Step::ReviewSaved { k, round, .. } = Step::parse(&step)
+            && Some(k) != except
+        {
+            rounds.entry(round).or_insert(!unsent.contains(&k));
+        }
+    }
+    rounds
 }
 
 pub(super) fn credited(by: &str, settle: ReviewSettle) -> ReviewSettle {

@@ -68,6 +68,29 @@ pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
 }
 
 pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    rulings_since(events, |k| k != round)
+}
+
+pub(super) fn owed_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    let unsent = rounds_sent_none(events);
+    rulings_since(events, |k| k != round && !unsent.contains(&k))
+}
+
+pub(super) fn rounds_sent_none(events: &[RunEvent]) -> BTreeSet<u32> {
+    let mut rounds = BTreeSet::new();
+    for step in events.iter().filter_map(step_text) {
+        if let Step::ReviewSettlesSent { k, ids } = Step::parse(&step) {
+            if ids.is_empty() {
+                rounds.insert(k);
+            } else {
+                rounds.remove(&k);
+            }
+        }
+    }
+    rounds
+}
+
+fn rulings_since(events: &[RunEvent], ends: impl Fn(u32) -> bool) -> Vec<ReviewSettle> {
     let mut settled = Vec::new();
     for step in events
         .iter()
@@ -75,7 +98,7 @@ pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
         .map(|text| Step::parse(&text))
     {
         match step {
-            Step::ReviewSaved { k, .. } if k != round => settled.clear(),
+            Step::ReviewSaved { k, .. } if ends(k) => settled.clear(),
             step => settled.extend(
                 settled_by(step)
                     .into_iter()
@@ -84,10 +107,6 @@ pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
         }
     }
     settled
-}
-
-pub(super) fn owed_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
-    settled_rulings(events, round)
 }
 
 pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {

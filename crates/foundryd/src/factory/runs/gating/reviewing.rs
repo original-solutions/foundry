@@ -1286,10 +1286,10 @@ impl Gate<'_, '_> {
         {
             return Ok(step);
         }
-        if may_run_with_settles(req, log) && self.review_protocol(req).is_none() {
+        let Some(settles) = self.settles(req, log)? else {
             return self.read_waits(req, "the protocol of the review's machine is not known");
-        }
-        let review = match self.review_setup(req) {
+        };
+        let review = match self.review_setup(req, settles) {
             Ok(Ok(review)) => review,
             Ok(Err(why)) => {
                 return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &why, None);
@@ -1511,7 +1511,11 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, &reason)
     }
 
-    pub(super) fn review_setup(&self, req: &Req) -> Result<Result<ReviewSetup, String>, RunError> {
+    pub(super) fn review_setup(
+        &self,
+        req: &Req,
+        settles: Vec<ReviewSettle>,
+    ) -> Result<Result<ReviewSetup, String>, RunError> {
         let ctx = self.ctx;
         let tracker = ctx.tracker()?;
         let repo = ctx.repo();
@@ -1538,18 +1542,13 @@ impl Gate<'_, '_> {
             body: review::request_body(&body, self.issue, &issue.body),
             poster: poster.login,
             token: poster.token,
-            settles: self.settles(req)?,
+            settles,
         }))
     }
 
     fn review_protocol(&self, req: &Req) -> Option<u16> {
         let machine = parse_machine(&req.machine)?;
         self.ctx.view.protocol(Target::Machine(machine))
-    }
-
-    fn reads_settles(&self, req: &Req) -> bool {
-        self.review_protocol(req)
-            .is_some_and(|speaks| speaks >= REVIEW_SETTLES_SINCE)
     }
 
     fn settles_sent(&self, req: &Req, log: &Log, settles: &[ReviewSettle]) -> Result<(), RunError> {
@@ -1559,8 +1558,7 @@ impl Gate<'_, '_> {
             .filter(|settle| seen.insert(&settle.id))
             .map(|settle| settle.id.clone())
             .collect();
-        let recorded = log.settles_sent.get(&req.k);
-        if ids.as_slice() == recorded.map_or(&[][..], Vec::as_slice) {
+        if log.settles_sent.get(&req.k) == Some(&ids) {
             return Ok(());
         }
         self.write(
@@ -1580,14 +1578,33 @@ impl Gate<'_, '_> {
         Ok(MaySettle { ruled, kept })
     }
 
-    fn settles(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
-        let ctx = self.ctx;
-        if !self.reads_settles(req) {
-            return Ok(Vec::new());
+    fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
+        let chosen = log.settles_sent.get(&req.k);
+        if chosen.is_some_and(Vec::is_empty) {
+            return Ok(Some(Vec::new()));
         }
+        let mut owed = self.settles_owed(req)?;
+        if let Some(chosen) = chosen {
+            let chosen = finding_ids(chosen);
+            owed.retain(|settle| chosen.holds(&settle.id));
+        }
+        if owed.is_empty() {
+            return Ok(Some(owed));
+        }
+        Ok(self.review_protocol(req).map(|speaks| {
+            if speaks >= REVIEW_SETTLES_SINCE {
+                owed
+            } else {
+                Vec::new()
+            }
+        }))
+    }
+
+    fn settles_owed(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
+        let ctx = self.ctx;
         let director = &ctx.settings.project.director;
         let mut settles: Vec<ReviewSettle> =
-            ruling::settled_rulings(&ctx.ledger.read(self.run)?, req.k)
+            ruling::owed_rulings(&ctx.ledger.read(self.run)?, req.k)
                 .into_iter()
                 .map(|settle| question::credited(director, settle))
                 .collect();
@@ -2159,12 +2176,6 @@ impl RunContext<'_> {
         }
         Ok(Some((seats, verdicts)))
     }
-}
-
-fn may_run_with_settles(req: &Req, log: &Log) -> bool {
-    log.settles_sent
-        .get(&req.k)
-        .is_some_and(|sent| !sent.is_empty())
 }
 
 #[cfg(test)]
