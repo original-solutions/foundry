@@ -1852,8 +1852,6 @@ const CODEX_TURN_KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
 
 const CODEX_LOST_CONNECTION: &str = "Connection failed: error sending request";
 
-const CODEX_LAST_ATTEMPT: u64 = 7;
-
 const CODEX_PASSING_TEXTS: [&str; 3] = [
     CODEX_LOST_CONNECTION,
     "stream disconnected before completion: idle timeout waiting for SSE",
@@ -1880,11 +1878,7 @@ fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
         && text("status") == Some("failed")
         && text("kind").is_some_and(|kind| CODEX_TURN_KINDS.contains(&kind))
         && own_thread;
-    let tries_again = text("error") == Some(CODEX_LOST_CONNECTION)
-        && payload["attempt_number"]
-            .as_u64()
-            .is_none_or(|attempt| attempt < CODEX_LAST_ATTEMPT);
-    (failed && !tries_again).then(|| {
+    failed.then(|| {
         serde_json::json!({
             "hook_event_name": Hook::StopFailure.name(),
             "session_id": payload["session_id"],

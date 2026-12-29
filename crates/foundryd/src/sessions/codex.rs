@@ -154,6 +154,10 @@ impl Profile<'_> {
                 );
                 set("project_doc_max_bytes", 0.into());
                 set("tui", table([("resume_cwd", "current".into())]));
+                set(
+                    "features",
+                    table([("unbounded_connection_retries", false.into())]),
+                );
                 set(PERMISSIONS, SEAT_PERMISSIONS.into());
                 let files = [
                     (":root", "deny"),
