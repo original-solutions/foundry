@@ -2945,7 +2945,7 @@ factory:
         "#;
 
         fn flags_set(dir: &Path, event: &Event) -> Vec<&'static str> {
-            flags_set_on(dir, event, "success\npending")
+            flags_set_on(dir, event, "success\nsuccess")
         }
 
         fn flags_set_on(dir: &Path, event: &Event, conclusions: &str) -> Vec<&'static str> {
@@ -3071,6 +3071,85 @@ factory:
             }
         }
 
+        fn delete(dir: &Path, path: &str) -> String {
+            git(dir, &["rm", "-q", "--", path]);
+            git(dir, &["commit", "-q", "-m", "delete"]);
+            git(dir, &["rev-parse", "HEAD"])
+        }
+
+        #[test]
+        fn a_deleted_file_sets_the_web_and_e2e_flags_whatever_its_path_and_an_edited_one_does_not()
+        {
+            for (path, edited, deleted) in [
+                (
+                    "crates/foundryd/src/api/council_settings.rs",
+                    &["rust", "e2e"][..],
+                    &["rust", "web", "e2e"][..],
+                ),
+                ("docs/feature-map/launch.sh", &[], &["web", "e2e"]),
+                ("AGENTS.md", &[], &["web", "e2e"]),
+            ] {
+                let (dir, _) = repo();
+                let base = commit(dir.path(), path);
+                std::fs::write(dir.path().join(path), "edited").unwrap();
+                git(dir.path(), &["commit", "-q", "-a", "-m", "edit"]);
+                let head = git(dir.path(), &["rev-parse", "HEAD"]);
+                let event = pull_request(&base, &head);
+                assert_eq!(flags_set(dir.path(), &event), edited, "{path} edited");
+
+                let gone = delete(dir.path(), path);
+                for event in [
+                    pull_request(&head, &gone),
+                    push("refs/heads/foundry-queue/2515-1", &gone),
+                ] {
+                    let flags = flags_set(dir.path(), &event);
+                    assert_eq!(flags, deleted, "{path} deleted, {}", event.name);
+                }
+            }
+        }
+
+        #[test]
+        fn every_path_the_readme_and_the_spec_index_name_sets_the_web_flag_when_deleted() {
+            let root = root();
+            let mut named = BTreeSet::new();
+            for page in ["README.md", "docs/specs/README.md"] {
+                let text = std::fs::read_to_string(root.join(page)).unwrap();
+                for prose in text.split("```").step_by(2) {
+                    let spans = prose.split('`').skip(1).step_by(2);
+                    named.extend(
+                        spans
+                            .filter(|name| name.contains('/') && !name.starts_with('/'))
+                            .filter(|name| root.join(name).exists())
+                            .map(|name| match root.join(name).is_dir() {
+                                true => format!("{}/a", name.trim_end_matches('/')),
+                                false => name.to_string(),
+                            }),
+                    );
+                }
+            }
+            for known in [
+                "crates/foundryd/src/api/council_settings.rs",
+                "docs/feature-map/launch.sh",
+            ] {
+                assert!(named.contains(known), "{known} is not in {named:?}");
+            }
+            let (dir, _) = repo();
+            for path in &named {
+                let file = dir.path().join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, path).unwrap();
+            }
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", "named"]);
+            let mut base = git(dir.path(), &["rev-parse", "HEAD"]);
+            for path in &named {
+                let head = delete(dir.path(), path);
+                let flags = flags_set(dir.path(), &pull_request(&base, &head));
+                assert!(flags.contains(&"web"), "{path} deleted sets {flags:?}");
+                base = head;
+            }
+        }
+
         #[test]
         fn a_module_file_moved_out_of_a_listed_module_still_sets_its_flags() {
             let (dir, _) = repo();
@@ -3084,7 +3163,7 @@ factory:
             let head = git(dir.path(), &["rev-parse", "HEAD"]);
             assert_eq!(
                 flags_set(dir.path(), &pull_request(&base, &head)),
-                ["rust", "e2e", "release_cfg", "macos"]
+                ["rust", "web", "e2e", "release_cfg", "macos"]
             );
         }
 
@@ -3116,6 +3195,7 @@ factory:
             let head = commit(dir.path(), "docs/specs/a.png");
             git(dir.path(), &["checkout", "-q", "--detach", &fork]);
             let base = commit(dir.path(), "docs/specs/b.png");
+            main_is_at(dir.path(), &base);
             for event in [
                 pull_request(&base, &head),
                 push("refs/heads/foundry-queue/2515-1", &head),
@@ -3143,6 +3223,44 @@ factory:
                     );
                 }
             }
+        }
+
+        fn main_is_at(dir: &Path, commit: &str) {
+            git(dir, &["update-ref", "refs/remotes/origin/main", commit]);
+        }
+
+        #[test]
+        fn every_flag_is_set_on_the_tip_of_main_until_its_checks_have_finished() {
+            let (dir, tip) = repo();
+            let ahead = commit(dir.path(), "docs/specs/a.png");
+            let head = commit(dir.path(), "docs/specs/b.png");
+            let candidate = "refs/heads/foundry-queue/2515-1";
+            let (unfinished, finished) = ("success\npending", "success\nsuccess");
+
+            for event in [pull_request(&tip, &head), push(candidate, &ahead)] {
+                let flags = |answer| flags_set_on(dir.path(), &event, answer);
+                assert_eq!(flags(unfinished), FLAGS, "{}: no main to read", event.name);
+                main_is_at(dir.path(), &tip);
+                assert_eq!(flags(unfinished), FLAGS, "{}", event.name);
+                assert_eq!(flags(finished), [""; 0], "{}", event.name);
+                git(
+                    dir.path(),
+                    &["update-ref", "-d", "refs/remotes/origin/main"],
+                );
+            }
+
+            main_is_at(dir.path(), &tip);
+            assert_eq!(
+                flags_set_on(dir.path(), &push(candidate, &head), unfinished),
+                [""; 0],
+                "a candidate built on the candidate ahead of it"
+            );
+            main_is_at(dir.path(), &head);
+            assert_eq!(
+                flags_set_on(dir.path(), &pull_request(&tip, &ahead), unfinished),
+                [""; 0],
+                "a pull request that main has moved past"
+            );
         }
 
         #[test]
