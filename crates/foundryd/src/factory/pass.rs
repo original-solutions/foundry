@@ -2353,7 +2353,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged => {
-                    if feedback::resolves_unasked(&ctx, run) {
+                    if feedback::resolves_unasked(&ctx, run, &k.events) {
                         let guard = ctx.calls.guard();
                         feedback::ask_to_resolve_conflicts(
                             ctx.ledger,

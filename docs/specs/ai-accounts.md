@@ -37,7 +37,7 @@ In:
 Out:
 
 - Codex accounts. They are in [agent-providers.md](agent-providers.md).
-- Grok and Gemini accounts. Each comes with the spec that adds its CLI (step 3 and on, in [optional-gateway.md](optional-gateway.md)). That spec also decides, for its vendor, whether unattended factory work may run on a subscription. xAI points automation at API keys.
+- Grok and Gemini accounts. Each comes with the spec that adds its CLI (step 3 and on, in [optional-gateway.md](optional-gateway.md)). Grok's is [grok.md](grok.md). That spec also decides, for its vendor, whether unattended factory work may run on a subscription. xAI points automation at API keys.
 - Usage bars and reset times. See "Later: usage from the status line".
 - Switching to another account when one hits its limit, at start or during a session.
 - Deleting an account's directory from the UI.

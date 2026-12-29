@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    MergeQueue, QueueHold, QueueLine, QueueRecord, QueueStop, QueueStopWhy,
+    MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord, QueueStop, QueueStopWhy,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::MERGE_QUEUE_SINCE;
@@ -129,7 +129,11 @@ impl Driver<'_, '_> {
 
     fn go(&self, mode: Mode, board: &mut Board) -> Result<(), RunError> {
         self.ctx.held()?;
-        self.ctx.reads().queue.closed = None;
+        {
+            let queue = &mut self.ctx.reads().queue;
+            queue.closed = None;
+            queue.judge_under(self.ctx.ledger.generation());
+        }
         let records = self.ctx.ledger.queue_records();
         let record = match records.adopt(self.ctx.project.id) {
             Ok(record) => record,
@@ -267,7 +271,22 @@ impl Driver<'_, '_> {
 
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
         let pulls = members::pulls(self.ctx, members, record, &Checks::new());
-        let shown = self.ctx.reads().queue.shown.clone();
+        let capped = members
+            .iter()
+            .filter(|member| {
+                let press = member
+                    .head
+                    .as_deref()
+                    .and_then(|head| pressed(record, member, head));
+                board::sent_back_twice_unwaived(member, press.map_or(&[], |press| &press.waives))
+            })
+            .map(|member| member.run.clone())
+            .collect();
+        let shown = {
+            let queue = &mut self.ctx.reads().queue;
+            queue.capped = capped;
+            queue.shown.clone()
+        };
         let branch = self.branch();
         board.runs = board::runs(
             members,
@@ -356,17 +375,10 @@ impl Driver<'_, '_> {
             self.shows(member, board::waits(&head, vec![hold]));
             return Ok(());
         }
-        let press = record
-            .and_then(|record| {
-                record
-                    .presses
-                    .iter()
-                    .find(|press| press.run == member.run && press.head == head)
-            })
-            .map(|press| Press {
-                head: press.head.clone(),
-                waives: press.waives.clone(),
-            });
+        let press = pressed(record, member, &head).map(|press| Press {
+            head: press.head.clone(),
+            waives: press.waives.clone(),
+        });
         let tested = self.tested(member, &head)?;
         let answers = |facts: &Facts| {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
@@ -392,8 +404,8 @@ impl Driver<'_, '_> {
                         None => QueueJoinedBy::Itself,
                     };
                     self.write(member, &Step::QueueJoined { head, by })?;
-                    self.ctx.reads().queue.shown.remove(&member.run);
                 }
+                self.ctx.reads().queue.shown.remove(&member.run);
             }
             Answer::Out { why } => {
                 self.leave(member, &why)?;
@@ -505,13 +517,8 @@ impl Driver<'_, '_> {
         let Some(Made { on, content, .. }) = member.past.last_made(head) else {
             return Ok(Tested::None);
         };
-        let kept = self
-            .ctx
-            .reads()
-            .queue
-            .compared
-            .get(&content.commit)
-            .cloned();
+        let pair = (on.clone(), content.commit.clone());
+        let kept = self.ctx.reads().queue.compared.get(&pair).cloned();
         if let Some(kept) = kept {
             return Ok(Tested::Read(kept));
         }
@@ -525,7 +532,7 @@ impl Driver<'_, '_> {
                     .reads()
                     .queue
                     .compared
-                    .insert(content.commit.clone(), comparison.clone());
+                    .insert(pair, comparison.clone());
                 Ok(Tested::Read(comparison))
             }
             Err(fault) if passing(&fault) => Err(fault.into()),
@@ -614,7 +621,7 @@ impl Driver<'_, '_> {
             } else {
                 format!("#{pull}")
             };
-            let acted = self.asked(self.act(project, member, action, &checks));
+            let acted = self.asked(self.act(project, member, action, &checks, &commit));
             if acted.is_ok() {
                 self.settled(&merge::about(pull), Ok(()))?;
             }
@@ -650,6 +657,7 @@ impl Driver<'_, '_> {
         member: &mut Member,
         action: Action,
         checks: &Checks,
+        tip: &str,
     ) -> Result<(), RunError> {
         let run = member.run.clone();
         let write = |step: &Step| candidate::write(self.ctx, &run, step);
@@ -669,6 +677,7 @@ impl Driver<'_, '_> {
                     head: &head,
                     k: build,
                     on: &on,
+                    tip,
                     failed,
                     misses,
                 },
@@ -833,6 +842,14 @@ impl Driver<'_, '_> {
         Ok(checks)
     }
 
+    fn checks_on_the_head(&self, head: &str, names: &[String]) -> Result<Vec<RefCheck>, RunError> {
+        let checks = self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), head, names)?;
+        Ok(checks.into_iter().map(RefCheck::from).collect())
+    }
+
     fn answers(
         &self,
         project: &Project,
@@ -846,7 +863,11 @@ impl Driver<'_, '_> {
             };
             let commit = content.commit.clone();
             let branch = candidate::branch(member.pull, k);
-            let read = self.checks_on(&commit, &branch, &project.checks);
+            let read = if member.joined_under() == Some(commit.as_str()) {
+                self.checks_on_the_head(&commit, &project.checks)
+            } else {
+                self.checks_on(&commit, &branch, &project.checks)
+            };
             let about = format!("#{} checks", member.pull);
             match read {
                 Ok(checks) => {
@@ -963,10 +984,10 @@ impl Driver<'_, '_> {
     fn forget(&self, tip: &str, members: &[Member]) {
         let mut commits = BTreeSet::from([tip.to_owned()]);
         let mut built = BTreeSet::new();
-        let last: BTreeSet<&str> = members
+        let last: BTreeSet<(&str, &str)> = members
             .iter()
             .filter_map(|member| member.past.last_made(member.head.as_deref()?))
-            .map(|made| made.content.commit.as_str())
+            .map(|made| (made.on.as_str(), made.content.commit.as_str()))
             .collect();
         for member in members {
             if member.unanswered() {
@@ -992,7 +1013,7 @@ impl Driver<'_, '_> {
         queue.shapes.retain(|commit, _| commits.contains(commit));
         queue
             .compared
-            .retain(|commit, _| last.contains(commit.as_str()));
+            .retain(|(on, commit), _| last.contains(&(on.as_str(), commit.as_str())));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, landing| {
             built.contains(key)
@@ -1222,6 +1243,17 @@ fn stop_kept(stop: &Stop) -> QueueStopWhy {
         Stop::TipCheck { check, candidates } => QueueStopWhy::TipCheck { check, candidates },
         Stop::OtherContent { pull, commit } => QueueStopWhy::OtherContent { pull, commit },
     }
+}
+
+fn pressed<'a>(
+    record: Option<&'a QueueRecord>,
+    member: &Member,
+    head: &str,
+) -> Option<&'a QueuePress> {
+    record?
+        .presses
+        .iter()
+        .find(|press| press.run == member.run && press.head == head)
 }
 
 fn still_stopped(record: Option<&QueueRecord>) -> impl Iterator<Item = Notice> + '_ {
