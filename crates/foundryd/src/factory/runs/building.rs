@@ -46,9 +46,6 @@
 //!   worktree's HEAD), the launch-branch of a worktree path, a Paradev Cloud launch branch,
 //!   `earlierAttempts` and `otherRunHas`. A Foundry workspace is made on its branch, so a
 //!   session has no other.
-//! - The pull request a session left (the `pr_left` line) is recorded only when it said
-//!   `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`. A stop by hand, a refused resume, the
-//!   time limit and a bad result line record none: the next launch finds one by its closing issue.
 //! - The reminder is sent with the turn's prompt count, so a reminder whose line was typed is
 //!   refused with the count risen instead of typed twice (the runner's command id). A refusal
 //!   that typed nothing and will be refused again (`BodyWithoutPath`, `SecretsUnreadable`) is
@@ -93,13 +90,12 @@
 //!   GitHub never answers about is ended by `limits.minutes`.
 //! - The runner's case of a run with no ordinal and no result line, stuck at once, has no
 //!   counterpart: a turn always has a number. Its cases about a run a person stopped
-//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, the
-//!   pull request a session leaves, a branch an earlier attempt's session made and a Paradev
-//!   Cloud launch branch are the `stop` and `resume` steps', or T3's (tasks 24 and 28); the
-//!   runner's `watch` is the text check, which another task owns. A merged or closed pull
-//!   request and a closed issue (`advance: a closed issue`) are carried out by the shared
-//!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
-//!   here are Foundry's own.
+//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, a
+//!   branch an earlier attempt's session made and a Paradev Cloud launch branch are the `stop`
+//!   and `resume` steps', or T3's (tasks 24 and 28); the runner's `watch` is the text check,
+//!   which another task owns. A merged or closed pull request and a closed issue (`advance: a
+//!   closed issue`) are carried out by the shared [`end_run`], [`abandon`] and
+//!   [`end_own_merge`]; the cases here are Foundry's own.
 
 use std::time::Duration;
 
