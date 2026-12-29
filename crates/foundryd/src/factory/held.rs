@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AgentCan, AgentHeld, AgentHeldModel, CODEX_OPEN, ClaudeCode, FactoryBody, GatewayKeys,
-    GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    AgentCan, AgentHeld, AgentHeldModel, CODEX_OPEN, CODEX_SHUT, ClaudeCode, FactoryBody,
+    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 
@@ -337,31 +337,21 @@ impl CodexWatch {
     }
 
     fn note_seat(&mut self, seat: &AgentCan) {
-        if seat.can {
-            if self.seat_unable.take().is_some() {
-                tracing::info!("Codex can hold a council seat on this machine again");
-            }
-            return;
-        }
-        let why = seat.why.clone().unwrap_or_default();
-        if self.seat_unable.as_ref() != Some(&why) {
-            tracing::warn!(%why, "Codex cannot hold a council seat on this machine");
-            self.seat_unable = Some(why);
-        }
+        note(
+            &mut self.seat_unable,
+            seat,
+            "Codex can hold a council seat on this machine again",
+            "Codex cannot hold a council seat on this machine",
+        );
     }
 
     fn note_build(&mut self, build: &AgentCan) {
-        if build.can {
-            if self.build_unable.take().is_some() {
-                tracing::info!("Codex can run a build on this machine again");
-            }
-            return;
-        }
-        let why = build.why.clone().unwrap_or_default();
-        if self.build_unable.as_ref() != Some(&why) {
-            tracing::warn!(%why, "Codex cannot run a build on this machine");
-            self.build_unable = Some(why);
-        }
+        note(
+            &mut self.build_unable,
+            build,
+            "Codex can run a build on this machine again",
+            "Codex cannot run a build on this machine",
+        );
     }
 
     fn held(&self) -> Vec<AgentHeld> {
@@ -380,13 +370,27 @@ impl CodexWatch {
     }
 }
 
+fn note(unable: &mut Option<String>, now: &AgentCan, again: &str, cannot: &str) {
+    if now.can {
+        if unable.take().is_some() {
+            tracing::info!("{again}");
+        }
+        return;
+    }
+    let why = now.why.clone().unwrap_or_default();
+    if unable.as_ref() != Some(&why) {
+        tracing::warn!(%why, "{cannot}");
+        *unable = Some(why);
+    }
+}
+
 fn offered(build: &AgentCan, open: bool) -> AgentCan {
     if open || !build.can {
         return build.clone();
     }
     AgentCan {
         can: false,
-        why: Some("This build cannot run Codex yet.".to_owned()),
+        why: Some(CODEX_SHUT.to_owned()),
     }
 }
 

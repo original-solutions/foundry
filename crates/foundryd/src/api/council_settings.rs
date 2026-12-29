@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, GROK_SEATS_OPEN, Provider,
+    ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, CODEX_SHUT, GROK_SEATS_OPEN, Provider,
 };
 use foundry_proto::settings::{
     CouncilLens, CouncilSeat, CouncilSettings, Edit, SeatAgent, is_effort,
@@ -51,7 +51,7 @@ impl SeatsOpen {
 
     pub(super) fn shut(self, provider: Provider) -> Option<&'static str> {
         match provider {
-            Provider::Codex if !self.codex => Some("This build cannot run Codex yet."),
+            Provider::Codex if !self.codex => Some(CODEX_SHUT),
             Provider::Grok if !self.grok => Some("This build cannot run Grok seats yet."),
             Provider::Antigravity if !self.antigravity => {
                 Some("This build cannot run Antigravity seats yet.")

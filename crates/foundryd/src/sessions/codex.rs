@@ -678,9 +678,14 @@ pub(super) fn build_prompt(
                 .into(),
         )
     })?;
-    let skill = stage
+    let staged = stage
         .join(".claude/skills")
-        .join(crate::skills::hub::FACTORY_BUILD)
+        .join(crate::skills::hub::FACTORY_BUILD);
+    let skill = std::fs::canonicalize(&staged)
+        .map_err(|source| SessionError::Io {
+            what: format!("{}: resolve the skill's folder", staged.display()),
+            source,
+        })?
         .join("SKILL.md");
     Ok(format!(
         "Read {} and follow it with these arguments: {}. If {worktree} has an AGENTS.md, read it first and follow it.",
@@ -1099,14 +1104,24 @@ pub(crate) mod tests {
 
         #[test]
         fn the_factorys_line_becomes_the_sentence_a_codex_build_follows() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let kept = root.join("hub/factory-build");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::create_dir_all(root.join("stage/.claude")).unwrap();
+            std::os::unix::fs::symlink(root.join("hub"), root.join("stage/.claude/skills"))
+                .unwrap();
             assert_eq!(
                 build_prompt(
                     "/factory-build acme/widgets#7 /data/sessions/x/messages/one.md",
-                    Some(Path::new(STAGE)),
+                    Some(&root.join("stage")),
                     TREE,
                 )
                 .unwrap(),
-                "Read /data/hub-stage/.claude/skills/factory-build/SKILL.md and follow it with these arguments: acme/widgets#7 /data/sessions/x/messages/one.md. If /data/worktrees/p/w has an AGENTS.md, read it first and follow it."
+                format!(
+                    "Read {}/SKILL.md and follow it with these arguments: acme/widgets#7 /data/sessions/x/messages/one.md. If /data/worktrees/p/w has an AGENTS.md, read it first and follow it.",
+                    kept.display()
+                )
             );
         }
 

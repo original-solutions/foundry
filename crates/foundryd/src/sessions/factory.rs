@@ -14452,11 +14452,12 @@ exec cat
         }
 
         #[tokio::test]
-        async fn its_first_message_names_the_staged_skill_and_a_brief_it_can_read() {
+        async fn its_first_message_names_the_skill_by_its_real_path_and_a_brief_it_can_read() {
             each(async |build, ready, _, _| {
                 let messages = build.own(ready.launch.id).join("messages");
                 let body = body(&messages);
                 let skill = build.at("data/hub-stage/.claude/skills/factory-build/SKILL.md");
+                let skill = std::fs::canonicalize(skill).unwrap();
                 assert_eq!(
                     said(ready),
                     format!(
@@ -14473,6 +14474,28 @@ exec cat
                 }
             })
             .await;
+        }
+
+        #[tokio::test]
+        async fn a_build_reads_its_skill_when_the_claude_folder_is_a_link() {
+            let build = Build::new(None);
+            let real = build.at("home/dotfiles/claude");
+            std::fs::create_dir_all(build.at("home/dotfiles")).unwrap();
+            std::fs::rename(build.at("home/.claude"), &real).unwrap();
+            std::fs::create_dir_all(real.join("projects")).unwrap();
+            symlink(&real, build.at("home/.claude")).unwrap();
+
+            let ready = build.ready(false).await;
+
+            let skill = real.join("skills/factory-build/SKILL.md");
+            let skill = std::fs::canonicalize(skill).unwrap();
+            let said = said(&ready);
+            assert!(
+                said.starts_with(&format!("Read {} and follow it", skill.display())),
+                "{said}"
+            );
+            let files = files(&profile(&ready));
+            assert_eq!(access(&files, &skill).as_deref(), Some("read"));
         }
 
         #[tokio::test]
@@ -14727,6 +14750,13 @@ exec cat
             assert_eq!(reach["worktree"], *build.worktree().to_str().unwrap());
             assert_eq!(reach["suite_elsewhere"], true);
             assert!(is_a_builds(&own.join(MARK)));
+            assert!(reach["lessons"].is_null(), "{reach}");
+            let lessons = crate::skills::folder(&build.at("data"), ready.launch.id);
+            let lessons = std::fs::canonicalize(lessons)
+                .unwrap()
+                .join("lessons/factory-build.md");
+            assert!(lessons.is_file(), "{lessons:?}");
+            assert_eq!(access(&files, &lessons).as_deref(), Some("read"));
         }
 
         #[tokio::test]

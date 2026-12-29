@@ -9,7 +9,9 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{
+    ANTIGRAVITY_OPEN, CODEX_OPEN, CODEX_SHUT, GROK_OPEN, IdentityKey, Provider,
+};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
@@ -73,7 +75,7 @@ pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiErr
     match provider {
         Provider::Claude => Ok(()),
         Provider::Codex if codex_open => Ok(()),
-        Provider::Codex => Err(unprocessable("This build cannot run Codex yet.".to_owned())),
+        Provider::Codex => Err(unprocessable(CODEX_SHUT.to_owned())),
         Provider::Antigravity => Err(antigravity_shut()),
         Provider::Grok => Err(grok_shut()),
         Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
