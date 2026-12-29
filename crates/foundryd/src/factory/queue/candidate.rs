@@ -91,6 +91,16 @@ pub(super) fn build(
         },
     )?;
     let step = match make(ctx, member.pull, &asked)? {
+        Outcome::Built { commit, tree }
+            if commit == asked.head
+                && tree == ctx.tracker()?.commit_shape(ctx.repo(), asked.on)?.tree =>
+        {
+            Step::QueueUnbuilt {
+                head,
+                k,
+                why: QueueUnbuilt::Nothing,
+            }
+        }
         Outcome::Built { commit, tree } => Step::QueueBuilt {
             head,
             k,
@@ -123,9 +133,6 @@ pub(super) fn make(
             .holds_base
     {
         let tree = ctx.tracker()?.commit_shape(repo, asked.head)?.tree;
-        if tree == ctx.tracker()?.commit_shape(repo, asked.on)?.tree {
-            return Ok(Outcome::Not(QueueUnbuilt::Nothing));
-        }
         return Ok(Outcome::Built {
             commit: asked.head.to_owned(),
             tree,
