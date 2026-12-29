@@ -706,14 +706,27 @@ pub(super) fn grok_seat_decision(
             "{path} is not a plain path, so this read was refused. Give the path with no quotes or spaces around it and no ~."
         )));
     }
-    if tool != "grep" {
-        return within.check(path).map_err(Refusal::counted);
-    }
     let glob = input.get("glob");
-    within.check_search(path).map_err(Refusal::counted)?;
-    stays_inside("glob", glob, false).map_err(Refusal::counted)?;
-    let path = serde_json::Value::from(path);
-    heads_inside(&within, "glob", Some(&path), glob, BUDGET, answer_by)
+    for path in ways_to(&base, path) {
+        if tool != "grep" {
+            within.check(&path).map_err(Refusal::counted)?;
+            continue;
+        }
+        within.check_search(&path).map_err(Refusal::counted)?;
+        stays_inside("glob", glob, false).map_err(Refusal::counted)?;
+        let path = serde_json::Value::from(path);
+        heads_inside(&within, "glob", Some(&path), glob, BUDGET, answer_by)?;
+    }
+    Ok(())
+}
+
+fn ways_to(base: &FsPath, path: &str) -> Vec<String> {
+    let joined = base.join(path);
+    let climbs = joined
+        .components()
+        .any(|part| part == Component::ParentDir)
+        .then(|| without_climbs(&joined).to_string_lossy().into_owned());
+    std::iter::once(path.to_owned()).chain(climbs).collect()
 }
 
 fn names_more(input: &serde_json::Value) -> bool {
@@ -5051,6 +5064,22 @@ mod grok_seat {
         }
         symlink(s.worktree.join("src"), s.worktree.join("within")).unwrap();
         for (tool, answer) in s.everywhere(&at(&s.worktree.join("within/main.rs"))) {
+            assert_eq!(answer, Ok(()), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_climbs_is_inside_both_through_the_links_and_as_plain_text() {
+        let s = seat();
+        std::fs::create_dir_all(s.worktree.join("a/b/c")).unwrap();
+        std::fs::write(s.worktree.join("a/secret"), "a seat may read this").unwrap();
+        std::fs::write(s.worktree.join("a/b/notes"), "and this").unwrap();
+        std::fs::write(s.worktree.join("notes"), "and this").unwrap();
+        symlink("a/b/c", s.worktree.join("deep")).unwrap();
+        for (tool, answer) in s.everywhere(&at(&s.worktree.join("deep/../../secret"))) {
+            assert!(answer.is_err(), "{tool}");
+        }
+        for (tool, answer) in s.everywhere(&at(&s.worktree.join("deep/../notes"))) {
             assert_eq!(answer, Ok(()), "{tool}");
         }
     }

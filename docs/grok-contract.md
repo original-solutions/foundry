@@ -8,7 +8,7 @@ A line that says `failed` is a result. What Foundry does about it is in the last
 
 Run the tests once on a Mac and once on a Linux machine. Each machine needs:
 
-- `grok` 1.0.116 or later on `PATH`, and `git`, `curl` and Rust. The spec takes the oldest version that these tests pass on.
+- `grok` 1.0.116 or later on `PATH`, and `git`, `curl` and Rust. On Linux also `bwrap`, for the `Seat` tests. The spec takes the oldest version that these tests pass on.
 - A Grok plan. The tests spend its model calls, and they make several new sign-ins on it.
 - A person at a terminal, with a browser. For some steps a test prints one sentence that says what to do, and waits up to 10 minutes for it.
 - No other Grok session open on the machine. The tests check that `~/.grok` is unchanged, and another session changes files in it.
@@ -50,9 +50,10 @@ The `Events` tests answer no question of the spec, but its State table rests on 
 
 ## Running it
 
-From the root of the checkout, in a terminal:
+From the root of the checkout, in a terminal. The first command builds the program that holds a seat's terminal, which the `Seat` tests need:
 
 ```sh
+cargo build -p foundry-holder
 FOUNDRY_GROK_CONTRACT=1 \
 FOUNDRY_GROK_CONTRACT_HOME=~/grok-contract \
 FOUNDRY_GROK_CONTRACT_MODEL=<model> \

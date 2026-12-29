@@ -3125,6 +3125,7 @@ mod seat {
     impl<'a> Daemon<'a> {
         async fn of(place: &'a Place, model: &Model) -> Self {
             model.configured_in(&place.home);
+            write(&place.home.join("auth.json"), r#"{"stand-in": true}"#);
             let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
             assert!(
                 holder.exists(),
@@ -3283,7 +3284,8 @@ mod seat {
 
     fn started_in_the_worktree(place: &Place, model: &Model) -> Session {
         model.configured_in(&place.home);
-        grok::write_seat_profile(&place.home, &place.worktree, &place.worktree, None).unwrap();
+        let id = SessionId::random();
+        grok::write_seat_profile(&place.home, id, &place.worktree, &place.worktree, None).unwrap();
         place.directly(&place.worktree, |_| {})
     }
 
@@ -3300,9 +3302,11 @@ mod seat {
             .expect("the daemon's listener closed");
         model.held.store(false, Ordering::SeqCst);
         let answers = model.finished();
+        let refused = daemon.sessions.seat_reads_refused(id);
         daemon.sessions.end_factory_session(id).await.unwrap();
         let answers = answers.expect("the seat finished its script");
         assert_eq!(answers.len(), 3);
+        assert_eq!(refused, 3, "{answers:?}");
         for answer in answers {
             assert!(answer.contains(SEAT_UNCHECKED), "{answer}");
             assert!(!answer.contains(INSIDE), "{answer}");
@@ -3352,7 +3356,8 @@ mod seat {
         ));
         let model = Model::answering(script).await;
         model.configured_in(&place.home);
-        grok::write_seat_profile(&place.home, &place.worktree, &messages, None).unwrap();
+        let id = SessionId::random();
+        grok::write_seat_profile(&place.home, id, &place.worktree, &messages, None).unwrap();
         let session = place.directly(&messages, |command| {
             let at = command.iter().position(|part| part == "--tools").unwrap();
             command.drain(at..at + 2);

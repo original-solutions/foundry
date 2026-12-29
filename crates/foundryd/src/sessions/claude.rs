@@ -37,8 +37,8 @@ use crate::sync::on_store;
 use crate::terminals::HELD;
 
 use super::factory::{
-    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT,
-    WORKSPACE,
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS,
+    SEAT_REFUSALS_OF_CHECK, TRANSCRIPT, WORKSPACE,
 };
 use super::state::Hook;
 use super::{Credential, GIVEN, KEYCURL, SessionError, codex};
@@ -330,6 +330,7 @@ fn foundry_machinery() -> Vec<String> {
         GATE,
         COUNCIL,
         SEAT_REFUSALS,
+        SEAT_REFUSALS_OF_CHECK,
         REACH,
         ASKED_BY,
         TRANSCRIPT,
@@ -2300,6 +2301,7 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
         };
+        held.look_at_grok(None).await?;
         let (records, settings) = held.read().await?;
         let account =
             grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
@@ -4937,6 +4939,7 @@ mod tests {
                 "sessions/*/gate",
                 "sessions/*/council",
                 "sessions/*/council-refused",
+                "sessions/*/council-refused-by-check",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
                 "sessions/*/transcript",

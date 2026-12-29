@@ -51,6 +51,7 @@ pub(super) const TRANSCRIPT: &str = "transcript";
 pub(super) const DONE: &str = "done";
 pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
+pub(super) const SEAT_REFUSALS_OF_CHECK: &str = "council-refused-by-check";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
@@ -525,16 +526,21 @@ impl GrokSeat {
         let begun_in = (begun != self.id)
             .then(|| claude::private_dir(&folder(&self.dir, begun).join(MESSAGES)))
             .transpose()?;
-        grok::write_seat_profile(&home, &worktree, &messages, begun_in.as_deref())?;
+        grok::write_seat_profile(&home, self.id, &worktree, &messages, begun_in.as_deref())?;
         grok::Seat {
             effort: self.effort.clone(),
             first: begun,
         }
         .keep(&home, self.id)?;
+        let refusals = grok::seat_refusals(&home, self.id);
+        claude::write_new_private(
+            &own.join(SEAT_REFUSALS_OF_CHECK),
+            refusals.as_os_str().as_bytes(),
+        )?;
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let mut env = grok::env(&home);
         env.push((grok::HOOK_CONFIG.to_owned(), text(&config)));
-        env.push((grok::SEAT.to_owned(), text(&seat_refusals(own))));
+        env.push((grok::SEAT.to_owned(), text(&refusals)));
         Ok(GrokPlace {
             first,
             env,
@@ -605,6 +611,22 @@ fn refusals_in(path: &Path) -> u32 {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(_) => u32::MAX,
+    }
+}
+
+fn all_refusals_in(folder: &Path) -> u32 {
+    refusals_in(&seat_refusals(folder)).saturating_add(refusals_of_check(folder))
+}
+
+fn refusals_of_check(folder: &Path) -> u32 {
+    let noted = match std::fs::read(folder.join(SEAT_REFUSALS_OF_CHECK)) {
+        Ok(named) => PathBuf::from(OsString::from_vec(named)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(_) => return u32::MAX,
+    };
+    match std::fs::symlink_metadata(&noted) {
+        Ok(found) if found.is_file() => refusals_in(&noted),
+        _ => u32::MAX,
     }
 }
 
@@ -1678,7 +1700,7 @@ impl Sessions {
         if !lock(&self.inner.factory).seats.contains_key(&session) {
             return 0;
         }
-        refusals_in(&seat_refusals(&folder(&self.inner.dir, session)))
+        all_refusals_in(&folder(&self.inner.dir, session))
     }
 
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
@@ -11591,6 +11613,44 @@ exec "$agent" "$@""#;
             })
             .await;
             f.state(id)
+        }
+
+        #[test]
+        fn a_refusal_the_check_noted_in_its_own_file_is_counted_with_the_daemons() {
+            let kept = tempfile::tempdir().unwrap();
+            let folder = kept.path().join("seat");
+            std::fs::create_dir(&folder).unwrap();
+            let by_check = kept.path().join("by-check");
+            note_refusal(&seat_refusals(&folder)).unwrap();
+            assert_eq!(all_refusals_in(&folder), 1);
+            let named = folder.join(SEAT_REFUSALS_OF_CHECK);
+            std::fs::write(named, by_check.as_os_str().as_bytes()).unwrap();
+            std::fs::write(&by_check, "").unwrap();
+            assert_eq!(all_refusals_in(&folder), 1);
+            note_refusal(&by_check).unwrap();
+            note_refusal(&by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), 3);
+        }
+
+        #[test]
+        fn a_check_whose_own_file_is_no_plain_file_counts_as_refused() {
+            let kept = tempfile::tempdir().unwrap();
+            let folder = kept.path().join("seat");
+            std::fs::create_dir(&folder).unwrap();
+            let by_check = kept.path().join("by-check");
+            let named = folder.join(SEAT_REFUSALS_OF_CHECK);
+            std::fs::write(&named, by_check.as_os_str().as_bytes()).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            let empty = kept.path().join("empty");
+            std::fs::write(&empty, "").unwrap();
+            std::os::unix::fs::symlink(&empty, &by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            std::fs::remove_file(&by_check).unwrap();
+            std::fs::create_dir(&by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            std::fs::remove_file(&named).unwrap();
+            std::fs::create_dir(&named).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
         }
 
         #[tokio::test]

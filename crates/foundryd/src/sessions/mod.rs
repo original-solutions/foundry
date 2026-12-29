@@ -1508,15 +1508,10 @@ impl Inner {
                 "Grok is not installed on {machine}."
             )));
         }
-        match self.grok_version(id).await? {
-            Some(version) if !crate::grok_auth::new_enough(&version) => {
-                Err(SessionError::Refused(format!(
-                    "Grok on {machine} is {version}. Foundry needs {} or later. \
-                     Run `grok update` there.",
-                    crate::grok_auth::OLDEST_VERSION
-                )))
-            }
-            _ => Ok(()),
+        let version = self.grok_version(id).await?;
+        match version.and_then(|version| crate::grok_auth::too_old(&version, machine)) {
+            Some(why) => Err(SessionError::Refused(why)),
+            None => Ok(()),
         }
     }
 

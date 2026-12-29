@@ -171,6 +171,7 @@ pub fn write_seat_hooks(home: &Path) -> Result<(), SessionError> {
 
 pub fn write_seat_profile(
     home: &Path,
+    id: SessionId,
     worktree: &Path,
     messages: &Path,
     first: Option<&Path>,
@@ -189,12 +190,16 @@ pub fn write_seat_profile(
             vendor.display()
         )));
     }
+    let vendor = granted(&vendor)?;
+    claude::private_dir(&home.join(SEATS))?;
+    let own = claude::private_dir(&seat_folder(home, id))?;
+    claude::write_new_private(&seat_refusals(home, id), b"")?;
     let profile = Table::from_iter([
         ("extends".to_owned(), "strict".into()),
         ("restrict_network".to_owned(), false.into()),
         ("workspace_write".to_owned(), false.into()),
         ("read_only".to_owned(), read.into()),
-        ("read_write".to_owned(), vec![granted(&vendor)?].into()),
+        ("read_write".to_owned(), vec![vendor, granted(&own)?].into()),
     ]);
     let profiles = Table::from_iter([(SANDBOX.to_owned(), profile.into())]);
     let text = as_toml(&Table::from_iter([(
@@ -282,13 +287,23 @@ fn seat_path(home: &Path, id: SessionId) -> PathBuf {
     home.join(SEATS).join(format!("{id}.toml"))
 }
 
+fn seat_folder(home: &Path, id: SessionId) -> PathBuf {
+    home.join(SEATS).join(id.to_string())
+}
+
+pub fn seat_refusals(home: &Path, id: SessionId) -> PathBuf {
+    seat_folder(home, id).join(super::factory::SEAT_REFUSALS)
+}
+
 pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
-    seat_path(home, id).try_exists().unwrap_or(true)
+    [seat_path(home, id), seat_folder(home, id)]
+        .iter()
+        .any(|kept| kept.try_exists().unwrap_or(true))
 }
 
 pub fn remove_seat(session: &Session) {
     if let (Provider::Grok, Some(account)) = (session.provider, &session.account) {
-        remove(&seat_path(Path::new(&account.directory), session.id));
+        remove_kept(Path::new(&account.directory), session.id);
     }
 }
 
@@ -297,18 +312,28 @@ pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
     for home in entries(accounts).map(|entry| entry.path()) {
         for entry in entries(&home.join(SEATS)) {
             let name = entry.file_name();
-            let id = name.to_str().and_then(|name| name.strip_suffix(".toml"));
-            let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
-            if id.is_some_and(|id| !keep.contains(&SessionId(id))) {
-                remove(&entry.path());
+            let id = name
+                .to_str()
+                .map(|name| name.strip_suffix(".toml").unwrap_or(name))
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .map(SessionId);
+            if let Some(id) = id.filter(|id| !keep.contains(id)) {
+                remove_kept(&home, id);
             }
         }
     }
 }
 
-fn remove(seat: &Path) {
-    if let Err(error) = crate::removal::gone(std::fs::remove_file(seat)) {
-        tracing::warn!(seat = %seat.display(), %error, "the record of a Grok seat was not removed");
+fn remove_kept(home: &Path, id: SessionId) {
+    let (record, folder) = (seat_path(home, id), seat_folder(home, id));
+    let removed = [
+        (&record, std::fs::remove_file(&record)),
+        (&folder, std::fs::remove_dir_all(&folder)),
+    ];
+    for (seat, removed) in removed {
+        if let Err(error) = crate::removal::gone(removed) {
+            tracing::warn!(seat = %seat.display(), %error, "the record of a Grok seat was not removed");
+        }
     }
 }
 
@@ -1140,9 +1165,11 @@ mod tests {
                 }
             }
 
+            const SEAT_ID: SessionId = SessionId(uuid::Uuid::from_u128(7));
+
             impl Place {
                 fn write(&self, first: Option<&Path>) -> Result<(), SessionError> {
-                    write_seat_profile(&self.home, &self.worktree, &self.messages, first)
+                    write_seat_profile(&self.home, SEAT_ID, &self.worktree, &self.messages, first)
                 }
 
                 fn path(&self) -> PathBuf {
@@ -1184,13 +1211,37 @@ mod tests {
                     ),
                     (
                         "read_write".to_owned(),
-                        vec![text(&place.home.join("vendor"))].into(),
+                        vec![
+                            text(&place.home.join("vendor")),
+                            text(&place.home.join(format!("foundry-seats/{SEAT_ID}"))),
+                        ]
+                        .into(),
                     ),
                 ]);
                 let profiles = Table::from_iter([("foundry-seat".to_owned(), profile.into())]);
                 let wanted = Table::from_iter([("profiles".to_owned(), profiles.into())]);
                 assert_eq!(written, wanted);
                 assert!(place.home.join("vendor").is_dir());
+            }
+
+            #[test]
+            fn the_seat_has_an_empty_private_file_for_its_refusals_in_a_folder_of_its_own() {
+                let place = place();
+                place.write(None).unwrap();
+                let notes = seat_refusals(&place.home, SEAT_ID);
+                let folder = place.home.join(format!("foundry-seats/{SEAT_ID}"));
+                assert_eq!(notes.parent(), Some(folder.as_path()));
+                assert_eq!(std::fs::read(&notes).unwrap(), b"");
+                assert_eq!([mode(&folder), mode(&notes)], [0o700, 0o600]);
+            }
+
+            #[test]
+            fn a_refused_seat_leaves_no_folder_for_its_refusals() {
+                let place = place();
+                let own = place.home.join("sandbox.toml");
+                std::fs::write(own, "profiles = 1\n").unwrap();
+                place.refused();
+                assert!(!place.home.join("foundry-seats").exists());
             }
 
             #[test]
@@ -1217,7 +1268,7 @@ mod tests {
                 let place = place();
                 let link = place.home.with_file_name("link");
                 std::os::unix::fs::symlink(&place.worktree, &link).unwrap();
-                write_seat_profile(&place.home, &link, &place.messages, None).unwrap();
+                write_seat_profile(&place.home, SEAT_ID, &link, &place.messages, None).unwrap();
                 let written = std::fs::read_to_string(place.path()).unwrap();
                 let written: Table = written.parse().unwrap();
                 let read = &written["profiles"]["foundry-seat"]["read_only"];
@@ -1323,20 +1374,38 @@ mod tests {
             }
 
             #[test]
+            fn a_seat_whose_record_is_gone_is_still_a_seats_while_its_folder_is_there() {
+                let (_kept, home) = folder();
+                let id = SessionId::random();
+                a_seat(id).keep(&home, id).unwrap();
+                std::fs::create_dir(seat_folder(&home, id)).unwrap();
+                std::fs::remove_file(seat_path(&home, id)).unwrap();
+                assert!(is_a_seats(&home, id));
+                std::fs::remove_dir(seat_folder(&home, id)).unwrap();
+                assert!(!is_a_seats(&home, id));
+            }
+
+            #[test]
             fn the_sweep_removes_only_the_records_of_sessions_that_are_gone() {
                 let (_kept, accounts) = folder();
                 let homes = ["one", "two"].map(|name| accounts.join(name));
-                let [stays, goes] = [(), ()].map(|()| SessionId::random());
+                let [stays, goes, half] = [(), (), ()].map(|()| SessionId::random());
                 for home in &homes {
                     for id in [stays, goes] {
                         a_seat(id).keep(home, id).unwrap();
+                    }
+                    for id in [stays, goes, half] {
+                        std::fs::create_dir(seat_folder(home, id)).unwrap();
+                        std::fs::write(seat_refusals(home, id), "refused\n").unwrap();
                     }
                     std::fs::write(home.join("foundry-seats/mine.toml"), "a person's").unwrap();
                 }
                 sweep_seats(&accounts, &HashSet::from([stays]));
                 for home in &homes {
-                    assert!(is_a_seats(home, stays));
+                    assert_eq!(Seat::kept(home, stays), Some(a_seat(stays)));
+                    assert!(seat_refusals(home, stays).exists());
                     assert!(!is_a_seats(home, goes));
+                    assert!(!is_a_seats(home, half));
                     assert!(home.join("foundry-seats/mine.toml").exists());
                 }
             }

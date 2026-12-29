@@ -1086,11 +1086,8 @@ fn no_grok_seat(
     bwrap: bool,
 ) -> Option<String> {
     let machine = claude::machine_name(settings, me);
-    if !crate::grok_auth::new_enough(version) {
-        return Some(format!(
-            "Grok on {machine} is {version}. Foundry needs {} or later. Run `grok update` there.",
-            crate::grok_auth::OLDEST_VERSION
-        ));
+    if let Some(why) = crate::grok_auth::too_old(version, &machine) {
+        return Some(why);
     }
     if let Err((refusal, email)) = claude::grok_seat_account(accounts, settings, me) {
         return Some(refusal.sentence(&email, &machine));
