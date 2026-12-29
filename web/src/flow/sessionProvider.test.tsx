@@ -172,6 +172,24 @@ describe("a session is named by its own provider", () => {
   });
 });
 
+describe("a session with no model of its own", () => {
+  it("shows its provider once on its row of a Flow card and of the card's peek, not again as its model", async () => {
+    const state = heard([workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1"), by("grok", session(ME, "s1", "w1", "t1", "idle", { model: "" }))], building);
+    const card = placedCard(state, RUN);
+    expect(await cardRows(card, seen(state))).toEqual([expect.stringMatching(/^grokIdle/)]);
+    expect(await peekRows(card, seen(state))).toEqual([expect.stringMatching(/^grokIdle/)]);
+  });
+
+  it("shows its provider beside gate in a gate workspace, live and ended", async () => {
+    const gating = { ...building, runs: [liveRun({ run: RUN, step: "building", workspaces: ["w1"], gating: true, holds_gate: true })] };
+    const at = (terminals: AnyRecord[]) => heard([workspace(ME, "w1", "fac/12-1"), workspace(ME, "g1", "fac/12-1-g1"), ...terminals], gating);
+    const running = at([terminal(ME, "tg", "g1"), by("grok", session(ME, "sg", "g1", "tg", "working", { model: "" }))]);
+    expect(await cardRows(placedCard(running, RUN), seen(running))).toEqual(startsWith(["gategrok"]));
+    const over = at([terminal(ME, "tg", "g1", "exited", { deleted: true }), by("grok", session(ME, "sg", "g1", "tg", "finished", { model: "" }))]);
+    expect(await cardRows(placedCard(over, RUN), seen(over))).toEqual(startsWith(["gategrok"]));
+  });
+});
+
 describe("a row that is not named by a provider", () => {
   it("reads gate in a gate workspace, whichever agent runs there", async () => {
     const records = [...working, workspace(ME, "g1", "fac/12-1-g1"), terminal(ME, "tg", "g1"), by("codex", session(ME, "sg", "g1", "tg", "working", { model: "opus", version: 90 }))];
