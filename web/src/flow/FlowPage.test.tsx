@@ -3861,14 +3861,6 @@ describe("the recently viewed strip on Flow", () => {
     expect(peeked()).toBe("o__r__1__2");
   });
 
-  it("holds back a pill whose card is not on the board until the factory's state is in, then says it is gone", async () => {
-    saw(9);
-    const setView = await showLive(board({ factory: undefined, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }], project_factory: { p1: { on: true } } as never }) }));
-    expect(recent()).toBeNull();
-    act(() => setView(board()));
-    await waitFor(() => expect(pills()).toEqual(["#9 was 9 Gone"]));
-  });
-
   describe("while something the board is drawn from is still on its way", () => {
     const waiting: AttentionItem = { id: "a1", kind: "session_waiting", project: "p1", machine: ME, machine_name: "studio", what: "Asks", todo: "answer", terminal: "t-w1", issue_url: null, pr_url: null, retryable: false };
     const attention = () => json(200, { items: [waiting] });
@@ -3881,11 +3873,26 @@ describe("the recently viewed strip on Flow", () => {
       return { route: () => held, release: () => act(async () => release()) };
     }
 
+    it("shows no Gone pill until every watched project's factory state is in, then shows it", async () => {
+      saw(1, 9);
+      const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
+      const on = { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" as const };
+      const projects = ["p1", "p2"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
+      const watched = settings({ projects, project_factory: { p1: on, p2: on } });
+      const p1 = status("p1", { runs });
+      const setView = await showLive(board({ factory: { p1 }, settings: watched }), { "/api/attention": () => json(200, { items: [offline] }) });
+      await within(screen.getByRole("region", { name: "Need you" })).findByRole("article");
+      expect(pills()).toEqual([ONE]);
+      act(() => setView(board({ factory: { p1, p2: status("p2") }, settings: watched })));
+      expect(pills()).toEqual([ONE, "#9 was 9 Gone"]);
+    });
+
     it("shows no Gone pill before the attention list is read, then shows it", async () => {
       saw(1, 9);
       const read = hold(attention);
-      await showFlow({ ...board(), machines }, undefined, {}, { "/api/attention": read.route });
-      await waitFor(() => expect(pills()).toEqual([ONE]));
+      await showFlow(board(), undefined, {}, { "/api/attention": read.route });
+      await act(async () => {});
+      expect(pills()).toEqual([ONE]);
       await read.release();
       await waitFor(() => expect(pills()).toEqual([ONE, "#9 was 9 Gone"]));
     });
