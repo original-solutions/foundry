@@ -21,14 +21,6 @@ export type RecentEnd = "merged" | "closed" | "gone";
 
 export type Recent = { entry: RecentEntry; card: FlowCard; movedFrom?: Column } | { entry: RecentEntry; ended: RecentEnd };
 
-export const STAGE_DOT: Record<Column, string> = {
-  need: "bg-(--flow-accent)",
-  next: "bg-(--flow-muted)",
-  building: "bg-(--flow-accent)",
-  gate: "bg-(--flow-warn)",
-  merge: "bg-(--flow-ok)",
-};
-
 const NONE: RecentEntry[] = [];
 
 function entryOf(value: unknown): RecentEntry[] {

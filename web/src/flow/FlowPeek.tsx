@@ -48,9 +48,9 @@ import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
 import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { COLUMN_NAMES, type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
+import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
 import { recordViewed, useRecent } from "./recent";
-import { StageDot } from "./RecentStrip";
+import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
@@ -556,8 +556,7 @@ function StagePill({ card }: { card: Placed }) {
   return (
     <span data-stage-pill className="flex shrink-0 items-center gap-1.5 rounded-full border border-(--flow-border) px-2 py-0.5 text-[11px] whitespace-nowrap text-(--flow-text)">
       <StageDot column={card.column} />
-      {COLUMN_NAMES[card.column]}
-      {from !== undefined && from !== card.column && <span className="text-(--flow-accent-text)"> moved from {COLUMN_NAMES[from]}</span>}
+      <Stage column={card.column} from={from} moved="moved from" tone="text-(--flow-text)" />
     </span>
   );
 }

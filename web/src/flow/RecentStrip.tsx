@@ -3,18 +3,19 @@ import type { FactoryStatus } from "../api";
 import { titleOf } from "./cardText";
 import { idOf } from "./changes";
 import { LucideX } from "./icons";
+import { STAGE_DOT } from "./look";
 import { type Column, COLUMN_NAMES, type FlowBoard, type FlowCard } from "./place";
-import { clearRecent, dismissRecent, promoteRecent, type RecentEnd, resolveRecent, STAGE_DOT, useRecent } from "./recent";
+import { clearRecent, dismissRecent, promoteRecent, type RecentEnd, resolveRecent, useRecent } from "./recent";
 
 const ENDED: Record<RecentEnd, string> = { merged: "Merged", closed: "Closed", gone: "Gone" };
 const PILL = "flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[normal] whitespace-nowrap max-md:h-11 max-md:px-3.5 max-md:text-sm";
 const SHORT = "max-w-[180px] truncate";
 
-export function Stage({ column, from }: { column: Column; from?: Column }) {
+export function Stage({ column, from, moved = "from", tone = "text-(--flow-muted)" }: { column: Column; from?: Column; moved?: string; tone?: string }) {
   return (
     <>
-      <span className="shrink-0 text-(--flow-muted)">{COLUMN_NAMES[column]}</span>
-      {from !== undefined && from !== column && <span className="shrink-0 text-(--flow-accent-text)"> from {COLUMN_NAMES[from]}</span>}
+      <span className={`shrink-0 ${tone}`}>{COLUMN_NAMES[column]}</span>
+      {from !== undefined && from !== column && <span className="shrink-0 text-(--flow-accent-text)"> {moved} {COLUMN_NAMES[from]}</span>}
     </>
   );
 }

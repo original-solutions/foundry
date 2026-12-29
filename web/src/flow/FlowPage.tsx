@@ -30,6 +30,7 @@ import { FlowPeek } from "./FlowPeek";
 import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
 import { needOf, needTitle } from "./needText";
+import { STAGE_DOT } from "./look";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
@@ -42,7 +43,7 @@ import { useFlowAttention } from "./attention";
 import { useBoard, useShowCard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 import { leadOf, titleOf } from "./cardText";
-import { recordViewed, STAGE_DOT } from "./recent";
+import { recordViewed } from "./recent";
 import { RecentStrip } from "./RecentStrip";
 
 declare module "@tanstack/history" {
