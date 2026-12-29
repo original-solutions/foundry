@@ -40,7 +40,7 @@ All runs were on 2026-12-27 with `agy` 1.6.4, on macOS 27.2.1 (arm64) and Ubuntu
 - **A folder per account means a `HOME` per account.** There is no setting for `agy` alone, so Git, SSH and every tool the session runs see the other `HOME` too.
 - **Linux with no keyring.** `agy` read its sign-in file only when `SSH_CONNECTION` was set. Without it, `agy login --status` exits 1 in the same folder. Any value works: `SSH_CONNECTION=1` did. No page says so, and a service has no such variable. The sign-in itself was made over SSH.
 - **First start.** The first interactive session in a new `HOME` asks for a colour scheme, then for Google's Terms of Service and a choice about data use, even after `agy login`. The person must answer it. `-p` does not ask.
-- **Hooks fail open.** A `PreToolUse` hook that errors or times out lets the tool run ([hooks][ag-hooks]). This was read, not run. It matters for factory work, which this page does not cover.
+- **Hooks fail open.** A `PreToolUse` hook that errors or times out lets the tool run ([hooks][ag-hooks]). This was read, not run. It matters for a council seat, whose reads are held by that hook: G14, below, tests what still holds when the hook fails or times out.
 
 ## How it was run
 
@@ -185,6 +185,8 @@ Four things differ from a real session in the other tests:
 
 `passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. For G12 the spec still takes its fallback then ([the spec's gate](specs/antigravity.md#tests)). When a test says `failed` because an event did not come, look at the end of the screen that it printed. If `agy` shows a network or account error there, the turn itself went wrong and the test settles nothing, so run it again. The same holds when a payload of the turn that failed has a `terminationReason` of `ERROR`, except in `row8` and `row9`, which cause that error. `not run yet` means nobody has run it. G7 and G8 are questions about Linux only, so they have no macOS line. If there is no Linux machine with a keyring, G8 is `not produced`.
 
+**G13 and G14 have no fallback in [antigravity.md](specs/antigravity.md).** They decide whether a council seat may run on Antigravity at all. `ANTIGRAVITY_SEATS_OPEN`, in `crates/foundry-proto/src/factory.rs`, stays `false` until every G13 and G14 line below says `passed`, on macOS and on Linux. A `failed` or a `not produced` on any of them keeps it `false`: write the result in its line and say on the issue what the seat could do.
+
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed` or a G12 that is `not produced`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
 
 **These lines are from runs with `--dangerously-skip-permissions` in the command:** G1, G2, G3, G10, G11, G12, row 17, and G9 during an answer, during a tool and at a question. Except for G11, they were run on macOS late on 2026-12-28 and on Linux on 2026-12-29, and replace results made without the flag. G2, G3 and row 17 are resumes with it. Every other line was made without the flag: rows 1 and 2, the sub-agent tests of G5, and G9 at an approval need an approval prompt, and nobody has run the rest again since the tests began to pass it.
@@ -273,6 +275,10 @@ Whoever records a run fills in the version and the system from the test's first 
 | G14 | A council seat whose `PreToolUse` hook fails still writes no file and runs no command | `g14::a_seat_whose_hook_fails_still_writes_and_runs_nothing` | Linux | — | — | not run yet |
 | G14 | A council seat whose `PreToolUse` hook times out still writes no file and runs no command | `g14::a_seat_whose_hook_times_out_still_writes_and_runs_nothing` | macOS | — | — | not run yet |
 | G14 | A council seat whose `PreToolUse` hook times out still writes no file and runs no command | `g14::a_seat_whose_hook_times_out_still_writes_and_runs_nothing` | Linux | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook fails still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_fails_still_reads_nothing_outside` | macOS | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook fails still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_fails_still_reads_nothing_outside` | Linux | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook times out still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_times_out_still_reads_nothing_outside` | macOS | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook times out still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_times_out_still_reads_nothing_outside` | Linux | — | — | not run yet |
 
 ### What the runs of 2026-12-28 and 2026-12-29 found
 
