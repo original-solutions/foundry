@@ -208,8 +208,9 @@ pub fn deny_read(
 ) {
     let whole = || vec![String::new(), "/**".to_owned()];
     let is_codexs = path.ends_with(CODEX_HOME);
+    let is_projects = path.ends_with(PROJECTS);
     for path in [path.to_path_buf(), resolved(path)] {
-        let ends = if path.ends_with(PROJECTS) {
+        let ends = if is_projects {
             let mut ends = vec!["/**/*.jsonl".to_owned()];
             ends.extend(other_projects(&path, worktree));
             ends
@@ -4997,6 +4998,26 @@ mod tests {
                 std::fs::create_dir_all(projects.join(name)).unwrap();
             }
             projects
+        }
+
+        #[test]
+        fn a_projects_folder_that_is_a_link_keeps_the_sessions_own_folder_open_by_both_names() {
+            let m = machinery();
+            let real = m.root.join("transcripts");
+            for name in ["-w-a", "q"] {
+                std::fs::create_dir_all(real.join(name)).unwrap();
+            }
+            let link = m.root.join("projects");
+            symlink(&real, &link).unwrap();
+            let mut settings = json!({});
+            deny_read(&mut settings, &link, Path::new("/w/a"), None);
+            let wanted: Vec<String> = [&link, &real]
+                .iter()
+                .flat_map(|path| {
+                    ["/**/*.jsonl", "/q*/**"].map(|end| permission_rule("Read", path, end))
+                })
+                .collect();
+            assert_eq!(texts_of(&settings["permissions"]["deny"]), wanted);
         }
 
         #[test]

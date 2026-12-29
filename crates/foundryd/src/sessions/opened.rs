@@ -65,7 +65,7 @@ fn past_its_first_link(name: &Path) -> Option<PathBuf> {
     Some(without_dots(&link.parent()?.join(target).join(rest)))
 }
 
-fn without_dots(path: &Path) -> PathBuf {
+pub(super) fn without_dots(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         if part == Component::ParentDir {

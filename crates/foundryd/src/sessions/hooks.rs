@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use super::antigravity_events::{Followed, Reader};
 use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
+use super::opened::{LINKS_AT_MOST, without_dots};
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
@@ -788,7 +789,7 @@ impl Paths<'_> {
         let path = self.cwd.join(given);
         let mut settled = vec![resolve(&path)?];
         if path.components().any(|part| part == Component::ParentDir) {
-            settled.push(resolve(&without_climbs(&path))?);
+            settled.push(resolve(&without_dots(&path))?);
         }
         Some(settled)
     }
@@ -935,19 +936,6 @@ fn is_same_file_as_any(path: &FsPath, roots: &[PathBuf]) -> bool {
     path.ancestors()
         .filter_map(named)
         .any(|found| shut.contains(&found))
-}
-
-fn without_climbs(path: &FsPath) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            part => plain.push(part),
-        }
-    }
-    plain
 }
 
 fn fetched_host(given: &str) -> Result<String, String> {
@@ -1132,8 +1120,6 @@ impl Within {
     }
 }
 
-const MOST_LINKS: usize = 40;
-
 fn follow(path: &FsPath) -> Option<PathBuf> {
     let mut at = PathBuf::from("/");
     let mut rest: Vec<OsString> = Vec::new();
@@ -1159,7 +1145,7 @@ fn follow(path: &FsPath) -> Option<PathBuf> {
         match std::fs::symlink_metadata(&next) {
             Ok(found) if found.is_symlink() => {
                 links += 1;
-                if links > MOST_LINKS {
+                if links > LINKS_AT_MOST {
                     return None;
                 }
                 ahead(&mut rest, &std::fs::read_link(&next).ok()?);
