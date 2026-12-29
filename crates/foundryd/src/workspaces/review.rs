@@ -18,7 +18,7 @@ use foundryd::workspaces::review_result::{
 };
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
-    ReviewSettle, stderr_tail,
+    ReviewSettle, SETTLED_BY, stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -1249,7 +1249,7 @@ fn settled_state(read: &[u8], settles: &[ReviewSettle]) -> Option<Vec<u8>> {
         };
         if finding["status"] == "open" {
             finding["status"] = "settled".into();
-            finding["settled_reason"] = format!("foundry-director: {}", settle.reason).into();
+            finding["settled_reason"] = format!("{SETTLED_BY}: {}", settle.reason).into();
             changed = true;
         }
     }

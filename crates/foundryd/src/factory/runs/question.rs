@@ -13,13 +13,12 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
-use crate::workspaces::ReviewSettle;
+use crate::workspaces::{ReviewSettle, SETTLED_BY};
 use foundry_proto::factory::{RunEvent, RunId};
 use serde::{Deserialize, Serialize};
 
 const BEFORE_ANY_COMMENT: &str = "1970-01-01T00:00:00Z";
 const FROM_FOUNDRY: &str = "the Foundry board";
-const RECORDED_AS: &str = "foundry-director";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answered {
@@ -29,6 +28,12 @@ pub struct Answered {
 }
 
 impl Answered {
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        let answered = self.answers.iter().map(|answer| answer.id.as_str());
+        let ruled = self.asked.decided.iter().map(|ruling| ruling.id.as_str());
+        answered.chain(ruled)
+    }
+
     fn settled(&self, director: &str) -> Vec<ReviewSettle> {
         let chosen = self
             .answers
@@ -188,17 +193,13 @@ fn given(
         let lines: Vec<String> = given.answers.iter().map(decision::line_of).collect();
         Some((at, lines.join("\n")))
     });
-    let director = match ctx.settings.project.director.as_str() {
-        "" => FROM_FOUNDRY,
-        login => login,
-    };
     if let Some((at, lines)) = &from_foundry {
         let before = feedback
             .iter()
             .filter(|item| item.kind == FeedbackKind::PrComment)
             .take_while(|item| comment_id(&item.id).is_none_or(|id| id < *at))
             .count();
-        comments.insert(before, (director, lines));
+        comments.insert(before, (FROM_FOUNDRY, lines));
     }
     let mut answers = decision::answers(&comments, &asked.questions);
     for answer in &mut answers {
@@ -307,23 +308,31 @@ pub(super) fn kept_settles(
     round: u32,
 ) -> Result<Vec<ReviewSettle>, RunError> {
     let mut posted = 0;
+    let mut settles = Vec::new();
+    let mut decided: Vec<String> = Vec::new();
     for attempt in (1..=run.attempt()).rev() {
         let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
         let events = ctx.ledger.read(&held)?;
         let own = held == *run;
         if !own && completed(&events) {
-            return Ok(Vec::new());
+            break;
         }
         posted = posted.max(last_posted(&events, own.then_some(round)));
         if let Some(answered) = last_answered(&events) {
             let asked_on = last_posted(&ctx.ledger.read(&answered.run)?, None);
             if answered.asked.pr != pr || posted > asked_on {
-                return Ok(Vec::new());
+                break;
             }
-            return Ok(answered.settled(&ctx.settings.project.director));
+            let kept = answered.settled(&ctx.settings.project.director);
+            settles.extend(kept.into_iter().filter(|settle| {
+                !decided
+                    .iter()
+                    .any(|newer| newer.eq_ignore_ascii_case(&settle.id))
+            }));
+            decided.extend(answered.ids().map(str::to_owned));
         }
     }
-    Ok(Vec::new())
+    Ok(settles)
 }
 
 fn last_posted(events: &[RunEvent], except: Option<u32>) -> u64 {
@@ -339,7 +348,7 @@ fn last_posted(events: &[RunEvent], except: Option<u32>) -> u64 {
 }
 
 pub(super) fn credited(by: &str, settle: ReviewSettle) -> ReviewSettle {
-    if by.is_empty() || by.eq_ignore_ascii_case(RECORDED_AS) {
+    if by.is_empty() || by.eq_ignore_ascii_case(SETTLED_BY) {
         return settle;
     }
     ReviewSettle {
@@ -414,35 +423,49 @@ mod review_settles {
         RunId::new(REPO, ISSUE, attempt).unwrap()
     }
 
-    fn answered() -> String {
-        let answer = |id: &str, kind, text: &str| Answer {
+    fn answer(id: &str, kind: ChoiceKind, text: &str) -> Answer {
+        Answer {
             id: id.into(),
             kind,
             text: text.into(),
             by: "tom".into(),
-        };
-        let decided = |id: &str, stands, reason: &str| Decided {
+        }
+    }
+
+    fn decided(id: &str, stands: bool, reason: &str) -> Decided {
+        Decided {
             id: id.into(),
             stands,
             reason: reason.into(),
-        };
+        }
+    }
+
+    fn answered_to(asking: u32, decided: Vec<Decided>, answers: Vec<Answer>) -> String {
         let answered = serde_json::to_string(&Answered {
-            run: run(1),
+            run: run(asking),
             asked: Asked {
                 pr: 12,
-                decided: vec![
-                    decided("F1", false, "the caller checks it"),
-                    decided("F2", true, "it is still there"),
-                ],
+                decided,
                 ..Asked::default()
             },
-            answers: vec![
-                answer("F3", ChoiceKind::Settle, "we accept this"),
-                answer("F4", ChoiceKind::Fix, "add the guard"),
-            ],
+            answers,
         })
         .unwrap();
         Step::DirectorAnswered { answered }.to_string()
+    }
+
+    fn answered() -> String {
+        answered_to(
+            1,
+            vec![
+                decided("F1", false, "the caller checks it"),
+                decided("F2", true, "it is still there"),
+            ],
+            vec![
+                answer("F3", ChoiceKind::Settle, "we accept this"),
+                answer("F4", ChoiceKind::Fix, "add the guard"),
+            ],
+        )
     }
 
     fn reviewed(k: u32, round: u64) -> String {
@@ -552,6 +575,57 @@ mod review_settles {
         rig.step(&run(2), &answered());
         assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), kept());
         rig.moved(&run(2), State::Building, State::PrOpen);
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), []);
+    }
+
+    #[test]
+    fn a_second_question_before_a_posted_round_keeps_the_first_answers_settles() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &reviewed(1, 5));
+        rig.step(&run(2), &answered());
+        rig.step(&run(2), &reviewed(1, 5));
+        let second = vec![answer("F5", ChoiceKind::Settle, "this one too")];
+        rig.step(&run(3), &answered_to(2, Vec::new(), second));
+        let both: Vec<ReviewSettle> = [ReviewSettle {
+            id: "F5".into(),
+            reason: "settled by tom: this one too".into(),
+        }]
+        .into_iter()
+        .chain(kept())
+        .collect();
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), both);
+        rig.step(&run(3), &reviewed(1, 6));
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 2).unwrap(), []);
+    }
+
+    #[test]
+    fn a_round_posted_between_two_questions_already_holds_the_first_answers_settles() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &reviewed(1, 5));
+        rig.step(&run(2), &answered());
+        rig.step(&run(2), &reviewed(1, 6));
+        let second = vec![answer("F5", ChoiceKind::Settle, "this one too")];
+        rig.step(&run(3), &answered_to(2, Vec::new(), second));
+        let ids: Vec<String> = kept_settles(&rig.ctx(), &run(3), 12, 1)
+            .unwrap()
+            .into_iter()
+            .map(|settle| settle.id)
+            .collect();
+        assert_eq!(ids, ["F5"]);
+    }
+
+    #[test]
+    fn the_newest_decision_on_a_finding_is_the_one_kept() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &reviewed(1, 5));
+        rig.step(&run(2), &answered());
+        rig.step(&run(2), &reviewed(1, 5));
+        let second = answered_to(
+            2,
+            vec![decided("f1", true, "the caller does not check it")],
+            vec![answer("f3", ChoiceKind::Fix, "fix it after all")],
+        );
+        rig.step(&run(3), &second);
         assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), []);
     }
 }

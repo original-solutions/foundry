@@ -572,6 +572,8 @@ pub struct ReviewSettle {
     pub reason: String,
 }
 
+pub const SETTLED_BY: &str = "foundry-director";
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSetup {

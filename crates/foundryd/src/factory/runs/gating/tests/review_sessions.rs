@@ -426,6 +426,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             text: Option<String>,
         ) -> GateStep {
             self.show(SessionState::Finished);
+            self.ends(state, text)
+        }
+
+        fn ends(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
             self.rig.worker.on_review_state(Ok(state));
             if let Some(text) = text {
                 if self.posts
@@ -6175,8 +6179,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
                     }
 
-                    #[test]
-                    fn a_first_round_that_posts_nothing_leaves_the_settles_to_the_next_head() {
+                    fn resumed_on_the_asked_head() -> Flow {
                         let mut flow = Flow::ci();
                         let head = flow.head.clone();
                         let asking = RunId::new("rawphp/softfac", 7, 2).unwrap();
@@ -6199,17 +6202,73 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         flow.rig.step(&flow.run, &answered(2));
                         flow.posts_round(BOT, "open", 3, &head);
                         flow.accepted();
+                        flow
+                    }
+
+                    fn round_1(head: &str, settled: u64) -> String {
+                        format!("review-gate-state: round 1 head {head} settled {settled}\n")
+                    }
+
+                    #[test]
+                    fn a_first_round_that_posts_nothing_leaves_the_settles_to_the_next_head() {
+                        let mut flow = resumed_on_the_asked_head();
+                        let head = flow.head.clone();
                         let first = sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
                         assert_eq!(first.len(), 2);
-                        let state = format!("review-gate-state: round 1 head {head} settled 1\n");
                         let step = flow.finishes(
                             ReviewState::Done,
-                            Some(tail(&head, 14, "open", 1, (1, 0), &state)),
+                            Some(tail(&head, 14, "open", 1, (1, 0), &round_1(&head, 1))),
                         );
                         assert_eq!(step, sent_back_at(1));
                         flow.again();
                         assert_ne!(flow.head, head);
                         assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)), first);
+                    }
+
+                    #[test]
+                    fn settles_first_sent_after_an_unposted_round_are_not_a_changed_state() {
+                        for (protocol, settled, changed) in [
+                            (REVIEW_SETTLES_SINCE, 2, false),
+                            (REVIEW_SETTLES_SINCE, 3, true),
+                            (REVIEW_SETTLES_SINCE - 1, 0, false),
+                            (REVIEW_SETTLES_SINCE - 1, 1, true),
+                        ] {
+                            let mut flow = resumed_on_the_asked_head();
+                            let head = flow.head.clone();
+                            assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE - 1)), []);
+                            let step = flow.finishes(
+                                ReviewState::Done,
+                                Some(tail(&head, 14, "open", 1, (2, 0), &round_1(&head, 0))),
+                            );
+                            assert_eq!(step, sent_back_at(1));
+                            flow.again();
+                            let sends = sent(&mut flow, Some(protocol)).len();
+                            assert_eq!(
+                                sends,
+                                if protocol < REVIEW_SETTLES_SINCE {
+                                    0
+                                } else {
+                                    2
+                                }
+                            );
+                            let next = flow.head.clone();
+                            flow.show(SessionState::Finished);
+                            flow.rig.view =
+                                std::mem::take(&mut flow.rig.view).speaking(machine(), protocol);
+                            let step = flow.ends(
+                                ReviewState::Done,
+                                Some(tail(&next, 10, "open", 2, (1, 0), &round_1(&head, settled))),
+                            );
+                            if changed {
+                                assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                                assert_eq!(
+                                    stuck_code(&flow.rig, &flow.run),
+                                    "review-state-changed"
+                                );
+                            } else {
+                                assert_eq!(step, sent_back_at(2), "{protocol} {settled}");
+                            }
+                        }
                     }
                 }
 

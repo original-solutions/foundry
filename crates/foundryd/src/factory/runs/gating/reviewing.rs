@@ -1513,12 +1513,24 @@ impl Gate<'_, '_> {
         }))
     }
 
+    fn reads_settles(&self, req: &Req) -> Option<bool> {
+        let machine = parse_machine(&req.machine)?;
+        let speaks = self.ctx.view.protocol(Target::Machine(machine))?;
+        Some(speaks >= REVIEW_SETTLES_SINCE)
+    }
+
+    fn arbiter_settled(&self, req: &Req) -> Result<u64, RunError> {
+        let ruled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
+        if self.reads_settles(req) == Some(false) {
+            return Ok(ruled);
+        }
+        let kept = question::kept_settles(self.ctx, self.run, self.pr, req.k)?;
+        Ok(ruled + kept.len() as u64)
+    }
+
     fn settles(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
         let ctx = self.ctx;
-        let reads = parse_machine(&req.machine)
-            .and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
-            .is_some_and(|speaks| speaks >= REVIEW_SETTLES_SINCE);
-        if !reads {
+        if self.reads_settles(req) != Some(true) {
             return Ok(Vec::new());
         }
         let director = &ctx.settings.project.director;
@@ -1607,7 +1619,7 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let arbiter_settled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
+        let arbiter_settled = self.arbiter_settled(&req)?;
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()
