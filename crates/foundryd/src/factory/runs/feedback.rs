@@ -313,6 +313,7 @@ use crate::factory::ledger::steps::{QueueSentBack, ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
+use crate::factory::queue::history;
 use crate::factory::worker::{Guard, Target};
 use crate::sessions::factory::{BODY_PATH, SendRefused};
 
@@ -432,7 +433,9 @@ pub(in crate::factory) fn resolves_unasked(
         && !project.paused
         && !ctx.settings.fleet.paused
         && (project.merge_queue.is_off()
-            || !reads.queue.sent_back_twice(run)
+            || reads.queue.judged_under(ctx.ledger.generation())
+                && !reads.queue.sent_back_twice(run)
+                && history::read(events).now.joined.is_none()
                 && super::gating::gate_pass(events, ctx.config.review).is_some_and(|pass| {
                     reads
                         .queue

@@ -6094,7 +6094,9 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                     })
                     .collect(),
             };
-            lock(&rig.memo.reads).queue.show(run, card);
+            lock(&rig.memo.reads)
+                .queue
+                .show(rig.ledger.generation(), run, card);
         }
 
         #[test]

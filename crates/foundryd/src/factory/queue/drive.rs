@@ -129,7 +129,11 @@ impl Driver<'_, '_> {
 
     fn go(&self, mode: Mode, board: &mut Board) -> Result<(), RunError> {
         self.ctx.held()?;
-        self.ctx.reads().queue.closed = None;
+        {
+            let queue = &mut self.ctx.reads().queue;
+            queue.closed = None;
+            queue.judge_under(self.ctx.ledger.generation());
+        }
         let records = self.ctx.ledger.queue_records();
         let record = match records.adopt(self.ctx.project.id) {
             Ok(record) => record,
@@ -400,8 +404,8 @@ impl Driver<'_, '_> {
                         None => QueueJoinedBy::Itself,
                     };
                     self.write(member, &Step::QueueJoined { head, by })?;
-                    self.ctx.reads().queue.shown.remove(&member.run);
                 }
+                self.ctx.reads().queue.shown.remove(&member.run);
             }
             Answer::Out { why } => {
                 self.leave(member, &why)?;

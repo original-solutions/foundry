@@ -37,6 +37,7 @@ pub struct Queues {
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) branch: Option<String>,
     pub(super) closed: Option<u64>,
+    pub(super) judged_under: Option<u64>,
     pub(super) landed: BTreeMap<u64, landed::Read>,
     pub(super) verified: BTreeSet<String>,
     pub(super) untested: Option<(u64, String)>,
@@ -46,6 +47,18 @@ pub struct Queues {
 impl Queues {
     pub(in crate::factory) fn shown(&self, run: &RunId) -> Option<&RunQueue> {
         self.shown.get(run)
+    }
+
+    pub(in crate::factory) fn judged_under(&self, generation: u64) -> bool {
+        self.judged_under == Some(generation)
+    }
+
+    pub(super) fn judge_under(&mut self, generation: u64) {
+        if !self.judged_under(generation) {
+            self.shown.clear();
+            self.capped.clear();
+            self.judged_under = Some(generation);
+        }
     }
 
     pub(in crate::factory) fn sent_back_twice(&self, run: &RunId) -> bool {
@@ -59,7 +72,8 @@ impl Queues {
 
     #[cfg(test)]
     #[cfg(not(macos_check))]
-    pub(in crate::factory) fn show(&mut self, run: &RunId, card: RunQueue) {
+    pub(in crate::factory) fn show(&mut self, generation: u64, run: &RunId, card: RunQueue) {
+        self.judge_under(generation);
         self.shown.insert(run.clone(), card);
     }
 }
