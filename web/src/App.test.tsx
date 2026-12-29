@@ -28,6 +28,7 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     focus() {}
     reset() {}
+    resize() {}
     write() {}
     onData() {
       return { dispose() {} };
@@ -69,7 +70,7 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} proposeDimensions() { return undefined; } } }));
 
 type Answer = Response | Promise<Response>;
 
@@ -303,6 +304,21 @@ describe("App", () => {
     cleanup();
     await open("/terminals/t1", gates);
     expect(screen.getByRole("textbox", { name: "Message sonnet" }).getAttribute("placeholder")).toBe("Message sonnet…");
+  });
+
+  it("shows an open terminal its card's live stage, records the card, and takes you back to it on Flow", async () => {
+    mockActions();
+    const router = await open("/terminals/t1", live);
+    const pill = await within(screen.getByRole("banner", { name: "Open terminal" })).findByRole("link", { name: "Building" });
+    expect(pill.getAttribute("href")).toBe("/?card=w1");
+    expect(JSON.parse(localStorage.getItem("foundry.flow.recent") ?? "[]")).toMatchObject([{ id: "w1", viewedColumn: "building" }]);
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    const peek = await screen.findByRole("complementary", { name: /^Peek at / });
+    expect(screen.queryByRole("region", { name: "Recently viewed" })).toBeNull();
+    fireEvent.click(within(peek).getByRole("button", { name: "Close peek" }));
+    expect(within(screen.getByRole("region", { name: "Recently viewed" })).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("greys the phone bar with the rest of the fleet while the daemon is lost", async () => {
