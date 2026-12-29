@@ -890,6 +890,7 @@ mod posted_findings {
 
     const F1: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
     const SECRET: &str = "ghp_posted0123456789";
+    const THIRD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
     fn lost() -> WorkerError {
         WorkerError::Unreachable("gone".into())
@@ -918,13 +919,6 @@ mod posted_findings {
             ..FileRead::default()
         };
         reviewed_with(flow, posted, read);
-    }
-
-    fn sends(flow: &Flow) -> usize {
-        calls(&flow.rig)
-            .iter()
-            .filter(|call| matches!(call, Call::Send { .. }))
-            .count()
     }
 
     fn sent_after(posted: bool, text: String, fail: fn(&Hub)) -> (Flow, String) {
@@ -956,29 +950,39 @@ mod posted_findings {
     }
 
     fn reviewing_the_next_push(flow: &mut Flow) {
-        flow.hub.set_head(MOVED);
-        flow.hub.set_tip(BRANCH, MOVED);
+        reviewing_push(flow, 2, MOVED);
+    }
+
+    fn reviewing_push(flow: &mut Flow, attempt: u32, sha: &str) {
+        let k = 2 * attempt - 1;
+        let turn = u64::from(attempt);
+        flow.hub.set_head(sha);
+        flow.hub.set_tip(BRANCH, sha);
         flow.hub.set_mergeable("MERGEABLE");
-        pending_on(&flow.hub, MOVED);
-        flow.head = MOVED.into();
-        done_again(&mut flow.rig, &flow.run, 2);
-        flow.rig.worker.on_create(Ok(gate_ws(3)));
-        flow.rig.worker.on_start_session(Ok(gsession(3)));
+        pending_on(&flow.hub, sha);
+        flow.head = sha.into();
+        done_again(&mut flow.rig, &flow.run, turn);
+        flow.rig.worker.on_create(Ok(gate_ws(k)));
+        flow.rig.worker.on_start_session(Ok(gsession(k)));
         assert_eq!(flow.go(), GateStep::Running);
         view_at(
             &mut flow.rig,
             &flow.run,
             SessionState::Idle,
-            Some((3, SessionState::Finished)),
+            Some((k, SessionState::Finished)),
             None,
-            2,
+            turn,
         );
         flow.rig
             .worker
-            .on_factory_file(Ok(receipt_on(PASSING, MOVED)));
+            .on_factory_file(Ok(receipt_on(PASSING, sha)));
         assert_eq!(flow.go(), GateStep::Running);
         assert_eq!(flow.go(), GateStep::Running);
-        assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("review-session-started {}", k + 1)
+        ));
     }
 
     fn red_on_the_next_push(hub: &Hub) {
@@ -1190,7 +1194,7 @@ mod posted_findings {
     }
 
     #[test]
-    fn a_stopped_review_that_changed_its_workspace_sends_and_saves_nothing() {
+    fn a_stopped_review_that_changed_its_workspace_sends_no_findings_and_its_round_is_saved() {
         let clean = || FileRead {
             head: HEAD.into(),
             text: Some(open_round()),
@@ -1232,11 +1236,7 @@ mod posted_findings {
                 assert_eq!(body.contains(F1), trusted, "{why} {body}");
                 assert_eq!(body == today, !trusted, "{why} {body}");
                 assert!(has_step(&flow.rig, &flow.run, "review-dropped 2"), "{why}");
-                assert_eq!(
-                    has_step(&flow.rig, &flow.run, "review-saved 2 "),
-                    trusted,
-                    "{why}"
-                );
+                assert!(has_step(&flow.rig, &flow.run, "review-saved 2 "), "{why}");
                 assert_eq!(
                     flow.rig
                         .events(&flow.run)
@@ -1245,6 +1245,46 @@ mod posted_findings {
                     trusted,
                     "{why}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_whose_findings_were_kept_back_is_the_one_the_next_review_names() {
+        for fail in [red_on_the_next_push as fn(&Hub), conflicting] {
+            for (head, status) in [(MOVED, vec!["src/a.rs".to_owned()]), (THIRD, vec![])] {
+                let mut flow = started_while_ci_pending();
+                assert_eq!(
+                    flow.finishes(ReviewState::Done, Some(open_round())),
+                    GateStep::SentBack { attempt: 1 }
+                );
+                reviewing_the_next_push(&mut flow);
+                let second = result(10, "open", 2, (1, 0)).replace(HEAD, MOVED);
+                reviewed_with(
+                    &flow,
+                    true,
+                    FileRead {
+                        head: head.into(),
+                        status,
+                        text: Some(second),
+                        ..FileRead::default()
+                    },
+                );
+                fail(&flow.hub);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 2 });
+                assert!(!last_send_body(&flow.rig).contains("F2 | "));
+
+                reviewing_push(&mut flow, 3, THIRD);
+                let named = format!("review-gate-state: round 2 head {MOVED} settled 0\n");
+                let third = result_with_state(0, "done", 3, (0, 0), &named);
+                let step = flow.finishes(ReviewState::Done, Some(third));
+                assert_eq!(
+                    step,
+                    GateStep::ChecksPending,
+                    "{:?}",
+                    flow.rig.steps(&flow.run)
+                );
+                assert!(has_step(&flow.rig, &flow.run, "review-passed 6"));
             }
         }
     }
@@ -1268,7 +1308,7 @@ mod posted_findings {
                     token: "a-token".into(),
                 })
             }));
-            let sent = sends(&flow);
+            let sent = sends(&flow.rig).len();
             for _ in 0..2 {
                 match try_go(&flow.rig, &flow.run) {
                     Err(RunError::Invalid(why)) => {
@@ -1276,13 +1316,13 @@ mod posted_findings {
                     }
                     other => panic!("{other:?}"),
                 }
-                assert_eq!(sends(&flow), sent);
+                assert_eq!(sends(&flow.rig).len(), sent);
                 assert!(!has_step(&flow.rig, &flow.run, "gate-sending 1 "));
             }
 
             unreadable.store(false, Ordering::SeqCst);
             assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
-            assert_eq!(sends(&flow), sent + 1);
+            assert_eq!(sends(&flow.rig).len(), sent + 1);
             let body = last_send_body(&flow.rig);
             assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
         }
