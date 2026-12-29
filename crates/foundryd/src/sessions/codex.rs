@@ -1117,6 +1117,22 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_seats_profile_turns_off_endless_connection_retries_and_a_persons_does_not() {
+            on_each_account(|key| {
+                let seat = Bounds::Seat {
+                    messages: "/data/sessions/one/messages",
+                    program: "/usr/lib/codex",
+                };
+                let seat = table(seat, key.as_ref());
+                let person = table(Bounds::Person { lessons: None }, key.as_ref());
+
+                let off = toml::toml! { unbounded_connection_retries = false };
+                assert_eq!(seat["features"], toml::Value::Table(off));
+                assert!(!person.contains_key("features"));
+            });
+        }
+
+        #[test]
         fn the_arguments_name_no_sandbox_and_no_bypass_of_it() {
             on_each_account(|key| {
                 for conversation in [None, Some("conv-a")] {
