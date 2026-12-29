@@ -350,6 +350,7 @@ use super::progress::{
     CHECKS_TIMED_OUT, CiWaiting, GATE_QUEUE_LEFT, PassRecord, SESSION_AT_WORK, Seen, ci_waiting_of,
     is_lost, parse_machine, read_is_green, read_progress, resume_interrupted, step_text,
 };
+use super::redraft::{Redrafted, redraft};
 use super::resume::ResumeStep;
 use super::round::{agent_of, stuck_step};
 use super::stuck::StuckCode;
@@ -363,9 +364,7 @@ use crate::factory::config;
 use crate::factory::council::{self, FileFact};
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
-use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, OtherKind, PullRequest, TrackerError,
-};
+use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
@@ -789,9 +788,9 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 /// session is to start.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
     !waiting_to_hear(events)
-        && Log::read(events).in_flight().any(|(_, req)| {
-            req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
-        })
+        && Log::read(events)
+            .in_flight()
+            .any(|(_, req)| req.created.is_some() || !matches!(req.target(), Ok(Target::Host(_))))
 }
 
 fn gate_waits_to_hear(events: &[RunEvent]) -> bool {
@@ -1083,6 +1082,12 @@ enum ReqKind {
 }
 
 impl Req {
+    fn target(&self) -> Result<Target, RunError> {
+        self.machine
+            .parse()
+            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", self.machine)))
+    }
+
     fn held(&self) -> bool {
         !self.archived && self.left.is_none()
     }
@@ -3140,8 +3145,7 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         let unheard = |(_, req): (ReqKind, &Req)| {
-            req.machine
-                .parse()
+            req.target()
                 .is_ok_and(|target| self.ctx.not_heard(target).is_some())
         };
         if log.in_flight().any(unheard) {
@@ -3873,8 +3877,7 @@ impl Gate<'_, '_> {
         placed_now: bool,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
-        let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
+        let target = req.target()?;
         let name = gate::name(self.run, req.k);
         let found = ctx
             .view
@@ -4362,33 +4365,11 @@ impl Gate<'_, '_> {
 
     // ----- a failed attempt -----
 
-    /// A pull request someone took out of draft goes back to draft, by `building`'s rule for
-    /// what GitHub's answer means. `Some` is the step the pass ends with instead: stuck when
-    /// GitHub answered and the pull request is still not a draft, or gone, and ended when it
-    /// was merged or closed meanwhile. A rate limit, a timeout, a refused login, `gh` not
-    /// starting, an answer that cannot be read, a second look that fails, and a `gh` failure
-    /// that got no answer from GitHub are an error with nothing more written, asked again
-    /// next pass.
     fn back_to_draft(&self, pull: &PullRequest) -> Result<Option<GateStep>, RunError> {
-        if !pull.open || pull.is_draft {
-            return Ok(None);
-        }
-        let failed = match self.ctx.mark_pr_draft(self.pr) {
-            Ok(()) => None,
-            Err(
-                error @ RunError::Tracker(
-                    TrackerError::NotFound { .. }
-                    | TrackerError::Other {
-                        kind: OtherKind::Failed | OtherKind::NoAnswer,
-                        ..
-                    },
-                ),
-            ) => Some(error),
-            Err(error) => return Err(error),
-        };
-        match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
-            Err(read) => Err(failed.unwrap_or_else(|| read.into())),
-            Ok(Some(now)) if !now.open => {
+        let cause = self.cause("pr-set-draft");
+        match redraft(self.ctx, self.run, self.pr, pull, &cause)? {
+            Redrafted::Kept => Ok(None),
+            Redrafted::Closed(now) => {
                 self.archive_all()?;
                 let (seen, _) = self.fresh()?;
                 let mut at = self.at(&seen);
@@ -4397,34 +4378,8 @@ impl Gate<'_, '_> {
                 end_run(self.ctx, &at, &self.url, Some(&now), CauseStep::Gate)?;
                 Ok(Some(GateStep::Ended))
             }
-            Ok(Some(now)) if failed.is_none() || now.is_draft => {
-                self.ctx.record(
-                    self.run,
-                    Event::PrSetDraft { pr: self.pr },
-                    &self.cause("pr-set-draft"),
-                )?;
-                Ok(None)
-            }
-            Ok(found) => {
-                let no_answer = |error: &RunError| {
-                    matches!(
-                        error,
-                        RunError::Tracker(TrackerError::Other {
-                            kind: OtherKind::NoAnswer,
-                            ..
-                        })
-                    )
-                };
-                if let Some(error) = failed.filter(no_answer) {
-                    return Err(error);
-                }
-                let unbound = if found.is_some() {
-                    binding::not_a_draft(self.pr)
-                } else {
-                    binding::does_not_exist(self.pr)
-                };
-                let stop = Stop::new(unbound.public);
-                Ok(Some(self.stuck(StuckCode::PrNotBound, stop)?))
+            Redrafted::Refused(unbound) => {
+                Ok(Some(self.stuck(StuckCode::PrNotBound, unbound.stop())?))
             }
         }
     }

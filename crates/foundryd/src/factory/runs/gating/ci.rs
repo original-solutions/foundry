@@ -884,10 +884,7 @@ impl Gate<'_, '_> {
 
     fn open_session(&self, req: &Req, runs: &GateRuns) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         let workspace = match &req.created {
             Some(id) => workspace_id(id)?,
             None => match self.session_workspace(req, target)? {
@@ -975,10 +972,7 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
     ) -> Result<Option<GateStep>, RunError> {
         let ctx = self.ctx;
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         let machine = fleet_machine(target)?;
         let gone = gate::could_not_run(
             None,

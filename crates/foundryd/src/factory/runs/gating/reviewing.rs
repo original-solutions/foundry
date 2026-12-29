@@ -341,10 +341,7 @@ impl Gate<'_, '_> {
     }
 
     fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         Ok(match self.session_workspace(req, target)? {
             Ok(id) => Ok(id.0.to_string()),
             Err(error) => Err(gate::could_not_run(Some(&error), Duration::ZERO, None)
