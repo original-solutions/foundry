@@ -355,7 +355,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 Which model new sessions start with, and which accounts they run on.
 
-Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex) or [Antigravity](sessions.md#start-antigravity) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
+Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
 
 Under **Claude** and under **Codex**, each account of that provider has its row, preferred top to bottom where it is signed in. Drag a row to change the order. **Disable** stops new sessions on an account on every machine and moves its row under **Disabled**, where **Enable** brings it back.
 
@@ -368,9 +368,9 @@ A row names each machine the account is on, with its state there:
 - **At limit**, for a Claude account: a session on it hit its usage limit, and starts on it there stop until a model turn completes. **Try again** on the row only opens that session's terminal. To start a new session on the account anyway, pick it in **New session** and press **Try again** when the start is refused. Foundry does not learn of a Codex account's limit, so read Codex's own message in the terminal.
 - **Failed**, for a Claude key: its vendor refused it, or it has completed no turn there yet. The row has no button for this. You try it again from **New session**: see [Try a failed account again](sessions.md#try-a-failed-account-again). Foundry does not learn that a Codex sign-in, key or endpoint was refused, so its row does not change. Read Codex's own message in the terminal.
 
-**Add account**, at the top right of the page, asks for a provider, **Claude** or **Codex**, and an account type:
+**Add account**, at the top right of the page, asks for a provider, **Claude**, **Codex** or **Grok**. A Grok account is a sign-in only: see [Grok](#grok). For Claude and Codex it also asks for an account type:
 
-- **Sign-in** asks for a machine and opens a terminal there. When the machine does not have the provider's CLI, the terminal installs it first, with the vendor's own installer, into `~/.local/bin` on that machine: from `https://claude.ai/install.sh` for Claude, or `https://chatgpt.com/codex/install.sh` for Codex. The sign-in then starts in the same terminal. If the install fails, the terminal says why, and no account is added. For Claude it runs `claude auth login`, and you finish the sign-in in your browser, in Anthropic's own flow. For Codex, a machine without Codex is shown as `online, installs Codex`. A machine on an older Foundry cannot install it: it is shown as `Codex not installed` and cannot be picked until you update it. In a Foundry that offers Grok accounts, signing in to one installs a missing `grok` in the same way, from `https://x.ai/cli/install.sh`: the machine is shown as `online, installs Grok`, or as `Grok not installed` when its Foundry can run Grok but is too old to install it. A machine whose Foundry is too old to run Grok at all is shown as `older Foundry`. You cannot pick either of those two until you update the machine. You type a **Label**, because Codex does not tell Foundry whose account it is: `Use the same name on each machine for the same ChatGPT account.` **Open sign-in terminal** then runs `codex login`, in OpenAI's own flow. **Sign in with a device code** is for a machine whose browser is not yours; OpenAI calls it beta, and you turn it on in ChatGPT first. Foundry never sees the token of either. It keeps each Codex account in a folder of its own, and does not list, use or change the sign-in in your own `~/.codex`, so sign in once here even if you already use Codex on that machine. A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.
+- **Sign-in** asks for a machine and opens a terminal there. When the machine does not have the provider's CLI, the terminal installs it first, with the vendor's own installer, into `~/.local/bin` on that machine: from `https://claude.ai/install.sh` for Claude, or `https://chatgpt.com/codex/install.sh` for Codex. The sign-in then starts in the same terminal. If the install fails, the terminal says why, and no account is added. For Claude it runs `claude auth login`, and you finish the sign-in in your browser, in Anthropic's own flow. For Codex, a machine without Codex is shown as `online, installs Codex`. A machine on an older Foundry cannot install it: it is shown as `Codex not installed` and cannot be picked until you update it. You type a **Label**, because Codex does not tell Foundry whose account it is: `Use the same name on each machine for the same ChatGPT account.` **Open sign-in terminal** then runs `codex login`, in OpenAI's own flow. **Sign in with a device code** is for a machine whose browser is not yours; OpenAI calls it beta, and you turn it on in ChatGPT first. Foundry never sees the token of either. It keeps each Codex account in a folder of its own, and does not list, use or change the sign-in in your own `~/.codex`, so sign in once here even if you already use Codex on that machine. A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.
 - **API key** takes a **Label** and the key, and stores the key on each machine you tick. Set a spending limit with the vendor before you add it, because factory builds in this fleet can reach the key. **Remove** deletes it on every machine that has it; an offline machine deletes it when it next joins. To stop a key at once, revoke it with its vendor.
 - **Endpoint**, for Codex only, takes an **Endpoint URL** as well, for an endpoint that speaks OpenAI's Responses API. It is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it. Claude's endpoint is the machine's gateway, which you set [on that machine's page](#route-a-machine-through-a-gateway).
 
@@ -404,6 +404,43 @@ Under **Antigravity**, each machine has a row:
 **To change the account**, type `/logout` in an Antigravity session on that machine, then sign in again. This also changes the account that you use `agy` with there outside Foundry, and an ended session you resume later runs on the new one. Foundry checks each machine every five minutes, so a sign-in or a sign-out outside its dialog can take that long to show here.
 
 [Start Antigravity](sessions.md#start-antigravity) says how to start a session and what it can reach.
+
+### Grok
+
+A Grok plan runs the sessions you start on one machine. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for the factory.
+
+**One plan is for one person.** xAI's terms do not let people share an account. Anyone who can open this fleet can start a session on every Grok account in it. So a fleet that several people share must not run Grok on one person's plan. [xAI's terms](../specs/grok.md#xais-terms) says what this rests on.
+
+**To add an account:**
+
+1. Press **Add account** and pick **Grok**.
+2. Type a **Label**. One machine uses a label once.
+3. Pick the machine. `online, installs Grok` means that it has no `grok` yet, and the sign-in's terminal installs it first with xAI's own installer, from `https://x.ai/cli/install.sh`, into `~/.local/bin`. You cannot pick a machine that says `Grok not installed`, whose Foundry is too old to install it, or `older Foundry`, whose Foundry is too old to run it, until you update that machine.
+4. Sign in one of two ways:
+   - **Open sign-in terminal** runs `grok login --oauth`, and you finish in your browser.
+   - **Sign in with a device code** runs `grok login --device-auth`. It is for a machine whose browser is not yours.
+
+When it is done, the dialog says `Signed in as <label> on <machine>.` A new sign-in that fails, is cancelled or is not finished within 15 minutes adds no account. Foundry never opens the sign-in. It keeps each account in a folder of its own, and does not use or change the sign-in in your own `~/.grok`, so sign in once here even if you already use Grok on that machine.
+
+Under **Grok**, each account has a row with its label, its machine and its status:
+
+- **Ready**: a session can start on it.
+- **Signed out**: the account's folder holds no sign-in. Foundry checks this at each start and every five minutes. Press **Sign in again**.
+- **Failed**: xAI refused the sign-in during a turn. The next turn that completes, or a new sign-in, makes it **Ready**. A start is refused until then, with **Try again** beside it: see [Try a failed account again](sessions.md#try-a-failed-account-again).
+
+A Grok account never shows **At limit**. Grok reports a busy server and a used-up plan in the same way, so read its own message in the terminal.
+
+**Sign in again** signs the account in to the same folder, so its conversations stay. When it does not finish, the account's status does not change, unless Grok had already dropped the old sign-in: the dialog says so, and the account becomes **Signed out** at the next check.
+
+**Remove** takes the account off the list. Its folder on the machine stays, with its sign-in and conversations, and running sessions are not touched. Add an account with the same label on that machine and it comes back with its old folder.
+
+**A `config.toml` can change what pays.** The account's folder is `<home>/accounts/<id>` on its machine, where `<home>` is `FOUNDRY_HOME`, or `~/.local/share/foundry`, and its `config.toml` is Grok's and yours: Foundry writes none. If you put an API key or another sign-in command in it, that pays for the sessions, not the plan you signed in with, and Foundry does not notice.
+
+**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Council seats, factory builds and scheduled tasks do not run on it.
+
+A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
+
+[Start Grok](sessions.md#start-grok) says how to start and resume a session, what it can reach and what was not tested.
 
 ## Integrations
 
