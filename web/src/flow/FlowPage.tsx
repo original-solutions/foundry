@@ -222,6 +222,7 @@ export function FlowPage({
   const choose = (card: Placed) => {
     if (card.key !== selected?.key) setChosen({ key: card.key, id: idOf(card) });
   };
+  if (peekOpen && selected !== undefined && !hasPeek(selected)) setPeekOpen(false);
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });

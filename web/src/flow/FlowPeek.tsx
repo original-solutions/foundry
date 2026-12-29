@@ -581,6 +581,12 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const editable = editedBody(shown);
   const [edited, setEdited] = useState<string | null>(null);
   const [learning, setLearning] = useState(false);
+  const [run, setRun] = useState(card.key);
+  if (run !== card.key) {
+    setRun(card.key);
+    setEdited(null);
+    setStopping(false);
+  }
   const asked = useSearch({ from: "__root__", select: (s) => s.edit });
   const [seen, setSeen] = useState<string | undefined>(undefined);
   const openEdit = () => {
@@ -631,9 +637,9 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
-        {card.column === "need" && <NeedPart card={card} edit={edit} />}
+        {card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions card={card} projects={projects} peek />
+        <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
@@ -676,7 +682,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
+        {card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />
