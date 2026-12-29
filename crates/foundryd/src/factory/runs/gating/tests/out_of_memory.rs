@@ -2,7 +2,7 @@ use super::*;
 use crate::factory::gate::tests::out_of_memory::Counted;
 
 const OOM_TAIL: &str = "$ cargo test\nerror: could not compile `app`\nsetup: the machine killed a process for lack of memory while cargo test ran\nsetup failed: cargo test exited 101\n";
-const REASON: &str = "the gate's machine ran out of memory while `cargo test` ran";
+const REASON: &str = "the gate's machine ran out of memory while `cargo test` ran, and killed a process that may not be the command's";
 
 const OUTPUT: &str = "error: could not compile `app`\nsetup: the machine killed a process for lack of memory while cargo test ran";
 
@@ -110,7 +110,7 @@ fn what_the_real_setup_prints_when_the_count_rises_is_what_the_gate_reads() {
         &rig,
         &run,
         &format!(
-            "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `{command}` ran"
+            "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `{command}` ran, and killed a process that may not be the command's"
         )
     ));
     nothing_sent_back(&rig, &run);
@@ -253,7 +253,7 @@ fn a_secret_in_the_command_that_ran_out_of_memory_is_hidden_in_the_reason() {
     assert!(has_step(
         &rig,
         &run,
-        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `cargo test --token ***` ran"
+        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `cargo test --token ***` ran, and killed a process that may not be the command's"
     ));
     nothing_sent_back(&rig, &run);
 }
@@ -318,7 +318,7 @@ fn a_provision_command_that_failed_for_lack_of_memory_could_not_run() {
     assert!(has_step(
         &rig,
         &run,
-        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `npm ci` ran"
+        "gate-could-not-run 1 1 1 1 the gate's machine ran out of memory while `npm ci` ran, and killed a process that may not be the command's"
     ));
     nothing_sent_back(&rig, &run);
 }
