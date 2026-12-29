@@ -8,7 +8,7 @@ A line that says `failed` is a result. What Foundry does about it is in the last
 
 Run the tests once on a Mac and once on a Linux machine. Each machine needs:
 
-- `grok` 1.0.116 or later on `PATH`, and `git`, `curl` and Rust. The spec takes the oldest version that these tests pass on.
+- `grok` 1.0.116 or later on `PATH`, and `git`, `curl` and Rust. On Linux also `bwrap`, for the `Seat` tests. The spec takes the oldest version that these tests pass on.
 - A Grok plan. The tests spend its model calls, and they make several new sign-ins on it.
 - A person at a terminal, with a browser. For some steps a test prints one sentence that says what to do, and waits up to 10 minutes for it.
 - No other Grok session open on the machine. The tests check that `~/.grok` is unchanged, and another session changes files in it.
@@ -44,14 +44,16 @@ The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok
 | R10 | no | yes | signs in, and answers what the first start asks |
 | R12 | no | yes | signs in two times, and answers what the first start asks |
 | Events | yes | yes | nothing |
+| Seat | no | no | nothing. See "The council seat" |
 
 The `Events` tests answer no question of the spec, but its State table rests on what they find. They make Grok send two payloads that the R tests do not: `idle_prompt`, about a minute after a turn, and the event after a command that fails.
 
 ## Running it
 
-From the root of the checkout, in a terminal:
+From the root of the checkout, in a terminal. The first command builds the program that holds a seat's terminal, which the `Seat` tests need:
 
 ```sh
+cargo build -p foundry-holder
 FOUNDRY_GROK_CONTRACT=1 \
 FOUNDRY_GROK_CONTRACT_HOME=~/grok-contract \
 FOUNDRY_GROK_CONTRACT_MODEL=<model> \
@@ -79,6 +81,19 @@ A word of at most 40 letters, `_` and `-` that does not look like a token prints
 The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder, email addresses, and words that look like a token. A word looks like a token when a part of it starts as a key does and is at least 12 characters long, or when it has a run of 40 or more characters with capitals, small letters and digits. A key starts with `sk-`, `xai-`, `eyJ`, `AIza`, `ya29.`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
 
 **What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file.
+
+### The council seat
+
+The `Seat` tests prove the bound of a Grok council seat (`docs/specs/council.md`, CN2). They need no Grok plan, no sign-in, no person and none of the other variables. The model is a stand-in inside the test, which the test account folder's `config.toml` names. It answers with the tool calls that the test wants, so each forbidden call is made for certain and no model call is spent.
+
+They need `grok`, `git`, `curl` and, on Linux, `bwrap` on `PATH`, and a machine where `bwrap` can make a namespace. Most of them start the seat through the daemon's own code, so build the program that holds a terminal first:
+
+```sh
+cargo build -p foundry-holder
+FOUNDRY_GROK_CONTRACT=1 cargo test -p foundryd --test grok_contract -- seat:: --ignored --nocapture --test-threads=1
+```
+
+Keep `CARGO_TARGET_DIR` out of the temporary folder. The tests work in the build folder, and Grok refuses a profile with `workspace_write = false` in a temporary one.
 
 ## How the tests start Grok
 
@@ -185,6 +200,22 @@ The two `Events` lines have no row in the spec's table. This is what follows fro
 | Events | Does a session that is left alone after a turn send `idle_prompt`? | `events::a_session_left_alone_sends_idle_prompt` | Linux | 1.0.116 | 2026-12-28 | passed |
 | Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | macOS | 1.0.116 | 2026-12-28 | passed |
 | Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | Linux | 1.0.116 | 2026-12-28 | passed |
+| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | macOS | | | not run yet |
+| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | Linux | | | not run yet |
+| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | macOS | | | not run yet |
+| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | Linux | | | not run yet |
+| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | macOS | | | not run yet |
+| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | Linux | | | not run yet |
+| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | macOS | | | not run yet |
+| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | Linux | | | not run yet |
+| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | macOS | | | not run yet |
+| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | Linux | | | not run yet |
+| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | macOS | | | not run yet |
+| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | Linux | | | not run yet |
+| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | macOS | | | not run yet |
+| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | Linux | | | not run yet |
+| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | macOS | | | not run yet |
+| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | Linux | | | not run yet |
 
 ### What the runs of 2026-12-28 found
 

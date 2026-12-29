@@ -16866,6 +16866,47 @@ mod council_review_routes {
         }
     }
 
+    mod grok_seat {
+        use super::*;
+
+        const OPEN: SeatsOpen = SeatsOpen {
+            codex: false,
+            grok: true,
+            antigravity: false,
+        };
+
+        #[test]
+        fn an_open_grok_seat_still_needs_a_model_of_one_word() {
+            let seat = |model: &str| -> CouncilSeatStart {
+                serde_json::from_value(serde_json::json!({
+                    "lens": "intent",
+                    "model": model,
+                    "effort": "high",
+                    "provider": "grok",
+                }))
+                .unwrap()
+            };
+            assert!(check_seat(&seat("grok-build"), OPEN).is_ok());
+            assert!(check_seat(&seat("two words"), OPEN).is_err());
+        }
+
+        #[tokio::test]
+        async fn this_build_begins_no_council_that_has_a_grok_seat() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+
+            let on_grok = council(|body| body["seats"][1]["provider"] = "grok".into());
+            let (status, said) = answer(&api, Worker::Council(id), on_grok).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                said.contains("This build cannot run Grok seats yet."),
+                "{said}"
+            );
+            assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        }
+    }
+
     mod antigravity_seats {
         use foundry_proto::factory::ANTIGRAVITY_SEATS_OPEN;
 

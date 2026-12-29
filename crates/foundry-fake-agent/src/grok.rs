@@ -41,6 +41,12 @@ struct Cli {
     effort: Option<String>,
     rules: Option<String>,
     resume: Option<String>,
+    tools: Option<String>,
+    disable_web_search: bool,
+    no_memory: bool,
+    no_subagents: bool,
+    no_plan: bool,
+    sandbox: Option<String>,
     version: bool,
     oauth: bool,
     device_auth: bool,
@@ -60,6 +66,12 @@ impl Cli {
                 "--effort" => set_once(&mut cli.effort, flag, &mut args)?,
                 "--rules" => set_once(&mut cli.rules, flag, &mut args)?,
                 "--resume" => set_once(&mut cli.resume, flag, &mut args)?,
+                "--tools" => set_once(&mut cli.tools, flag, &mut args)?,
+                "--disable-web-search" => set_flag(&mut cli.disable_web_search, flag)?,
+                "--no-memory" => set_flag(&mut cli.no_memory, flag)?,
+                "--no-subagents" => set_flag(&mut cli.no_subagents, flag)?,
+                "--no-plan" => set_flag(&mut cli.no_plan, flag)?,
+                "--sandbox" => set_once(&mut cli.sandbox, flag, &mut args)?,
                 "--version" => set_flag(&mut cli.version, flag)?,
                 "--oauth" => set_flag(&mut cli.oauth, flag)?,
                 "--device-auth" => set_flag(&mut cli.device_auth, flag)?,
@@ -80,6 +92,12 @@ impl Cli {
             || self.effort.is_some()
             || self.rules.is_some()
             || self.resume.is_some()
+            || self.tools.is_some()
+            || self.disable_web_search
+            || self.no_memory
+            || self.no_subagents
+            || self.no_plan
+            || self.sandbox.is_some()
     }
 }
 
@@ -105,6 +123,7 @@ enum Step {
     Print(String),
     PrintEnv(String),
     PrintArgs,
+    PrintCwd,
     Exit(u8),
 }
 
@@ -458,6 +477,10 @@ impl Session {
                 Ok(value) => say(&format!("{name}={value}")),
                 Err(_) => say(&format!("{name} unset")),
             },
+            Step::PrintCwd => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                say(&format!("CWD={}", cwd.display()));
+            }
             Step::PrintArgs => {
                 for arg in std::env::args().skip(1) {
                     say(&format!("ARG={arg}"));
