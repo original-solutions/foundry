@@ -16,6 +16,12 @@ export function forgetNow(client: QueryClient, mutationKey: string[]) {
   for (const m of cache.findAll({ mutationKey, predicate: refused })) cache.remove(m);
 }
 
+export function forgetUnheld(client: QueryClient, mutationKey: string[]) {
+  if (holders.get(client)?.has(JSON.stringify(mutationKey))) return;
+  const cache = client.getMutationCache();
+  for (const m of cache.findAll({ mutationKey, exact: true })) cache.remove(m);
+}
+
 export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
   const client = useQueryClient();
   const id = JSON.stringify(mutationKey);

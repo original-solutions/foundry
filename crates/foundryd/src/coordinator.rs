@@ -98,7 +98,8 @@ use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
 pub(crate) use edit_rules::{
-    ANTIGRAVITY_HAS_NO_ACCOUNTS, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind, fill_unnamed,
+    ANTIGRAVITY_HAS_NO_ACCOUNTS, GROK_ACCOUNT_IS_ONE_MACHINES, agent_name, codex_behind,
+    fill_unnamed,
 };
 use futures::future::BoxFuture;
 
@@ -1615,6 +1616,7 @@ enum Numbering {
 }
 
 /// What [`breaks`] found of an edit.
+#[allow(clippy::large_enum_variant)]
 enum Verdict {
     /// No rule is broken: number this edit, which is the one given with a login written in.
     Holds(Edit),
@@ -13419,6 +13421,7 @@ mod tests {
 
             fn on(model: &str, effort: &str) -> CouncilSeat {
                 CouncilSeat {
+                    agent: None,
                     model: Some("opus".into()),
                     effort: None,
                     codex: Some(AgentModel {
@@ -13602,6 +13605,7 @@ mod tests {
         }
 
         mod codex_builds;
+        mod multi_provider_seats;
     }
 
     mod relay_listing {
@@ -17440,6 +17444,7 @@ mod tests {
         fn council(model: &str) -> CouncilSettings {
             CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some(model.to_owned()),
                     effort: Some("high".to_owned()),

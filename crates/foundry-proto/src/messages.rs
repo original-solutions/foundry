@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = INSTALL_GROK_SINCE;
+pub const PROTOCOL: u16 = MULTI_PROVIDER_SEATS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -118,6 +118,7 @@ pub const INSTALL_CLI_SINCE: u16 = 69;
 pub const CODEX_BUILDS_SINCE: u16 = 70;
 
 pub const INSTALL_GROK_SINCE: u16 = 71;
+pub const MULTI_PROVIDER_SEATS_SINCE: u16 = 72;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2308,8 +2309,19 @@ mod install_grok {
     use super::*;
 
     #[test]
-    fn installing_a_missing_grok_is_the_newest_thing_this_build_speaks() {
+    fn installing_a_missing_grok_is_newer_than_a_build_on_codex() {
         assert_eq!(INSTALL_GROK_SINCE, CODEX_BUILDS_SINCE + 1);
-        assert_eq!(PROTOCOL, INSTALL_GROK_SINCE);
+        const { assert!(PROTOCOL >= INSTALL_GROK_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod multi_provider_seats {
+    use super::*;
+
+    #[test]
+    fn a_seat_on_any_provider_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(MULTI_PROVIDER_SEATS_SINCE, INSTALL_GROK_SINCE + 1);
+        assert_eq!(PROTOCOL, MULTI_PROVIDER_SEATS_SINCE);
     }
 }

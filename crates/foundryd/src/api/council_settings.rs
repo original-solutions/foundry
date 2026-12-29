@@ -4,8 +4,12 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use foundry_proto::factory::CODEX_OPEN;
-use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
+use foundry_proto::factory::{
+    ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, GROK_SEATS_OPEN, Provider,
+};
+use foundry_proto::settings::{
+    CouncilLens, CouncilSeat, CouncilSettings, Edit, SeatAgent, is_effort,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -31,6 +35,32 @@ pub(crate) struct CouncilSaved {
     settings: CouncilSettings,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SeatsOpen {
+    pub(super) codex: bool,
+    pub(super) grok: bool,
+    pub(super) antigravity: bool,
+}
+
+impl SeatsOpen {
+    pub(super) const BUILT: Self = Self {
+        codex: CODEX_OPEN.seats,
+        grok: GROK_SEATS_OPEN,
+        antigravity: ANTIGRAVITY_SEATS_OPEN,
+    };
+
+    pub(super) fn shut(self, provider: Provider) -> Option<&'static str> {
+        match provider {
+            Provider::Codex if !self.codex => Some("This build cannot run Codex yet."),
+            Provider::Grok if !self.grok => Some("This build cannot run Grok seats yet."),
+            Provider::Antigravity if !self.antigravity => {
+                Some("This build cannot run Antigravity seats yet.")
+            }
+            _ => None,
+        }
+    }
+}
+
 fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
     match seat.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -43,7 +73,7 @@ fn read_seat(
     lens: CouncilLens,
     sent: &Value,
     stored: &CouncilSeat,
-    codex_open: bool,
+    open: SeatsOpen,
 ) -> Result<CouncilSeat, ApiError> {
     let name = lens.as_str();
     let Value::Object(seat) = sent else {
@@ -53,10 +83,10 @@ fn read_seat(
     };
     if let Some(key) = seat
         .keys()
-        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex"))
+        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex" | "agent"))
     {
         return Err(unprocessable(format!(
-            "a council seat takes model, effort and codex only; {name} sends \"{key}\""
+            "a council seat takes model, effort, codex and agent only; {name} sends \"{key}\""
         )));
     }
     let model_field = format!("{name}_model");
@@ -77,18 +107,120 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
+    let (agent, codex) = on_one_agent(name, seat, stored, open)?;
+    Ok(CouncilSeat {
+        model,
+        effort,
+        codex,
+        agent,
+    })
+}
+
+fn read_agent(
+    name: &str,
+    sent: &Value,
+    stored: Option<&SeatAgent>,
+    open: SeatsOpen,
+) -> Result<SeatAgent, ApiError> {
+    let agent_field = format!("{name}_agent");
+    let model_field = format!("{name}_agent_model");
+    let effort_field = format!("{name}_agent_effort");
+    let (provider, a_model) = match sent["provider"].as_str() {
+        Some("codex") => (Provider::Codex, "a Codex model"),
+        Some("grok") => (Provider::Grok, "a Grok model"),
+        Some("antigravity") => (Provider::Antigravity, "an Antigravity model"),
+        _ => {
+            return Err(unprocessable_field(
+                "A seat's agent is one of codex, grok or antigravity.".to_owned(),
+                &agent_field,
+            ));
+        }
+    };
+    let shut = || match open.shut(provider) {
+        Some(why) => Err(unprocessable_field(why.to_owned(), &agent_field)),
+        None => Ok(()),
+    };
+    if stored.is_none_or(|held| held.provider != provider) {
+        shut()?;
+    }
+    let text = |key: &str| match &sent[key] {
+        Value::Null => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(()),
+    };
+    let model_rule = || unprocessable_field(one_word_rule("a model"), &model_field);
+    let model = text("model").map_err(|()| model_rule())?.ok_or_else(|| {
+        unprocessable_field(format!("Choose {a_model} for this seat."), &model_field)
+    })?;
+    let effort =
+        text("effort").map_err(|()| unprocessable_field(known_efforts(), &effort_field))?;
+    let agent = SeatAgent {
+        provider,
+        model,
+        effort,
+    };
+    if stored == Some(&agent) {
+        return Ok(agent);
+    }
+    one_word("a model", &agent.model).map_err(|_| model_rule())?;
+    match &agent.effort {
+        Some(effort) if !is_effort(effort) => {
+            return Err(unprocessable_field(known_efforts(), &effort_field));
+        }
+        None if provider != Provider::Antigravity => {
+            return Err(unprocessable_field(
+                "Choose an effort for this seat.".to_owned(),
+                &effort_field,
+            ));
+        }
+        _ => {}
+    }
+    shut()?;
+    Ok(agent)
+}
+
+fn on_one_agent(
+    name: &str,
+    seat: &Map<String, Value>,
+    stored: &CouncilSeat,
+    open: SeatsOpen,
+) -> Result<(Option<SeatAgent>, Option<AgentModel>), ApiError> {
+    let sent_codex = seat.get("codex");
+    let names_codex = sent_codex.is_some_and(|codex| !codex.is_null());
+    if let Some(sent) = seat.get("agent").filter(|agent| !agent.is_null()) {
+        if names_codex {
+            return Err(unprocessable_field(
+                "A seat runs on one agent. Send agent or codex, not both.".to_owned(),
+                &format!("{name}_agent"),
+            ));
+        }
+        let held = stored.codex.as_ref().map(|codex| SeatAgent {
+            provider: Provider::Codex,
+            model: codex.model.clone(),
+            effort: Some(codex.effort.clone()),
+        });
+        let agent = read_agent(name, sent, stored.agent.as_ref().or(held.as_ref()), open)?;
+        return Ok(match (agent.provider, agent.effort) {
+            (Provider::Codex, Some(effort)) => (
+                None,
+                Some(AgentModel {
+                    model: agent.model,
+                    effort,
+                }),
+            ),
+            (_, effort) => (Some(SeatAgent { effort, ..agent }), None),
+        });
+    }
     let codex = codex_sent(
-        seat.get("codex"),
+        sent_codex,
         stored.codex.as_ref(),
         "Choose a Codex model and an effort for this seat.",
         &format!("{name}_codex"),
-        codex_open,
+        open.codex,
     )?;
-    Ok(CouncilSeat {
-        codex,
-        model,
-        effort,
-    })
+    let kept = !names_codex && !seat.contains_key("agent");
+    Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
 async fn save(
@@ -120,9 +252,14 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let codex_open = CODEX_OPEN.seats;
-    let seat =
-        |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens), codex_open);
+    let seat = |lens: CouncilLens| {
+        read_seat(
+            lens,
+            &sent[lens.as_str()],
+            stored.seat(lens),
+            SeatsOpen::BUILT,
+        )
+    };
     let settings = CouncilSettings {
         correctness: seat(CouncilLens::Correctness)?,
         shipping_risk: seat(CouncilLens::ShippingRisk)?,
@@ -147,7 +284,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use foundry_proto::factory::AgentModel;
+    use foundry_proto::factory::{AgentModel, Provider};
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::{CouncilSeat, CouncilSettings, Machine, SharedSettings};
@@ -256,6 +393,16 @@ mod tests {
         }
     }
 
+    const SHUT: SeatsOpen = SeatsOpen {
+        codex: false,
+        grok: false,
+        antigravity: false,
+    };
+
+    fn codex_open(codex: bool) -> SeatsOpen {
+        SeatsOpen { codex, ..SHUT }
+    }
+
     fn whole() -> Value {
         serde_json::json!({
             "correctness": {},
@@ -295,11 +442,13 @@ mod tests {
                 after.council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        agent: None,
                         codex: None,
                         model: Some("opus".into()),
                         effort: Some("xhigh".into()),
                     },
                     shipping_risk: CouncilSeat {
+                        agent: None,
                         codex: None,
                         model: None,
                         effort: Some("low".into()),
@@ -316,6 +465,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("opus".into()),
                     effort: None,
@@ -358,6 +508,7 @@ mod tests {
 
         fn on_codex() -> CouncilSeat {
             CouncilSeat {
+                agent: None,
                 codex: Some(AgentModel {
                     model: "gpt-5.5".into(),
                     effort: "high".into(),
@@ -392,6 +543,7 @@ mod tests {
             assert_eq!(
                 served.settings().council.intent,
                 CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
@@ -414,7 +566,7 @@ mod tests {
             let stored = CouncilSeat::default();
             let read = |codex: Value, open: bool| {
                 let sent = serde_json::json!({ "effort": "low", "codex": codex });
-                read_seat(CouncilLens::Intent, &sent, &stored, open)
+                read_seat(CouncilLens::Intent, &sent, &stored, codex_open(open))
             };
             for codex in [
                 serde_json::json!({}),
@@ -456,7 +608,7 @@ mod tests {
             let (error, _) = served.refused(body).await;
             assert_eq!(
                 error,
-                "a council seat takes model, effort and codex only; shipping_risk sends \"budget\""
+                "a council seat takes model, effort, codex and agent only; shipping_risk sends \"budget\""
             );
         }
 
@@ -496,6 +648,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
@@ -515,6 +668,7 @@ mod tests {
                 served.settings().council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        agent: None,
                         codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
@@ -569,6 +723,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: None,
                     effort: Some("ultra".into()),
@@ -592,6 +747,352 @@ mod tests {
             body["intent"] = serde_json::json!({ "effort": "mega" });
             let (_, field) = served.refused(body).await;
             assert_eq!(field, "intent_effort");
+        }
+    }
+
+    mod seat_agent {
+        use super::*;
+
+        const OPEN: SeatsOpen = SeatsOpen {
+            codex: true,
+            grok: true,
+            antigravity: true,
+        };
+
+        fn on(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
+            CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider,
+                    model: model.into(),
+                    effort: effort.map(Into::into),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        fn on_grok() -> CouncilSeat {
+            on(Provider::Grok, "grok-4.5", Some("high"))
+        }
+
+        fn on_antigravity() -> CouncilSeat {
+            on(Provider::Antigravity, "gemini-3.6-flash-high", None)
+        }
+
+        fn on_codex() -> CouncilSeat {
+            CouncilSeat {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5".into(),
+                    effort: "high".into(),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        fn grok() -> Value {
+            serde_json::json!({ "provider": "grok", "model": "grok-4.5", "effort": "high" })
+        }
+
+        fn antigravity() -> Value {
+            serde_json::json!({ "provider": "antigravity", "model": "gemini-3.6-flash-high" })
+        }
+
+        fn codex() -> Value {
+            serde_json::json!({ "provider": "codex", "model": "gpt-5.5", "effort": "high" })
+        }
+
+        fn read(sent: &Value, stored: &CouncilSeat, open: SeatsOpen) -> CouncilSeat {
+            match read_seat(CouncilLens::Intent, sent, stored, open) {
+                Ok(seat) => seat,
+                Err(ApiError::Refused { message, .. } | ApiError::Rejected(_, message)) => {
+                    panic!("{sent} is refused: {message}")
+                }
+                Err(_) => panic!("{sent} is refused"),
+            }
+        }
+
+        fn refusal(sent: &Value, stored: &CouncilSeat, open: SeatsOpen) -> (String, String) {
+            match read_seat(CouncilLens::Intent, sent, stored, open) {
+                Err(ApiError::Refused { message, field, .. }) => {
+                    (message, field.unwrap_or_default())
+                }
+                Err(_) => panic!("{sent} is refused without its field"),
+                Ok(seat) => panic!("{sent} is taken as {seat:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_puts_a_seat_on_a_shut_agent_is_refused_and_stores_nothing() {
+            let served = Served::new().await;
+            for (agent, message) in [
+                (grok(), "This build cannot run Grok seats yet."),
+                (
+                    antigravity(),
+                    "This build cannot run Antigravity seats yet.",
+                ),
+                (codex(), "This build cannot run Codex yet."),
+            ] {
+                let mut body = whole();
+                body["shipping_risk"] = serde_json::json!({ "agent": agent });
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, message);
+                assert_eq!(field, "shipping_risk_agent");
+            }
+        }
+
+        #[test]
+        fn each_agent_is_shut_by_its_own_flag_only() {
+            let stored = CouncilSeat::default();
+            for (agent, open, shut) in [
+                (
+                    grok(),
+                    SeatsOpen { grok: true, ..SHUT },
+                    SeatsOpen {
+                        grok: false,
+                        ..OPEN
+                    },
+                ),
+                (
+                    antigravity(),
+                    SeatsOpen {
+                        antigravity: true,
+                        ..SHUT
+                    },
+                    SeatsOpen {
+                        antigravity: false,
+                        ..OPEN
+                    },
+                ),
+                (
+                    codex(),
+                    codex_open(true),
+                    SeatsOpen {
+                        codex: false,
+                        ..OPEN
+                    },
+                ),
+            ] {
+                let sent = serde_json::json!({ "agent": agent });
+                read(&sent, &stored, open);
+                let (message, field) = refusal(&sent, &stored, shut);
+                assert!(
+                    message.starts_with("This build cannot run "),
+                    "{sent}: {message}"
+                );
+                assert_eq!(field, "intent_agent");
+            }
+        }
+
+        #[test]
+        fn a_shut_agent_is_refused_as_shut_before_its_model_or_effort_is_asked_for() {
+            for (agent, why) in [
+                (
+                    serde_json::json!({ "provider": "grok", "model": "grok-4.5" }),
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    serde_json::json!({ "provider": "grok" }),
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    serde_json::json!({ "provider": "antigravity", "model": "two words" }),
+                    "This build cannot run Antigravity seats yet.",
+                ),
+            ] {
+                assert_eq!(
+                    refusal(
+                        &serde_json::json!({ "agent": agent }),
+                        &CouncilSeat::default(),
+                        SHUT
+                    ),
+                    (why.to_owned(), "intent_agent".to_owned())
+                );
+            }
+        }
+
+        #[test]
+        fn a_seat_already_on_a_shut_agent_keeps_it_unchanged_and_is_refused_any_change_to_it() {
+            for (stored, agent, why) in [
+                (on_grok(), grok(), "This build cannot run Grok seats yet."),
+                (
+                    on_antigravity(),
+                    antigravity(),
+                    "This build cannot run Antigravity seats yet.",
+                ),
+                (on_codex(), codex(), "This build cannot run Codex yet."),
+            ] {
+                assert_eq!(
+                    read(&serde_json::json!({ "agent": agent }), &stored, SHUT),
+                    stored
+                );
+                for (key, value) in [("model", "another-model"), ("effort", "low")] {
+                    let mut changed = agent.clone();
+                    changed[key] = value.into();
+                    assert_eq!(
+                        refusal(&serde_json::json!({ "agent": changed }), &stored, SHUT),
+                        (why.to_owned(), "intent_agent".to_owned()),
+                        "{changed}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn an_open_grok_seat_is_taken_with_its_effort_and_an_antigravity_seat_without_one() {
+            let stored = CouncilSeat::default();
+            assert_eq!(
+                read(&serde_json::json!({ "agent": grok() }), &stored, OPEN),
+                on_grok()
+            );
+            for effort in [None, Some(Value::Null), Some("".into()), Some(" ".into())] {
+                let mut agent = antigravity();
+                if let Some(effort) = effort {
+                    agent["effort"] = effort;
+                }
+                assert_eq!(
+                    read(&serde_json::json!({ "agent": agent }), &stored, OPEN),
+                    on_antigravity()
+                );
+            }
+            let mut agent = antigravity();
+            agent["effort"] = "low".into();
+            assert_eq!(
+                read(&serde_json::json!({ "agent": agent }), &stored, OPEN),
+                on(Provider::Antigravity, "gemini-3.6-flash-high", Some("low"))
+            );
+        }
+
+        #[test]
+        fn codex_named_as_the_agent_is_held_where_a_codex_seat_is() {
+            assert_eq!(
+                read(&serde_json::json!({ "agent": codex() }), &on_grok(), OPEN),
+                on_codex()
+            );
+        }
+
+        #[test]
+        fn an_agent_needs_a_one_word_model_and_the_refusal_names_the_field() {
+            let stored = CouncilSeat::default();
+            for (provider, name) in [
+                ("codex", "a Codex"),
+                ("grok", "a Grok"),
+                ("antigravity", "an Antigravity"),
+            ] {
+                for (model, message) in [
+                    (Value::Null, format!("Choose {name} model for this seat.")),
+                    ("".into(), format!("Choose {name} model for this seat.")),
+                    (" ".into(), format!("Choose {name} model for this seat.")),
+                    (3.into(), one_word_rule("a model")),
+                    ("two words".into(), one_word_rule("a model")),
+                    ("-model".into(), one_word_rule("a model")),
+                ] {
+                    let sent = serde_json::json!({ "agent": {
+                        "provider": provider, "model": model, "effort": "high",
+                    } });
+                    assert_eq!(
+                        refusal(&sent, &stored, OPEN),
+                        (message, "intent_agent_model".to_owned()),
+                        "{sent}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn codex_and_grok_need_a_known_effort_and_the_refusal_names_the_field() {
+            let stored = CouncilSeat::default();
+            for provider in ["codex", "grok"] {
+                for (effort, message) in [
+                    (Value::Null, "Choose an effort for this seat.".to_owned()),
+                    ("".into(), "Choose an effort for this seat.".to_owned()),
+                    ("ultra".into(), known_efforts()),
+                    (3.into(), known_efforts()),
+                ] {
+                    let sent = serde_json::json!({ "agent": {
+                        "provider": provider, "model": "a-model", "effort": effort,
+                    } });
+                    assert_eq!(
+                        refusal(&sent, &stored, OPEN),
+                        (message, "intent_agent_effort".to_owned()),
+                        "{sent}"
+                    );
+                }
+            }
+            let sent = serde_json::json!({ "agent": {
+                "provider": "antigravity", "model": "a-model", "effort": "ultra",
+            } });
+            assert_eq!(
+                refusal(&sent, &stored, OPEN),
+                (known_efforts(), "intent_agent_effort".to_owned())
+            );
+        }
+
+        #[test]
+        fn an_agent_that_is_not_codex_grok_or_antigravity_is_refused() {
+            let stored = CouncilSeat::default();
+            for agent in [
+                serde_json::json!({ "provider": "claude", "model": "opus", "effort": "high" }),
+                serde_json::json!({ "provider": "unknown", "model": "opus", "effort": "high" }),
+                serde_json::json!({ "provider": "later", "model": "opus", "effort": "high" }),
+                serde_json::json!({ "provider": 3, "model": "opus", "effort": "high" }),
+                serde_json::json!({ "model": "opus", "effort": "high" }),
+                serde_json::json!("grok"),
+            ] {
+                let sent = serde_json::json!({ "agent": agent });
+                assert_eq!(
+                    refusal(&sent, &stored, OPEN),
+                    (
+                        "A seat's agent is one of codex, grok or antigravity.".to_owned(),
+                        "intent_agent".to_owned()
+                    ),
+                    "{sent}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_with_no_agent_keeps_the_seats_stored_one_and_null_clears_it() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: on_grok(),
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            for (sent, held) in [
+                (serde_json::json!({}), on_grok()),
+                (serde_json::json!({ "agent": grok() }), on_grok()),
+                (serde_json::json!({ "codex": null }), on_grok()),
+                (serde_json::json!({ "agent": null }), CouncilSeat::default()),
+            ] {
+                body["intent"] = sent;
+                let (status, answer) = served.post(&body).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(served.settings().council.intent, held, "{body}");
+            }
+        }
+
+        #[test]
+        fn a_seat_that_changes_agent_lets_the_one_it_held_go() {
+            let to_grok = serde_json::json!({ "agent": grok() });
+            assert_eq!(read(&to_grok, &on_codex(), OPEN), on_grok());
+            let to_codex = serde_json::json!({ "codex": { "model": "gpt-5.5", "effort": "high" } });
+            assert_eq!(read(&to_codex, &on_grok(), OPEN), on_codex());
+            let null = serde_json::json!({ "agent": null });
+            assert_eq!(read(&null, &on_codex(), OPEN), on_codex());
+        }
+
+        #[test]
+        fn a_seat_sent_two_agents_is_refused() {
+            let sent = serde_json::json!({
+                "agent": grok(),
+                "codex": { "model": "gpt-5.5", "effort": "high" },
+            });
+            assert_eq!(
+                refusal(&sent, &CouncilSeat::default(), OPEN),
+                (
+                    "A seat runs on one agent. Send agent or codex, not both.".to_owned(),
+                    "intent_agent".to_owned()
+                )
+            );
         }
     }
 }

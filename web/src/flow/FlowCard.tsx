@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import { mergeRun, type Project, resolveConflictsRun } from "../api";
+import { mergeRun, type Project } from "../api";
 import type { IssueRef } from "../generated/wire";
 import { inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -10,16 +10,17 @@ import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
-import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
+import { GithubMark, LucideFactory, LucideGitMerge, LucideLoader } from "./icons";
 import { BUTTON, look } from "./look";
 import { DecisionPart } from "./DecisionPart";
 import { AlertHead, DirectorBlock, NeedActions } from "./NeedYou";
-import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
+import { forgetNow, useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
 import { MergeCheck, UnlocksLine } from "./MergeBrief";
 import { QueueActions } from "./QueueActions";
 import type { Reach } from "./reach";
+import { ResolveButton, ResolveRefusal } from "./ResolveButton";
 import { longerThanClamp, RunMessage } from "./RunMessage";
 import { OfflineLine, Stranded } from "./OfflineLine";
 import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, liveOf, newestGate } from "./place";
@@ -248,41 +249,16 @@ function MergeNote({ note }: { note: string | undefined }) {
 }
 
 function ResolveConflicts({ run, url, note }: { run: string; url: string; note: string | undefined }) {
-  const client = useQueryClient();
-  const mutationKey = ["flow-resolve-conflicts", run];
-  const resolve = useMutation({ mutationKey, mutationFn: resolveConflictsRun });
-  useForgetRefused(mutationKey, settled);
-  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
-  const last = states.at(-1);
-  const asked = states.some((s) => s.status === "success");
-  const resolving = last?.status === "pending";
-  const failed = last?.status === "error" ? last.error : null;
   return (
     <div className="flex flex-col gap-1 pt-1">
       <MergeNote note={note} />
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
-        <button
-          type="button"
-          disabled={asked || resolving}
-          onClick={() => {
-            forgetNow(client, mutationKey);
-            resolve.reset();
-            resolve.mutate(run);
-          }}
-          className={`${look(true)} gap-1.5 disabled:opacity-60`}
-        >
-          <LucideGitPullRequestArrow className="size-3.5 shrink-0 max-md:size-4" />
-          {asked ? "Session asked" : resolving ? "Resolving…" : "Resolve conflicts"}
-        </button>
+        <ResolveButton run={run} />
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
       </div>
-      {failed && (
-        <p role="alert" className={`min-w-0 text-xs wrap-anywhere ${TONE.err}`}>
-          {failed.message}
-        </p>
-      )}
+      <ResolveRefusal run={run} />
     </div>
   );
 }
@@ -309,7 +285,7 @@ export function MergeActions({ card, projects, peek = false }: { card: Placed; p
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (!mergeable(card) || !live || !url) return null;
-  if (live.queue) return <QueueActions run={live.run} queue={live.queue} url={url} pr={pr} title={titleOf(card)} peek={peek} check={<MergeCheck card={card} projects={projects} />} />;
+  if (live.queue) return <QueueActions run={live.run} queue={live.queue} url={url} pr={pr} title={titleOf(card)} peek={peek} conflict={live.conflict === true} check={<MergeCheck card={card} projects={projects} />} />;
   if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} note={live.merge_note} />;
   const title = titleOf(card);
   const confirm = () => {
