@@ -1332,7 +1332,7 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
 
 pub const ANTIGRAVITY_OPEN: bool = true;
 
-pub const GROK_OPEN: bool = false;
+pub const GROK_OPEN: bool = true;
 
 pub const GROK_SEATS_OPEN: bool = false;
 
@@ -7558,8 +7558,8 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn nobody_can_use_grok_yet() {
-            const { assert!(!GROK_OPEN) };
+        fn a_person_can_use_grok() {
+            const { assert!(GROK_OPEN) };
         }
     }
 

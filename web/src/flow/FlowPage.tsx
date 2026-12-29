@@ -30,6 +30,7 @@ import { FlowPeek } from "./FlowPeek";
 import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
 import { needOf, needTitle } from "./needText";
+import { STAGE_DOT } from "./look";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
@@ -41,22 +42,25 @@ import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
 import { useBoard, useShowCard } from "./useFlowBoard";
 import { typing } from "../shortcut";
-import { leadOf } from "./cardText";
+import { leadOf, titleOf } from "./cardText";
+import { recordViewed } from "./recent";
+import { RecentStrip } from "./RecentStrip";
 
 declare module "@tanstack/history" {
   interface HistoryState {
     blockedPushed?: true;
+    browsing?: true;
     focusCard?: true;
     peekClosed?: true;
   }
 }
 
 const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
-  need: { label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
-  next: { label: "UP NEXT", dot: "bg-(--flow-muted)" },
-  building: { label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
-  gate: { label: "GATE", dot: "bg-(--flow-warn)" },
-  merge: { label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
+  need: { label: "NEED YOU", dot: STAGE_DOT.need, tone: "text-(--flow-accent-text)" },
+  next: { label: "UP NEXT", dot: STAGE_DOT.next },
+  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: 6 },
+  gate: { label: "GATE", dot: STAGE_DOT.gate },
+  merge: { label: "READY FOR MERGE", dot: STAGE_DOT.merge, tone: "text-(--flow-ok)" },
 };
 
 export const factoryIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.every((p) => !factoryWatched(settings, p.id) || factory?.[p.id] !== undefined);
@@ -67,6 +71,8 @@ function poolMode(overview: FactoryOverview | undefined, settings: SharedSetting
 }
 
 const ASIDE = "cursor-pointer whitespace-nowrap text-(--flow-warn) hover:underline";
+
+const view = (card: Placed) => recordViewed(card, titleOf(card));
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
@@ -191,7 +197,7 @@ export function FlowPage({
   const showCard = useShowCard();
   const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useState<{ key: string; id: string; peek: boolean }>();
   const [stepped, setStepped] = useState<{ key?: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const [facing, setFacing] = useState<{ key: string; id: string }>();
@@ -213,6 +219,15 @@ export function FlowPage({
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
   };
+  const selected = chosen && followed(board, chosen.key, chosen.id);
+  const follow = (card: Placed) => setChosen({ key: card.key, id: idOf(card), peek: hasPeek(card) });
+  const choose = (card: Placed) => {
+    if (card.key !== selected?.key) follow(card);
+  };
+  if (selected !== undefined && hasPeek(selected) !== chosen?.peek) {
+    follow(selected);
+    setPeekOpen(false);
+  }
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });
@@ -237,7 +252,7 @@ export function FlowPage({
     } else if (card) {
       setTookBlocked(false);
       setWasOpen(false);
-      setChosen(card.key);
+      choose(card);
       setFound({ key: card.key, column: card.column });
       setPeekOpen(hasPeek(card) && router.history.location.state.peekClosed !== true);
       setOpened((was) => new Set(was).add(card.column));
@@ -255,8 +270,14 @@ export function FlowPage({
     setWasOpen(blockedOpen);
     if (wasOpen) setBacks((n) => n + 1);
   }
+  const viewAsked = useEffectEvent((key: string) => {
+    if (router.history.location.state.browsing === true && tookBlocked !== true) return;
+    const card = followed(all, key, undefined);
+    if (card) view(card);
+  });
   useEffect(() => {
     if (asked === undefined || asked !== took) return;
+    viewAsked(asked);
     void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, edit: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
   const statusesIn = factoryIn(settings, factory);
@@ -275,14 +296,18 @@ export function FlowPage({
     if (router.history.location.state.blockedPushed === true) router.history.back();
     else void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   };
-  const selected = chosen === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === chosen);
   if (chosen !== undefined && selected === undefined) {
     setChosen(undefined);
     setPeekOpen(false);
   }
   const faced = facing && followed(all, facing.key, facing.id);
-  const face = (card: Placed) => setFacing({ key: card.key, id: idOf(card) });
-  const peeked = faced ? idOf(faced) : peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
+  const face = (card: Placed) => {
+    view(card);
+    setFacing({ key: card.key, id: idOf(card) });
+  };
+  const peeking = peekOpen && selected !== undefined && hasPeek(selected) ? selected : undefined;
+  const shown = faced ?? peeking;
+  const peeked = shown && idOf(shown);
   const { changes } = useChanges();
   useEffect(() => {
     if (peeked !== undefined && changes.some((one) => one.id === peeked)) lookAt([peeked]);
@@ -291,6 +316,7 @@ export function FlowPage({
     (card: Placed) => {
       const lead = leadOf(card);
       if (lead === undefined) return;
+      view(card);
       lookAt([idOf(card)]);
       void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
     },
@@ -298,6 +324,7 @@ export function FlowPage({
   );
   const openIssue = (card: Placed) => {
     if (card.issueUrl === undefined) return;
+    view(card);
     lookAt([idOf(card)]);
     window.open(card.issueUrl, "_blank", "noopener,noreferrer");
   };
@@ -311,12 +338,14 @@ export function FlowPage({
       return;
     }
     if (!hasPeek(card)) return;
-    setChosen(card.key);
+    view(card);
+    choose(card);
     setPeekOpen(true);
   };
   const walkNeeds = () => {
     const need = board.columns.need;
     if (need.length === 0) return;
+    if (peeking) view(peeking);
     setPeekOpen(false);
     face(selected?.column === "need" ? selected : need[0]);
   };
@@ -341,7 +370,9 @@ export function FlowPage({
     if (event.key === " ") {
       if (selected === undefined) return;
       event.preventDefault();
-      if (hasPeek(selected)) setPeekOpen((open) => !open);
+      if (!hasPeek(selected)) return;
+      view(selected);
+      setPeekOpen(!peekOpen);
       return;
     }
     if (event.key === "Enter") {
@@ -355,7 +386,7 @@ export function FlowPage({
     event.preventDefault();
     const at = selected === undefined ? -1 : order.findIndex((c) => c.key === selected.key);
     const next = at < 0 ? order[0] : order[Math.min(Math.max(at + step, 0), order.length - 1)];
-    setChosen(next.key);
+    choose(next);
     setStepped({ key: next.key });
   });
   useEffect(() => {
@@ -404,10 +435,11 @@ export function FlowPage({
   }, [focusFirst]);
   const closePeek = useCallback(
     (held: boolean) => {
-      if (held) focusCard(page.current, chosen);
+      if (held) focusCard(page.current, selected?.key);
+      if (selected) view(selected);
       setPeekOpen(false);
     },
-    [chosen],
+    [selected],
   );
   const openSlots = () => {
     setSlotsOpen(true);
@@ -416,7 +448,7 @@ export function FlowPage({
   };
   const visit = (id: Column, card: Placed) => {
     setOpened((was) => new Set(was).add(id));
-    setChosen(card.key);
+    choose(card);
     setStepped({ key: card.key });
   };
   const aside = (id: Column) => {
@@ -511,6 +543,8 @@ export function FlowPage({
     },
     onIssue: openIssue,
   };
+  const read = statusesIn && (attention !== undefined || attentionError !== null);
+  const browse = (card: Placed) => void navigate({ to: ".", search: (s) => ({ ...s, card: card.key }), state: { focusCard: true, browsing: true }, replace: true });
   const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (
     <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
@@ -557,6 +591,7 @@ export function FlowPage({
               </>
             }
             filter={phone && filterRow}
+            recent={<RecentStrip board={all} statuses={factory} settled={read && all.reading !== true && !remembering} current={peeked} onOpen={browse} onLead={openLead} onLost={focusFirst} />}
             launchpad={
               launchpad ? (
                 <div className="relative min-h-80 flex-1">
@@ -567,7 +602,7 @@ export function FlowPage({
             desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
             column={column}
             drawn={drawn}
-            opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
+            opens={{ whole: !stale && read, reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
             kept={{ merge: lines.length > 0, need: dismissed.length > 0 }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
@@ -591,7 +626,7 @@ export function FlowPage({
             if (faced === undefined) setStepped({});
             else if (!order.includes(faced)) void navigate({ to: ".", search: (s) => ({ ...s, card: faced.key }), state: { focusCard: true, peekClosed: true } });
             else {
-              setChosen(faced.key);
+              choose(faced);
               setStepped({ key: faced.key });
             }
           }}
@@ -606,7 +641,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} ahead={ahead.runs.get(selected.key)} onClose={closePeek} />}
+      {peeking && <FlowPeek key={chosen?.key} card={peeking} projects={settings.projects} here={here} ahead={ahead.runs.get(peeking.key)} onClose={closePeek} />}
     </div>
   );
 }

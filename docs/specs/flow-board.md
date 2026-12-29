@@ -11,9 +11,9 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 | View | Frame in the .pen | Look (PNG, Chrome render of the HTML) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
 | Pipeline, run message | `Flow · Pipeline v5 (dark)` | `flow-board/pipeline-v6.png` | `flow-board/pipeline-v6.html` |
-| Card peek, run message | `Flow · Card peek v6 (dark)` | `flow-board/peek-v7.png` | `flow-board/peek-v7.html` |
+| Card peek, run message | `Flow · Card peek v6 (dark)` | `flow-board/peek-v8.png` | `flow-board/peek-v8.html` |
 
-Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states, and each stuck or needs-info run's reason as the `## Run message` block. The HTML files are pen.dev's `html-css` export of the same frames, plus the `Director` link the .pen frames do not have yet (see the exception below). Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states, and each stuck or needs-info run's reason as the `## Run message` block. The HTML files are pen.dev's `html-css` export of the same frames, plus the `Director` link, and in the peek the header's stage pill, which the .pen frames do not have yet (see the exceptions below). Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -33,13 +33,13 @@ The two phone filter frames draw the filter row on a phone, with the filter off 
 
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML, and the PNG Chrome renders from it, draw the column headers and card session blocks 1 px taller than the .pen frame does. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
 
-Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it. #1998 is the one exception, for one element: `pipeline-v6` and `peek-v7` were made from the exports `pipeline-v5.html` and `peek-v6.html`, by adding the top bar's `Director` link after `Machines`, and landed with the build that draws it. The two .pen frames in the table above still need the same `Director` text before their next export.
+Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it. There are two exceptions, each for one element. #1998 is the first: `pipeline-v6` and `peek-v7` were made from the exports `pipeline-v5.html` and `peek-v6.html`, by adding the top bar's `Director` link after `Machines`, and landed with the build that draws it. The two .pen frames in the table above still need the same `Director` text before their next export. #2491 is the second: `peek-v8` was made from the `peek-v7` export, by adding the peek header's stage pill after `PR #2443`, and landed with the build that draws it. The peek's .pen frame needs the same pill, and the `Director` link, before its next export.
 
 Other frames in the .pen are out of scope: Machines view, issue and task workspaces, the light-theme frames (the light values are the ones `## Constraints` names), motion, Settings and Fleet.
 
 ## Done when
 
-1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v6.html`. The same page with the `#2406` card's peek open matches the render of `peek-v7.html`. "Matches" is defined under Pixel test.
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v6.html`. The same page with the `#2406` card's peek open matches the render of `peek-v8.html`. "Matches" is defined under Pixel test.
 2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
 3. Every card that has terminals shows one row per terminal.
 4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
@@ -426,14 +426,15 @@ A run that stopped because the Director is unsure about a disputed finding asks 
 
 ## Selecting a card and the peek
 
-- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order and move keyboard focus to the card they select.
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order and move keyboard focus to the card they select. While the peek is open, J and K show the peek of each card they select. It is hidden on a card that has none and comes back on the next card that has one.
+- The selection and the peek follow a card when its key changes, for example when a new run takes it over. When the selected card itself loses its peek, as a run that returns to Up next does, the peek closes and the selection stays. The next claim does not open it again.
 - ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
 - The selected card takes a 1.5 px `flow-accent` stroke and carries `aria-current="true"`.
 - A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
 
 The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
 
-1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. The header has no copy button; a card keeps its own. Then the title in Inter 20 semibold, then the stage track.
+1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), the stage pill, `esc` and close. The stage pill has the column's dot and name, and follows the card. When the card has moved since it was last viewed, the pill also says `moved from {column}`, with the column it was viewed in. The header has no copy button; a card keeps its own. Then the title in Inter 20 semibold, then the stage track.
 2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`. The current Gate stage reads `now` in place of its time. A stage still ahead carries when it is likely, and a line under the track says what that rests on (`### Likely next`, rule 6).
    - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
    - A stage not yet reached has a hollow dot and no clock time, only when it is likely, where there is an estimate.
@@ -464,6 +465,13 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 5. **Links and changes**. Above `Changes`, the row `Issue` shows `#{issue}` in `flow-text` and the row `Pull request` shows `PR #{n}` in `flow-ok`, each when the card has one, whether or not `Changes` shows. Each is a link with the `external-link` icon that opens in a new tab, and a `Copy link` button with the `copy` icon at the right of the row, named `Copy link to #{issue}` or `Copy link to PR #{n}`. The button copies the link the way a card's does, then reads `Copied` in `flow-ok` or `Could not copy` in `flow-err` for 1.5 s. `Changes` reads `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
 6. **Phone**. Below `md`, the workspace actions and the terminal controls wrap onto more lines, and their buttons are 40 px tall.
 7. **Footer**. It stays at the bottom of the drawer while the body scrolls. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+
+### Recently viewed
+
+1. A row headed `RECENT` sits between the slots strip and the columns, once a card was viewed. It shows the last eight cards viewed on this browser, newest first, each once. The launchpad and the phone's Blocked view do not show it. It is also hidden while its only entry is a live card that is the one open now, in the peek or in One by one, since it would only repeat that card. An ended entry, or a second entry, shows it.
+2. A live card's pill shows its stage dot, its name, its title, its column and, when it moved since it was viewed, `from {column}`. A card that left the board is dimmed, says `Merged`, `Closed` or `Gone`, and has a dismiss button. `Clear` empties the row.
+3. A click selects the card and opens its peek, and the order stays until the peek is closed. ⌘-click opens the lead terminal.
+4. A card counts as viewed when it is picked on the board, shown by One by one, named by `card=`, when its peek is opened or closed, and when its terminal is open. J and K alone record nothing.
 
 ### At the gate in the peek
 
@@ -674,7 +682,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 
 ## Up next queue
 
-Up next answers "what goes next?" instead of listing whatever waits. `pipeline-v6` and `peek-v7` draw it under the pixel test's fixture. `## Layout` (Up next's limit and its More row), `### Header counts` (Up next's count and qualifier) and `### Card anatomy` (Up next card meta) point here. At `md` and wider all of it applies; below `md`, rule 9 says what changes.
+Up next answers "what goes next?" instead of listing whatever waits. `pipeline-v6` and `peek-v8` draw it under the pixel test's fixture. `## Layout` (Up next's limit and its More row), `### Header counts` (Up next's count and qualifier) and `### Card anatomy` (Up next card meta) point here. At `md` and wider all of it applies; below `md`, rule 9 says what changes.
 
 1. **Three groups.** The Up next entries split into three groups. *Claimable*: not blocked and not postponed. *Postponed*: `Waiting.postponed` is true (`## Daemon changes`). *Waiting*: blocked, as `### Header counts` defines it, and not postponed. A postponed entry that is also blocked counts as postponed. Within each group the order is `### Order`'s, so the first claimable entry is the next to start.
 2. **Header.** The count is the claimable entries. The qualifier is `+` then the non-empty parts of `{p} postponed` and `{b} blocked`, joined by ` · `: `+34 blocked`, `+2 postponed · 34 blocked`, `+2 postponed`. No part is shown for 0, and a column with neither shows no qualifier.
@@ -726,7 +734,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
-  - The bytes follow `peek-v7.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
+  - The bytes follow `peek-v8.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -745,7 +753,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
 - The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
-**Reference render.** In the same browser and context, the test loads `pipeline-v6.html` and `peek-v7.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+**Reference render.** In the same browser and context, the test loads `pipeline-v6.html` and `peek-v8.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 

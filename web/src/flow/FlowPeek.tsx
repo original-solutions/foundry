@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, useRef, useState } from "react";
+import { type ComponentType, type MouseEvent, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
@@ -19,6 +19,7 @@ import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu
 import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
+import { idOf } from "./changes";
 import { useCopied } from "./CopyLink";
 import { DecisionPart } from "./DecisionPart";
 import { Head, mergeable, MergeActions } from "./FlowCard";
@@ -48,6 +49,8 @@ import { MergeBrief } from "./MergeBrief";
 import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
+import { recordViewed, useRecent } from "./recent";
+import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
@@ -548,6 +551,16 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   );
 }
 
+function StagePill({ card }: { card: Placed }) {
+  const from = useRecent().find((entry) => entry.id === idOf(card))?.viewedColumn;
+  return (
+    <span data-stage-pill className="flex shrink-0 items-center gap-1.5 rounded-full border border-(--flow-border) px-2 py-0.5 text-[11px] whitespace-nowrap text-(--flow-text)">
+      <StageDot column={card.column} />
+      <Stage column={card.column} from={from} moved="moved from" tone="text-(--flow-text)" />
+    </span>
+  );
+}
+
 export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: RunAhead; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
@@ -567,6 +580,12 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const editable = editedBody(shown);
   const [edited, setEdited] = useState<string | null>(null);
   const [learning, setLearning] = useState(false);
+  const [run, setRun] = useState(card.key);
+  if (run !== card.key) {
+    setRun(card.key);
+    setEdited(null);
+    setStopping(false);
+  }
   const asked = useSearch({ from: "__root__", select: (s) => s.edit });
   const [seen, setSeen] = useState<string | undefined>(undefined);
   const openEdit = () => {
@@ -592,16 +611,23 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
     : null;
 
   const title = titleOf(card);
+  const opening = (event: MouseEvent) => {
+    if (event.target instanceof Element && event.target.closest('a[href^="/terminals/"]')) recordViewed(card, title);
+  };
   return (
     <aside
       ref={panel}
+      onClickCapture={opening}
       aria-label={`Peek at ${title}`}
       className="absolute top-px bottom-0 right-0 z-30 flex w-[540px] max-w-full flex-col overflow-y-auto border-l border-(--flow-border) bg-(--flow-bg) font-flow text-(--flow-text) shadow-[-12px_0_40px_var(--flow-shadow)]"
     >
       <div className="flex flex-col gap-2.5 border-b border-(--flow-border) px-5 pt-[18px] pb-4">
         <div className="flex items-center gap-2 leading-[normal]">
-          <Head card={card} projects={projects} machines={machines} peek />
-          <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
+            <Head card={card} projects={projects} machines={machines} peek />
+            <StagePill card={card} />
+          </div>
+          <span className="font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
           <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={close} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
             <LucideX className="size-4" />
           </button>
@@ -610,9 +636,9 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
-        {card.column === "need" && <NeedPart card={card} edit={edit} />}
+        {card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions card={card} projects={projects} peek />
+        <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
@@ -655,7 +681,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
+        {card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />

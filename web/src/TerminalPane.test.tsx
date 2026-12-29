@@ -1452,6 +1452,18 @@ describe("Resume on a settled session's page", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
     });
 
+    it.each([
+      ["claude", "Claude Code"],
+      ["codex", "Codex"],
+      ["antigravity", "Antigravity"],
+      ["grok", "Grok"],
+      ["newagent", "newagent"],
+    ])("says whose transcript stays when the session's provider is %s", async (provider, agent) => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      await page(records().map((r) => (r.kind === "session" ? ({ ...r, body: { ...r.body, provider } } as AnyRecord) : r)));
+      expect(within(await confirm()).getByText(`Foundry stops listing it, and Resume can no longer open it. ${agent} keeps its transcript.`)).toBeTruthy();
+    });
+
     it("sends nothing on Cancel, Escape or a click outside", async () => {
       const forgets = refusedThen(() => new Response(null, { status: 204 }));
       await page(records());

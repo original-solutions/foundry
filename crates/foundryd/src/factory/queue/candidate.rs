@@ -211,6 +211,16 @@ fn land(
 }
 
 pub(super) fn delete(ctx: &RunContext<'_>, branch: &str) -> Result<(), RunError> {
+    if branch.starts_with("foundry-queue/")
+        && let Err(error) = ctx.tracker()?.cancel_queue_runs(ctx.repo(), branch)
+    {
+        tracing::warn!(
+            project = %ctx.project.id,
+            queue = branch,
+            "factory: the push runs of a queue branch were not all cancelled: {}",
+            said(ctx, &error.to_string())
+        );
+    }
     match ctx.tracker()?.delete_queue_ref(ctx.repo(), branch)? {
         QueueRefGone::Deleted | QueueRefGone::Missing => Ok(()),
         QueueRefGone::Refused { message } => Err(RunError::Invalid(format!(

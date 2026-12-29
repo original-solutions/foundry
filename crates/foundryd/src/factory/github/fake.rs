@@ -26,8 +26,8 @@ use super::read::{
     text_changes_since, timeline_reaches, words_of_the_issue,
 };
 use super::write::{
-    IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
-    queue_branch,
+    CANDIDATES, IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
+    TreeCommit, queue_branch,
 };
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
@@ -189,7 +189,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -299,6 +299,7 @@ pub enum Op {
     SetPullLabel,
     CancelPullRuns,
     RerunCancelledPullRuns,
+    CancelQueueRuns,
     CommitShape,
     CompareCommits,
     HasPullLabel,
@@ -338,7 +339,8 @@ impl Op {
             | Op::CommitTree
             | Op::SetPullLabel
             | Op::CancelPullRuns
-            | Op::RerunCancelledPullRuns => true,
+            | Op::RerunCancelledPullRuns
+            | Op::CancelQueueRuns => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -566,6 +568,7 @@ fn person(login: &str) -> Actor {
 }
 
 const CANCELLED: &str = "cancelled";
+const COMPLETED: &str = "completed";
 
 fn cancelled(check: &mut CheckStatus) {
     check.state = CheckState::Failed;
@@ -597,6 +600,25 @@ impl Repo {
             }
         }
         turned
+    }
+
+    fn cancel_push_runs(&mut self, branch: &str) -> usize {
+        let mut ended = 0;
+        for (run, jobs) in &mut self.ref_runs {
+            if run.event != "push"
+                || run.head_branch.as_deref() != Some(branch)
+                || run.status == COMPLETED
+            {
+                continue;
+            }
+            run.status = COMPLETED.into();
+            for job in jobs.iter_mut().filter(|job| job.status != COMPLETED) {
+                job.status = COMPLETED.into();
+                job.conclusion = Some(CANCELLED.into());
+            }
+            ended += 1;
+        }
+        ended
     }
 
     fn issue(&self, number: u64) -> Result<&FakeIssue, TrackerError> {
@@ -2864,6 +2886,16 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {
+        if !branch.starts_with(CANDIDATES) {
+            return Ok(0);
+        }
+        queue_branch(branch)?;
+        self.write(Op::CancelQueueRuns, branch.to_owned(), repo, |at| {
+            Ok(at.cancel_push_runs(branch))
+        })
+    }
+
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError> {
         queue_branch(branch)?;
         self.write(Op::DeleteQueueRef, branch.to_owned(), repo, |at| {
@@ -3277,7 +3309,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4192,7 +4224,7 @@ mod fake_github_typed_calls {
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
                 CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel,
-                CancelPullRuns, RerunCancelledPullRuns;
+                CancelPullRuns, RerunCancelledPullRuns, CancelQueueRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
@@ -5264,6 +5296,66 @@ mod merge_queue {
             name: name.into(),
             status: status.into(),
             conclusion: conclusion.map(Into::into),
+        }
+    }
+
+    mod the_push_runs_of_a_queue_branch {
+        use super::*;
+
+        const OTHER: &str = "foundry-queue/13-1";
+
+        fn running() -> FakeGitHub {
+            let hub = hub();
+            for (id, branch) in [(1, CANDIDATE), (2, OTHER)] {
+                hub.put_ref_run(
+                    REPO,
+                    a_run(id, branch, "in_progress"),
+                    vec![a_job("check", "in_progress", None)],
+                );
+            }
+            hub
+        }
+
+        fn state(hub: &FakeGitHub, branch: &str) -> (RefCheckState, String) {
+            let names = ["check".to_owned()];
+            let check = hub
+                .ref_checks(REPO, TIP, "push", branch, &names)
+                .unwrap()
+                .remove(0);
+            (check.state, check.conclusion)
+        }
+
+        #[test]
+        fn a_cancel_ends_only_the_unfinished_runs_of_its_branch_and_is_recorded() {
+            let hub = running();
+            let before = state(&hub, OTHER);
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(1));
+            assert_eq!(
+                state(&hub, CANDIDATE),
+                (RefCheckState::Interrupted, "cancelled".into())
+            );
+            assert_eq!(state(&hub, OTHER), before);
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(0));
+            let asked = (Op::CancelQueueRuns, CANDIDATE.to_string());
+            assert_eq!(hub.writes(), vec![asked.clone(), asked]);
+        }
+
+        #[test]
+        fn a_branch_that_is_not_a_candidates_is_left_without_a_call() {
+            let hub = running();
+            for branch in ["foundry-queue-build/12-1", "main"] {
+                assert_eq!(hub.cancel_queue_runs(REPO, branch), Ok(0));
+            }
+            assert!(hub.cancel_queue_runs(REPO, "foundry-queue/a/b").is_err());
+            assert!(hub.calls().is_empty());
+        }
+
+        #[test]
+        fn a_cancel_can_be_refused() {
+            let hub = running();
+            hub.fail(Op::CancelQueueRuns, 1);
+            assert!(hub.cancel_queue_runs(REPO, CANDIDATE).is_err());
+            assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(1));
         }
     }
 

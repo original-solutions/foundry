@@ -10,6 +10,7 @@ mod call;
 mod coordinator;
 mod factory;
 mod github_sign_in;
+mod grok;
 mod join;
 mod machine_settings;
 mod relay;
