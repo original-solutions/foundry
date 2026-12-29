@@ -886,6 +886,7 @@ mod posted_findings {
     use crate::factory::github::{Hider, Hiding, Poster};
     use crate::factory::messages::BODY_LIMIT;
     use crate::factory::worker::ReviewRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const F1: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
     const SECRET: &str = "ghp_posted0123456789";
@@ -902,16 +903,28 @@ mod posted_findings {
         result(10, "open", 1, (1, 0))
     }
 
-    fn reviewed(flow: &Flow, posted: bool, text: String) {
+    fn reviewed_with(flow: &Flow, posted: bool, read: FileRead) {
         flow.rig.worker.on_review_read(Ok(ReviewRead {
             posted: Some(posted),
             ..ReviewRead::from(ReviewState::Running)
         }));
-        flow.rig.worker.on_factory_file(Ok(FileRead {
+        flow.rig.worker.on_factory_file(Ok(read));
+    }
+
+    fn reviewed(flow: &Flow, posted: bool, text: String) {
+        let read = FileRead {
             head: flow.head.clone(),
             text: Some(text.replace(HEAD, &flow.head)),
             ..FileRead::default()
-        }));
+        };
+        reviewed_with(flow, posted, read);
+    }
+
+    fn sends(flow: &Flow) -> usize {
+        calls(&flow.rig)
+            .iter()
+            .filter(|call| matches!(call, Call::Send { .. }))
+            .count()
     }
 
     fn sent_after(posted: bool, text: String, fail: fn(&Hub)) -> (Flow, String) {
@@ -1174,6 +1187,105 @@ mod posted_findings {
         let body = last_send_body(&flow.rig);
         assert!(!body.contains(SECRET), "{body}");
         assert!(body.ends_with(&format!("\n\n{F1} ***")), "{body}");
+    }
+
+    #[test]
+    fn a_stopped_review_that_changed_its_workspace_sends_and_saves_nothing() {
+        let clean = || FileRead {
+            head: HEAD.into(),
+            text: Some(open_round()),
+            ..FileRead::default()
+        };
+        for fail in [red as fn(&Hub), conflicting] {
+            let today = without_findings(fail);
+            for (why, read, trusted) in [
+                (
+                    "a changed file",
+                    FileRead {
+                        status: vec!["src/a.rs".into()],
+                        ..clean()
+                    },
+                    false,
+                ),
+                (
+                    "a moved head",
+                    FileRead {
+                        head: MOVED.into(),
+                        ..clean()
+                    },
+                    false,
+                ),
+                (
+                    "only its own report",
+                    FileRead {
+                        status: vec![".factory/review-result.txt".into()],
+                        ..clean()
+                    },
+                    true,
+                ),
+            ] {
+                let flow = started_while_ci_pending();
+                reviewed_with(&flow, true, read);
+                fail(&flow.hub);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{why}");
+                let body = last_send_body(&flow.rig);
+                assert_eq!(body.contains(F1), trusted, "{why} {body}");
+                assert_eq!(body == today, !trusted, "{why} {body}");
+                assert!(has_step(&flow.rig, &flow.run, "review-dropped 2"), "{why}");
+                assert_eq!(
+                    has_step(&flow.rig, &flow.run, "review-saved 2 "),
+                    trusted,
+                    "{why}"
+                );
+                assert_eq!(
+                    flow.rig
+                        .events(&flow.run)
+                        .iter()
+                        .any(|event| event.data.to_string().contains(F1)),
+                    trusted,
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_failure_waits_until_the_secret_store_can_be_read() {
+        for fail in [red as fn(&Hub), conflicting] {
+            let mut flow = interrupted_after_the_drop(open_round(), fail);
+            let unreadable = Arc::new(AtomicBool::new(true));
+            let read = unreadable.clone();
+            let hider: Hider = Arc::new(move |text: &str| {
+                if text.contains(F1) && read.load(Ordering::SeqCst) {
+                    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+            flow.rig.tracker = Hiding::new(flow.hub.clone(), hider).with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: "softfac".into(),
+                    token: "a-token".into(),
+                })
+            }));
+            let sent = sends(&flow);
+            for _ in 0..2 {
+                match try_go(&flow.rig, &flow.run) {
+                    Err(RunError::Invalid(why)) => {
+                        assert!(why.ends_with("the secret store could not be read"), "{why}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(sends(&flow), sent);
+                assert!(!has_step(&flow.rig, &flow.run, "gate-sending 1 "));
+            }
+
+            unreadable.store(false, Ordering::SeqCst);
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sends(&flow), sent + 1);
+            let body = last_send_body(&flow.rig);
+            assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
+        }
     }
 
     #[test]
