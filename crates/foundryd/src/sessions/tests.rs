@@ -18909,6 +18909,59 @@ mod grok_sessions {
         }
 
         #[tokio::test]
+        async fn a_refused_sign_in_stops_the_next_start_until_try_again_completes_a_turn() {
+            const LIMITED: &str = "- wait_prompt
+- fail: {error: rate_limit, message: Slow down.}
+- wait_prompt
+- fail: {error: authentication_failed, message: Sign in again.}
+- wait_line: never
+";
+            const COMPLETES: &str = "- wait_prompt
+- stop: {last_assistant_message: All done.}
+- wait_line: never
+";
+            let grok = Grok::new(LIMITED).await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let id = grok.start(&record, Some("fix it")).await;
+            until("the limited turn to end", || {
+                grok.count(id, StepKind::Prompt) == 1
+                    && grok.f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(held(&grok.f, &record).status, AccountStatus::Ready);
+
+            type_keys(&grok.f, id, b"go on\n").await;
+            until("the refused turn to fail the account", || {
+                held(&grok.f, &record).status == AccountStatus::Failed
+            })
+            .await;
+            grok.f.until_state(id, SessionState::Idle).await;
+
+            std::fs::write(grok.f.data.path().join("script.yaml"), COMPLETES).unwrap();
+            let again = Grok::choice(&record);
+            let refused = grok.try_start(Some("fix it"), again.clone()).await;
+            let (reason, said) = account_refusal(refused);
+            assert_eq!(reason, "account_turn_failed");
+            assert!(said.contains("Try again"), "{said}");
+            assert_eq!(session_records(&grok.f.store, grok.f.me), 1);
+
+            let choice = StartChoice {
+                try_again: true,
+                ..again.clone()
+            };
+            let next = grok.try_start(Some("fix it"), choice).await.unwrap();
+            until("the completed turn to make the account ready", || {
+                held(&grok.f, &record).status == AccountStatus::Ready
+            })
+            .await;
+            until("the completed turn to be said", || {
+                grok.said(next).as_deref() == Some("All done.")
+            })
+            .await;
+            grok.try_start(Some("fix it"), again).await.unwrap();
+        }
+
+        #[tokio::test]
         async fn two_sessions_on_one_account_each_have_their_own_state() {
             let grok = Grok::new(
                 "- wait_prompt
