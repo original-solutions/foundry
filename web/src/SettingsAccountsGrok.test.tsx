@@ -6,7 +6,7 @@ import { GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE } from "./generated/l
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
 const opened = vi.hoisted(() => ({ grok: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -22,9 +22,9 @@ vi.mock("./TerminalPane", () => ({
 }));
 
 beforeEach(() => FakeSocket.install());
-afterEach(() => {
+afterEach(async () => {
+  await endTest();
   opened.grok = true;
-  vi.unstubAllGlobals();
 });
 
 const HELP = "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared.";

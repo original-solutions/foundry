@@ -5,7 +5,7 @@ import type { Capabilities } from "./api";
 import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
 import { ME, OTHER } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -63,14 +63,6 @@ describe("Sign in with GitHub", () => {
       },
     );
   });
-
-  async function endTest() {
-    vi.useFakeTimers();
-    cleanup();
-    await vi.advanceTimersByTimeAsync(60_000);
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  }
 
   afterEach(endTest);
 

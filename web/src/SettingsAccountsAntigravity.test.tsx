@@ -5,7 +5,7 @@ import { ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
 const opened = vi.hoisted(() => ({ antigravity: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -22,8 +22,8 @@ vi.mock("./TerminalPane", () => ({
 
 beforeEach(() => FakeSocket.install());
 async function endThisTest() {
+  await endTest();
   opened.antigravity = true;
-  vi.unstubAllGlobals();
 }
 afterEach(endThisTest);
 
