@@ -41,6 +41,18 @@ pub struct Queues {
     pub(super) orders: Orders,
 }
 
+impl Queues {
+    pub(in crate::factory) fn shown(&self, run: &RunId) -> Option<&RunQueue> {
+        self.shown.get(run)
+    }
+
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub(in crate::factory) fn show(&mut self, run: &RunId, card: RunQueue) {
+        self.shown.insert(run.clone(), card);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Failing {
     pub(super) head: String,
