@@ -1204,7 +1204,8 @@ pub enum TreeCommit {
     Refused { message: String },
 }
 
-const QUEUE_BRANCHES: [&str; 2] = ["foundry-queue/", "foundry-queue-build/"];
+pub(super) const CANDIDATES: &str = "foundry-queue/";
+const QUEUE_BRANCHES: [&str; 2] = [CANDIDATES, "foundry-queue-build/"];
 
 pub(super) fn queue_branch(branch: &str) -> Result<(), TrackerError> {
     let plain = |name: &str| {
@@ -1422,7 +1423,7 @@ pub fn set_pull_label<G: Gh + ?Sized>(
 }
 
 #[derive(Deserialize)]
-struct PullRun {
+struct OwnRun {
     id: u64,
     workflow_id: u64,
     status: String,
@@ -1430,27 +1431,31 @@ struct PullRun {
     same_repo: bool,
 }
 
-const PULL_RUNS: &str = "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: (.head_repository.full_name == .repository.full_name)}]";
+const OWN_RUNS: &str = "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: (.head_repository.full_name == .repository.full_name)}]";
 
 fn own_pull_runs<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     sha: &str,
-) -> Result<Vec<PullRun>, TrackerError> {
-    if plain_owner_and_name(repo).is_none() {
-        return Err(invalid_argument(repo, "a repo written as owner/name"));
-    }
+) -> Result<Vec<OwnRun>, TrackerError> {
     if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid_argument(sha, "a 40-character commit id"));
     }
-    let mut runs: Vec<PullRun> = gh_pages(
+    own_runs(gh, repo, &format!("head_sha={sha}&event=pull_request"))
+}
+
+fn own_runs<G: Gh + ?Sized>(gh: &G, repo: &str, asked: &str) -> Result<Vec<OwnRun>, TrackerError> {
+    if plain_owner_and_name(repo).is_none() {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    let mut runs: Vec<OwnRun> = gh_pages(
         gh,
         &[
             "api".into(),
-            format!("repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100"),
+            format!("repos/{repo}/actions/runs?{asked}&per_page=100"),
             "--paginate".into(),
             "--jq".into(),
-            PULL_RUNS.into(),
+            OWN_RUNS.into(),
         ],
         "JSON arrays of workflow runs",
     )?;
@@ -1478,7 +1483,27 @@ pub fn cancel_pull_runs<G: Gh + ?Sized>(
     repo: &str,
     sha: &str,
 ) -> Result<usize, TrackerError> {
-    let runs = own_pull_runs(gh, repo, sha)?;
+    cancel_unfinished(gh, repo, &own_pull_runs(gh, repo, sha)?)
+}
+
+pub fn cancel_queue_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<usize, TrackerError> {
+    if !branch.starts_with(CANDIDATES) {
+        return Ok(0);
+    }
+    queue_branch(branch)?;
+    let runs = own_runs(gh, repo, &format!("branch={branch}&event=push"))?;
+    cancel_unfinished(gh, repo, &runs)
+}
+
+fn cancel_unfinished<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    runs: &[OwnRun],
+) -> Result<usize, TrackerError> {
     let mut cancelled = 0;
     let mut failed = None;
     for run in runs.iter().filter(|run| run.status != "completed") {
@@ -1498,7 +1523,7 @@ pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
     repo: &str,
     sha: &str,
 ) -> Result<usize, TrackerError> {
-    let mut newest: BTreeMap<u64, PullRun> = BTreeMap::new();
+    let mut newest: BTreeMap<u64, OwnRun> = BTreeMap::new();
     for run in own_pull_runs(gh, repo, sha)? {
         if newest
             .get(&run.workflow_id)

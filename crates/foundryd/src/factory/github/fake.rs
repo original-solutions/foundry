@@ -26,8 +26,8 @@ use super::read::{
     text_changes_since, timeline_reaches, words_of_the_issue,
 };
 use super::write::{
-    IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
-    queue_branch,
+    CANDIDATES, IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
+    TreeCommit, queue_branch,
 };
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
@@ -568,6 +568,7 @@ fn person(login: &str) -> Actor {
 }
 
 const CANCELLED: &str = "cancelled";
+const COMPLETED: &str = "completed";
 
 fn cancelled(check: &mut CheckStatus) {
     check.state = CheckState::Failed;
@@ -599,6 +600,25 @@ impl Repo {
             }
         }
         turned
+    }
+
+    fn cancel_push_runs(&mut self, branch: &str) -> usize {
+        let mut ended = 0;
+        for (run, jobs) in &mut self.ref_runs {
+            if run.event != "push"
+                || run.head_branch.as_deref() != Some(branch)
+                || run.status == COMPLETED
+            {
+                continue;
+            }
+            run.status = COMPLETED.into();
+            for job in jobs.iter_mut().filter(|job| job.status != COMPLETED) {
+                job.status = COMPLETED.into();
+                job.conclusion = Some(CANCELLED.into());
+            }
+            ended += 1;
+        }
+        ended
     }
 
     fn issue(&self, number: u64) -> Result<&FakeIssue, TrackerError> {
@@ -2863,6 +2883,16 @@ impl Tracker for FakeGitHub {
         full_id(sha)?;
         self.write(Op::RerunCancelledPullRuns, sha.to_owned(), repo, |at| {
             Ok(at.turn_checks(sha, |check| check.conclusion == CANCELLED, pending_again))
+        })
+    }
+
+    fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {
+        if !branch.starts_with(CANDIDATES) {
+            return Ok(0);
+        }
+        queue_branch(branch)?;
+        self.write(Op::CancelQueueRuns, branch.to_owned(), repo, |at| {
+            Ok(at.cancel_push_runs(branch))
         })
     }
 
@@ -5302,7 +5332,7 @@ mod merge_queue {
             assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(1));
             assert_eq!(
                 state(&hub, CANDIDATE),
-                (RefCheckState::Failed, "cancelled".into())
+                (RefCheckState::Interrupted, "cancelled".into())
             );
             assert_eq!(state(&hub, OTHER), before);
             assert_eq!(hub.cancel_queue_runs(REPO, CANDIDATE), Ok(0));

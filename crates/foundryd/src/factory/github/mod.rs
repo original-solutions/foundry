@@ -1543,6 +1543,10 @@ impl<T: Gh> Tracker for T {
     fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         write::rerun_cancelled_pull_runs(self, repo, sha)
     }
+
+    fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {
+        write::cancel_queue_runs(self, repo, branch)
+    }
 }
 
 /// A tracker that may post comments: one built with a hider. Every body goes through
