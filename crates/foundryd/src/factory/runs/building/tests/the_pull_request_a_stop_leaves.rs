@@ -58,6 +58,17 @@ fn label_moves(rig: &Rig) -> usize {
         .count()
 }
 
+fn explanations(rig: &Rig) -> usize {
+    rig.sim
+        .comments()
+        .iter()
+        .filter(|comment| {
+            comment.contains("The factory needs answers")
+                || comment.contains("The factory could not finish this issue")
+        })
+        .count()
+}
+
 #[test]
 fn is_recorded_before_the_run_finishes() {
     for message in [NEEDS_INFO, STUCK] {
@@ -192,7 +203,7 @@ fn is_asked_for_again_on_the_next_pass_when_the_lookup_fails() {
         let step = pass(&rig, &run);
         assert_ended_as(&rig, &run, message, &step);
         assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
-        assert_eq!(rig.sim.comments().len(), 1, "{message}");
+        assert_eq!(explanations(&rig), 1, "{message}");
         assert_eq!(label_moves(&rig), 1, "{message}");
     }
 }

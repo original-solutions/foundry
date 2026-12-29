@@ -46,9 +46,6 @@
 //!   worktree's HEAD), the launch-branch of a worktree path, a Paradev Cloud launch branch,
 //!   `earlierAttempts` and `otherRunHas`. A Foundry workspace is made on its branch, so a
 //!   session has no other.
-//! - The pull request the session leaves when it stops or asks (`recordLeftPullRequest`, the
-//!   `pr_left` line) is not written: the next attempt's launch finds the open pull request
-//!   itself (task 22).
 //! - The reminder is sent with the turn's prompt count, so a reminder whose line was typed is
 //!   refused with the count risen instead of typed twice (the runner's command id). A refusal
 //!   that typed nothing and will be refused again (`BodyWithoutPath`, `SecretsUnreadable`) is
@@ -124,6 +121,7 @@ use super::{
 };
 use super::{feedback, gating};
 use crate::factory::arbiter;
+use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
@@ -937,6 +935,7 @@ impl Step<'_, '_> {
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
             SessionResult::NeedsInfo { questions } => {
+                self.record_left_pull(&at.seen)?;
                 let questions = prepare_session_text(&questions);
                 let (_, actions) =
                     transition(at.state, &LifecycleEvent::QuestionsRaised { questions })?;
@@ -955,6 +954,9 @@ impl Step<'_, '_> {
                 reason,
                 session_text,
             } => {
+                if reason == SAID_STUCK {
+                    self.record_left_pull(&at.seen)?;
+                }
                 if reason == SAID_STUCK && says_wrong_account(session_text.as_deref()) {
                     let stop = Stop {
                         reason: WRONG_ACCOUNT.into(),
@@ -1018,6 +1020,48 @@ impl Step<'_, '_> {
                 self.stuck(at, StuckCode::SessionStuck, stop)
             }
         }
+    }
+
+    fn record_left_pull(&self, seen: &Seen) -> Result<(), RunError> {
+        if seen.last_pr.is_some() || !seen.left.is_empty() {
+            return Ok(());
+        }
+        let Some(branch) = seen
+            .last_branch
+            .as_deref()
+            .or_else(|| progress::regate_branch(seen, self.run))
+            .filter(|branch| is_safe_branch_name(branch))
+        else {
+            return Ok(());
+        };
+        let base = seen.base.as_deref().unwrap_or(&self.ctx.config.base);
+        let identity = self.ctx.project.identity();
+        let left = self
+            .ctx
+            .tracker()?
+            .open_pull_requests_on_head(self.ctx.repo(), branch)?
+            .into_iter()
+            .filter(|pull| {
+                start::is_own_pull(pull.author.as_deref(), &identity)
+                    && start::is_resumable_pull(
+                        pull.cross_repository,
+                        &pull.base_ref,
+                        &pull.head_ref,
+                        base,
+                    )
+            })
+            .max_by_key(|pull| pull.number);
+        if let Some(pull) = left {
+            self.ctx.record(
+                self.run,
+                Event::PrLeft {
+                    pr: pull.number,
+                    url: pull.url,
+                },
+                &self.cause("pr-left"),
+            )?;
+        }
+        Ok(())
     }
 
     /// Sends the session its one reminder to end with a result line, under the turn's count of

@@ -134,7 +134,7 @@
 //!   goes stuck as stopped by hand, its session ended in the round's workspace (the runner has
 //!   the same edge).
 //! - The pull request a stopped session left (`recordLeftPullRequest`, `pr_left`) is not
-//!   written (`building`'s doc says so too).
+//!   written.
 //!
 //! Runner cases with no counterpart here:
 //!
