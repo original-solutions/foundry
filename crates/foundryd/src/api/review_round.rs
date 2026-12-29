@@ -23,8 +23,8 @@ use crate::sessions::{
 };
 use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{
-    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
-    ReviewSetup, WorkspaceError, Workspaces,
+    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_STATE_READ,
+    REVIEW_TOKEN_VAR, ReviewSetup, WorkspaceError, Workspaces,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -823,6 +823,7 @@ impl Watcher<'_> {
 struct Pinned {
     request: Option<Plain>,
     state: Option<Plain>,
+    state_read: Option<Plain>,
 }
 
 impl Pinned {
@@ -830,6 +831,7 @@ impl Pinned {
         Ok(Pinned {
             request: Self::one(worktree, REVIEW_REQUEST).await?,
             state: Self::one(worktree, REVIEW_STATE).await?,
+            state_read: Self::one(worktree, REVIEW_STATE_READ).await?,
         })
     }
 

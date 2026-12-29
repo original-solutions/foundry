@@ -17,8 +17,8 @@ use foundryd::workspaces::review_result::{
     COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
 use foundryd::workspaces::{
-    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
-    ReviewSettle, SETTLED_BY, stderr_tail,
+    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_STATE_READ,
+    REVIEW_TOKEN_VAR, ReviewSettle, SETTLED_BY, stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -39,6 +39,7 @@ const GIT: &str = "git";
 const RESULT: &str = REVIEW_RESULT;
 const REVIEWED: &str = REVIEW_REVIEWED;
 const STATE: &str = REVIEW_STATE;
+const STATE_READ: &str = REVIEW_STATE_READ;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
@@ -118,6 +119,19 @@ struct State {
     status: Option<String>,
     #[serde(default)]
     comment: Option<String>,
+    #[serde(skip)]
+    settled_as_read: Option<u64>,
+}
+
+impl State {
+    fn settled(&self) -> u64 {
+        self.settled_as_read.unwrap_or_else(|| {
+            self.findings
+                .iter()
+                .filter(|finding| finding.status == "settled")
+                .count() as u64
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -795,11 +809,14 @@ impl Round<'_> {
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
-        let bytes = read_whole(self.dir, Path::new(STATE)).map_err(|error| {
+        parse_applied(&self.state_file(STATE)?, &self.state_file(STATE_READ)?)
+    }
+
+    fn state_file(&self, path: &str) -> Result<Vec<u8>, u8> {
+        read_whole(self.dir, Path::new(path)).map_err(|error| {
             eprintln!("foundryd review-round: the state file cannot be read: {error}");
             u8::from(ReviewExit::StateFailed)
-        })?;
-        parse_state(&bytes)
+        })
     }
 
     fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
@@ -962,12 +979,15 @@ impl Round<'_> {
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
         let read = self.read_pr_state(Step::Before)?;
-        let state = settled_state(&read, &self.request.settles).unwrap_or(read);
-        if let Err(error) = write_new(&self.dir.join(STATE), &state) {
-            eprintln!("foundryd review-round: the state file cannot be written: {error}");
-            return Err(u8::from(ReviewExit::StateFailed));
+        let applied = settled_state(&read, &self.request.settles);
+        let state = applied.as_ref().unwrap_or(&read);
+        for (path, bytes) in [(STATE, state), (STATE_READ, &read)] {
+            if let Err(error) = write_new(&self.dir.join(path), bytes) {
+                eprintln!("foundryd review-round: the state file cannot be written: {error}");
+                return Err(u8::from(ReviewExit::StateFailed));
+            }
         }
-        parse_state(&state)
+        parse_applied(state, &read)
     }
 
     fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
@@ -1266,6 +1286,14 @@ fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
     })
 }
 
+fn parse_applied(state: &[u8], read: &[u8]) -> Result<Option<State>, u8> {
+    let settled_as_read = parse_state(read)?.map(|read| read.settled());
+    Ok(parse_state(state)?.map(|state| State {
+        settled_as_read,
+        ..state
+    }))
+}
+
 fn read_verdict_file(dir: &Path, path: &Path) -> Result<Verdict, u8> {
     let bytes = read_whole(dir, path).map_err(|error| {
         eprintln!("foundryd review-round: review wrote no verdict: {error}");
@@ -1306,11 +1334,7 @@ fn state_line(state: Option<&State>) -> String {
             "round {} head {} settled {}",
             state.round,
             one_line(&state.head),
-            state
-                .findings
-                .iter()
-                .filter(|f| f.status == "settled")
-                .count()
+            state.settled()
         ),
         None => "none".to_string(),
     }
@@ -1530,7 +1554,10 @@ fn saved_summary(state: &State) -> Option<Posted> {
         .as_ref()
         .map(scalar)
         .filter(|score| is_word(score))?;
-    let tally = Tally::of(state.findings.iter().map(StateFinding::view));
+    let tally = Tally {
+        settled: state.settled(),
+        ..Tally::of(state.findings.iter().map(StateFinding::view))
+    };
     let code = match round_code(status, &score) {
         Some(code) if code == u8::from(ReviewExit::Open) && tally.blockers + tally.actions == 0 => {
             return None;

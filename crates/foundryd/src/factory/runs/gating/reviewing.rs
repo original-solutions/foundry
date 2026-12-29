@@ -134,51 +134,19 @@ fn unshown_pass(log: &Log, round: &SavedRound) -> bool {
         && !log.review_passed.contains(&round.k)
 }
 
-fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a SavedRound>> {
+fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a Saved>> {
     let mut states = Vec::new();
     for round in log.saved.iter().rev() {
         if round.k == req.k {
             break;
         }
-        states.push(Some(round));
+        states.push(Some(&round.saved));
         if !unshown_pass(log, round) {
             return states;
         }
     }
     states.push(None);
     states
-}
-
-struct MaySettle {
-    ruled: u64,
-    kept: Vec<String>,
-}
-
-impl MaySettle {
-    fn since(&self, log: &Log, named: Option<&SavedRound>) -> u64 {
-        let Some(round) = named else {
-            return self.ruled + self.kept.len() as u64;
-        };
-        let sent = log
-            .settles_sent
-            .get(&round.k)
-            .map(|ids| finding_ids(ids))
-            .unwrap_or_default();
-        let new: Vec<&String> = self.kept.iter().filter(|id| !sent.holds(id)).collect();
-        self.ruled + (new.len() as u64).saturating_sub(already_settled(&round.saved, &new))
-    }
-}
-
-fn already_settled(saved: &Saved, ids: &[&String]) -> u64 {
-    let open = finding_ids(&saved.open.ids);
-    let unlisted =
-        (saved.open.blockers + saved.open.actions).saturating_sub(saved.open.ids.len() as u64);
-    let closed = ids.iter().filter(|id| !open.holds(id)).count() as u64;
-    closed.saturating_sub(unlisted).min(saved.settled)
-}
-
-fn ids_of(settles: Vec<ReviewSettle>) -> Vec<String> {
-    settles.into_iter().map(|settle| settle.id).collect()
 }
 
 fn finding_ids(ids: &[String]) -> FindingIds {
@@ -1581,15 +1549,6 @@ impl Gate<'_, '_> {
         Ok(())
     }
 
-    fn may_settle(&self, req: &Req, log: &Log) -> Result<MaySettle, RunError> {
-        let events = self.ctx.ledger.read(self.run)?;
-        let ruled = ruling::arbiter_settled(&events, req.k);
-        let counted = finding_ids(&ids_of(ruling::settled_rulings(&events, req.k)));
-        let mut kept = log.settles_sent.get(&req.k).cloned().unwrap_or_default();
-        kept.retain(|id| !counted.holds(id));
-        Ok(MaySettle { ruled, kept })
-    }
-
     fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
         let mut owed = self.settles_owed(req)?;
         if let Some(chosen) = log.settles_sent.get(&req.k) {
@@ -1696,18 +1655,18 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let may_settle = self.may_settle(&req, &log)?;
+        let arbiter_settled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()
-            .map(|named| {
+            .map(|state_must_name| {
                 review::verdict(
                     text.as_bytes(),
                     &review::Round {
                         gated: &req.sha,
                         head: &req.sha,
-                        state_must_name: named.map(|round| &round.saved),
-                        arbiter_settled: may_settle.since(&log, named),
+                        state_must_name,
+                        arbiter_settled,
                     },
                 )
             })
