@@ -452,7 +452,7 @@ impl VimsWorker<'_> {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "putting the workspace at rest: {why}"
             ))),
-            Came::Refused(refusal) => not_done(format!("Vims refused it: {refusal}")),
+            Came::Refused(refusal) => not_done(refusal.said()),
             Came::Failed(why) => not_done(why),
             Came::Done => Ok(()),
             Came::Pending => Err(WorkerError::Unreachable(PAUSE_UNDER_WAY.into())),

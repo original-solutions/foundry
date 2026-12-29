@@ -340,6 +340,10 @@ impl Refusal {
             limit,
         }
     }
+
+    pub(super) fn said(&self) -> String {
+        super::text::for_comment(&format!("Vims refused it: {self}"))
+    }
 }
 
 /// The code Vims refuses a call with when the workspace is not in a state to take it, such as
