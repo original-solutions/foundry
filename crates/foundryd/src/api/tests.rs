@@ -10204,8 +10204,11 @@ mod grok {
     #[tokio::test]
     async fn a_start_on_an_account_this_machine_does_not_hold_says_so() {
         let (status, said) = refused(json!({ "account": IdentityKey::new("grok", "work") })).await;
-        assert_eq!(status, 409, "{said}");
-        assert_eq!(said["error"], "No Grok account on studio.");
+        assert_eq!(status, 503, "{said}");
+        assert_eq!(
+            said,
+            json!({ "error": "No Grok account on studio.", "reason": "no_account" })
+        );
     }
 
     #[tokio::test]
@@ -10299,14 +10302,6 @@ mod grok {
         let daemon = Daemon::new(TURN).await;
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "resumed").await;
-        let reply = daemon
-            .call(
-                "POST",
-                &format!("/api/workspaces/{workspace}/archive"),
-                None,
-            )
-            .await;
-        assert_eq!(reply.status, 204, "{}", reply.body);
         let transcript = daemon.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let id = {
@@ -10318,6 +10313,14 @@ mod grok {
             };
             session.body.provider = Provider::Grok;
             session.body.workspace = workspace;
+            session.body.since = Some(
+                std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap()
+                    .as_millis()
+                    .try_into()
+                    .unwrap(),
+            );
             session.body.conversation = Some("conv-a".into());
             session.body.transcript = Some(transcript.to_string_lossy().into_owned());
             let id = session.body.id;
@@ -10330,7 +10333,7 @@ mod grok {
             .call("POST", &format!("/api/sessions/{id}/unsettle"), None)
             .await;
 
-        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(reply.status, 503, "{}", reply.body);
         assert_eq!(
             reply.json(),
             json!({
