@@ -1879,6 +1879,288 @@ mod a_lost_lease_at_the_failed_checks_read {
     }
 }
 
+mod one_failed_read_past_the_ci_deadline {
+    use super::super::gate_session_in_ci::{PASSING, green, idle, on, placed, receipt};
+    use super::*;
+    use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::runs::{CiRead, RunReads};
+
+    const PULL: &str = "pr view";
+    const CHECKS: &str = "check-runs";
+    const KINDS: [(&str, &str); 2] = [(PULL, "the pull request"), (CHECKS, "the required checks")];
+
+    fn busy(hub: &Hub) {
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "in_progress", None, ACTIONS_APP_ID),
+            ],
+        );
+    }
+
+    fn waiting(checks_minutes: u64) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        rig.config.limits.checks_minutes = checks_minutes;
+        hub.set_changed(&[("src/lib.rs", None)]);
+        busy(&hub);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        (rig, run, hub)
+    }
+
+    fn after(rig: &Rig, run: &RunId, seconds: u64) -> Result<GateStep, RunError> {
+        rig.clock.advance(Duration::from_secs(seconds));
+        rig.reads.lock().unwrap().begin_pass();
+        try_go(rig, run)
+    }
+
+    #[track_caller]
+    fn asked_again(rig: &Rig, run: &RunId, seconds: u64) {
+        let events = rig.events(run).len();
+        let step = after(rig, run, seconds);
+        assert!(matches!(step, Err(RunError::Tracker(_))), "{step:?}");
+        assert_eq!(rig.events(run).len(), events);
+        assert_eq!(event_count(rig, run, "stuck"), 0);
+    }
+
+    #[track_caller]
+    fn sticks(rig: &Rig, run: &RunId, seconds: u64, what: &str, minutes: u64) {
+        let step = after(rig, run, seconds).unwrap();
+        assert_stuck(
+            rig,
+            run,
+            &step,
+            "checks-timed-out",
+            &format!("{what} could not be read within {minutes} minutes"),
+        );
+    }
+
+    fn accepting_with_no_checks_yet() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        for _ in 0..4 {
+            assert_eq!(after(&rig, &run, 10 * 60).unwrap(), GateStep::Running);
+        }
+        (rig, run, hub)
+    }
+
+    fn accepting() -> (Rig, RunId, Arc<Hub>) {
+        let (rig, run, hub) = accepting_with_no_checks_yet();
+        green(&hub);
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn a_failed_pull_request_read_leaves_a_run_whose_acceptance_session_runs_waiting() {
+        let (mut rig, run, hub) = accepting();
+        hub.fail(PULL, 1);
+        asked_again(&rig, &run, 60);
+        assert_eq!(after(&rig, &run, 60).unwrap(), GateStep::Running);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        for _ in 0..4 {
+            go(&rig, &run);
+        }
+        assert!(has_step(&rig, &run, "gate-passed "));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+    }
+
+    #[test]
+    fn a_failed_checks_read_leaves_the_run_waiting_and_a_green_read_passes_the_gate() {
+        let (mut rig, run, hub) = accepting();
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        hub.fail(CHECKS, 1);
+        let read = |hub: &Hub| hub.reads().iter().any(|read| read.contains(CHECKS));
+        assert!(!read(&hub));
+        rig.clock.advance(Duration::from_secs(60));
+        let mut step = try_go(&rig, &run);
+        for _ in 0..4 {
+            if read(&hub) {
+                break;
+            }
+            step = try_go(&rig, &run);
+        }
+        assert!(matches!(step, Err(RunError::Tracker(_))), "{step:?}");
+        assert!(!has_step(&rig, &run, "gate-passed "));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+        after(&rig, &run, 60).unwrap();
+        assert!(has_step(&rig, &run, "gate-passed "));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+    }
+
+    #[test]
+    fn a_read_ends_the_run_once_it_has_failed_for_5_minutes_past_the_deadline() {
+        for (needle, what) in KINDS {
+            let (rig, run, hub) = waiting(30);
+            assert_eq!(after(&rig, &run, 29 * 60).unwrap(), GateStep::ChecksPending);
+            green(&hub);
+            hub.fail(needle, 1000);
+            asked_again(&rig, &run, 2 * 60);
+            asked_again(&rig, &run, 2 * 60);
+            asked_again(&rig, &run, 2 * 60 + 59);
+            sticks(&rig, &run, 1, what, 30);
+        }
+    }
+
+    #[test]
+    fn a_read_that_has_failed_for_5_minutes_does_not_end_the_run_before_the_deadline() {
+        for (needle, what) in KINDS {
+            let (rig, run, hub) = waiting(30);
+            hub.fail(needle, 1000);
+            asked_again(&rig, &run, 10 * 60);
+            asked_again(&rig, &run, 19 * 60 + 59);
+            sticks(&rig, &run, 1, what, 30);
+        }
+    }
+
+    #[test]
+    fn a_wait_shorter_than_5_minutes_gives_a_failing_read_no_longer_than_itself() {
+        for (needle, what) in KINDS {
+            let (rig, run, hub) = waiting(2);
+            assert_eq!(after(&rig, &run, 119).unwrap(), GateStep::ChecksPending);
+            hub.fail(needle, 1000);
+            asked_again(&rig, &run, 60);
+            asked_again(&rig, &run, 119);
+            sticks(&rig, &run, 1, what, 2);
+        }
+    }
+
+    #[test]
+    fn a_pull_request_read_that_succeeds_does_not_clear_the_failing_checks_read() {
+        let (rig, run, hub) = waiting(30);
+        assert_eq!(after(&rig, &run, 29 * 60).unwrap(), GateStep::ChecksPending);
+        hub.fail(CHECKS, 1000);
+        asked_again(&rig, &run, 2 * 60);
+        for _ in 0..4 {
+            asked_again(&rig, &run, 60);
+        }
+        sticks(&rig, &run, 60, "the required checks", 30);
+    }
+
+    #[test]
+    fn a_read_that_succeeds_in_between_starts_its_5_minutes_again() {
+        for (needle, what) in KINDS {
+            let (rig, run, hub) = waiting(60);
+            assert_eq!(after(&rig, &run, 50 * 60).unwrap(), GateStep::ChecksPending);
+            hub.fail(needle, 1);
+            asked_again(&rig, &run, 4 * 60);
+            assert_eq!(after(&rig, &run, 4 * 60).unwrap(), GateStep::ChecksPending);
+            hub.fail(needle, 1000);
+            asked_again(&rig, &run, 4 * 60);
+            asked_again(&rig, &run, 4 * 60 + 59);
+            sticks(&rig, &run, 1, what, 60);
+        }
+    }
+
+    #[test]
+    fn a_pass_that_makes_no_read_starts_the_5_minutes_again() {
+        for (needle, what) in KINDS {
+            let (mut rig, run, hub) = waiting(60);
+            assert_eq!(after(&rig, &run, 50 * 60).unwrap(), GateStep::ChecksPending);
+            hub.fail(needle, 1);
+            asked_again(&rig, &run, 11 * 60);
+            show(&mut rig, &run, SessionState::Working, 1, &[]);
+            let read = hub.reads().len();
+            assert_eq!(after(&rig, &run, 10 * 60).unwrap(), GateStep::NotReady);
+            assert_eq!(hub.reads().len(), read);
+            show(&mut rig, &run, SessionState::Idle, 1, &[]);
+            hub.fail(needle, 1000);
+            asked_again(&rig, &run, 60);
+            asked_again(&rig, &run, 4 * 60 + 59);
+            sticks(&rig, &run, 1, what, 60);
+        }
+    }
+
+    #[test]
+    fn a_pass_stopped_by_a_failed_pull_request_read_starts_the_checks_5_minutes_again() {
+        let (rig, run, hub) = waiting(60);
+        assert_eq!(after(&rig, &run, 50 * 60).unwrap(), GateStep::ChecksPending);
+        hub.fail(CHECKS, 1);
+        asked_again(&rig, &run, 11 * 60);
+        hub.fail(PULL, 1);
+        asked_again(&rig, &run, 4 * 60);
+        hub.fail(CHECKS, 1000);
+        asked_again(&rig, &run, 4 * 60);
+        asked_again(&rig, &run, 4 * 60 + 59);
+        sticks(&rig, &run, 1, "the required checks", 60);
+    }
+
+    #[track_caller]
+    fn asked_again_with_no_move(rig: &Rig, run: &RunId, seconds: u64) {
+        asked_again(rig, run, seconds);
+        assert!(!has_step(rig, run, "gate-moved-while-pending"));
+        assert!(!has_step(rig, run, "gate-head-moved"));
+    }
+
+    #[test]
+    fn a_failed_read_of_the_old_heads_checks_after_a_move_leaves_the_run_waiting() {
+        let (rig, run, hub) = accepting_with_no_checks_yet();
+        hub.set_head(MOVED);
+        hub.fail(CHECKS, 1);
+        asked_again_with_no_move(&rig, &run, 60);
+        after(&rig, &run, 60).unwrap();
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+    }
+
+    #[test]
+    fn the_old_heads_checks_end_the_run_once_their_read_has_failed_for_5_minutes() {
+        let (rig, run, hub) = accepting_with_no_checks_yet();
+        hub.set_head(MOVED);
+        hub.fail(CHECKS, 1000);
+        asked_again_with_no_move(&rig, &run, 60);
+        asked_again_with_no_move(&rig, &run, 4 * 60 + 59);
+        sticks(&rig, &run, 1, "the required checks", 30);
+    }
+
+    #[test]
+    fn checks_still_pending_at_the_deadline_get_no_extra_time_from_a_failed_read() {
+        let (rig, run, hub) = waiting(30);
+        hub.fail(CHECKS, 1);
+        asked_again(&rig, &run, 29 * 60);
+        let step = after(&rig, &run, 60).unwrap();
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+    }
+
+    #[test]
+    fn a_failing_time_belongs_to_one_read_of_one_attempt_of_one_run() {
+        let (_rig, run, _hub) = built();
+        let other = RunId::new(REPO, ISSUE, 2).unwrap();
+        let mut reads = RunReads::default();
+        let failing = |reads: &mut RunReads, read, attempt, now| {
+            reads
+                .ci_read_failing_for(&run, read, attempt, Duration::from_secs(now))
+                .as_secs()
+        };
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 10), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 70), 60);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 5), 0);
+        assert_eq!(failing(&mut reads, CiRead::Pull, 1, 80), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 90), 80);
+        reads.ci_read_answered(&other, CiRead::Checks);
+        reads.ci_read_answered(&run, CiRead::Pull);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 1, 100), 90);
+        assert_eq!(failing(&mut reads, CiRead::Pull, 1, 110), 0);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 2, 120), 0);
+        reads.ci_read_answered(&run, CiRead::Checks);
+        assert_eq!(failing(&mut reads, CiRead::Checks, 2, 130), 0);
+        assert_eq!(
+            reads.ci_read_failing_for(&other, CiRead::Pull, 1, Duration::from_secs(140)),
+            Duration::ZERO
+        );
+    }
+}
+
 mod cancel_ci_on_send_back {
     use super::super::gate_a_failed_attempt_goes_back_into_the_session::HELD;
     use super::super::gate_session_in_ci::{

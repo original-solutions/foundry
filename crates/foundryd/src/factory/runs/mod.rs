@@ -256,6 +256,12 @@ struct NotShown {
     since: Duration,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CiRead {
+    Pull,
+    Checks,
+}
+
 /// What one run keeps.
 #[derive(Debug, Default)]
 struct Kept {
@@ -273,6 +279,14 @@ struct Kept {
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
     gate_session_stalled: Option<(SessionId, Duration)>,
+    ci_failing: BTreeMap<CiRead, CiFailing>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CiFailing {
+    attempt: u32,
+    since: Duration,
+    this_pass: bool,
 }
 
 impl Kept {
@@ -339,6 +353,13 @@ impl<T> KeptRead<T> {
 }
 
 impl RunReads {
+    pub(crate) fn begin_pass(&mut self) {
+        for kept in self.runs.values_mut() {
+            kept.ci_failing
+                .retain(|_, failing| std::mem::take(&mut failing.this_pass));
+        }
+    }
+
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
@@ -386,6 +407,36 @@ impl RunReads {
     pub(super) fn clear_gate_session_stalled(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.gate_session_stalled = None;
+        }
+    }
+
+    pub(super) fn ci_read_failing_for(
+        &mut self,
+        run: &RunId,
+        read: CiRead,
+        attempt: u32,
+        now: Duration,
+    ) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let since = kept
+            .ci_failing
+            .get(&read)
+            .filter(|failing| failing.attempt == attempt)
+            .map_or(now, |failing| failing.since);
+        kept.ci_failing.insert(
+            read,
+            CiFailing {
+                attempt,
+                since,
+                this_pass: true,
+            },
+        );
+        now.saturating_sub(since)
+    }
+
+    pub(super) fn ci_read_answered(&mut self, run: &RunId, read: CiRead) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.ci_failing.remove(&read);
         }
     }
 
