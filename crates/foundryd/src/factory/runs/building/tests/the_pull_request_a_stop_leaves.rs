@@ -196,16 +196,73 @@ fn is_asked_for_again_on_the_next_pass_when_the_lookup_fails() {
             advance(&rig.ctx(), &run).unwrap_err(),
             RunError::Tracker(_)
         ));
-        assert_eq!(rig.sim.comments(), Vec::<String>::new());
-        assert_eq!(label_moves(&rig), 0);
+        assert_eq!(left(&rig, &run), [], "{message}");
         assert!(!rig.finished(&run));
-        say(&rig, message);
         let step = pass(&rig, &run);
         assert_ended_as(&rig, &run, message, &step);
         assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
         assert_eq!(explanations(&rig), 1, "{message}");
         assert_eq!(label_moves(&rig), 1, "{message}");
     }
+}
+
+#[test]
+fn is_asked_for_again_when_the_time_limit_passes_after_a_lookup_that_failed() {
+    for message in [NEEDS_INFO, STUCK] {
+        let (mut rig, run, cell) = timed_built();
+        rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+        end_turn(&mut rig, 1, message);
+        rig.sim.fail("pr list", 1);
+        assert!(advance(&rig.ctx(), &run).is_err());
+        clock_to(&cell, LIMIT_MS + 1);
+        let step = limit(&rig, &run, &cell);
+        assert!(
+            matches!(step, LimitStep::Skipped { .. }),
+            "{message}: {step:?}"
+        );
+        assert!(!rig.finished(&run));
+        let step = pass(&rig, &run);
+        assert_ended_as(&rig, &run, message, &step);
+        assert_eq!(left(&rig, &run), [(12, URL12.to_owned())], "{message}");
+        assert_eq!(explanations(&rig), 1, "{message}");
+        assert_eq!(label_moves(&rig), 1, "{message}");
+        let words = message.lines().next().unwrap();
+        assert!(
+            rig.sim.comments().iter().any(|said| said.contains(words)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn is_recorded_when_the_session_stopped_on_the_wrong_account() {
+    let (mut rig, run) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    let message = "the session's gh account is x, not rawphp\nFACTORY-STOP: stuck";
+    end_turn(&mut rig, 1, message);
+    assert!(matches!(pass(&rig, &run), BuildStep::Stuck { .. }));
+    assert_eq!(
+        last_event(&rig, &run).cause.unwrap()["reason"],
+        "session-wrong-account"
+    );
+    assert_eq!(left(&rig, &run), [(12, URL12.to_owned())]);
+}
+
+#[test]
+fn is_not_looked_for_after_a_malformed_result_line_or_the_time_limit() {
+    let (mut rig, run, _) = timed_built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    end_turn(&mut rig, 1, "FACTORY-DONE: the pull request");
+    assert!(matches!(pass(&rig, &run), BuildStep::Stuck { .. }));
+    assert!(lookups(&rig).is_empty());
+    assert_eq!(left(&rig, &run), []);
+
+    let (rig, run, cell) = timed_built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    clock_to(&cell, LIMIT_MS + 1);
+    assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+    assert!(lookups(&rig).is_empty());
+    assert_eq!(left(&rig, &run), []);
 }
 
 #[test]
