@@ -8,7 +8,7 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 
 use super::{
     FILES, Inner, Listed, READS, REMOVING, WorkspaceError, Workspaces, delete_in_background, fold,
-    same_folder, worktrees_in,
+    same_folder,
 };
 
 #[derive(PartialEq, Eq)]
@@ -170,10 +170,7 @@ impl Inner {
         let lock = self.lock(project);
         let _held = lock.lock().await;
         let clone = self.clone_path(project);
-        let list = self
-            .git(&clone, "worktree", ["list", "--porcelain"])
-            .await?;
-        for found in worktrees_in(&list) {
+        for found in self.worktrees(&clone).await? {
             let Some(folder) = found.folder_of(project) else {
                 continue;
             };
