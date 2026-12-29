@@ -109,8 +109,8 @@ async function rewritesHeld(page: Page, rewrite: (held: MachineHeld) => MachineH
 const withoutAgents = (page: Page) => rewritesHeld(page, (held) => ({ ...held, agents: [], unread_agents: [] }));
 
 const others = (held: MachineHeld) => ({
-  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity"),
-  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity"),
+  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity" && agent.provider !== "grok"),
+  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity" && provider !== "grok"),
 });
 
 const withoutAntigravity = (page: Page) => rewritesHeld(page, (held) => ({ ...held, ...others(held) }));

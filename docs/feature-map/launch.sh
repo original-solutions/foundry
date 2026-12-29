@@ -95,6 +95,11 @@ printf '#!/bin/sh\nexec %s --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMED
   for _ in $(seq 50); do printf -- '- wait_prompt\n- stop: {last_assistant_message: "fake agy done"}\n'; done
 } > "$HOMEDIR/agy.yaml"
 printf '#!/bin/sh\nexec %s agy --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/agy.yaml" > "$HOMEDIR/bin/agy"
+{
+  echo '- print: "fake grok ready"'
+  for _ in $(seq 50); do printf -- '- wait_prompt\n- stop: {last_assistant_message: "fake grok done"}\n'; done
+} > "$HOMEDIR/grok.yaml"
+printf '#!/bin/sh\nexec %s grok --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/grok.yaml" > "$HOMEDIR/bin/grok"
 cat > "$HOMEDIR/tailscale" <<'SH'
 #!/bin/sh
 case "$*" in
@@ -110,7 +115,7 @@ case "$*" in
 *) exit 1 ;;
 esac
 SH
-chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/bin/codex" "$HOMEDIR/bin/agy" "$HOMEDIR/tailscale"
+chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/bin/codex" "$HOMEDIR/bin/agy" "$HOMEDIR/bin/grok" "$HOMEDIR/tailscale"
 
 API_PORT="$(free_port)"
 UI_PORT="$(free_port)"

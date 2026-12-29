@@ -25,6 +25,7 @@ mod cleaning;
 mod failing;
 mod from_end_to_end;
 mod histories;
+mod holding_the_tip;
 mod holds;
 mod joining;
 mod landed_untested;
