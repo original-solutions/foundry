@@ -4,6 +4,8 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved by Tom 2026-12-20, version 6. See [docs/specs/README.md](README.md) for build status. Written from a read-only audit of the review stage, the arbiter and Director, the merge path and the `council` skill, on `main` at `b32b46da9`. Reviewed by council over five rounds (claude, gemini, grok, astra, glmu): all five seats are ready on version 5 with no blocking item. Q1 (only `WIN: high` merges), Q2 (turn 2 only unless turn 1 is a clean pass), Q4 (one vendor may merge) and moving the Director's council ruling to a later spec were unanimous. Q3, the `merge.max_lines` default, was decided 400 by majority in round 5 (claude, gemini, glmu; grok and astra held 200, not blocking). Version 6 is an alignment pass against every unbuilt spec and open issue on `main` at `c111d8841`, made after the council's approval of version 5. It has not been back to the council.
 
+Amended on 2026-12-29 (#2500): a seat can be a Grok session (CN2). It is built and closed: `GROK_SEATS_OPEN` is `false`.
+
 Version 6 changes, from the cross-spec alignment pass:
 
 - where another spec says `review_gate` is on, it reads as the effective `review` (CN11);
@@ -69,7 +71,7 @@ A council is three read-only model sessions that review the same pull request on
 
 - Removing review-gate. A later spec does that, after the shadow run (CN11) meets its exit criterion.
 - The Director ruling with the council. A later spec adds it, keeping the arbiter's per-finding `stands`, `wrong` and `unsure` answers (arbiter, A5). Under `review: council` a disputed finding goes to a person (CN5).
-- Seats that are not sessions: the `council` skill's `grok`, `agy` and SSH seats. A Codex seat is a session (CN2). A seat from any other vendor arrives when that vendor's agent can run sessions ([onboarding-personas.md](onboarding-personas.md), phases 3 and 4).
+- Seats that are not sessions: the `council` skill's `grok`, `agy` and SSH seats. A Codex seat and a Grok seat are sessions (CN2). A seat from any other vendor arrives when that vendor's agent can run sessions ([onboarding-personas.md](onboarding-personas.md), phases 3 and 4).
 - Foundry calling a model API or holding a subscription's credential (ADR 0112).
 - A chair that is a model. Foundry's own code counts the verdicts.
 - Majority votes. Agreement is unanimous or it is not agreement.
@@ -110,7 +112,28 @@ Conflicts, unresolved review threads and a moved base are checked by code (CN8),
 
 A Codex seat is bound by the operating system, not by a tool list ([agent-providers.md](agent-providers.md), AP18). Codex has no `--tools`: it reads files by running commands. Its profile sets `approval_policy = "never"`, `web_search = "disabled"`, no MCP server and `project_doc_max_bytes = 0`, turns the network off for commands, and denies everything except a read of four places: `:minimal`, the seat's workspace, its own message files and the folder that holds the `codex` program. The session starts in its own `messages/` folder, the only one the profile marks trusted, so no setting, hook or skill of the pull request loads. Its brief names the workspace, the patch and the body by their full paths. `PermissionRequest` answers `deny` and `PreToolUse` refuses `apply_patch`, but the sandbox is what holds. Each machine runs that same profile on a harmless command when it reads Codex's version, and one where it does not run takes no Codex seat and says why (AP6). A Codex seat holds no GitHub token, gets no skills hub and no lessons, and one that writes to its workspace fails its review, as a Claude seat's does (CN6).
 
-A seat sees no skills hub and gets no lessons file, prompt or grant. On a Claude seat `--setting-sources ""` loads no hub. On a Codex seat the start itself leaves out the hub and the lessons. Both join the review, arbiter and Director sessions that machine-skills MS1 and MS9 leave out.
+A Grok seat is bound by its tool list, by a read check and by the operating system. It starts in its own `messages/` folder, so no `.grok/` folder of the pull request loads, on a Ready Grok account of its machine (the lowest identity when there are several), with `GH_TOKEN` and `GITHUB_TOKEN` removed:
+
+```sh
+grok --trust --permission-mode bypassPermissions --tools read_file,grep,list_dir --disable-web-search --no-memory --no-subagents --no-plan --sandbox foundry-seat -m <model> --effort <effort> <first message>
+```
+
+- **The tools.** The model is offered `read_file`, `grep`, `list_dir` and Grok's two tools for MCP servers, and no other.
+- **The check.** A second pair of files in the account folder, `hooks/foundry-seat.json` and `hooks/foundry-seat.sh`, asks the daemon before each tool call. The daemon answers with the rule of a Claude seat: a call runs only when its path resolves through symlinks to a place inside the seat's workspace or its `messages/` folder. A call without a path means `messages/`. Every other tool is refused, a tool of an MCP server included. No answer, a late one or any other answer is a refusal. In a session that is not a seat the script does nothing.
+- **The sandbox.** Before each start Foundry writes the profile `foundry-seat` in `messages/.grok/sandbox.toml`. It extends Grok's `strict` profile, reads the seat's workspace and the session's own folder, and writes neither the workspace nor `messages/`. Grok does not start when the profile is missing or wrong. Foundry refuses the start when the account folder's own `sandbox.toml` defines `foundry-seat` or cannot be read, because that file comes first.
+
+A machine takes a Grok seat only with `grok` at the oldest version or later, a Ready Grok account and, on Linux, `bwrap`. Otherwise it says why. The seat's brief names the workspace, the patch and the body by their full paths. While `GROK_SEATS_OPEN` is `false`, a Grok seat is refused with "This build cannot run Grok seats yet."
+
+Notes on a Grok seat:
+
+- `restrict_network` stays `false`: with `true` the check cannot reach the daemon on Linux.
+- The profile lets Grok's process write temporary folders and the account folder's `vendor/`, where Grok unpacks its search program, and read system paths and the account folder. The seat has no tool that writes, and the check refuses those reads.
+- The check's script runs inside the sandbox too. When the daemon does not answer, the call is refused, but the script cannot note the refusal in the session's folder. So that refusal does not reach the seat's count.
+- Grok takes white space and quotes off the ends of a path and reads a leading `~` as the home folder. The check refuses a path that Grok would read in another way than it is written.
+- Grok keeps the folder of the first session when it resumes. A resumed seat's relative path therefore points into that older folder, and the check refuses it. A full path into the workspace works. Foundry notes that folder and the seat's effort in `foundry-seats/` in the account folder until the session is removed. A resume without its note is refused.
+- The tests that prove the bound against `grok` are the `Seat` rows of [grok-contract.md](../grok-contract.md). They need no sign-in.
+
+A seat sees no skills hub and gets no lessons file, prompt or grant. On a Claude seat `--setting-sources ""` loads no hub. On a Codex seat and a Grok seat the start itself leaves out the hub and the lessons. Both join the review, arbiter and Director sessions that machine-skills MS1 and MS9 leave out.
 
 Before the seats start, the worker writes into the workspace, the way the review round writes its `.factory` files (P2b, R7), refusing when `.factory` or either target is a symlink:
 
