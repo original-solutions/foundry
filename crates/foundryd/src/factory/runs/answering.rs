@@ -703,6 +703,7 @@ mod the_project_connection {
     fn hub() -> Arc<FakeGitHub> {
         let hub = Arc::new(FakeGitHub::new(LOGIN, shown()));
         hub.set_director(Some(LOGIN));
+        hub.set_default_branch(REPO, "main");
         hub.set_tip(REPO, "main", HEAD);
         hub.put_file(
             REPO,

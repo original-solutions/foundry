@@ -6204,12 +6204,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn no_ruling_is_asked_when_no_review_machine_reads_settles() {
                         let mut flow = undirected();
                         let (_, asked) = to_ask(&mut flow);
+                        let before = creates_of(&flow.rig).len();
                         let step = rule(&flow, &asked);
                         let comment = stuck_as(&flow, &step, "session-stuck");
                         assert!(comment.contains("no ruling was asked: "), "{comment}");
                         assert!(comment.contains("REVIEW_SETTLES_SINCE"), "{comment}");
                         assert_eq!(arbiter_calls(&flow), 0);
-                        assert!(creates_of(&flow.rig).is_empty());
+                        assert_eq!(creates_of(&flow.rig).len(), before);
                     }
 
                     #[test]
