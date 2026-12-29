@@ -150,7 +150,7 @@ The peek follows its card as the card moves. It closes when the card goes back t
 
 ### Cards you viewed recently
 
-Once you have viewed a card, a row headed `RECENT` sits above the columns with the last eight you viewed, newest first. Each shows its stage now and, when it has moved since you viewed it, where from, such as `from Building`.
+Once you have viewed a card, a row headed `RECENT` sits above the columns with the last eight you viewed, newest first. It stays hidden while the only card in it is the one you have open. Each shows its stage now and, when it has moved since you viewed it, where from, such as `from Building`.
 
 - Click one to select its card and open its peek, when it has one. The row keeps its order until you close the peek. `⌘`-click it (`Ctrl`-click on Windows and Linux) to open its terminal.
 - One whose card has left the board is dimmed and says **Merged**, **Closed** or **Gone**. Its **×** removes it.
