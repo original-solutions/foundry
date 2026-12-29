@@ -28,9 +28,10 @@
 #            from factory.required_checks, and when no flag is set for: a file outside crates/ that
 #            a Rust test names through include_str!, include_bytes! or CARGO_MANIFEST_DIR; a file
 #            that docs/code-map.md or an ADR names; one of the daemon files the web tests read; a
-#            path that README.md or docs/specs/README.md names, when it is deleted. No test finds
-#            any other file that a web or e2e test reads from outside web/: add it to the web or e2e
-#            rule by hand
+#            path that README.md or docs/specs/README.md names, when it is deleted. They also fail
+#            when a daemon source file that names target_os = "macos" or not(target_os = "linux")
+#            does not set macos. No test finds any other file that a web or e2e test reads from
+#            outside web/: add it to the web or e2e rule by hand
 #   lint     cargo fmt --all --check, cargo clippy
 #   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
 #            run are in progress at once, as changes ends before the others start, so two
@@ -44,7 +45,8 @@
 #            modules that hold such code or drive processes and terminals (MACOS_MODULES), the
 #            daemon, cli, service and update test binaries, and the holder's tests; the rest
 #            (including platform-neutral foundry-proto) run in the test job. A module that gains
-#            macOS-only code joins MACOS_MODULES in this job and in changes. The job sets the
+#            macOS-only code joins MACOS_MODULES in this job and in changes, or, when its tests need
+#            not run on macOS, MACOS_CODE in changes, so that clippy covers it. The job sets the
 #            macos_check cfg, which leaves the tests of the factory and api modules out of the
 #            build: MACOS_MODULES selects none of them, and compiling them made the runner swap. A
 #            new test module or test-only helper in those two folders carries
@@ -129,6 +131,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Each name also covers the paths that start with it: daemon is daemon.rs and daemon/.
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
+          # These hold code only macOS builds or runs, but macos-check does not run their tests.
+          MACOS_CODE: accounts|storage|test_env
           MACOS_TESTS: daemon|cli|service|update|holder
           RELEASE_CFG_MODULES: daemon|tailscale|secrets
           CHECKS: changes|lint|test (1)|test (2)|test (3)|test (4)|release-cfg (1)|e2e|web|macos-check
@@ -191,7 +195,7 @@ jobs:
           flag web "$web"
           flag e2e "$rust|$web|docs/specs/(flow-board|ai-accounts)/"
           flag release_cfg "$shared|crates/foundryd/src/($RELEASE_CFG_MODULES)"
-          flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES)|crates/foundryd/tests/($MACOS_TESTS)"
+          flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES|$MACOS_CODE)|crates/foundryd/tests/($MACOS_TESTS)"
 
   lint:
     needs: changes
