@@ -1,6 +1,5 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
-use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -25,6 +24,7 @@ use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
+use crate::link_walk::{Step, walk};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
 /// try starts after it, so the answer usually reaches the hook command within the 5 seconds it
@@ -1189,46 +1189,19 @@ impl Within {
     }
 }
 
-const MOST_LINKS: usize = 40;
-
 fn follow(path: &FsPath) -> Option<PathBuf> {
-    let mut at = PathBuf::from("/");
-    let mut rest: Vec<OsString> = Vec::new();
-    let ahead = |rest: &mut Vec<OsString>, path: &FsPath| {
-        let parts: Vec<OsString> = path.components().map(|c| c.as_os_str().into()).collect();
-        rest.extend(parts.into_iter().rev());
-    };
-    ahead(&mut rest, path);
-    let mut links = 0;
     let mut missing = false;
-    while let Some(part) = rest.pop() {
-        if part == ".." {
-            if missing {
-                return None;
-            }
-            at.pop();
-            continue;
+    let walked = walk(FsPath::new("/"), path, |step| match step {
+        Step::Up => !missing,
+        Step::Into(next, _) if has_no_fixed_target(next) => false,
+        Step::Into(_, Ok(_)) => true,
+        Step::Into(_, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            missing = true;
+            true
         }
-        let next = at.join(&part);
-        if has_no_fixed_target(&next) {
-            return None;
-        }
-        match std::fs::symlink_metadata(&next) {
-            Ok(found) if found.is_symlink() => {
-                links += 1;
-                if links > MOST_LINKS {
-                    return None;
-                }
-                ahead(&mut rest, &std::fs::read_link(&next).ok()?);
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing = true,
-            Err(_) => return None,
-        }
-        at = next;
-    }
-    Some(at)
+        Step::Into(_, Err(_)) => false,
+    });
+    walked.ok().map(|walked| walked.end)
 }
 
 fn has_no_fixed_target(path: &FsPath) -> bool {
@@ -2626,6 +2599,18 @@ mod antigravity_seat {
         }
         symlink(s.worktree.join("src/main.rs"), s.worktree.join("main")).unwrap();
         assert_eq!(s.reads(&s.worktree.join("main")), Ok(()));
+    }
+
+    #[test]
+    fn a_path_is_followed_through_forty_links_and_no_more() {
+        let s = seat();
+        symlink("src/main.rs", s.worktree.join("1")).unwrap();
+        for at in 2..=41 {
+            symlink((at - 1).to_string(), s.worktree.join(at.to_string())).unwrap();
+        }
+
+        assert_eq!(s.reads(&s.worktree.join("40")), Ok(()));
+        s.refuses(&s.worktree.join("41"));
     }
 
     #[test]

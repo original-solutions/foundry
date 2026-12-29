@@ -16,6 +16,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 - `agy` sends its events through separate short commands, so a late one can arrive after the next turn began. The prompt's hook and the status line carry the time their command started, which the hidden `agy-started` command of `foundryd` reads. An idle status from before the turn does not end it.
 - A seat does not start in a worktree that holds a file `agy` would run or load as code: hooks, MCP servers or plugins in any of the four folders it searches, or `.gemini/config.json`. This is refused whether or not the pull request changed the file, because Foundry cannot turn it off.
 - Rules, skills, `AGENTS.md` and `GEMINI.md` instruct the model and run nothing. A repository may hold them, as this one does. A council with an Antigravity seat does not start when the pull request adds, changes or removes one, or changes a file that one of them links to, since the author would then be instructing their own reviewer. A link inside a linked folder is followed as well, and one whose target is gone still counts by where it points. A council with no Antigravity seat is not affected.
+- One walk follows links, for the check of a seat's read and for this look for changed instruction files. If each had its own, a file could be readable to the seat and unseen by the look. The walk stops at 40 links. A read past that is refused. An instruction link past that, or one that leads to itself, means the links were not read, and no Antigravity seat starts, whether or not the pull request changed the link. The look compares paths in any letter case, as a macOS disk does.
 - The protected paths of the council stay as they are. They say what a council may not merge by itself, for every provider. This rule says which reviewer may read a change.
 - A seat is not resumed on Antigravity. A seat whose process ended has lost its turn, and the council says so.
 - A seat does not start when `agy`'s version cannot be read, since what holds the seat was tested for a version. A person's session still starts.
@@ -37,5 +38,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 - `crates/foundryd/src/sessions/factory.rs`: `SeatFiles`, `resumed_seat`
 - `crates/foundryd/src/sessions/mod.rs`: `antigravity_seat_env`, `seat_files`
 - `crates/foundryd/src/sessions/turns.rs`: `prepare`
-- `crates/foundryd/src/api/council_review.rs`: `instructs_agy`, `FailedTurn`
+- `crates/foundryd/src/api/council_review.rs`: `instructs_agy`, `linked`, `FailedTurn`
+- `crates/foundryd/src/link_walk.rs`: `walk`, `MOST_LINKS`
+- `crates/foundryd/src/sessions/hooks.rs`: `follow`
 - `crates/foundryd/src/main.rs`: `AgyStarted`

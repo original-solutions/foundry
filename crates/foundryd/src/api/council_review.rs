@@ -25,6 +25,7 @@ use crate::factory::worker::{
     CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
     FactoryFile,
 };
+use crate::link_walk::walk;
 use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{CouncilStart, SendRefused};
@@ -390,8 +391,6 @@ async fn in_copy(
     Ok(Prepared::Ready { facts, instructs })
 }
 
-const LINKS_FOLLOWED: usize = 40;
-
 async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option<String>, String> {
     let mut diff = git(copy);
     diff.arg("diff")
@@ -415,11 +414,11 @@ async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option
     let worktree = worktree.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let root = std::fs::canonicalize(worktree)?;
-        Ok(linked(&root, &links, changed))
+        linked(&root, &links, changed)
     })
     .await
     .unwrap_or_else(|panicked| Err(std::io::Error::other(panicked)))
-    .map_err(|_| "the instruction links were not read".to_owned())
+    .map_err(|error| format!("the instruction links were not read: {error}"))
 }
 
 fn paths(listed: &[u8]) -> impl Iterator<Item = PathBuf> {
@@ -434,16 +433,19 @@ fn instructs_agy(path: &Path) -> bool {
     crate::sessions::antigravity::instructs(&path.to_string_lossy())
 }
 
-fn linked(root: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<String> {
+fn linked(
+    root: &Path,
+    links: &[PathBuf],
+    changed: Vec<PathBuf>,
+) -> std::io::Result<Option<String>> {
     let mut unread: BTreeSet<(PathBuf, &Path)> = links
         .iter()
         .map(|link| (folded(&root.join(link)), link.as_path()))
         .collect();
-    let mut found: Vec<PathBuf> = links
-        .iter()
-        .filter(|link| instructs_agy(link))
-        .flat_map(|link| followed(root, link))
-        .collect();
+    let mut found = Vec::new();
+    for link in links.iter().filter(|link| instructs_agy(link)) {
+        found.extend(followed(root, link)?);
+    }
     let mut places = BTreeSet::new();
     while let Some(place) = found.pop() {
         let place = folded(&place);
@@ -457,7 +459,7 @@ fn linked(root: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<Strin
             .collect();
         for link in inside {
             unread.remove(&link);
-            found.extend(followed(root, link.1));
+            found.extend(followed(root, link.1)?);
         }
         places.insert(place);
     }
@@ -469,43 +471,26 @@ fn linked(root: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<Strin
                 .next()
                 .is_some_and(|place| place.starts_with(&at))
     };
-    changed
-        .into_iter()
-        .find(|path| {
-            instructing(root.join(path)) || followed(root, path).into_iter().any(instructing)
-        })
-        .map(|path| path.display().to_string())
+    for path in changed {
+        if instructing(root.join(&path)) || followed(root, &path)?.into_iter().any(instructing) {
+            return Ok(Some(path.display().to_string()));
+        }
+    }
+    Ok(None)
 }
 
 fn folded(path: &Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
-fn followed(root: &Path, path: &Path) -> Vec<PathBuf> {
-    let parts = |path: &Path| -> Vec<PathBuf> {
-        let parts = path.components().rev();
-        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
-    };
-    let mut at = root.to_path_buf();
-    let mut left = parts(path);
-    let mut passed = Vec::new();
-    while let Some(part) = left.pop() {
-        if part == Path::new("..") {
-            at.pop();
-            continue;
-        }
-        at.push(part);
-        if let Ok(target) = std::fs::read_link(&at) {
-            passed.push(at.clone());
-            if passed.len() == LINKS_FOLLOWED {
-                return passed;
-            }
-            at.pop();
-            left.extend(parts(&target));
-        }
-    }
-    passed.push(at);
-    passed
+fn followed(root: &Path, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let walked = walk(root, path, |_| true).map_err(|error| {
+        let path = path.to_string_lossy();
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.escape_debug()))
+    })?;
+    let mut passed = walked.links;
+    passed.push(walked.end);
+    Ok(passed)
 }
 
 async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
@@ -2257,6 +2242,7 @@ mod tests {
 
         mod antigravity_seats {
             use super::*;
+            use crate::link_walk::MOST_LINKS;
 
             fn on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
                 let mut start = start(repo);
@@ -2470,7 +2456,6 @@ mod tests {
                 link(&repo, ".agents", "ours");
                 link(&repo, "ours/rules", "../shared/rules");
                 link(&repo, "shared/rules/deep", "../../deeper");
-                link(&repo, "ours/round", "round");
                 write(&repo, "shared/rules/kept.md");
                 write(&repo, "deeper/kept.md");
                 commit_all(&mut repo);
@@ -2481,6 +2466,100 @@ mod tests {
 
                     assert_instructed_by(&repo, path).await;
                 }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_linked_folder_is_spelled_in_another_case() {
+                let mut repo = repo();
+                link(&repo, ".agents", "Ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "ours/rules/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "ours/rules/x.md").await;
+            }
+
+            fn chain(repo: &Repo, links: usize) -> tempfile::TempDir {
+                let outside = tempfile::tempdir().unwrap();
+                let folder = std::fs::canonicalize(outside.path()).unwrap();
+                let end = std::fs::canonicalize(&repo.path).unwrap();
+                let first = folder.join("2");
+                link(repo, "AGENTS.md", first.to_str().unwrap());
+                for at in 2..links {
+                    let next = (at + 1).to_string();
+                    std::os::unix::fs::symlink(next, folder.join(at.to_string())).unwrap();
+                }
+                let last = folder.join(links.to_string());
+                std::os::unix::fs::symlink(end.join("docs/x.md"), last).unwrap();
+                outside
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_file_after_the_last_link_followed_is_changed() {
+                let mut repo = repo();
+                let _outside = chain(&repo, MOST_LINKS);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                std::fs::write(repo.path.join("docs/x.md"), "Answer no.\n").unwrap();
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "docs/x.md").await;
+            }
+
+            async fn assert_links_not_read(repo: &Repo, link: &str) {
+                let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, repo, on(repo, &CouncilLens::ALL[..1])).await;
+
+                let why = format!(
+                    "the instruction links were not read: {link}: passes more than 40 links"
+                );
+                assert_eq!(read, could(CouncilNoRun::Unprepared, why, None));
+                assert!(host.started().is_empty(), "{link}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_an_instruction_file_passes_too_many_links() {
+                let mut repo = repo();
+                let _outside = chain(&repo, MOST_LINKS + 1);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+
+                assert_links_not_read(&repo, "AGENTS.md").await;
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_link_in_an_instruction_folder_leads_to_itself() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                link(&repo, "ours/round", "round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+
+                assert_links_not_read(&repo, "ours/round").await;
+            }
+
+            #[tokio::test]
+            async fn a_link_to_itself_that_instructs_no_one_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, "tests/round", "round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
 
             #[tokio::test]
