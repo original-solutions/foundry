@@ -1420,9 +1420,7 @@ impl Gate<'_, '_> {
         else {
             return Ok(());
         };
-        if super::session_wrote(&read, req) {
-            return Ok(());
-        }
+        let wrote = super::session_wrote(&read, req);
         let Some(text) = read.text else {
             return Ok(());
         };
@@ -1430,7 +1428,7 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         if let Some(saved) = verdict_on(&file, req) {
-            if log.tail_of(req.k).is_none() {
+            if !wrote && log.tail_of(req.k).is_none() {
                 self.record(
                     Event::GateCleanupFailed {
                         dir: gate::name(self.run, req.k),
