@@ -338,6 +338,9 @@ stop_tree() {
   done
   for p in $known; do kill -KILL "$p" 2>/dev/null; done
 }
+oom_kills() {
+  awk '$1 == "oom_kill" { print $2 }' /proc/vmstat
+}
 exec 3>&2 2>/dev/null
 dir=
 trap 'rm -rf "$dir"' EXIT
@@ -345,6 +348,7 @@ trap 'exit 1' HUP INT TERM
 for command do
   printf '$ %s\n' "$command"
   dir=$(mktemp -d 2>&3) || exit 1
+  kills=$(oom_kills)
   /bin/sh -c "$command" 2>&3 3>&- &
   pid=$!
   ( sleep "$limit"; : > "$dir/killed"; stop_tree "$pid" ) &
@@ -358,6 +362,9 @@ for command do
   fi
   rm -rf "$dir"
   if [ "$code" -ne 0 ]; then
+    if [ "$(oom_kills)" -gt "$kills" ]; then
+      printf 'setup: the machine killed a process for lack of memory while %s ran\n' "$command"
+    fi
     printf 'setup failed: %s exited %s\n' "$command" "$code"
     exit "$code"
   fi
