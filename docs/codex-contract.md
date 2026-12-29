@@ -84,17 +84,17 @@ Five things differ from a real session:
 
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
-**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. A spent quota and a plan's limit were not produced, as the accounts had room.
+**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. Three tests of "C4, one attempt" have changed since, so their lines below say `not run yet`. A spent quota and a plan's limit were not produced, as the accounts had room.
 
 **The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". Run them on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
 
 - The build's lines of C1, C2, C7 and C10 passed.
 - In each of the build's lines of C4, the test printed a `PostModelRequest` that says `failed`. The lines themselves still say `failed`, because their tests also wait for a `Stop`, which Codex does not send and the spec no longer needs.
-- The build's lines of "C4, one attempt" passed, with tests that expect what the spec's row says. Three of them cannot pass before the change of #2535: a refused connection and a failed name lookup, which are tried 7 times and not once, and a failed call of another kind, which is followed by no `Stop`. So that change comes first.
+- The build's lines of "C4, one attempt" passed. Since #2535 its tests expect what the spec's row says.
 
 While running them, look at what a real check hook does too. For a call it allows, the build's hook prints nothing, where a Claude build's prints `permissionDecision: "allow"`. No row tries either answer on Codex.
 
-**Three lines of "C4, one attempt" failed, on both systems.** The spec says that no Codex seat or build ships until "A failed turn" is written again, so `CODEX_OPEN.seats` stays `false`. "The run of 2026-12-29" has the details.
+**Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Nobody has run them since. No Codex seat or build ships before they pass, so `CODEX_OPEN.seats` stays `false`.
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
@@ -220,10 +220,10 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_as_a_400_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | failed |
-| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | failed |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | failed |
+| C4, one attempt | A refused connection: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A refused connection: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A failed name lookup: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A failed name lookup: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | - | - | not run yet |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -236,8 +236,8 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_prompt_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | 0.180.0 | 2026-12-29 | failed |
-| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | failed |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | - | - | not run yet |
 | C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | macOS | - | - | not run yet |
 | C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | Linux | - | - | not run yet |
 | C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | macOS | - | - | not run yet |
@@ -252,10 +252,10 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | Linux | - | - | not run yet |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | macOS | - | - | not run yet |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A refused connection: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A refused connection: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A failed name lookup: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A failed name lookup: 7 attempts with one `request_id`, and each says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | - | - | not run yet |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | macOS | - | - | not run yet |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | Linux | - | - | not run yet |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | macOS | - | - | not run yet |
@@ -268,8 +268,8 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | Linux | - | - | not run yet |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | macOS | - | - | not run yet |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | Linux | - | - | not run yet |
-| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | macOS | - | - | not run yet |
-| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | Linux | - | - | not run yet |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | macOS | - | - | not run yet |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | Linux | - | - | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -584,7 +584,9 @@ Codex 0.180.0 with the model `gpt-6.3-astra`, at `96cc61cb3`, on macOS and on Li
 **A seat does not always make one attempt.** With both retry settings at 0:
 
 - **A refused connection and a failed name lookup are tried again.** Each attempt has its own `PreModelRequest` and its own failed `PostModelRequest`, with the same `request_id` and `attempt_number` counting up. The test saw a second attempt within its 15 seconds. On Linux a refused connection was then watched for 200 seconds: 7 attempts, as many as with the settings at 1, and no `Stop`. So the first failed `PostModelRequest` is not yet the failed turn.
-- **A turn whose compaction fails ends without a `Stop`.** The failed call is told apart: its `kind` is `foreground_compaction`, and its `thread_id` is the `session_id`. After it only the turn's `UserPromptSubmit` arrived, and nothing more within 240 seconds. The rule for a failed turn does not take in that `kind`, so it would miss this one.
+- **A turn whose compaction fails ends without a `Stop`.** The failed call is told apart: its `kind` is `foreground_compaction`, and its `thread_id` is the `session_id`. After it only the turn's `UserPromptSubmit` arrived, and nothing more within 240 seconds. The rule for a failed turn did not take in that `kind` on that day, so it would have missed this one.
+
+Since #2535 the rule takes in both: a dead connection is the failed turn from its seventh attempt on, and a failed `foreground_compaction` call is read as a `sampling` one is: at once, unless its error is the dead connection's, which waits for the seventh attempt in both kinds. The three tests that failed in this run now expect 7 attempts, and no `Stop` after a failed compaction. The two of a dead connection wait 240 seconds after the seventh attempt for an eighth, and print the time between the attempts. This run counted to 7 only for a refused connection on Linux, so 7 for a failed name lookup and on macOS is still to be seen.
 
 **What passed.** Every line of C1, C2, C7, C9 and C11 did. In "C4, one attempt" every other failure that was produced made one attempt and one failed `PostModelRequest`. A sub-agent's failed call has the main session's `session_id` and a `thread_id` of its own, and the main turn went on to its `Stop`. The texts are those recorded with one retry.
 
