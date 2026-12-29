@@ -567,6 +567,49 @@ mod review_settles {
         assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), []);
     }
 
+    fn chose(k: u32, ids: &[&str]) -> String {
+        Step::ReviewSettlesSent {
+            k,
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn a_posted_round_that_was_sent_no_settles_leaves_them_to_the_next_round() {
+        let rig = Rig::on_fake();
+        rig.step(&run(1), &reviewed(1, 5));
+        rig.step(&run(2), &answered());
+        rig.step(&run(2), &chose(1, &[]));
+        rig.step(&run(2), &reviewed(1, 6));
+        assert_eq!(kept_settles(&rig.ctx(), &run(2), 12, 2).unwrap(), kept());
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 1).unwrap(), kept());
+        rig.step(&run(2), &chose(2, &["F3", "F1"]));
+        rig.step(&run(2), &reviewed(2, 6));
+        assert_eq!(
+            kept_settles(&rig.ctx(), &run(2), 12, 3).unwrap(),
+            kept(),
+            "round 2 was sent them and posted nothing"
+        );
+        rig.step(&run(3), &chose(1, &["F3", "F1"]));
+        rig.step(&run(3), &reviewed(1, 6));
+        assert_eq!(
+            kept_settles(&rig.ctx(), &run(3), 12, 2).unwrap(),
+            kept(),
+            "nor did the next attempt"
+        );
+        rig.step(&run(3), &chose(2, &["F3", "F1"]));
+        rig.step(&run(3), &reviewed(2, 7));
+        assert_eq!(kept_settles(&rig.ctx(), &run(3), 12, 3).unwrap(), []);
+        rig.step(&run(3), &chose(3, &[]));
+        rig.step(&run(3), &reviewed(3, 7));
+        assert_eq!(
+            kept_settles(&rig.ctx(), &run(3), 12, 4).unwrap(),
+            [],
+            "round 3 owed none and posted nothing"
+        );
+    }
+
     #[test]
     fn a_settle_names_who_made_it_unless_foundry_director_did() {
         for (director, ruled) in [

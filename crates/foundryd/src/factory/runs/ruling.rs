@@ -86,6 +86,10 @@ pub fn settled_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
     settled
 }
 
+pub(super) fn owed_rulings(events: &[RunEvent], round: u32) -> Vec<ReviewSettle> {
+    settled_rulings(events, round)
+}
+
 pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {
     let step = step_text(event).map(|text| Step::parse(&text));
     let Some((k, settles)) = step.and_then(settled_by) else {
@@ -2177,7 +2181,7 @@ mod director_words {
 mod review_settles {
     use foundry_proto::factory::{RunEvent, RunId};
 
-    use super::{arbiter_settled, settled_rulings};
+    use super::{arbiter_settled, owed_rulings, settled_rulings};
     use crate::factory::ledger::events::Event;
     use crate::factory::ledger::steps::{Ruled, Ruling, Step};
     use crate::workspaces::ReviewSettle;
@@ -2283,6 +2287,33 @@ mod review_settles {
         assert_eq!(arbiter_settled(&events, 2), 1);
         assert_eq!(settled_rulings(&events, 3), []);
         assert_eq!(arbiter_settled(&events, 3), 0);
+    }
+
+    #[test]
+    fn a_saved_round_that_was_sent_no_settles_leaves_the_ruling_owed_and_not_counted() {
+        let chose = |ms, k, ids: &[&str]| {
+            let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+            step(ms, Step::ReviewSettlesSent { k, ids })
+        };
+        let mut events = vec![
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            chose(2, 2, &[]),
+            saved(3, 2),
+        ];
+        assert_eq!(owed_rulings(&events, 3), [settle("F1", "r")]);
+        assert_eq!(arbiter_settled(&events, 3), 0);
+        events.extend([chose(4, 3, &["F1"]), saved(5, 3)]);
+        assert_eq!(owed_rulings(&events, 3), [settle("F1", "r")]);
+        assert_eq!(owed_rulings(&events, 4), []);
+    }
+
+    #[test]
+    fn a_saved_round_with_no_recorded_choice_ends_what_is_owed() {
+        let events = [
+            ruled(1, 1, Some(COMMENT), &[("F1", Ruled::Wrong, "r")]),
+            saved(2, 2),
+        ];
+        assert_eq!(owed_rulings(&events, 3), []);
     }
 
     #[test]
