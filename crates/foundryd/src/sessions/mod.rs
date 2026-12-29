@@ -759,7 +759,14 @@ impl Inner {
                 self.prepare_claude(id, workspace, worktree, prompt, parts)
                     .await?
             }
-            Provider::Codex if factory.is_none_or(|f| f.args == factory::FactoryArgs::Council) => {
+            Provider::Codex
+                if factory.is_none_or(|f| {
+                    matches!(
+                        f.args,
+                        factory::FactoryArgs::Council | factory::FactoryArgs::Local
+                    )
+                }) =>
+            {
                 self.prepare_codex(id, workspace, worktree, model, prompt, parts)
                     .await?
             }
@@ -1243,12 +1250,31 @@ impl Inner {
             }
         };
         let shared = self.on_store(|store| store.settings_shared()).await?;
+        let build = parts
+            .factory
+            .filter(|factory| factory.args == factory::FactoryArgs::Local);
+        let (accounts, names) = match build {
+            Some(_) => (
+                self.login.config_dirs().await?,
+                self.fleet_names(&shared.machines).await,
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
         let home = PathBuf::from(&account.account.directory);
         let profile = codex::profile_path(&home, id);
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let key = account.key.clone();
-        let given_values: Vec<String> = key.iter().map(|key| key.value.clone()).collect();
+        let gh_token = build
+            .into_iter()
+            .flat_map(|factory| factory.env.iter())
+            .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
+            .map(|(_, value)| value.clone());
+        let given_values: Vec<String> = key
+            .iter()
+            .map(|key| key.value.clone())
+            .chain(gh_token.clone())
+            .collect();
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
@@ -1259,7 +1285,7 @@ impl Inner {
                 .factory
                 .map(|factory| factory.effort.clone())
                 .or_else(|| choice.effort.clone());
-            let seat = parts.factory.map(|factory| factory::SeatFiles {
+            let own = parts.factory.map(|factory| factory::SeatFiles {
                 folder: factory::folder(&self.dir, id),
                 mark: factory.mark,
                 workspace,
@@ -1267,6 +1293,25 @@ impl Inner {
                 hider: self.hider().also(token.clone()),
             });
             let command = self.config.codex.clone();
+            let (seat, build) = match (own, build) {
+                (Some(own), Some(factory)) => (
+                    None,
+                    Some(factory::BuildFiles {
+                        own,
+                        data: data.clone(),
+                        given: given.clone(),
+                        comment: factory.comment,
+                        listed: factory.hub.clone(),
+                        hub_home: hub_home.clone(),
+                        accounts,
+                        names,
+                        suite_elsewhere: factory.suite_elsewhere,
+                        skills_folder: skills_folder.clone(),
+                        command: command.clone(),
+                    }),
+                ),
+                (own, _) => (own, None),
+            };
             let before = parts
                 .resume
                 .map(|resume| codex::profile_path(&home, resume.from));
@@ -1276,14 +1321,32 @@ impl Inner {
                         what: format!("{}: resolve the worktree", worktree.display()),
                         source,
                     })?;
-                let place = seat.map(|seat| seat.write(&resolved)).transpose()?;
-                let prompt = match place.as_ref().and_then(|place| place.body.as_ref()) {
+                let worktree = resolved.to_str().ok_or_else(|| {
+                    SessionError::Refused(
+                        "the worktree's path is not text, so a Codex profile cannot name it."
+                            .into(),
+                    )
+                })?;
+                let seat = seat.map(|seat| seat.write(&resolved)).transpose()?;
+                let build = build
+                    .map(|build| build.write(&resolved, &shared))
+                    .transpose()?;
+                let place = seat.as_ref().or(build.as_ref().map(|build| &build.own));
+                let prompt = match place.and_then(|place| place.body.as_ref()) {
                     Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
                     None => prompt,
                 };
+                let prompt = match (&build, prompt) {
+                    (Some(build), Some(line)) => Some(codex::build_prompt(
+                        &line,
+                        build.stage.as_deref(),
+                        worktree,
+                    )?),
+                    (_, prompt) => prompt,
+                };
                 let first = match prompt {
                     Some(prompt) => {
-                        let path = match &place {
+                        let path = match place {
                             Some(place) => place.messages.join("first.md"),
                             None => prompt_file(&claude::private_dir(&dir)?, id),
                         };
@@ -1300,26 +1363,26 @@ impl Inner {
                     .iter()
                     .map(|key| (codex::KEY_VAR, key.value.clone()))
                     .collect();
-                let given_json = claude::given_json(None, None, &inherited);
+                let given_json = claude::given_json(None, gh_token.as_deref(), &inherited);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
-                let worktree = resolved.to_str().ok_or_else(|| {
-                    SessionError::Refused(
-                        "the worktree's path is not text, so a Codex profile cannot name it."
-                            .into(),
-                    )
-                })?;
                 let lessons;
                 let program;
-                let bounds = match &place {
-                    Some(place) => {
+                let bounds = match (&build, &seat) {
+                    (Some(build), _) => codex::Bounds::Build {
+                        messages: named_in_profile("a Codex build", Some(&build.own.messages))?,
+                        lessons: build.lessons.as_deref(),
+                        files: &build.files,
+                        hosts: &build.hosts,
+                    },
+                    (None, Some(place)) => {
                         program =
                             codex::program_folder(&command, std::env::var_os("PATH").as_deref());
                         codex::Bounds::Seat {
-                            messages: named_in_profile(Some(&place.messages))?,
-                            program: named_in_profile(program.as_deref())?,
+                            messages: named_in_profile("a Codex seat", Some(&place.messages))?,
+                            program: named_in_profile("a Codex seat", program.as_deref())?,
                         }
                     }
-                    None => {
+                    (None, None) => {
                         let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
                         lessons = match &seen {
                             Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
@@ -1339,7 +1402,7 @@ impl Inner {
                     key: key.as_ref(),
                 }
                 .write(&profile)?;
-                Ok((first, place.map(|place| place.messages)))
+                Ok((first, place.map(|place| place.messages.clone())))
             })
             .await
         };
@@ -1365,7 +1428,7 @@ impl Inner {
                 first,
                 account,
                 start_in,
-                build: false,
+                build: build.is_some(),
             }),
         })
     }
@@ -3335,12 +3398,11 @@ fn prepare_lessons(
     Ok((resolved, prompt))
 }
 
-fn named_in_profile(path: Option<&Path>) -> Result<&str, SessionError> {
+fn named_in_profile<'a>(who: &str, path: Option<&'a Path>) -> Result<&'a str, SessionError> {
     path.and_then(Path::to_str).ok_or_else(|| {
-        SessionError::Refused(
-            "a folder a Codex seat reads is not found or its path is not text, so its profile cannot name it."
-                .into(),
-        )
+        SessionError::Refused(format!(
+            "a folder {who} reads is not found or its path is not text, so its profile cannot name it."
+        ))
     })
 }
 

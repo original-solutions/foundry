@@ -756,6 +756,31 @@ pub(super) fn first_message(
     Ok((line, Some(prompt.to_owned())))
 }
 
+pub(super) fn build_prompt(
+    line: &str,
+    stage: Option<&Path>,
+    worktree: &str,
+) -> Result<String, SessionError> {
+    let Some(args) = line.strip_prefix("/factory-build ") else {
+        return Ok(line.to_owned());
+    };
+    let stage = stage.ok_or_else(|| {
+        SessionError::Refused(
+            "this machine's skills hub was not found, so a Codex build has no skill to follow."
+                .into(),
+        )
+    })?;
+    let skill = stage
+        .join(".claude/skills")
+        .join(crate::skills::hub::FACTORY_BUILD)
+        .join("SKILL.md");
+    Ok(format!(
+        "Read {} and follow it with these arguments: {}. If {worktree} has an AGENTS.md, read it first and follow it.",
+        skill.display(),
+        args.trim()
+    ))
+}
+
 fn one_try(curl_config: &Path) -> String {
     format!(
         "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 2 -K {} -X POST --data-binary @- \

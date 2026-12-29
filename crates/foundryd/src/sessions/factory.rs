@@ -455,6 +455,12 @@ pub(super) struct SeatPlace {
 
 impl SeatFiles {
     pub(super) fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
+        let place = self.place(true)?;
+        write_seat(place.folder(), worktree)?;
+        Ok(place)
+    }
+
+    fn place(&self, gate: bool) -> Result<SeatPlace, SessionError> {
         let messages = claude::private_dir(&self.folder.join(MESSAGES))?;
         let folder = messages.parent().unwrap_or(&self.folder);
         let body = write_files(
@@ -463,11 +469,117 @@ impl SeatFiles {
             self.workspace,
             self.body.as_deref(),
             &self.hider,
-            true,
+            gate,
         )?;
-        write_seat(folder, worktree)?;
         Ok(SeatPlace { messages, body })
     }
+}
+
+impl SeatPlace {
+    fn folder(&self) -> &Path {
+        self.messages.parent().unwrap_or(&self.messages)
+    }
+}
+
+pub(super) struct BuildFiles {
+    pub own: SeatFiles,
+    pub data: PathBuf,
+    pub given: PathBuf,
+    pub comment: Option<u64>,
+    pub listed: Option<crate::skills::hub::Listed>,
+    pub hub_home: Option<OsString>,
+    pub accounts: Vec<PathBuf>,
+    pub names: Vec<String>,
+    pub suite_elsewhere: bool,
+    pub skills_folder: PathBuf,
+    pub command: Vec<String>,
+}
+
+pub(super) struct BuildPlace {
+    pub own: SeatPlace,
+    pub files: codex::Files,
+    pub hosts: Vec<String>,
+    pub lessons: Option<String>,
+    pub stage: Option<PathBuf>,
+}
+
+impl BuildFiles {
+    pub(super) fn write(
+        self,
+        worktree: &Path,
+        shared: &SharedSettings,
+    ) -> Result<BuildPlace, SessionError> {
+        let refused = |why: &str| SessionError::Refused(why.into());
+        let project = self.own.mark.project().ok_or_else(|| {
+            refused("a Codex build works for a project, and this start names none.")
+        })?;
+        let data = canonical(&self.data)?;
+        let own = self.own.place(false)?;
+        let folder = own.folder();
+        if let Some(comment) = self.comment {
+            write_asking_comment(folder, comment)?;
+        }
+        let home = crate::skills::hub::service_home(self.hub_home.clone()).ok_or_else(|| {
+            refused(
+                "this user has no home folder, so the credentials a factory session must not read cannot be told.",
+            )
+        })?;
+        let credentials = claude::credential_paths(&home, &self.accounts);
+        let listed = self
+            .listed
+            .or_else(|| crate::skills::hub::find(self.hub_home));
+        let seen = claude::hub_seen(&data, listed)?;
+        let clone = crate::workspaces::clone_path(&data, project);
+        let bounds = claude::Bounds {
+            worktree,
+            folder,
+            data: &data,
+            clone: &clone,
+            credentials: &credentials,
+            seen: seen.as_ref(),
+            machines: &shared.machines,
+            names: &self.names,
+        };
+        let sandbox = claude::sandbox(&bounds)?;
+        let reach = claude::Reach {
+            suite_elsewhere: self.suite_elsewhere,
+            lessons: None,
+            ..claude::reach(&bounds, Some(&sandbox))
+        };
+        claude::write_reach(folder, &reach)?;
+        let search = std::env::var_os("PATH");
+        let program = codex::program_folder(&self.command, search.as_deref()).ok_or_else(|| {
+            refused("the folder of this machine's Codex is not found, so a Codex build cannot be let read it.")
+        })?;
+        let given = match (folder.parent(), self.given.file_name()) {
+            (Some(sessions), Some(name)) => sessions.join(name),
+            _ => self.given,
+        };
+        let files = codex::build_files(&codex::BuildPlaces {
+            reach: &reach,
+            data: &data,
+            given: &given,
+            program: &program,
+        })?;
+        let lessons = match &seen {
+            Some(seen) => Some(super::prepare_lessons(&self.skills_folder, seen, shared)?.1),
+            None => None,
+        };
+        Ok(BuildPlace {
+            own,
+            files,
+            hosts: reach.hosts,
+            lessons,
+            stage: seen.map(|seen| seen.stage),
+        })
+    }
+}
+
+fn canonical(folder: &Path) -> Result<PathBuf, SessionError> {
+    std::fs::canonicalize(folder).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the folder", folder.display()),
+        source,
+    })
 }
 
 fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
@@ -1251,6 +1363,13 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+fn is_a_builds(mark: &Path) -> bool {
+    std::fs::read_to_string(mark)
+        .ok()
+        .and_then(|text| Mark::read(&text))
+        .is_some_and(|mark| mark.kind == Some(MarkKind::Build))
+}
+
 pub(super) async fn resumed_seat(
     inner: &Arc<Inner>,
     worktree: &Path,
@@ -1264,14 +1383,15 @@ pub(super) async fn resumed_seat(
     let profile = codex::profile_path(Path::new(&account.directory), resume.from);
     let mark = folder(&inner.dir, resume.from).join(MARK);
     let (seat, effort) = blocking(move || {
-        let seat = codex::is_a_seats(&profile) || mark.try_exists().unwrap_or(true);
+        let build = codex::is_a_builds(&profile) || is_a_builds(&mark);
+        let seat = codex::is_a_seats(&profile) || (!build && mark.try_exists().unwrap_or(true));
         (seat, codex::effort_of(&profile))
     })
     .await?;
     if !seat {
         return Ok(None);
     }
-    may_start(inner, worktree, false).await?;
+    may_start(inner, worktree, None).await?;
     let effort = effort.ok_or_else(|| {
         SessionError::Refused(
             "this council seat's Codex profile is gone, so it cannot be resumed.".into(),
@@ -1293,16 +1413,17 @@ pub(super) async fn resumed_seat(
 async fn may_start(
     inner: &Arc<Inner>,
     worktree: &Path,
-    sandboxed: bool,
+    sandboxed: Option<Provider>,
 ) -> Result<(), SessionError> {
     let (home, worktree) = (inner.git_home(), worktree.to_path_buf());
-    let sandbox = inner.config.sandbox.clone().filter(|_| sandboxed);
+    let claudes = sandboxed.is_some_and(|provider| provider != Provider::Codex);
+    let sandbox = inner.config.sandbox.clone().filter(|_| claudes);
     blocking(move || {
         owner_setup_refusal(home.as_deref(), &worktree)?;
         sandbox_refusal(sandbox.as_ref())
     })
     .await??;
-    if sandboxed {
+    if sandboxed.is_some() {
         inner
             .link_check()
             .run()
@@ -1323,9 +1444,9 @@ async fn local_launch(
     let (login, data) = (start.login.clone(), inner.data.clone());
     let hub_home = inner.hub_home();
     let id = SessionId::random();
-    let own = folder(&inner.dir, id);
+    let (dir, provider) = (inner.dir.clone(), start.provider);
     let starting = inner.clone();
-    may_start(inner, worktree, true).await?;
+    may_start(inner, worktree, Some(provider)).await?;
     let (env, hub) = blocking(move || {
         let hub = crate::skills::hub::find(hub_home)
             .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
@@ -1339,6 +1460,12 @@ async fn local_launch(
         match secrets {
             Some(secrets) => {
                 let identities = &starting.identities;
+                let (data, dir) = if provider == Provider::Codex {
+                    (canonical(&data)?, claude::private_dir(&dir)?)
+                } else {
+                    (data, dir)
+                };
+                let own = folder(&dir, id);
                 let env = factory_env(secrets.as_ref(), &login, &data, &own, identities)?;
                 Ok((env, hub))
             }
@@ -1445,6 +1572,10 @@ impl Sessions {
             .unwrap_or(0);
         let inner = self.inner.clone();
         let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
+        let start = FactoryStart {
+            provider: resume.provider,
+            ..start
+        };
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
@@ -1806,7 +1937,7 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let local = kind.args == FactoryArgs::Local;
-            may_start(&inner, &worktree, local).await?;
+            may_start(&inner, &worktree, local.then_some(kind.provider)).await?;
             let mut launch = kind.launch(start.effort, generation, first_body);
             if local {
                 let own = local_env(&inner.data, &folder(&inner.dir, launch.id));
