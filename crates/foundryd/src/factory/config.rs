@@ -3270,7 +3270,7 @@ factory:
                 every_check_but("test (3)", Some("pending")),
                 every_check_but("test (3)", None),
                 every_check_but("changes", None),
-                every_check_but("test (3)", None) + "\nsuccess test (30)",
+                every_check_but("test (3)", None) + "\nsuccess test (3) again\nsuccess test",
                 "success changes".to_string(),
                 format!("{}\npending lint", every_check_passed()),
             ];

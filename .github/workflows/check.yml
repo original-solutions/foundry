@@ -18,16 +18,19 @@
 #            file that every suite depends on changed, and when a check did not pass on the commit
 #            the change is built on, or none ran there: a suite with nothing to do would succeed on
 #            top of a failure it never saw, and the merge queue would merge it. For the same reason
-#            every flag is true while that commit is main's tip and its checks have not finished:
-#            the queue does not rebuild a change on the tip when the tip fails later. It does
-#            rebuild one that is built on a candidate that fails, so that one is narrowed.
+#            every flag is true while that commit is main's tip and a check in CHECKS has not passed
+#            on it: the queue does not rebuild a change on the tip when the tip fails later. It does
+#            rebuild one that is built on a candidate that fails, so that one is narrowed. A check
+#            that has not started counts as not passed: until this job ends, GitHub lists no other
+#            check of a commit.
 #            Tests in crates/foundryd/src/factory/config.rs run its script. They fail when its
-#            module lists differ from the ones macos-check and release-cfg test, and when no flag
-#            is set for: a file outside crates/ that a Rust test names through include_str!,
-#            include_bytes! or CARGO_MANIFEST_DIR; a file that docs/code-map.md or an ADR names; one
-#            of the daemon files the web tests read; a path that README.md or docs/specs/README.md
-#            names, when it is deleted. No test finds any other file that a web or e2e test reads
-#            from outside web/: add it to the web or e2e rule by hand
+#            module lists differ from the ones macos-check and release-cfg test, when CHECKS differs
+#            from factory.required_checks, and when no flag is set for: a file outside crates/ that
+#            a Rust test names through include_str!, include_bytes! or CARGO_MANIFEST_DIR; a file
+#            that docs/code-map.md or an ADR names; one of the daemon files the web tests read; a
+#            path that README.md or docs/specs/README.md names, when it is deleted. No test finds
+#            any other file that a web or e2e test reads from outside web/: add it to the web or e2e
+#            rule by hand
 #   lint     cargo fmt --all --check, cargo clippy
 #   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
 #            run are in progress at once, as changes ends before the others start, so two
@@ -128,8 +131,15 @@ jobs:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
           MACOS_TESTS: daemon|cli|service|update|holder
           RELEASE_CFG_MODULES: daemon|tailscale|secrets
+          CHECKS: changes|lint|test (1)|test (2)|test (3)|test (4)|release-cfg (1)|e2e|web|macos-check
         run: |
           base='' head='' paths='' deleted='' all=false
+          unfinished() {
+            sed -n 's/^pending //p' <<<"$checks"
+            tr '|' '\n' <<<"$CHECKS" | while IFS= read -r name; do
+              grep -qxF "success $name" <<<"$checks" || echo "$name"
+            done
+          }
           case "$EVENT:$REF" in
             pull_request:*) base=$PR_BASE head=$PR_HEAD ;;
             # A queue candidate is one commit on top of the tip, or of the candidate before it.
@@ -143,16 +153,16 @@ jobs:
             all=true
           # 15368 is GitHub Actions, the app whose checks the factory reads.
           elif ! built_on=$(git merge-base "$base" "$head") ||
-            ! conclusions=$(gh api "repos/$GITHUB_REPOSITORY/commits/$built_on/check-runs?per_page=100&filter=latest&app_id=15368" \
-              --jq '.check_runs[] | .conclusion // "pending"'); then
+            ! checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$built_on/check-runs?per_page=100&filter=latest&app_id=15368" \
+              --jq '.check_runs[] | (.conclusion // "pending") + " " + .name'); then
             echo "the checks of the commit this is built on cannot be read: every suite runs"
             all=true
-          elif grep -qvxE 'success|pending' <<<"$conclusions"; then
+          elif grep -qvE '^(success|pending) ' <<<"$checks"; then
             echo "a check did not pass, or none ran, on $built_on, which this is built on: every suite runs"
             all=true
-          elif grep -qx pending <<<"$conclusions" &&
-            [ "$(git rev-parse -q --verify refs/remotes/origin/main || echo "$built_on")" = "$built_on" ]; then
-            echo "the checks of main's tip $built_on, which this is built on, have not finished: every suite runs"
+          elif [ "$(git rev-parse -q --verify refs/remotes/origin/main || echo "$built_on")" = "$built_on" ] &&
+            [ -n "$(unfinished)" ]; then
+            echo "not every check has passed yet on main's tip $built_on, which this is built on: every suite runs"
             all=true
           fi
           touches() { grep -qE "^($1)" <<<"$paths"; }
@@ -168,10 +178,11 @@ jobs:
             fi | tee -a "$GITHUB_OUTPUT"
           }
           shared='crates/foundry-(proto|holder|fake-agent)/'
-          # The Rust tests also read the web's shared cases and generated files, some documents, and
-          # every file that the ADRs and docs/code-map.md name. The web tests also read every
-          # Markdown page, the guide's images, the flow board's reference and three daemon files.
-          rust='crates/|web/|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(agent-providers|antigravity|grok)\.md$)'
+          # The Rust tests also read the web's shared cases and generated files, some documents, both
+          # index pages (README.md and docs/specs/README.md), and every file that the ADRs and
+          # docs/code-map.md name. The web tests also read every Markdown page, the guide's images,
+          # the flow board's reference and three daemon files.
+          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok)\.md$)'
           web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
           if [ -n "$deleted" ]; then
             web='.*'
