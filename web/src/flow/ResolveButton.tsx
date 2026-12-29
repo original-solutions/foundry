@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { resolveConflictsRun } from "../api";
-import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
+import { forgetNow, forgetUnheld, settled, useForgetRefused } from "./forgetRefused";
 import { LucideGitPullRequestArrow } from "./icons";
 import { look } from "./look";
 import { TONE } from "./needText";
@@ -20,7 +20,7 @@ function useResolveState(run: string) {
 export function ResolveButton({ run }: { run: string }) {
   const client = useQueryClient();
   const mutationKey = keyOf(run);
-  const resolve = useMutation({ mutationKey, mutationFn: resolveConflictsRun });
+  const resolve = useMutation({ mutationKey, mutationFn: resolveConflictsRun, onSettled: () => forgetUnheld(client, mutationKey) });
   useForgetRefused(mutationKey, settled);
   const { asked, resolving } = useResolveState(run);
   return (
