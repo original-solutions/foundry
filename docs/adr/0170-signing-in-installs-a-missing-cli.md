@@ -1,6 +1,6 @@
 # 170. Signing in installs a missing CLI
 
-Status: accepted, 2026-12-28
+Status: accepted, 2026-12-28. Amended by [ADR 0171](0171-signing-in-to-grok-installs-a-missing-grok.md): Grok has a row too, and the installer gets no name that the sign-in sets.
 
 ## Context
 
