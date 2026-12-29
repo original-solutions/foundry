@@ -14,6 +14,7 @@ use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
 use crate::factory::github::{RefCheck, RefCheckState};
 use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::steps::QueueHeldKind;
 use crate::factory::lifecycle::depends_on;
 use crate::factory::lifecycle::state::State;
 use crate::factory::runs::gating;
@@ -30,15 +31,51 @@ pub struct Queues {
     pub(super) landings: BTreeMap<(u64, u32), Landing>,
     pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,
     pub(super) shown: BTreeMap<RunId, RunQueue>,
+    pub(super) capped: BTreeSet<RunId>,
     pub(super) faults: BTreeMap<String, String>,
     pub(super) failing: BTreeMap<u64, Failing>,
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) branch: Option<String>,
     pub(super) closed: Option<u64>,
+    pub(super) judged_under: Option<u64>,
     pub(super) landed: BTreeMap<u64, landed::Read>,
     pub(super) verified: BTreeSet<String>,
     pub(super) untested: Option<(u64, String)>,
     pub(super) orders: Orders,
+}
+
+impl Queues {
+    pub(in crate::factory) fn shown(&self, run: &RunId) -> Option<&RunQueue> {
+        self.shown.get(run)
+    }
+
+    pub(in crate::factory) fn judged_under(&self, generation: u64) -> bool {
+        self.judged_under == Some(generation)
+    }
+
+    pub(super) fn judge_under(&mut self, generation: u64) {
+        if !self.judged_under(generation) {
+            self.shown.clear();
+            self.capped.clear();
+            self.judged_under = Some(generation);
+        }
+    }
+
+    pub(in crate::factory) fn sent_back_twice(&self, run: &RunId) -> bool {
+        self.capped.contains(run)
+            || self.shown(run).is_some_and(|card| {
+                card.holds
+                    .iter()
+                    .any(|hold| history::holds_for(&hold.key, QueueHeldKind::SentBackTwice))
+            })
+    }
+
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub(in crate::factory) fn show(&mut self, generation: u64, run: &RunId, card: RunQueue) {
+        self.judge_under(generation);
+        self.shown.insert(run.clone(), card);
+    }
 }
 
 #[derive(Clone, Debug)]

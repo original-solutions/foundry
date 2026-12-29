@@ -32,8 +32,16 @@ pub struct PutAside {
 
 impl PutAside {
     pub fn key(&self) -> String {
-        format!("{}:{}", self.kind, self.k)
+        format!("{}{}", key_prefix(self.kind), self.k)
     }
+}
+
+fn key_prefix(kind: QueueHeldKind) -> String {
+    format!("{kind}:")
+}
+
+pub fn holds_for(key: &str, kind: QueueHeldKind) -> bool {
+    key.starts_with(&key_prefix(kind))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

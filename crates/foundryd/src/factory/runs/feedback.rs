@@ -279,7 +279,7 @@
 //! `a_refused_comment_followed_by_a_sendable_edit_sends_the_edit` and
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{RunEvent, RunId, RunQueue, RunQueueState};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
@@ -313,6 +313,7 @@ use crate::factory::ledger::steps::{QueueSentBack, ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
+use crate::factory::queue::history;
 use crate::factory::worker::{Guard, Target};
 use crate::sessions::factory::{BODY_PATH, SendRefused};
 
@@ -421,11 +422,33 @@ fn cause_step(event: &RunEvent) -> Option<CauseStep> {
     CauseStep::deserialize(event.cause.as_ref()?.get("step")?).ok()
 }
 
-pub(in crate::factory) fn resolves_unasked(ctx: &RunContext<'_>, run: &RunId) -> bool {
-    ctx.reads().should_auto_resolve(run)
-        && ctx.settings.project.merge_queue.is_off()
-        && !ctx.settings.project.paused
+pub(in crate::factory) fn resolves_unasked(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> bool {
+    let project = &ctx.settings.project;
+    let reads = ctx.reads();
+    reads.should_auto_resolve(run)
+        && !project.paused
         && !ctx.settings.fleet.paused
+        && (project.merge_queue.is_off()
+            || reads.queue.judged_under(ctx.ledger.generation())
+                && !reads.queue.sent_back_twice(run)
+                && history::read(events).now.joined.is_none()
+                && super::gating::gate_pass(events, ctx.config.review).is_some_and(|pass| {
+                    reads
+                        .queue
+                        .shown(run)
+                        .is_some_and(|card| card.head == pass.head && outside_the_queue(card))
+                }))
+}
+
+fn outside_the_queue(card: &RunQueue) -> bool {
+    match card.state {
+        RunQueueState::Out | RunQueueState::Person => true,
+        RunQueueState::Testing | RunQueueState::Waiting | RunQueueState::Unknown => false,
+    }
 }
 
 fn regating(seen: &Seen) -> bool {
@@ -1293,7 +1316,7 @@ fn read_and_decide(
     let now = clock_ms(ctx);
     let log = ReadLog::read(events);
     let unasked = waits_unasked(events);
-    let mut asked = conflicts_pending(events) && (!unasked || resolves_unasked(ctx, run));
+    let mut asked = conflicts_pending(events) && (!unasked || resolves_unasked(ctx, run, events));
     let due = log.due(generation, now, ctx.settings.fleet.feedback_seconds);
     let mut early = None;
     if !due {
