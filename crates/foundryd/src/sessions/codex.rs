@@ -11,6 +11,7 @@ use toml::{Table, Value};
 
 use crate::codex_auth::HOME_VAR;
 
+use super::factory::{BuildAt, BuildSources};
 use super::state::Hook;
 use super::{SessionError, claude};
 
@@ -669,13 +670,13 @@ pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String>
 pub(crate) fn build_check(
     codex: &[String],
     home: &Path,
-    user_home: &Path,
+    sources: &BuildSources,
 ) -> Result<Check, String> {
-    let program = check_program(codex)?;
-    let said = |error: SessionError| error.to_string();
+    check_program(codex)?;
     let data = home
         .parent()
         .ok_or("the Codex home has no folder above it")?;
+    let data = made(data)?;
     let place = made(&home.join(BUILD_CHECK))?;
     let clone = place.join("clone.git");
     let own = made(&clone.join("worktrees/tree"))?;
@@ -697,36 +698,24 @@ pub(crate) fn build_check(
         std::fs::write(&file, text)
             .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
     }
-    let credentials = claude::credential_paths(user_home, &[]);
-    let bounds = claude::Bounds {
-        worktree: &worktree,
-        folder: &folder,
-        data,
-        clone: &clone,
-        credentials: &credentials,
-        seen: None,
-        machines: &[],
-        names: &[],
-    };
-    let sandbox = claude::sandbox(&bounds).map_err(said)?;
-    let reach = claude::reach(&bounds, Some(&sandbox));
-    let files = build_files(&BuildPlaces {
-        reach: &reach,
-        data,
-        given: &place.join("s.given"),
-        program: &program,
-    })
-    .map_err(said)?;
+    let listed = sources
+        .list(BuildAt {
+            worktree: &worktree,
+            folder: &folder,
+            data: &data,
+            clone: &clone,
+            given: &folder.with_file_name("s.given"),
+            skills_folder: &folder.join("skills"),
+            command: codex,
+            listed: None,
+            suite_elsewhere: false,
+        })
+        .map_err(|error| error.to_string())?;
     let profile = Profile {
         worktree: as_text(&worktree)?,
-        curl_config: &place.join("s.curl"),
+        curl_config: &folder.with_file_name("s.curl"),
         effort: Some(CHECK_EFFORT),
-        bounds: Bounds::Build {
-            messages: as_text(&messages)?,
-            lessons: None,
-            files: &files,
-            hosts: &reach.hosts,
-        },
+        bounds: listed.bounds(as_text(&messages)?),
         key: Some(&NO_KEY),
     };
     let mut check = Check::new(
@@ -1119,6 +1108,62 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    pub(crate) fn beside_a_folder_above(root: &Path, path: &Path) -> bool {
+        let within = path.parent().filter(|at| at.parent().is_some());
+        within.is_some_and(|at| at != root && root.starts_with(at)) && !root.starts_with(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn build_profile(
+        codex: &[String],
+        home: &Path,
+        sources: BuildSources,
+    ) -> Result<String, SessionError> {
+        use super::super::factory::{BuildFiles, Mark, MarkKind, SeatFiles};
+        use super::super::turns::Hider;
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
+
+        let place = home.join(BUILD_CHECK);
+        let (worktree, clone) = (place.join("worktree"), place.join("clone.git"));
+        let folder = place.join(format!("messages/{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let _made = CheckFolder(folder.clone());
+        let placed = BuildFiles {
+            own: SeatFiles {
+                folder: folder.clone(),
+                mark: Mark::of(ProjectId::random(), MarkKind::Build),
+                workspace: WorkspaceId::random(),
+                body: None,
+                hider: Hider {
+                    memory: Vec::new(),
+                    secrets: None,
+                },
+            },
+            data: home.parent().unwrap().to_path_buf(),
+            given: folder.with_file_name("s.given"),
+            comment: None,
+            listed: None,
+            sources,
+            suite_elsewhere: true,
+            skills_folder: folder.join("skills"),
+            command: codex.to_vec(),
+        }
+        .write_in(&worktree, &clone)?;
+        let text = Profile {
+            worktree: worktree.to_str().unwrap(),
+            curl_config: &folder.with_file_name("s.curl"),
+            effort: Some("high"),
+            bounds: placed.listed.bounds(placed.own.messages.to_str().unwrap()),
+            key: Some(&Key {
+                value: SECRET.into(),
+                base_url: None,
+            }),
+        }
+        .text()
+        .unwrap();
+        Ok(text)
+    }
+
     mod a_builds_first_message {
         use super::*;
 
@@ -1233,16 +1278,10 @@ pub(crate) mod tests {
         impl Machinery {
             fn without_other_tests(&self, mut profile: Table) -> Table {
                 let root = self.home.parent().unwrap();
-                let mut around = root.ancestors().skip(1).collect::<Vec<_>>();
-                around.retain(|folder| folder.parent().is_some());
                 profile["permissions"][BUILD_PERMISSIONS]["filesystem"]
                     .as_table_mut()
                     .unwrap()
-                    .retain(|path, _| {
-                        let path = Path::new(path);
-                        let beside = path.parent().is_some_and(|at| around.contains(&at));
-                        !beside || root.starts_with(path)
-                    });
+                    .retain(|path, _| !beside_a_folder_above(root, Path::new(path)));
                 profile
             }
 
@@ -1798,8 +1837,12 @@ pub(crate) mod tests {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
             let codex = vec![text(&program).to_owned()];
             let profile = home.join("foundry-build-check.config.toml");
+            let sources = BuildSources {
+                user_home: Some(machinery.home.clone()),
+                ..BuildSources::default()
+            };
 
-            let check = build_check(&codex, &home, &machinery.home).unwrap();
+            let check = build_check(&codex, &home, &sources).unwrap();
 
             let place = home.join("build-check");
             let folder = place.join(format!("messages/{}", std::process::id()));
@@ -1837,14 +1880,18 @@ pub(crate) mod tests {
             assert!(!profile.exists());
             assert!(!folder.exists());
             assert!(short.iter().all(|short| !short.is_symlink()));
-            assert!(build_check(&codex, &home, &machinery.home).is_ok());
+            assert!(build_check(&codex, &home, &sources).is_ok());
         }
 
         #[test]
         fn a_check_with_no_codex_says_so() {
             let home = tempfile::tempdir().unwrap();
 
-            let refused = build_check(&["no-such-codex".to_owned()], home.path(), home.path());
+            let refused = build_check(
+                &["no-such-codex".to_owned()],
+                home.path(),
+                &BuildSources::default(),
+            );
 
             assert_eq!(
                 refused.err().as_deref(),

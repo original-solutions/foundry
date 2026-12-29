@@ -39,6 +39,7 @@ use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::factory::{BuildSources, ReadBuildSources};
 use crate::sessions::grok;
 use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
@@ -247,10 +248,12 @@ async fn able_to_build(
     }
 }
 
+const CODEX_READ: &str = "the read of codex";
+
 struct CodexWatch {
     command: Vec<String>,
     home: Option<PathBuf>,
-    user_home: Option<PathBuf>,
+    sources: Option<ReadBuildSources>,
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
@@ -259,11 +262,11 @@ struct CodexWatch {
 }
 
 impl CodexWatch {
-    fn new(command: Vec<String>, data: Option<&Path>, user_home: Option<PathBuf>) -> Self {
+    fn new(command: Vec<String>, data: Option<&Path>, sources: Option<ReadBuildSources>) -> Self {
         Self {
             command,
             home: data.map(|data| data.join(CODEX_READ_HOME)),
-            user_home,
+            sources,
             read: CodexKept::default(),
             running: None,
             models_unable: None,
@@ -284,9 +287,16 @@ impl CodexWatch {
         if self.running.is_none() && self.read.due(now, &found) {
             self.read.begun(found);
             let (command, home, clock) = (self.command.clone(), home.clone(), clock.clone());
-            let user_home = self.user_home.clone();
-            self.running = Some(tokio::task::spawn_blocking(move || {
-                codex_models::read(&command, &home, user_home.as_deref(), &*clock)
+            let sources = self.sources.clone();
+            self.running = Some(tokio::spawn(async move {
+                let sources = match sources {
+                    Some(read) => read().await,
+                    None => Ok(BuildSources::default()),
+                };
+                let read = tokio::task::spawn_blocking(move || {
+                    codex_models::read(&command, &home, &sources, &*clock)
+                });
+                joined(CODEX_READ, read.await)
             }));
         }
     }
@@ -299,7 +309,7 @@ impl CodexWatch {
 
     async fn read_finished(&mut self, now: Duration) {
         if let Some(done) = self.running.take_if(|running| running.is_finished()) {
-            let read = joined("the read of codex", done.await);
+            let read = joined(CODEX_READ, done.await);
             let mut partly_failed = false;
             if let Ok(read) = &read {
                 self.note_models(read.models.as_ref().err());
@@ -544,6 +554,7 @@ pub(crate) async fn run(
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
     links: LinkCheck,
+    builds: ReadBuildSources,
     claude: Vec<String>,
     codex: Vec<String>,
     agy: AntigravityWatch,
@@ -553,7 +564,6 @@ pub(crate) async fn run(
 ) {
     let home = std::env::var_os("HOME");
     let skill = crate::skills::hub::path(home.clone());
-    let user_home = crate::skills::hub::service_home(home.clone());
     let review = review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
@@ -574,7 +584,7 @@ pub(crate) async fn run(
         agy,
         grok,
         Some(data),
-        user_home,
+        Some(builds),
         crate::clock::system(),
         Some(freshness),
     )
@@ -603,12 +613,12 @@ pub(crate) async fn run_with(
     mut agy: AntigravityWatch,
     grok: Vec<String>,
     data: Option<PathBuf>,
-    user_home: Option<PathBuf>,
+    builds: Option<ReadBuildSources>,
     clock: Arc<dyn Clock>,
     freshness: Option<Arc<Freshness>>,
 ) {
     let mut written: Option<MachineHeld> = None;
-    let mut codex = CodexWatch::new(codex, data.as_deref(), user_home);
+    let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
@@ -1340,6 +1350,17 @@ pub(crate) mod tests {
         rig_looking(dir, review, sandbox, None, claude, codex)
     }
 
+    fn build_sources(dir: &Path) -> ReadBuildSources {
+        let (user, unread) = (dir.join("user"), dir.join("unread"));
+        Arc::new(move || {
+            let read = match std::fs::read_to_string(&unread) {
+                Ok(why) => Err(why),
+                Err(_) => crate::codex_models::tests::of_user(user.clone()),
+            };
+            Box::pin(async move { read })
+        })
+    }
+
     fn rig_looking(
         dir: tempfile::TempDir,
         review: Option<ReviewCheck>,
@@ -1377,7 +1398,7 @@ pub(crate) mod tests {
             AntigravityWatch::new(Vec::new(), Arc::default()),
             Vec::new(),
             Some(dir.path().to_path_buf()),
-            Some(dir.path().join("user")),
+            Some(build_sources(dir.path())),
             clock.clone(),
             Some(freshness.clone()),
         ));
@@ -4340,6 +4361,7 @@ pub(crate) mod tests {
         async fn checks(rig: &Rig, count: usize) {
             for _ in 0..count {
                 let_a_check_run();
+                settle().await;
                 pass(rig, CHECK_EVERY).await;
             }
             let_a_check_run();
@@ -4444,6 +4466,29 @@ pub(crate) mod tests {
             assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
             checks(&rig, 12).await;
             assert_eq!(calls(rig.dir.path()).len(), 6, "a good read lasts");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test(start_paused = true)]
+        async fn a_build_whose_folders_and_names_are_unread_is_not_reported_until_they_are_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let unread = dir.path().join("unread");
+            std::fs::write(&unread, "the store is closed").unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            let wanted = AgentHeld {
+                build: AgentCan {
+                    can: false,
+                    why: Some("the store is closed".into()),
+                },
+                ..codex("0.179.0", listed())
+            };
+            agents_become(&rig, &[wanted]).await;
+
+            std::fs::remove_file(&unread).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 4).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
         }
 
         #[tokio::test(start_paused = true)]

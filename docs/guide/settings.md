@@ -353,7 +353,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ## AI accounts
 
-Which model new sessions start with, and which accounts they run on. Council seats and factory builds run on Claude.
+Which model new sessions start with, and which accounts they run on.
 
 Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex) or [Antigravity](sessions.md#start-antigravity) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
 

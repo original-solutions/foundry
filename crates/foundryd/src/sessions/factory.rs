@@ -27,6 +27,7 @@ use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
+use futures::future::BoxFuture;
 
 use super::message::Message;
 use super::{
@@ -36,6 +37,7 @@ use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
 use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
 use crate::secrets::redact;
+use crate::skills::hub;
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
@@ -197,7 +199,7 @@ pub(super) struct Mark {
 }
 
 impl Mark {
-    fn of(project: ProjectId, kind: MarkKind) -> Self {
+    pub(super) fn of(project: ProjectId, kind: MarkKind) -> Self {
         Self {
             owner: MarkOwner::Project(project),
             kind: Some(kind),
@@ -481,15 +483,104 @@ impl SeatPlace {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct BuildSources {
+    pub(crate) user_home: Option<PathBuf>,
+    pub(crate) accounts: Vec<PathBuf>,
+    pub(crate) names: Vec<String>,
+    pub(crate) shared: SharedSettings,
+}
+
+pub(crate) type ReadBuildSources =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<BuildSources, String>> + Send + Sync>;
+
+pub(super) struct BuildAt<'a> {
+    pub worktree: &'a Path,
+    pub folder: &'a Path,
+    pub data: &'a Path,
+    pub clone: &'a Path,
+    pub given: &'a Path,
+    pub skills_folder: &'a Path,
+    pub command: &'a [String],
+    pub listed: Option<hub::Listed>,
+    pub suite_elsewhere: bool,
+}
+
+pub(super) struct BuildListed {
+    reach: claude::Reach,
+    files: codex::Files,
+    lessons: Option<String>,
+    pub stage: Option<PathBuf>,
+}
+
+impl BuildSources {
+    pub(super) fn list(&self, at: BuildAt<'_>) -> Result<BuildListed, SessionError> {
+        let refused = |why: &str| SessionError::Refused(why.into());
+        let home = self.user_home.as_deref().ok_or_else(|| {
+            refused(
+                "this user has no home folder, so the credentials a factory session must not read cannot be told.",
+            )
+        })?;
+        let credentials = claude::credential_paths(home, &self.accounts);
+        let listed = at.listed.or_else(|| hub::find(Some(home.into())));
+        let seen = claude::hub_seen(at.data, listed)?;
+        let bounds = claude::Bounds {
+            worktree: at.worktree,
+            folder: at.folder,
+            data: at.data,
+            clone: at.clone,
+            credentials: &credentials,
+            seen: seen.as_ref(),
+            machines: &self.shared.machines,
+            names: &self.names,
+        };
+        let sandbox = claude::sandbox(&bounds)?;
+        let reach = claude::Reach {
+            suite_elsewhere: at.suite_elsewhere,
+            lessons: None,
+            ..claude::reach(&bounds, Some(&sandbox))
+        };
+        let search = std::env::var_os("PATH");
+        let program = codex::program_folder(at.command, search.as_deref()).ok_or_else(|| {
+            refused("the folder of this machine's Codex is not found, so a Codex build cannot be let read it.")
+        })?;
+        let files = codex::build_files(&codex::BuildPlaces {
+            reach: &reach,
+            data: at.data,
+            given: at.given,
+            program: &program,
+        })?;
+        let lessons = match &seen {
+            Some(seen) => Some(super::prepare_lessons(at.skills_folder, seen, &self.shared)?.1),
+            None => None,
+        };
+        Ok(BuildListed {
+            reach,
+            files,
+            lessons,
+            stage: seen.map(|seen| seen.stage),
+        })
+    }
+}
+
+impl BuildListed {
+    pub(super) fn bounds<'a>(&'a self, messages: &'a str) -> codex::Bounds<'a> {
+        codex::Bounds::Build {
+            messages,
+            lessons: self.lessons.as_deref(),
+            files: &self.files,
+            hosts: &self.reach.hosts,
+        }
+    }
+}
+
 pub(super) struct BuildFiles {
     pub own: SeatFiles,
     pub data: PathBuf,
     pub given: PathBuf,
     pub comment: Option<u64>,
-    pub listed: Option<crate::skills::hub::Listed>,
-    pub hub_home: Option<OsString>,
-    pub accounts: Vec<PathBuf>,
-    pub names: Vec<String>,
+    pub listed: Option<hub::Listed>,
+    pub sources: BuildSources,
     pub suite_elsewhere: bool,
     pub skills_folder: PathBuf,
     pub command: Vec<String>,
@@ -497,81 +588,48 @@ pub(super) struct BuildFiles {
 
 pub(super) struct BuildPlace {
     pub own: SeatPlace,
-    pub files: codex::Files,
-    pub hosts: Vec<String>,
-    pub lessons: Option<String>,
-    pub stage: Option<PathBuf>,
+    pub listed: BuildListed,
 }
 
 impl BuildFiles {
-    pub(super) fn write(
+    pub(super) fn write(self, worktree: &Path) -> Result<BuildPlace, SessionError> {
+        let project = self.own.mark.project().ok_or_else(|| {
+            SessionError::Refused(
+                "a Codex build works for a project, and this start names none.".into(),
+            )
+        })?;
+        let clone = crate::workspaces::clone_path(&canonical(&self.data)?, project);
+        self.write_in(worktree, &clone)
+    }
+
+    pub(super) fn write_in(
         self,
         worktree: &Path,
-        shared: &SharedSettings,
+        clone: &Path,
     ) -> Result<BuildPlace, SessionError> {
-        let refused = |why: &str| SessionError::Refused(why.into());
-        let project = self.own.mark.project().ok_or_else(|| {
-            refused("a Codex build works for a project, and this start names none.")
-        })?;
         let data = canonical(&self.data)?;
         let own = self.own.place(false)?;
         let folder = own.folder();
         if let Some(comment) = self.comment {
             write_asking_comment(folder, comment)?;
         }
-        let home = crate::skills::hub::service_home(self.hub_home.clone()).ok_or_else(|| {
-            refused(
-                "this user has no home folder, so the credentials a factory session must not read cannot be told.",
-            )
-        })?;
-        let credentials = claude::credential_paths(&home, &self.accounts);
-        let listed = self
-            .listed
-            .or_else(|| crate::skills::hub::find(self.hub_home));
-        let seen = claude::hub_seen(&data, listed)?;
-        let clone = crate::workspaces::clone_path(&data, project);
-        let bounds = claude::Bounds {
-            worktree,
-            folder,
-            data: &data,
-            clone: &clone,
-            credentials: &credentials,
-            seen: seen.as_ref(),
-            machines: &shared.machines,
-            names: &self.names,
-        };
-        let sandbox = claude::sandbox(&bounds)?;
-        let reach = claude::Reach {
-            suite_elsewhere: self.suite_elsewhere,
-            lessons: None,
-            ..claude::reach(&bounds, Some(&sandbox))
-        };
-        claude::write_reach(folder, &reach)?;
-        let search = std::env::var_os("PATH");
-        let program = codex::program_folder(&self.command, search.as_deref()).ok_or_else(|| {
-            refused("the folder of this machine's Codex is not found, so a Codex build cannot be let read it.")
-        })?;
         let given = match (folder.parent(), self.given.file_name()) {
             (Some(sessions), Some(name)) => sessions.join(name),
             _ => self.given,
         };
-        let files = codex::build_files(&codex::BuildPlaces {
-            reach: &reach,
+        let listed = self.sources.list(BuildAt {
+            worktree,
+            folder,
             data: &data,
+            clone,
             given: &given,
-            program: &program,
+            skills_folder: &self.skills_folder,
+            command: &self.command,
+            listed: self.listed,
+            suite_elsewhere: self.suite_elsewhere,
         })?;
-        let lessons = match &seen {
-            Some(seen) => Some(super::prepare_lessons(&self.skills_folder, seen, shared)?.1),
-            None => None,
-        };
-        Ok(BuildPlace {
-            own,
-            files,
-            hosts: reach.hosts,
-            lessons,
-            stage: seen.map(|seen| seen.stage),
-        })
+        claude::write_reach(folder, &listed.reach)?;
+        Ok(BuildPlace { own, listed })
     }
 }
 
@@ -11104,6 +11162,43 @@ exec "$agent" "$@""#;
                 settings(&f, id)["sandbox"]["network"]["deniedDomains"],
                 json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
             );
+        }
+
+        #[tokio::test]
+        async fn a_codex_builds_check_is_given_what_a_start_is_given() {
+            let mut f = Fx::new(HELD).await;
+            list_a_machine(&f);
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            let cli = tailscale(&f, &format!("echo '{status}'"));
+            f.sessions = f.again(true).with_tailscale(cli);
+            let default = f.data.path().join("default-login");
+            let login = f.sessions.login();
+            login.hold(f.me, f.store.clone(), Some(default.clone()));
+            let account = account_at_start::account(
+                &f,
+                "a@x.com",
+                foundry_proto::factory::AccountStatus::Ready,
+            );
+            let read = f.sessions.build_sources();
+
+            let given = read().await.unwrap();
+
+            assert_eq!(given.names, ["box", "box.tail1.ts.net"]);
+            assert_eq!(given.shared.machines[0].address, "100.64.0.9");
+            assert_eq!(given.accounts, [PathBuf::from(account.directory), default]);
+            let home = hub::service_home(f.sessions.inner.hub_home());
+            assert_eq!(given.user_home, home);
+
+            {
+                let mut store = f.store.lock().unwrap();
+                let mut shared = store.settings().unwrap();
+                shared.seq += 1;
+                shared.machines.clear();
+                store.apply_settings(shared).unwrap();
+            }
+            let given = read().await.unwrap();
+            assert!(given.shared.machines.is_empty(), "read anew each time");
+            assert!(given.names.is_empty());
         }
 
         #[tokio::test]

@@ -453,6 +453,20 @@ impl Sessions {
         self.inner.link_check()
     }
 
+    pub(crate) fn build_sources(&self) -> factory::ReadBuildSources {
+        let inner = self.inner.clone();
+        Arc::new(move || {
+            let inner = inner.clone();
+            Box::pin(async move {
+                let read = async {
+                    let shared = inner.on_store(|store| store.settings_shared()).await?;
+                    inner.build_sources(&shared).await
+                };
+                read.await.map_err(|error: SessionError| error.to_string())
+            })
+        })
+    }
+
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
         let _ = self.inner.lessons.set(sender);
         self
@@ -1264,12 +1278,9 @@ impl Inner {
         let build = parts
             .factory
             .filter(|factory| factory.args == factory::FactoryArgs::Local);
-        let (accounts, names) = match build {
-            Some(_) => (
-                self.login.config_dirs().await?,
-                self.fleet_names(&shared.machines).await,
-            ),
-            None => (Vec::new(), Vec::new()),
+        let sources = match build {
+            Some(_) => self.build_sources(&shared).await?,
+            None => factory::BuildSources::default(),
         };
         let home = PathBuf::from(&account.account.directory);
         let profile = codex::profile_path(&home, id);
@@ -1313,9 +1324,7 @@ impl Inner {
                         given: given.clone(),
                         comment: factory.comment,
                         listed: factory.hub.clone(),
-                        hub_home: hub_home.clone(),
-                        accounts,
-                        names,
+                        sources,
                         suite_elsewhere: factory.suite_elsewhere,
                         skills_folder: skills_folder.clone(),
                         command: command.clone(),
@@ -1339,9 +1348,7 @@ impl Inner {
                     )
                 })?;
                 let seat = seat.map(|seat| seat.write(&resolved)).transpose()?;
-                let build = build
-                    .map(|build| build.write(&resolved, &shared))
-                    .transpose()?;
+                let build = build.map(|build| build.write(&resolved)).transpose()?;
                 let place = seat.as_ref().or(build.as_ref().map(|build| &build.own));
                 let prompt = match place.and_then(|place| place.body.as_ref()) {
                     Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
@@ -1350,7 +1357,7 @@ impl Inner {
                 let prompt = match (&build, prompt) {
                     (Some(build), Some(line)) => Some(codex::build_prompt(
                         &line,
-                        build.stage.as_deref(),
+                        build.listed.stage.as_deref(),
                         worktree,
                     )?),
                     (_, prompt) => prompt,
@@ -1379,12 +1386,10 @@ impl Inner {
                 let lessons;
                 let program;
                 let bounds = match (&build, &seat) {
-                    (Some(build), _) => codex::Bounds::Build {
-                        messages: named_in_profile("a Codex build", Some(&build.own.messages))?,
-                        lessons: build.lessons.as_deref(),
-                        files: &build.files,
-                        hosts: &build.hosts,
-                    },
+                    (Some(build), _) => build.listed.bounds(named_in_profile(
+                        "a Codex build",
+                        Some(&build.own.messages),
+                    )?),
                     (None, Some(place)) => {
                         program =
                             codex::program_folder(&command, std::env::var_os("PATH").as_deref());
@@ -2630,6 +2635,18 @@ impl Inner {
         }
         self.discard(id).await;
         self.remove_agent_files(left).await;
+    }
+
+    async fn build_sources(
+        &self,
+        shared: &foundry_proto::settings::SharedSettings,
+    ) -> Result<factory::BuildSources, SessionError> {
+        Ok(factory::BuildSources {
+            user_home: crate::skills::hub::service_home(self.hub_home()),
+            accounts: self.login.config_dirs().await?,
+            names: self.fleet_names(&shared.machines).await,
+            shared: shared.clone(),
+        })
     }
 
     async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
