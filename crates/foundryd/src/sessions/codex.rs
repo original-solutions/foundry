@@ -1238,7 +1238,9 @@ pub(crate) mod tests {
                     .unwrap()
                     .retain(|path, _| {
                         let path = Path::new(path);
-                        path.parent() != root.parent() || path == root
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let another = path.parent() == root.parent() || name.contains(".tmp");
+                        path.starts_with(root) || !another
                     });
                 profile
             }
