@@ -149,6 +149,7 @@ pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 pub const REVIEW_SCRATCH: &str = ".factory";
 pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
 pub const REVIEW_STATE: &str = ".factory/review-state.json";
+pub const REVIEW_STATE_READ: &str = ".factory/review-state-read.json";
 pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
 pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
 

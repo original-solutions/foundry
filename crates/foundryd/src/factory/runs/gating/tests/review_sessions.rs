@@ -6287,20 +6287,20 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)), first);
                     }
 
-                    fn after_an_unposted_round(protocol: u16, settled: u64) -> Flow {
+                    fn after_an_unposted_round(protocol: u16) -> Flow {
                         let mut flow = resumed_on_the_asked_head();
                         let head = flow.head.clone();
                         let sends = sent(&mut flow, Some(protocol)).len();
                         assert_eq!(sends, sends_at(protocol));
-                        let unposted = tail(&head, 14, "open", 1, (2, 0), &round_1(&head, settled))
+                        let unposted = tail(&head, 14, "open", 1, (2, 0), &round_1(&head, 0))
                             .replace(
                                 &format!("comment {COMMENT}"),
-                                &format!("settled {settled} comment {COMMENT}"),
+                                &format!("settled 0 comment {COMMENT}"),
                             );
                         let step = flow.finishes(ReviewState::Done, Some(unposted));
                         assert_eq!(step, sent_back_at(1));
                         let log = Log::read(&flow.rig.events(&flow.run));
-                        assert_eq!(log.saved.last().unwrap().saved.settled, settled);
+                        assert_eq!(log.saved.last().unwrap().saved.settled, 0);
                         flow.again();
                         flow
                     }
@@ -6341,54 +6341,58 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn settles_first_sent_after_an_unposted_round_are_not_a_changed_state() {
-                        for (protocol, heard, settled, changed) in [
-                            (REVIEW_SETTLES_SINCE, true, 2, false),
-                            (REVIEW_SETTLES_SINCE, true, 3, true),
-                            (REVIEW_SETTLES_SINCE, false, 2, false),
-                            (REVIEW_SETTLES_SINCE, false, 3, true),
-                            (REVIEW_SETTLES_SINCE - 1, true, 0, false),
-                            (REVIEW_SETTLES_SINCE - 1, true, 1, true),
+                    fn a_settle_no_round_counted_is_a_changed_state_whatever_settles_were_sent() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (before, protocol, settled, changed) in [
+                            (reads - 1, reads, 0, false),
+                            (reads - 1, reads, 1, true),
+                            (reads, reads, 0, false),
+                            (reads, reads, 1, true),
+                            (reads - 1, reads - 1, 0, false),
+                            (reads - 1, reads - 1, 1, true),
                         ] {
-                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1, 0);
+                            let mut flow = after_an_unposted_round(before);
                             let sends = sent(&mut flow, Some(protocol)).len();
                             assert_eq!(sends, sends_at(protocol));
-                            let speaks = heard.then_some(protocol);
-                            ends_at(&mut flow, speaks, HEAD, settled, changed);
+                            ends_at(&mut flow, Some(protocol), HEAD, settled, changed);
                         }
                     }
 
                     #[test]
-                    fn settles_the_unposted_round_already_counted_are_not_allowed_again() {
-                        for (heard, settled, changed) in [
-                            (true, 2, false),
-                            (true, 3, true),
-                            (false, 2, false),
-                            (false, 3, true),
-                        ] {
-                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE, 2);
-                            assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)).len(), 2);
-                            let speaks = heard.then_some(REVIEW_SETTLES_SINCE);
-                            ends_at(&mut flow, speaks, HEAD, settled, changed);
-                        }
-                    }
-
-                    #[test]
-                    fn the_settles_a_round_was_sent_are_allowed_whatever_its_machine_speaks_at_the_end()
-                     {
+                    fn the_round_after_a_posted_one_that_applied_two_settles_reads_both_and_passes()
+                    {
                         let reads = REVIEW_SETTLES_SINCE;
-                        for (started, ended, settled, changed) in [
-                            (reads - 1, Some(reads), 0, false),
-                            (reads - 1, Some(reads), 1, true),
-                            (reads - 1, None, 0, false),
-                            (reads - 1, None, 1, true),
-                            (reads, Some(reads - 1), 2, false),
-                            (reads, Some(reads - 1), 3, true),
-                        ] {
-                            let mut flow = after_an_unposted_round(reads - 1, 0);
-                            let sends = sent(&mut flow, Some(started)).len();
-                            assert_eq!(sends, sends_at(started));
-                            ends_at(&mut flow, ended, HEAD, settled, changed);
+                        for (settled, changed) in [(2, false), (3, true)] {
+                            let mut flow = after_an_unposted_round(reads);
+                            assert_eq!(sent(&mut flow, Some(reads)).len(), 2);
+                            let posted = flow.head.clone();
+                            flow.show(SessionState::Finished);
+                            let second = tail(&posted, 10, "open", 2, (1, 0), &round_1(HEAD, 0))
+                                .replace(
+                                    &format!("comment {COMMENT}"),
+                                    &format!("settled 2 comment {COMMENT}"),
+                                );
+                            assert_eq!(flow.ends(ReviewState::Done, Some(second)), sent_back_at(2));
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            assert_eq!(log.saved.last().unwrap().saved.settled, 2);
+                            flow.again();
+                            assert_eq!(sent(&mut flow, Some(reads)), []);
+                            third_ends(&mut flow, &posted, settled, changed);
+                        }
+                    }
+
+                    #[track_caller]
+                    fn third_ends(flow: &mut Flow, posted: &str, settled: u64, changed: bool) {
+                        let state =
+                            format!("review-gate-state: round 2 head {posted} settled {settled}\n");
+                        let text = tail(&flow.head, 10, "open", 3, (1, 0), &state);
+                        flow.show(SessionState::Finished);
+                        let step = flow.ends(ReviewState::Done, Some(text));
+                        if changed {
+                            assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "review-state-changed");
+                        } else {
+                            assert_eq!(step, sent_back_at(3));
                         }
                     }
 
@@ -6397,10 +6401,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     fn first_start_unanswered_at(protocol: u16) -> Flow {
-                        unanswered_at(
-                            after_an_unposted_round(REVIEW_SETTLES_SINCE - 1, 0),
-                            protocol,
-                        )
+                        unanswered_at(after_an_unposted_round(REVIEW_SETTLES_SINCE - 1), protocol)
                     }
 
                     fn unanswered_at(mut flow: Flow, protocol: u16) -> Flow {
@@ -6428,8 +6429,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         for (again, settled, changed) in [
                             (reads - 1, 0, false),
                             (reads - 1, 1, true),
-                            (reads, 2, false),
-                            (reads, 3, true),
+                            (reads, 0, false),
+                            (reads, 1, true),
                         ] {
                             let mut flow = first_start_unanswered();
                             let sends = sends_at(again);
@@ -6485,7 +6486,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn the_round_after_one_tried_without_settles_sends_them() {
                         let reads = REVIEW_SETTLES_SINCE;
-                        for (settled, changed) in [(2, false), (3, true)] {
+                        for (settled, changed) in [(0, false), (1, true)] {
                             let mut flow = first_start_unanswered_at(reads - 1);
                             assert_eq!(sent(&mut flow, Some(reads)), []);
                             let posted = flow.head.clone();
@@ -6496,89 +6497,14 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .map(|settle| settle.id)
                                 .collect();
                             assert_eq!(ids, ["F2", "F1"]);
-                            let state = format!(
-                                "review-gate-state: round 2 head {posted} settled {settled}\n"
-                            );
-                            let text = tail(&flow.head, 10, "open", 3, (1, 0), &state);
-                            let step = flow.ends(ReviewState::Done, Some(text));
-                            if changed {
-                                assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
-                                assert_eq!(
-                                    stuck_code(&flow.rig, &flow.run),
-                                    "review-state-changed"
-                                );
-                            } else {
-                                assert_eq!(step, sent_back_at(3));
-                            }
-                        }
-                    }
-
-                    fn saving(
-                        head: &str,
-                        round: u64,
-                        (count, open): (u64, &[&str]),
-                        settled: u64,
-                        state: &str,
-                    ) -> String {
-                        let findings: String = open
-                            .iter()
-                            .map(|id| format!("finding: {}\n", FINDING.replacen("F1", id, 1)))
-                            .collect();
-                        tail(head, 10, "open", round, (count, 0), state)
-                            .replace(&format!("finding: {}\n", finding_of(round)), &findings)
-                            .replace(
-                                &format!("comment {COMMENT}"),
-                                &format!("settled {settled} comment {COMMENT}"),
-                            )
-                    }
-
-                    #[test]
-                    fn a_ruling_sent_again_is_allowed_only_when_the_round_not_sent_it_left_it_open()
-                    {
-                        let reads = REVIEW_SETTLES_SINCE;
-                        for (count, open, settled, changed) in [
-                            (1, ["F2"], 1, false),
-                            (1, ["F2"], 2, true),
-                            (1, ["f1"], 2, false),
-                            (1, ["f1"], 3, true),
-                            (2, ["F2"], 2, false),
-                            (2, ["F2"], 3, true),
-                        ] {
-                            let case = format!("{count} {open:?} {settled}");
-                            let mut flow = ruled_wrong();
-                            assert_eq!(sent(&mut flow, Some(reads - 1)), []);
-                            let posted = flow.head.clone();
-                            flow.show(SessionState::Finished);
-                            let second = saving(&posted, 2, (count, &open), 1, &round_1(HEAD, 1));
-                            let step = flow.ends(ReviewState::Done, Some(second));
-                            assert_eq!(step, sent_back_at(2), "{case}");
-                            flow.again();
-                            let again = sent(&mut flow, Some(reads));
-                            assert_eq!(again.len(), 1, "{case}");
-                            assert_eq!(again[0].id, "F1", "{case}");
-                            let state = format!(
-                                "review-gate-state: round 2 head {posted} settled {settled}\n"
-                            );
-                            let third = saving(&flow.head, 3, (1, &["F3"]), settled, &state);
-                            flow.show(SessionState::Finished);
-                            let step = flow.ends(ReviewState::Done, Some(third));
-                            if changed {
-                                assert!(matches!(step, GateStep::Stuck { .. }), "{case} {step:?}");
-                                assert_eq!(
-                                    stuck_code(&flow.rig, &flow.run),
-                                    "review-state-changed",
-                                    "{case}"
-                                );
-                            } else {
-                                assert_eq!(step, sent_back_at(3), "{case}");
-                            }
+                            third_ends(&mut flow, &posted, settled, changed);
                         }
                     }
 
                     #[test]
                     fn a_ruling_a_round_was_not_sent_goes_with_the_next_round() {
                         let reads = REVIEW_SETTLES_SINCE;
-                        let flow = after_an_unposted_round(reads - 1, 0);
+                        let flow = after_an_unposted_round(reads - 1);
                         flow.rig.step(
                             &flow.run,
                             &Step::RulingSaved {
@@ -6628,7 +6554,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn an_unanswered_start_with_settles_waits_for_the_protocol_and_keeps_its_record()
                      {
-                        for (settled, changed) in [(2, false), (3, true)] {
+                        for (settled, changed) in [(0, false), (1, true)] {
                             let mut flow = first_start_unanswered();
                             let starts = flow.rig.worker.review_starts().len();
                             forget_the_protocol(&mut flow);
@@ -6660,10 +6586,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn a_finding_this_run_ruled_wrong_and_already_kept_is_recorded_and_counted_once()
-                     {
-                        for (settled, changed) in [(2, false), (3, true)] {
-                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1, 0);
+                    fn a_finding_this_run_ruled_wrong_and_already_kept_is_sent_and_recorded_once() {
+                        for (settled, changed) in [(1, false), (2, true)] {
+                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1);
                             flow.rig.step(
                                 &flow.run,
                                 &Step::RulingSaved {
@@ -6691,12 +6616,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn a_ruling_of_this_run_and_the_kept_settles_are_sent_and_counted_together() {
-                        for (first, before) in
-                            [(REVIEW_SETTLES_SINCE, 2), (REVIEW_SETTLES_SINCE - 1, 0)]
-                        {
-                            for (settled, changed) in [(3, false), (4, true)] {
-                                let mut flow = after_an_unposted_round(first, before);
+                    fn a_ruling_of_this_run_goes_with_the_kept_settles_and_alone_is_allowed() {
+                        for first in [REVIEW_SETTLES_SINCE, REVIEW_SETTLES_SINCE - 1] {
+                            for (settled, changed) in [(1, false), (2, true)] {
+                                let mut flow = after_an_unposted_round(first);
                                 flow.rig.step(
                                     &flow.run,
                                     &Step::RulingSaved {

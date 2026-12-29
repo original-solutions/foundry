@@ -930,7 +930,7 @@ pub(super) mod tests {
     use crate::factory::worker::{ReviewStart, ReviewState};
     use crate::sessions::factory::{GateStart, SendRefused};
     use crate::workspaces::ReviewSetup;
-    use crate::workspaces::{REVIEW_RESULT, REVIEW_REVIEWED};
+    use crate::workspaces::{REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_STATE_READ};
 
     const TOKEN: &str = "ghs_roundTokenValue0123456789abcdefXYZ";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1391,6 +1391,17 @@ pub(super) mod tests {
         assert_eq!(rig.log().len(), 2);
     }
 
+    #[tokio::test]
+    async fn a_state_as_read_the_session_writes_is_lost_with_no_post() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        rig.write(REVIEW_STATE_READ, "{\"round\":1}");
+        rig.release();
+        rig.until(HEAD, ReviewState::Lost).await;
+        assert_eq!(rig.log().len(), 2);
+    }
+
     mod a_link_in_place_of_the_rounds_files {
         use super::*;
 
@@ -1405,11 +1416,12 @@ pub(super) mod tests {
         fn files(rig: &Rig) {
             rig.write(REVIEW_REQUEST, "{\"head\":\"a\"}");
             rig.write(REVIEW_STATE, "{\"round\":1}");
+            rig.write(REVIEW_STATE_READ, "{\"round\":1}");
         }
 
         #[tokio::test]
         async fn put_there_by_the_session_with_the_same_bytes_is_lost_with_no_post() {
-            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+            for path in [REVIEW_REQUEST, REVIEW_STATE, REVIEW_STATE_READ] {
                 let rig = Rig::new(0);
                 files(&rig);
                 rig.begin(HEAD, 1);
@@ -1423,7 +1435,7 @@ pub(super) mod tests {
 
         #[tokio::test]
         async fn there_before_the_session_starts_is_lost_with_no_session() {
-            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+            for path in [REVIEW_REQUEST, REVIEW_STATE, REVIEW_STATE_READ] {
                 let rig = Rig::new(0);
                 files(&rig);
                 link(&rig, path);

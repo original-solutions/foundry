@@ -3479,7 +3479,7 @@ exit 0
             assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert!(
                 printed.contains(&format!(
-                    "\nreview-gate-state: round 1 head {} settled 2\n",
+                    "\nreview-gate-state: round 1 head {} settled 0\n",
                     f.head
                 )),
                 "{printed}"
@@ -3556,6 +3556,42 @@ exit 0
 
             assert_eq!(code, 14, "{printed}");
             assert_eq!(f.subs(), ["pr-state"]);
+            assert_eq!(
+                printed,
+                format!(
+                    "commit: {head}\nexit: 14\nreview-gate-state: round 1 head {head} settled 0\nfinding: F2 | action | src/a.rs:1 | bad | fix: fix it\nlast: review-gate: open round 1 score 3/5 head {head} open 0/1 settled 0 comment {URL}\n",
+                    head = f.head
+                ),
+                "neither line counts a settle no round posted"
+            );
+        }
+
+        #[test]
+        fn a_finding_settled_before_the_round_is_counted_and_foundrys_own_are_not() {
+            let f = fixture();
+            f.done();
+            f.canned(
+                "pr-state.out",
+                &saved_round(
+                    &f.head,
+                    "open",
+                    3,
+                    json!([
+                        finding("F1", "blocker", "settled"),
+                        finding("F2", "action", "open")
+                    ]),
+                ),
+            );
+
+            let (code, printed) = f.run_with(
+                settling(
+                    &f,
+                    json!([{"id": "F1", "reason": "r"}, {"id": "F2", "reason": "r"}]),
+                ),
+                &f.tools(),
+            );
+
+            assert_eq!(code, 0, "{printed}");
             assert!(printed.contains(" settled 1\n"), "{printed}");
         }
 
@@ -3599,9 +3635,13 @@ exit 0
         }
 
         fn go_with(f: &Fixture, mode: Mode, tools: &Tools) -> (u8, String) {
+            go_asked(f, mode, &f.request(), tools)
+        }
+
+        fn go_asked(f: &Fixture, mode: Mode, request: &Value, tools: &Tools) -> (u8, String) {
             let path = f.ws.join(".factory").join("review-request.json");
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, f.request().to_string()).unwrap();
+            fs::write(&path, request.to_string()).unwrap();
             let mut out = Vec::new();
             let code = run_mode(
                 mode,
@@ -4124,6 +4164,80 @@ exit 0
                 assert_eq!(printed, "");
                 assert!(!f.ws.join(".factory/review-result.txt").exists());
                 assert!(f.calls().is_empty());
+            }
+        }
+
+        mod settles_across_the_modes {
+            use super::*;
+
+            fn two_open(f: &Fixture, settles: Value) -> Value {
+                let finding = |id: &str| json!({"id": id, "severity": "blocker", "status": "open", "title": "bad", "fix": "fix it"});
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(&f.head, "open", 3, json!([finding("F1"), finding("F2")])),
+                );
+                let mut request = f.request();
+                request["settles"] = settles;
+                request
+            }
+
+            fn both() -> Value {
+                json!([{"id": "F1", "reason": "r"}, {"id": "F2", "reason": "r"}])
+            }
+
+            #[test]
+            fn post_prints_the_settled_count_prepare_read() {
+                let f = fixture();
+                f.done();
+                let request = two_open(&f, both());
+                for mode in [Mode::Prepare, Mode::Review] {
+                    let (code, printed) = go_asked(&f, mode, &request, &f.tools());
+                    assert_eq!(code, 0, "{printed}");
+                }
+                let given: Value = serde_json::from_str(&f.call_file(1, "state").unwrap()).unwrap();
+                assert_eq!(given["findings"][0]["status"], "settled");
+                assert_eq!(given["findings"][1]["status"], "settled");
+
+                let (code, printed) = go_asked(&f, Mode::Post, &request, &f.tools());
+
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(
+                    printed.contains(&format!(
+                        "\nreview-gate-state: round 1 head {} settled 0\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+            }
+
+            #[test]
+            fn post_without_the_state_as_read_is_four_and_posts_nothing() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                let _ = fs::remove_file(f.ws.join(foundryd::workspaces::REVIEW_STATE_READ));
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, u8::from(ReviewExit::StateFailed), "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review"]);
+            }
+
+            #[test]
+            fn a_prepare_that_ends_the_round_prints_the_settled_count_it_read() {
+                let f = fixture();
+                f.done();
+                let request = two_open(&f, json!([{"id": "F1", "reason": "r"}]));
+
+                let (code, printed) = go_asked(&f, Mode::Prepare, &request, &f.tools());
+
+                assert_eq!(code, u8::from(ReviewExit::NoChange), "{printed}");
+                assert!(
+                    printed.contains(&format!(
+                        "\nreview-gate-state: round 1 head {} settled 0\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
             }
         }
 
