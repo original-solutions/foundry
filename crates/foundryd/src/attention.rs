@@ -3868,7 +3868,7 @@ mod tests {
             }
 
             #[test]
-            fn a_seat_is_named_by_the_agent_it_runs_on_and_not_by_its_stored_claude_model() {
+            fn a_seat_is_named_by_the_agent_it_runs_on_with_its_stored_claude_model_beside_it() {
                 let codex = CouncilSeat {
                     agent: None,
                     codex: Some(AgentModel {
@@ -3884,9 +3884,44 @@ mod tests {
                         shipping_risk: on(Provider::Antigravity, "gemini-3.6-pro", None),
                         intent: codex,
                     }),
-                    "correctness: Grok grok-4.5 at high \u{b7} shipping risk: Antigravity \
-                     gemini-3.6-pro \u{b7} intent: Codex gpt-5.6-codex at xhigh"
+                    "correctness: Grok grok-4.5 at high (Claude: opus at max) \u{b7} shipping \
+                     risk: Antigravity gemini-3.6-pro (Claude: opus at max) \u{b7} intent: Codex \
+                     gpt-5.6-codex at xhigh (Claude: opus at max)"
                 );
+            }
+
+            #[test]
+            fn a_seat_with_part_of_a_claude_choice_names_factorys_for_the_rest_and_none_adds_nothing()
+             {
+                let holding = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                    ..on(Provider::Grok, "grok-4.5", Some("high"))
+                };
+                assert_eq!(
+                    council_line(&CouncilSettings {
+                        correctness: holding(Some("opus"), None),
+                        shipping_risk: holding(None, Some("max")),
+                        intent: holding(None, None),
+                    }),
+                    "correctness: Grok grok-4.5 at high (Claude: opus at Factory's effort) \u{b7} \
+                     shipping risk: Grok grok-4.5 at high (Claude: Factory's model at max) \u{b7} \
+                     intent: Grok grok-4.5 at high"
+                );
+            }
+
+            #[test]
+            fn two_values_that_differ_only_in_a_stored_claude_model_read_differently() {
+                let line = |model: &str| {
+                    council_line(&CouncilSettings {
+                        intent: CouncilSeat {
+                            model: Some(model.to_owned()),
+                            ..on(Provider::Grok, "grok-4.5", Some("high"))
+                        },
+                        ..CouncilSettings::default()
+                    })
+                };
+                assert_ne!(line("opus"), line("sonnet"));
             }
 
             #[test]

@@ -608,7 +608,7 @@ mod tests {
             let (error, _) = served.refused(body).await;
             assert_eq!(
                 error,
-                "a council seat takes model, effort and codex only; shipping_risk sends \"budget\""
+                "a council seat takes model, effort, codex and agent only; shipping_risk sends \"budget\""
             );
         }
 

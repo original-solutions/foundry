@@ -669,6 +669,46 @@ describe("a council seat on any open agent", () => {
       expect(field("Shipping risk", "Antigravity model").value).toBe(antigravity.model);
     });
 
+    describe("with models reported for Antigravity", () => {
+      const holding = (...models: AgentHeldModel[]): MachineHeld => ({ logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol" }] }, { provider: "antigravity", models }] });
+      const machines = [ME, OTHER, "gone"].map((id) => ({ id, name: id, listed: id !== "gone" })) as MachineView[];
+      const reported = { [ME]: holding({ model: "gemini-4-neon-low" }), [OTHER]: holding({ model: "gemini-4-neon-low" }, { model: "gemini-4-neon-high" }), gone: holding({ model: "gemini-lost" }) };
+      const options = () => [...(field("Intent", "Antigravity model") as HTMLSelectElement).options].map((o) => o.textContent);
+
+      async function showHeld(held: Record<string, MachineHeld>, council?: CouncilSettings, ...answers: Response[]) {
+        const daemon = fakeDaemon({ "GET /api/factory": loaded }, ...answers);
+        const state = { ...emptyState, synced: true, held, settings: settings(council && { council }) };
+        await renderApp(<SettingsCouncil {...pageProps({ state, machines })} />);
+        await screen.findByRole("region", { name: "Intent" });
+        return daemon.calls;
+      }
+
+      it("offers every model a machine of the fleet reports for Antigravity, and posts the one picked", async () => {
+        const answer: CouncilSettings = { correctness: {}, shipping_risk: {}, intent: { agent: { provider: "antigravity", model: "gemini-4-neon-high" } } };
+        const calls = await showHeld(reported, undefined, json(200, { settings: answer }));
+        pick("Intent", "Agent", "antigravity");
+        expect(options()).toEqual(["Choose a model", "gemini-4-neon-low", "gemini-4-neon-high"]);
+        expect(field("Intent", "Antigravity model").value).toBe("");
+        pick("Intent", "Antigravity model", "gemini-4-neon-high");
+        await save();
+        expect(body(calls)).toEqual(answer);
+      });
+
+      it("still shows a stored model no machine reports", async () => {
+        await showHeld(reported, { intent: { agent: antigravity } });
+        expect(field("Intent", "Antigravity model").value).toBe(antigravity.model);
+        expect(options()).toEqual(["Choose a model", "gemini-4-neon-low", "gemini-4-neon-high", antigravity.model]);
+      });
+
+      it("takes a typed model when no machine reports one, and always for Grok", async () => {
+        await showHeld({ [ME]: holding() });
+        pick("Intent", "Agent", "antigravity");
+        expect(field("Intent", "Antigravity model").tagName).toBe("INPUT");
+        pick("Intent", "Agent", "grok");
+        expect(field("Intent", "Grok model").tagName).toBe("INPUT");
+      });
+    });
+
     it("keeps every seat's own agent when another seat is saved", async () => {
       const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: antigravity }, intent: { codex } };
       const calls = await showSeats(held, json(200, { settings: held }));
