@@ -410,6 +410,13 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     }
 }
 
+#[cfg(test)]
+pub(crate) fn start_body(start: &FactoryStart, first: &Message) -> Value {
+    start_request(WorkspaceId(uuid::Uuid::nil()), start, first)
+        .body
+        .unwrap_or_default()
+}
+
 fn resume_request(
     session: SessionId,
     start: &FactoryStart,

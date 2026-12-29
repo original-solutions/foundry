@@ -1094,6 +1094,48 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    mod a_builds_first_message {
+        use super::*;
+
+        const STAGE: &str = "/data/hub-stage";
+        const TREE: &str = "/data/worktrees/p/w";
+
+        #[test]
+        fn the_factorys_line_becomes_the_sentence_a_codex_build_follows() {
+            assert_eq!(
+                build_prompt(
+                    "/factory-build acme/widgets#7 /data/sessions/x/messages/one.md",
+                    Some(Path::new(STAGE)),
+                    TREE,
+                )
+                .unwrap(),
+                "Read /data/hub-stage/.claude/skills/factory-build/SKILL.md and follow it with these arguments: acme/widgets#7 /data/sessions/x/messages/one.md. If /data/worktrees/p/w has an AGENTS.md, read it first and follow it."
+            );
+        }
+
+        #[test]
+        fn any_other_line_is_passed_on_as_it_is() {
+            for line in [
+                "The factory gate failed: read /data/sessions/x/messages/two.md",
+                "/factory-builds acme/widgets#7",
+                " /factory-build acme/widgets#7",
+            ] {
+                for stage in [None, Some(Path::new(STAGE))] {
+                    assert_eq!(build_prompt(line, stage, TREE).unwrap(), line);
+                }
+            }
+        }
+
+        #[test]
+        fn a_build_with_no_skills_hub_is_refused() {
+            let refused = build_prompt("/factory-build acme/widgets#7 /b.md", None, TREE);
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                "this machine's skills hub was not found, so a Codex build has no skill to follow."
+            );
+        }
+    }
+
     mod build {
         use super::seat::{filled, parsed};
         use super::*;

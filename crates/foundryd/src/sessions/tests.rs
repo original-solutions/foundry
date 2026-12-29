@@ -7614,6 +7614,197 @@ mod codex_sessions {
             .collect()
     }
 
+    mod builds {
+        use foundry_proto::ids::ProjectId;
+
+        use super::*;
+        use crate::factory::messages::Message;
+        use crate::sessions::factory::FactoryStart;
+
+        const LOGIN: &str = "factory-bot";
+        const TOKEN: &str = "ghp_madeUpBuildToken1234567890abcdEFGHij";
+        const ROUNDS: &str = "
+- hook: {event: SessionStart}
+- print_cwd
+- first_prompt
+- print_args
+- stop: {last_assistant_message: done}
+- wait_prompt
+- stop: {last_assistant_message: done again}
+- print_env: DONE_PRINTING
+- wait_input
+- exit: 0
+";
+
+        fn builder(c: &Codex) {
+            c.hold(Some(&key(None)));
+            c.f.secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+            let skill = c.f.home.path().join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let hub = c.f.home.path().to_path_buf();
+            c.f.sessions.inner.git_home.set(hub).unwrap();
+        }
+
+        fn start_for(project: ProjectId) -> FactoryStart {
+            FactoryStart {
+                project,
+                login: LOGIN.into(),
+                model: MODEL.into(),
+                effort: "high".into(),
+                run: None,
+                suite_elsewhere: true,
+                provider: Provider::Codex,
+            }
+        }
+
+        fn brief(text: &str) -> Message {
+            Message::new(
+                "/factory-build acme/widgets#7 {body}".to_owned(),
+                text.to_owned(),
+            )
+        }
+
+        fn messages(c: &Codex, id: SessionId) -> PathBuf {
+            let sessions = c.f.curl_file(id).parent().unwrap().canonicalize().unwrap();
+            sessions.join(id.to_string()).join("messages")
+        }
+
+        fn holds(folder: &Path, text: &str) -> bool {
+            std::fs::read_dir(folder).unwrap().any(|entry| {
+                std::fs::read_to_string(entry.unwrap().path()).is_ok_and(|body| body == text)
+            })
+        }
+
+        #[tokio::test]
+        async fn one_run_starts_takes_a_feedback_round_and_resumes_on_codex() {
+            let c = Codex::acting(ROUNDS).await;
+            builder(&c);
+            let project = ProjectId::random();
+            let worktree = c.f.worktree.path().to_path_buf();
+
+            let first =
+                c.f.sessions
+                    .start_factory(
+                        c.workspace,
+                        &worktree,
+                        start_for(project),
+                        brief("the issue"),
+                    )
+                    .await
+                    .unwrap();
+            c.f.until_state(first, SessionState::Idle).await;
+            let body = c.f.record(first).unwrap().body;
+            assert_eq!(body.provider, Provider::Codex);
+            assert_eq!(body.model, MODEL);
+            assert_eq!(body.account, Some(c.account(Some(&key(None)))));
+            assert!(holds(&messages(&c, first), "the issue"));
+
+            let feedback = Message::new("Read {body}".to_owned(), "the gate failed".to_owned());
+            c.f.sessions
+                .send_factory(first, feedback, None)
+                .await
+                .unwrap();
+            let shown = seen(&c.f, first).await;
+            assert!(holds(&messages(&c, first), "the gate failed"));
+            assert!(shown.contains("PROMPT="), "{shown}");
+            assert!(!shown.contains(TOKEN));
+
+            until("the conversation to be recorded", || {
+                c.f.record(first).unwrap().body.conversation.is_some()
+            })
+            .await;
+            let ended = c.f.record(first).unwrap().body;
+            c.f.enter(first).await;
+            c.f.until_state(first, SessionState::Finished).await;
+            until("the build's files to go", || c.f.files_gone(first)).await;
+
+            let resume = Resume {
+                workspace: c.workspace,
+                model: MODEL.into(),
+                from: first,
+                name: None,
+                folder: ended.folder.clone(),
+                conversation: ended.conversation.clone().unwrap(),
+                transcript: None,
+                account: ended.account.clone(),
+                provider: Provider::Codex,
+            };
+            let (second, _) =
+                c.f.sessions
+                    .start_factory_resumed(
+                        &worktree,
+                        &resume,
+                        start_for(project),
+                        brief("the second attempt"),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+
+            c.f.until_state(second, SessionState::Idle).await;
+            let terminal = c.f.record(second).unwrap().body.terminal;
+            let (snapshot, mut output) = c.f.terminals.attach(terminal).await.unwrap();
+            let shown = read_until(&snapshot.bytes, &mut output, |seen| {
+                seen.contains(&format!("ARG={}", resume.conversation)) && seen.contains("CWD=")
+            })
+            .await;
+            let profile = format!("foundry-{second}");
+            assert_eq!(
+                args(&shown)[..8],
+                [
+                    "resume",
+                    "-p",
+                    &profile,
+                    "-m",
+                    MODEL,
+                    "--no-daemon",
+                    "--dangerously-bypass-hook-trust",
+                    &resume.conversation,
+                ]
+            );
+            let cwd = shown
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix("CWD="))
+                .unwrap_or_else(|| panic!("{shown}"));
+            assert_eq!(Path::new(cwd), messages(&c, second));
+            assert!(holds(&messages(&c, second), "the second attempt"));
+            assert_eq!(c.f.record(second).unwrap().body.account, ended.account);
+            assert_eq!(c.f.sessions.is_factory(second), Some(project));
+        }
+
+        #[tokio::test]
+        async fn a_build_is_never_paid_by_a_chatgpt_plan() {
+            let c = Codex::new().await;
+            builder(&c);
+            c.hold(None);
+
+            let refused =
+                c.f.sessions
+                    .start_factory(
+                        c.workspace,
+                        c.f.worktree.path(),
+                        start_for(ProjectId::random()),
+                        brief("the issue"),
+                    )
+                    .await
+                    .unwrap_err();
+
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("Codex factory work needs an OpenAI API key or an endpoint on "),
+                "{refused}"
+            );
+            assert_eq!(c.profiles(), 0);
+            assert!(lock(&c.f.sessions.inner.live).is_empty());
+        }
+    }
+
     mod seats {
         use foundry_proto::ids::ProjectId;
 
