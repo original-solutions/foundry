@@ -1,10 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { useContext, useRef } from "react";
+import { Link } from "@tanstack/react-router";
+import { useContext, useEffect, useRef } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { findKey } from "./FindBar";
 import { totals } from "./changes";
 import { branchOf, newestHostSessions, type Located } from "./fleet";
+import { titleOf } from "./flow/cardText";
+import { idOf } from "./flow/changes";
+import { COLUMN_NAMES, type FlowCard } from "./flow/place";
+import { findCardForTerminal, recordViewed } from "./flow/recent";
+import { StageDot } from "./flow/RecentStrip";
+import { FlowBoardContext } from "./flow/useFlowBoard";
 import { machineQuery } from "./api";
 import { buildingNow } from "./factory";
 import { KeyboardButton, Keyboards } from "./HostRunCard";
@@ -33,6 +40,34 @@ export function headerFit(width: number | undefined): Fit {
 
 const WIDE = 1120;
 const SNUG = 640;
+
+function useViewed(card: FlowCard | undefined, terminal: string | undefined, focused: boolean) {
+  const recorded = useRef<string>(undefined);
+  useEffect(() => {
+    if (!focused) recorded.current = undefined;
+    else if (card) {
+      const viewing = `${terminal} ${idOf(card)}`;
+      if (recorded.current === viewing) return;
+      recorded.current = viewing;
+      recordViewed(card, titleOf(card));
+    }
+  }, [card, terminal, focused]);
+}
+
+function StageLink({ card, worded }: { card: FlowCard; worded: boolean }) {
+  return (
+    <Link
+      to="/"
+      search={{ card: card.key }}
+      state={{ focusCard: true }}
+      title="Show this card on Flow"
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border border-neutral-700 text-xs whitespace-nowrap text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100 ${worded ? "px-2 py-0.5 pointer-coarse:h-10 pointer-coarse:px-3" : "justify-center p-1.5 pointer-coarse:size-10"}`}
+    >
+      <StageDot column={card.column} />
+      <span className={worded ? undefined : "sr-only"}>{COLUMN_NAMES[card.column]}</span>
+    </Link>
+  );
+}
 
 export function TerminalHeader({
   id,
@@ -72,6 +107,9 @@ export function TerminalHeader({
   const building = buildingNow(run);
   const issue = located?.workspace.factory?.issue;
   const issueUrl = located?.workspace.factory?.url;
+  const board = useContext(FlowBoardContext);
+  const card = board && findCardForTerminal(board, id, located?.workspace.id);
+  useViewed(card, id, !beside);
   return (
     <header
       ref={bar}
@@ -103,6 +141,7 @@ export function TerminalHeader({
               #{issue}
             </a>
           )}
+          {card && <StageLink card={card} worded={fit !== "tight"} />}
           <ShipChip located={located} />
           {id && !located.relay ? <TabStrip workspace={located.workspace} machine={located.machine} active={id} changed={changed} apart={apart} /> : <span className="flex-1" />}
           {id && !located.relay && !onClosePane && fit === "wide" && offersNext(located, here) && (

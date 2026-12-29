@@ -148,6 +148,7 @@ function Layout() {
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? EMPTY_FACTORY) : undefined}>
       <Keyboards.Provider value={keyboards}>
       <Faces.Provider value={projectFaces}>
+      <FlowBoardContext.Provider value={board}>
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
             current={terminalId}
@@ -223,9 +224,7 @@ function Layout() {
                     })}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       <Shell.Provider value={shellValue}>
-                        <FlowBoardContext.Provider value={board}>
-                          <Outlet />
-                        </FlowBoardContext.Provider>
+                        <Outlet />
                       </Shell.Provider>
                     </div>
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
@@ -302,6 +301,7 @@ function Layout() {
             </div>
           </TerminalActions>
         </SplitEnded.Provider>
+      </FlowBoardContext.Provider>
       </Faces.Provider>
       </Keyboards.Provider>
     </FactoryContext.Provider>

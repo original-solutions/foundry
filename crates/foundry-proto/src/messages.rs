@@ -116,7 +116,8 @@ pub const CODEX_SEATS_SINCE: u16 = 67;
 pub const GROK_SINCE: u16 = 68;
 pub const INSTALL_CLI_SINCE: u16 = 69;
 pub const CODEX_BUILDS_SINCE: u16 = 70;
-pub const REVIEW_SETTLES_SINCE: u16 = 71;
+pub const INSTALL_GROK_SINCE: u16 = 71;
+pub const REVIEW_SETTLES_SINCE: u16 = 72;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2303,12 +2304,23 @@ mod codex_builds {
 }
 
 #[cfg(test)]
+mod install_grok {
+    use super::*;
+
+    #[test]
+    fn installing_a_missing_grok_is_newer_than_a_build_on_codex() {
+        assert_eq!(INSTALL_GROK_SINCE, CODEX_BUILDS_SINCE + 1);
+        const { assert!(PROTOCOL >= INSTALL_GROK_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod review_settles {
     use super::*;
 
     #[test]
     fn settles_sent_to_a_review_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(REVIEW_SETTLES_SINCE, CODEX_BUILDS_SINCE + 1);
+        assert_eq!(REVIEW_SETTLES_SINCE, INSTALL_GROK_SINCE + 1);
         assert_eq!(PROTOCOL, REVIEW_SETTLES_SINCE);
     }
 }

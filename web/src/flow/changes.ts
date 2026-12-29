@@ -80,12 +80,7 @@ function placeOf(card: FlowCard): Place {
   return card.column;
 }
 
-export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus> | undefined, titleOf: (card: FlowCard) => string, quiet: (card: FlowCard) => boolean = () => false, unheard: string[] = []): Scene {
-  const cards: Spots = {};
-  const all = COLUMNS.flatMap((id) => board.columns[id]);
-  for (const card of all) {
-    cards[idOf(card)] ??= { key: card.key, place: placeOf(card), title: titleOf(card), ...(card.project !== undefined && { project: card.project }), ...(card.issue !== undefined && { issue: card.issue }), ...(fromFactory(card) && { factory: true as const }) };
-  }
+export function endedIn(statuses: Record<string, FactoryStatus> | undefined): Scene["ended"] {
   const ended: Scene["ended"] = {};
   for (const status of Object.values(statuses ?? {})) {
     for (const run of status.finished) {
@@ -93,7 +88,16 @@ export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus
       if (parts && run.pr_end) ended[`${status.project}#${parts.issue}`] ??= run.pr_end;
     }
   }
-  return { cards, ended, quiet: all.filter(quiet).map(idOf), ...(unheard.length > 0 && { unheard }) };
+  return ended;
+}
+
+export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus> | undefined, titleOf: (card: FlowCard) => string, quiet: (card: FlowCard) => boolean = () => false, unheard: string[] = []): Scene {
+  const cards: Spots = {};
+  const all = COLUMNS.flatMap((id) => board.columns[id]);
+  for (const card of all) {
+    cards[idOf(card)] ??= { key: card.key, place: placeOf(card), title: titleOf(card), ...(card.project !== undefined && { project: card.project }), ...(card.issue !== undefined && { issue: card.issue }), ...(fromFactory(card) && { factory: true as const }) };
+  }
+  return { cards, ended: endedIn(statuses), quiet: all.filter(quiet).map(idOf), ...(unheard.length > 0 && { unheard }) };
 }
 
 function tagOf(from: Place | undefined, to: Outcome): string {
