@@ -3861,6 +3861,38 @@ describe("the recently viewed strip on Flow", () => {
     expect(peeked()).toBe("o__r__1__2");
   });
 
+  it.each([
+    { key: "j", from: "held 7", first: 7, to: "one", second: 1 },
+    { key: "k", from: "one", first: 1, to: "held 7", second: 7 },
+  ])("hides the peek on an Up next card $key steps onto, shows it again on the next card that has one, and records that card once it closes", async ({ key, from, first, to, second }) => {
+    const held = heldUp({ run: "o__r__7__1", title: "held 7", reason: "why" });
+    await showFlow(board({ factory: { p1: status("p1", { runs, ready: [ready(10)], held_up: [held] }) } }));
+    fireEvent.click(card(from));
+    expect(peeked()).toBe(`o__r__${first}__1`);
+    press(key);
+    expect(card("issue 10").getAttribute("aria-current")).toBe("true");
+    expect(peek()).toBeNull();
+    press(key);
+    expect(card(to).getAttribute("aria-current")).toBe("true");
+    expect(peeked()).toBe(`o__r__${second}__1`);
+    expect(kept()).toEqual([`p1#${first}`]);
+    press(" ");
+    expect(peek()).toBeNull();
+    expect(kept()).toEqual([`p1#${second}`, `p1#${first}`]);
+  });
+
+  it("opens no peek when the Up next card k stepped onto is claimed, until Space asks for it", async () => {
+    const setView = await showLive(board());
+    fireEvent.click(card("one"));
+    press("k");
+    expect(card("issue 10").getAttribute("aria-current")).toBe("true");
+    act(() => setView(board({ factory: { p1: status("p1", { runs: [...runs, holding(10, ME, { title: "issue 10" })] }) } })));
+    expect(card("issue 10").getAttribute("aria-current")).toBe("true");
+    expect(peek()).toBeNull();
+    press(" ");
+    expect(peeked()).toBe("o__r__10__1");
+  });
+
   describe("while something the board is drawn from is still on its way", () => {
     const waiting: AttentionItem = { id: "a1", kind: "session_waiting", project: "p1", machine: ME, machine_name: "studio", what: "Asks", todo: "answer", terminal: "t-w1", issue_url: null, pr_url: null, retryable: false };
     const attention = () => json(200, { items: [waiting] });
