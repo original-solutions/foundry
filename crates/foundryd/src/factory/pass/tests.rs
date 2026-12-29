@@ -29383,6 +29383,7 @@ mod a_starting_ask {
 }
 
 mod a_council_pass_the_factory_may_merge;
+mod one_failed_read_past_the_ci_deadline;
 mod the_merge_queue_in_a_pass;
 
 mod a_claim_waits_for_a_machine_kept_for_a_stronger_project;
