@@ -159,8 +159,8 @@ use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
 use super::hidden::{self, Unreadable, all_unreadable, hide_strings};
 use super::{
-    Api, ApiError, blocking, created, director_job, edit_status, no_route, on_store, parse_id,
-    unprocessable, unprocessable_field,
+    Api, ApiError, blocking, created, director_job, edit_status, made_without_setup, no_route,
+    on_store, parse_id, unprocessable, unprocessable_field, unread_body,
 };
 use crate::coordinator::{Coordinator, CoordinatorError, fill_unnamed};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -206,9 +206,7 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError, UNANSWERED};
-use crate::workspaces::{
-    Checkout, FactoryTag, Restored, ReviewSetup, Setup, WorkspaceError, is_commit_id,
-};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
 
 /// The factory's routes, merged into [`super::router`].
 pub fn router() -> Router<Api> {
@@ -283,17 +281,7 @@ fn refused(worker: Worker, error: ApiError) -> Response {
 /// `body` as the JSON a route takes: `422` when it is JSON of another shape, `400` when it is
 /// no JSON.
 fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(body).map_err(|e| {
-        let status = if e.is_data() {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        ApiError::Rejected(
-            status,
-            format!("the body is not what this route takes: {e}"),
-        )
-    })
+    serde_json::from_slice(body).map_err(|e| unread_body("this route", &e))
 }
 
 /// [`read`] for a route whose answer must not quote the body: serde's text may hold a string
@@ -536,20 +524,14 @@ async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
         .await;
     match made {
         Ok(id) => Ok(created(id)),
-        // The workspace exists, so the caller needs its id: a retry would answer with it too.
-        Err(
-            e @ (WorkspaceError::SetupNotStarted { workspace, .. }
-            | WorkspaceError::SetupNotRecorded { workspace, .. }),
-        ) => {
-            let message = redact(&e.to_string());
-            tracing::warn!("api: {message}");
+        Err(e) => {
+            let (workspace, message) = made_without_setup(e)?;
             Ok((
                 StatusCode::CREATED,
                 Json(serde_json::json!({ "id": workspace.to_string(), "error": message })),
             )
                 .into_response())
         }
-        Err(e) => Err(e.into()),
     }
 }
 
@@ -657,10 +639,7 @@ async fn resume(
                 id,
                 run,
                 move |workspace, folder| async move {
-                    Ok::<_, ApiError>(match restoring.restore(workspace, folder).await? {
-                        Restored::Ready => Ok(()),
-                        Restored::Refused(refusal) => Err(refusal.to_string()),
-                    })
+                    Ok::<_, ApiError>(restoring.restore(workspace, folder).await?.ready())
                 },
                 move |resume| async move {
                     workspaces
@@ -1676,18 +1655,13 @@ impl View {
         path: &str,
         body: &Bytes,
     ) -> Result<Option<Response>, ApiError> {
-        let acting = self.coordinator.acting().await?;
-        if acting == self.peers.me() {
+        let not_done = "this machine no longer acts as coordinator, so the edit was not made here; \
+                        send it again";
+        let elsewhere =
+            carry::acting_elsewhere(&self.coordinator, &self.peers, headers, not_done).await?;
+        let Some(acting) = elsewhere else {
             return Ok(None);
-        }
-        if headers.contains_key(CARRIED) {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so the edit was not made here; send \
-                 it again"
-                    .to_owned(),
-            ));
-        }
+        };
         Ok(Some(
             self.carry_to(acting, path, Some("application/json"), body)
                 .await,
@@ -3841,9 +3815,11 @@ async fn project_factory(
             }
         }
     }
-    if let Some(unknown) = factory.machines.iter().find(|machine| {
-        !held.machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
-    }) {
+    if let Some(unknown) = factory
+        .machines
+        .iter()
+        .find(|machine| !held.machines.contains(machine) && settings.machine(**machine).is_none())
+    {
         return Err(unprocessable_field(
             format!(
                 "the factory setting of {:?} was not saved: {unknown} is not a machine of this \

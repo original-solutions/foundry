@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, unsettleSession, type Blockers } from "./api";
+import { MoreIcon } from "./icons";
 import { couldNot } from "./labels";
 import { FleetViewContext, useFleetView } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
@@ -620,11 +621,7 @@ export function TerminalMenuButton({ id }: { id: string }) {
         title="More"
         className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 pointer-coarse:p-3 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
       >
-        <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
-          <circle cx="3.5" cy="8" r="1.25" />
-          <circle cx="8" cy="8" r="1.25" />
-          <circle cx="12.5" cy="8" r="1.25" />
-        </svg>
+        <MoreIcon />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className={menu} {...focus}>

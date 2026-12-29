@@ -3580,7 +3580,7 @@ mod rules_still_copied_after_164 {
         );
     }
 
-    fn finds_by_id(tokens: &[String], list: &str) -> usize {
+    pub(super) fn finds_by_id(tokens: &[String], list: &str) -> usize {
         let tokens: Vec<String> = tokens
             .iter()
             .filter(|token| *token != "{")
@@ -3820,5 +3820,164 @@ mod rules_still_copied_after_164 {
         let plain = "fn f() { prepared(text); prepare_session_text(base); sanitize(text, false) }";
         assert_eq!(drops_an_empty_session_text(&code_tokens(plain)), 0);
         assert_eq!(cuts_a_reason(&code_tokens(plain)), 0);
+    }
+}
+
+mod rules_still_copied_after_167 {
+    use super::rules_still_copied_after_164::finds_by_id;
+    use super::*;
+
+    #[test]
+    fn a_machine_is_found_by_its_id_only_by_the_shared_settings() {
+        assert_eq!(
+            counted(|tokens| finds_by_id(tokens, "machines")),
+            pinned(&[("api/machine_names.rs", 1)]),
+            "ask SharedSettings::machine; machine_names.rs looks for another machine with the same name"
+        );
+    }
+
+    #[test]
+    fn a_machine_that_is_not_listed_is_answered_in_one_place() {
+        assert_eq!(
+            files_with_string("no machine {id} in the machine list"),
+            set(&["api/mod.rs"]),
+            "ask api::listed_machine"
+        );
+    }
+
+    #[test]
+    fn each_way_to_find_a_machine_by_id_is_seen() {
+        for source in [
+            "fn f() { settings.machines.iter().find(|m| m.id == id) }",
+            "fn f() { settings\n.machines\n.into_iter()\n.find(|m| m.id == owner) }",
+            "fn f() { self.shared.machines.iter().any(|known| known.id == machine) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "machines"), 1, "{source}");
+        }
+        for source in [
+            "fn f() { settings.machine(id) }",
+            "fn f() { settings.machines.iter().find(|m| m.name == name) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "machines"), 0, "{source}");
+        }
+    }
+    #[test]
+    fn whether_a_route_is_served_here_or_by_the_acting_coordinator_is_asked_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["acting_for", "("])),
+            pinned(&[("api/carry.rs", 1), ("attention.rs", 3)]),
+            "ask api::acting_elsewhere; attention.rs holds the rule and answers its own Refusal"
+        );
+        assert_eq!(
+            files_that_name("NoLonger"),
+            set(&["api/carry.rs", "attention.rs"]),
+            "ask api::acting_elsewhere"
+        );
+        let read_by_a_route: BTreeMap<String, usize> = counted(reads_who_acts)
+            .into_iter()
+            .filter(|(path, _)| path.starts_with("api/"))
+            .collect();
+        assert_eq!(
+            read_by_a_route,
+            pinned(&[("api/carry.rs", 1), ("api/factory.rs", 3)]),
+            "ask api::acting_elsewhere; api/factory.rs asks for room on Vims, grants it, and words \
+             a merge queue's gate"
+        );
+    }
+
+    fn reads_who_acts(tokens: &[String]) -> usize {
+        count(tokens, &[".", "acting", "("])
+    }
+
+    #[test]
+    fn a_route_that_compares_who_acts_by_hand_is_seen() {
+        for source in [
+            "fn f() { let acting = self.coordinator.acting().await?; if acting == me { } }",
+            "fn f() { if view.coordinator\n.acting()\n.await? != view.peers.me() { } }",
+        ] {
+            assert_eq!(reads_who_acts(&code_tokens(source)), 1, "{source}");
+        }
+        assert_eq!(
+            reads_who_acts(&code_tokens(
+                "fn f() { carry::acting_elsewhere(&c, &p, headers, not_done).await?; }"
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn an_answer_two_routes_give_is_worded_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &[".", "is_data", "("])),
+            pinned(&[("api/error.rs", 1)]),
+            "ask api::unread_body"
+        );
+        let answered: BTreeMap<String, usize> = counted(|tokens| {
+            count(tokens, &["SetupNotStarted"]) + count(tokens, &["SetupNotRecorded"])
+        })
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("api/"))
+        .collect();
+        assert_eq!(
+            answered,
+            pinned(&[("api/error.rs", 2)]),
+            "ask api::made_without_setup"
+        );
+        let outside: BTreeMap<String, usize> =
+            counted(|tokens| count(tokens, &["Restored", "::", "Refused"]))
+                .into_iter()
+                .filter(|(path, _)| !path.starts_with("workspaces/"))
+                .collect();
+        assert_eq!(outside, BTreeMap::new(), "ask Restored::ready");
+    }
+    fn reads_a_version_by_hand(tokens: &[String]) -> usize {
+        count(tokens, &["[", "u32", ";", "3", "]"])
+    }
+
+    #[test]
+    fn a_provider_clis_version_is_read_and_compared_in_one_place() {
+        assert_eq!(
+            counted(reads_a_version_by_hand),
+            pinned(&[("cli_version.rs", 1)]),
+            "ask cli_version::is_version and cli_version::at_least"
+        );
+    }
+
+    const OTHER_KILLS: &[(&str, usize, &str)] = &[(
+        "workspaces/review.rs",
+        1,
+        "the review round's program, in a signal handler",
+    )];
+
+    #[test]
+    fn a_child_process_and_its_group_are_ended_in_one_place() {
+        let mut killers = pinned(&[("process.rs", 2)]);
+        killers.extend(OTHER_KILLS.iter().map(|(p, n, _)| (p.to_string(), *n)));
+        assert_eq!(
+            counted(|tokens| count(tokens, &["killpg", "("])),
+            killers,
+            "run a child with process::run_bounded, output_within, stdout_within or exit_code_within"
+        );
+    }
+
+    #[test]
+    fn why_a_probe_of_a_program_failed_is_worded_in_one_place() {
+        for (words, others) in [
+            (
+                "exited with code {code}",
+                &["factory/vims/worker/turns.rs"][..],
+            ),
+            ("by a signal", &[]),
+        ] {
+            let mut files = set(&["process.rs"]);
+            files.extend(set(others));
+            assert_eq!(
+                strings_per_file(|text| text.contains(words))
+                    .into_keys()
+                    .collect::<BTreeSet<_>>(),
+                files,
+                "{words}: ask process::probed, stdout_within or exit_code_within; turns.rs speaks of a turn's script"
+            );
+        }
     }
 }

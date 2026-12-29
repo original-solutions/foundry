@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
+import { CloseIcon, MoreIcon } from "./icons";
 import { couldNot } from "./labels";
 import { locate, workspaceIn, type MachineView } from "./fleet";
 import { useReturnFocus } from "./Modal";
@@ -485,7 +486,7 @@ function Panel({
                           }}
                           className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
                         >
-                          <DotsIcon />
+                          <MoreIcon />
                         </button>
                       )}
                     </li>
@@ -578,24 +579,6 @@ function headTone(d: Destination): string {
 function actsMatching(acts: Act[], query: string): Act[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return acts.filter((a) => words.every((word) => a.label.toLowerCase().includes(word)));
-}
-
-function CloseIcon() {
-  return (
-    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function DotsIcon() {
-  return (
-    <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
-      <circle cx="3.5" cy="8" r="1.25" />
-      <circle cx="8" cy="8" r="1.25" />
-      <circle cx="12.5" cy="8" r="1.25" />
-    </svg>
-  );
 }
 
 export function SearchIcon({ className }: { className?: string }) {

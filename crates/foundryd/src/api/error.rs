@@ -4,7 +4,7 @@ use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use foundry_proto::ids::SessionId;
+use foundry_proto::ids::{SessionId, WorkspaceId};
 use serde::Serialize;
 
 use crate::coordinator::CoordinatorError;
@@ -32,6 +32,30 @@ pub(super) enum ApiError {
         field: Option<String>,
         runs: Vec<foundry_proto::factory::UnendedRun>,
     },
+}
+
+pub(super) fn unread_body(taker: &str, error: &serde_json::Error) -> ApiError {
+    let status = if error.is_data() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    ApiError::Rejected(
+        status,
+        format!("the body is not what {taker} takes: {error}"),
+    )
+}
+
+pub(super) fn made_without_setup(error: WorkspaceError) -> Result<(WorkspaceId, String), ApiError> {
+    match error {
+        WorkspaceError::SetupNotStarted { workspace, .. }
+        | WorkspaceError::SetupNotRecorded { workspace, .. } => {
+            let message = redact(&error.to_string());
+            tracing::warn!("api: {message}");
+            Ok((workspace, message))
+        }
+        error => Err(error.into()),
+    }
 }
 
 impl From<JsonRejection> for ApiError {

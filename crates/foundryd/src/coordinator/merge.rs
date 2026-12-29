@@ -610,7 +610,7 @@ pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
         if stamp(held, &key) != theirs {
             continue;
         }
-        if let Some(kept) = held.machines.iter().find(|m| m.id == machine.id) {
+        if let Some(kept) = held.machine(machine.id) {
             machine.key.clone_from(&kept.key);
         }
     }
@@ -1297,12 +1297,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
         StampKey::Setting(key) => key,
     };
     let value = match key {
-        SettingKey::Machine(id) => settings
-            .machines
-            .iter()
-            .find(|m| m.id == *id)
-            .cloned()
-            .map(SettingValue::Machine),
+        SettingKey::Machine(id) => settings.machine(*id).cloned().map(SettingValue::Machine),
         SettingKey::Priority => (!settings.priority.is_empty())
             .then(|| SettingValue::Priority(settings.priority.clone())),
         SettingKey::Project(id) => settings.project(*id).cloned().map(SettingValue::Project),

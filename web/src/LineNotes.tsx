@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FactoryRun, SessionView } from "./fleet";
 import { button, fieldLook, inlineField, primaryButton } from "./Modal";
+import { CloseIcon } from "./icons";
 import { review, takers, type Note } from "./notes";
 import { busy, plural } from "./labels";
 import { reply } from "./reply";
@@ -56,9 +57,7 @@ export function NoteRow({ note, moved, onEdit, onDelete }: { note: Note; moved?:
           {note.body}
         </button>
         <button type="button" aria-label={`Delete comment on ${name}`} onClick={onDelete} className="rounded p-1 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100">
-          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-          </svg>
+          <CloseIcon size="size-3.5" />
         </button>
       </div>
     </div>
