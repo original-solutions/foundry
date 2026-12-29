@@ -6708,6 +6708,7 @@ mod tests {
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             let step = forward_in(&world);
             assert_eq!((step.comments, step.held_back), (0, false));
+            assert!(!step.holds_the_gate());
             assert!(world.seen().pr_reported);
         }
 
@@ -6719,6 +6720,7 @@ mod tests {
             world.rig.view = building_view(SessionState::Working, Some((1, 1)));
             let step = forward_in(&world);
             assert_eq!((step.comments, step.held_back), (0, true));
+            assert!(step.holds_the_gate());
             assert_eq!(sends(&world), 0);
             assert!(world.seen().pr_reported);
         }

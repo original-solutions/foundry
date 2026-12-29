@@ -995,6 +995,23 @@ mod tests {
             assert!(!write(step("send-typed forward-comment 101")));
             assert!(write(opened()));
         }
+
+        #[test]
+        fn is_a_report_given_back_when_every_try_at_the_latest_prompt_count_is_refused() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            assert!(write(Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            }));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(step("send-intent forward-comment 101 2")));
+            assert!(write(step("send-refused forward-comment 101")));
+        }
     }
 
     #[test]
