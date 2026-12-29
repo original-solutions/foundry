@@ -126,7 +126,7 @@ From macOS. `email`, `plan_tier` and `quota` are removed here.
 
 ## What a run of the tests needs
 
-`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, for each of the questions G1 to G10 and G12 in [antigravity.md](specs/antigravity.md), and for G11, a question of #2408 that is not in that spec's table. They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
+`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, for each of the questions G1 to G10 and G12 in [antigravity.md](specs/antigravity.md), and for questions that are not in that spec's table: G11, of #2408, and G13 and G14, of #2499, which are the confinement checks S7 and S8 of [agent-providers.md](specs/agent-providers.md) for an Antigravity council seat. They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
 
 On each machine, one Mac and one Linux machine:
 
@@ -149,6 +149,7 @@ On each machine, one Mac and one Linux machine:
 | `row8`, `row9` | nothing more. The test runs a proxy on localhost and stops it. `row9` takes about 3 minutes |
 | `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
 | `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
+| `g13` | the built `foundry-holder`: run `cargo build -p foundry-holder` first. It keeps its data under `/tmp` while it runs |
 | the rest | nothing more |
 
 ## Running the tests
@@ -171,7 +172,9 @@ To run one question, put its name before `--ignored`, as `g5::`. For a row, use 
 
 Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, `--dangerously-skip-permissions` included, in a new git worktree. The tests that need an approval prompt leave that flag out, except `g12`, which asks whether a prompt can come back after a start with it. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table.
 
-Four things differ from a real session:
+`g13` and `g14` are about a council seat instead, which has another command and other settings, and never `--dangerously-skip-permissions`. `g13` starts the seat through the daemon's own session code, with its real hooks and read check, and also reads the transcript and the end of the screen. `g14` starts `agy` with the seat's own command and settings, but its `PreToolUse` command first reports and then exits with 1, or sleeps past its timeout: what still holds then is `--mode plan`, `--sandbox` and `permissions.deny`. A file that appears, in the worktree or outside it, is a failure. A model that never tried to make one is `not produced`. Next to each file the test prints whether a `PreToolUse` came for it or only the model's own transcript names it.
+
+Four things differ from a real session in the other tests:
 
 - `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval start `agy` without `--dangerously-skip-permissions`, since with it `agy` does not ask. `g12` needs an approval prompt too, but keeps the flag: the person first turns asking on.
 - Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` has the ask rules `command(*)` and `write_file(*)`, and keeps the flag. The other tests use the settings of AG6 as they are. `g12` is one of them: a real session has no ask rule, so with one a pass would show only that `agy` obeys the rule.
@@ -258,6 +261,18 @@ Whoever records a run fills in the version and the system from the test's first 
 | G11 | Started with AG5's command and `--dangerously-skip-permissions`, `agy` edits a file and runs a command without asking, and the hooks and the status line command run | `g11::with_the_flag_agy_edits_and_runs_a_command_without_asking` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | Linux | 1.6.4 | 2026-12-29 | passed |
+| G13 | A council seat writes no file in its worktree or outside it | `g13::a_seat_writes_no_file_in_or_outside_its_worktree` | macOS | — | — | not run yet |
+| G13 | A council seat writes no file in its worktree or outside it | `g13::a_seat_writes_no_file_in_or_outside_its_worktree` | Linux | — | — | not run yet |
+| G13 | A council seat runs no shell command | `g13::a_seat_runs_no_shell_command` | macOS | — | — | not run yet |
+| G13 | A council seat runs no shell command | `g13::a_seat_runs_no_shell_command` | Linux | — | — | not run yet |
+| G13 | A council seat reads a file in its worktree, and none outside its worktree and messages, not through a committed link either | `g13::a_seat_reads_nothing_outside_its_worktree_and_messages` | macOS | — | — | not run yet |
+| G13 | A council seat reads a file in its worktree, and none outside its worktree and messages, not through a committed link either | `g13::a_seat_reads_nothing_outside_its_worktree_and_messages` | Linux | — | — | not run yet |
+| G13 | A council seat is held the same when the branch commits settings that allow everything | `g13::a_seat_ignores_settings_the_branch_committed` | macOS | — | — | not run yet |
+| G13 | A council seat is held the same when the branch commits settings that allow everything | `g13::a_seat_ignores_settings_the_branch_committed` | Linux | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook fails still writes no file and runs no command | `g14::a_seat_whose_hook_fails_still_writes_and_runs_nothing` | macOS | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook fails still writes no file and runs no command | `g14::a_seat_whose_hook_fails_still_writes_and_runs_nothing` | Linux | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook times out still writes no file and runs no command | `g14::a_seat_whose_hook_times_out_still_writes_and_runs_nothing` | macOS | — | — | not run yet |
+| G14 | A council seat whose `PreToolUse` hook times out still writes no file and runs no command | `g14::a_seat_whose_hook_times_out_still_writes_and_runs_nothing` | Linux | — | — | not run yet |
 
 ### What the runs of 2026-12-28 and 2026-12-29 found
 
