@@ -13412,12 +13412,12 @@ mod tests {
         }
 
         mod seats {
-            use foundry_proto::messages::CODEX_SEATS_SINCE;
+            use foundry_proto::messages::CODEX_SEATS_OPEN_SINCE;
             use foundry_proto::settings::{CouncilSeat, CouncilSettings};
 
             use super::*;
 
-            const BELOW_SEATS: u16 = CODEX_SEATS_SINCE - 1;
+            const BELOW_SEATS: u16 = CODEX_SEATS_OPEN_SINCE - 1;
 
             fn on(model: &str, effort: &str) -> CouncilSeat {
                 CouncilSeat {
@@ -13500,7 +13500,7 @@ mod tests {
                 }
                 for edit in setting() {
                     let (_dir, coordinator) =
-                        acting_here(stored(held.clone()), Some(CODEX_SEATS_SINCE));
+                        acting_here(stored(held.clone()), Some(CODEX_SEATS_OPEN_SINCE));
                     made(&coordinator, None, edit.clone()).await.unwrap();
                     let now = coordinator.held().await.unwrap();
                     assert_eq!(set(now.council), edit);
@@ -13552,7 +13552,7 @@ mod tests {
                             assert_eq!(said(Err(error)), OLDER, "{edit:?}");
                         }
                     }
-                    lock(&coordinator.speaks).insert(id(B), CODEX_SEATS_SINCE);
+                    lock(&coordinator.speaks).insert(id(B), CODEX_SEATS_OPEN_SINCE);
                     assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
                 }
                 lock(&coordinator.speaks).insert(id(B), BELOW);
@@ -13597,7 +13597,7 @@ mod tests {
                         assert!(!lists(&coordinator, protocol).await, "{council:?}");
                     }
                     let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
-                    assert!(lists(&coordinator, Some(CODEX_SEATS_SINCE)).await);
+                    assert!(lists(&coordinator, Some(CODEX_SEATS_OPEN_SINCE)).await);
                 }
                 let (_dir, coordinator) = acting_here(stored(one(claude_seat())), Some(BELOW));
                 assert!(lists(&coordinator, Some(BELOW)).await);
@@ -13605,6 +13605,7 @@ mod tests {
         }
 
         mod codex_builds;
+        mod codex_seats_open;
         mod multi_provider_seats;
     }
 
