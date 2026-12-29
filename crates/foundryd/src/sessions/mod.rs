@@ -354,6 +354,7 @@ struct Live {
     begun: Option<Duration>,
     journal: Option<hooks::Following>,
     grok: Mutex<grok_events::GrokEvents>,
+    seat_events: Mutex<antigravity_events::SeatEvents>,
 }
 
 impl Sessions {
@@ -774,8 +775,15 @@ impl Inner {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
             }
-            Provider::Grok if factory.is_none() => {
-                self.prepare_grok(id, model, prompt, parts).await?
+            Provider::Antigravity
+                if factory.is_some_and(|f| f.args == factory::FactoryArgs::Council) =>
+            {
+                self.prepare_antigravity_seat(id, workspace, worktree, model, prompt, parts)
+                    .await?
+            }
+            Provider::Grok if factory.is_none_or(|f| f.args == factory::FactoryArgs::Council) => {
+                self.prepare_grok(id, workspace, worktree, model, prompt, parts)
+                    .await?
             }
             Provider::Grok => {
                 return Err(SessionError::Refused(
@@ -836,6 +844,7 @@ impl Inner {
             begun: Some(self.clock_now()),
             journal: agent.journal(),
             grok: Mutex::default(),
+            seat_events: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -866,8 +875,10 @@ impl Inner {
             };
             if ended {
                 lock(&self.live).remove(&id);
+                let left = body.clone();
                 drop(body);
                 self.discard(id).await;
+                self.remove_agent_files(left).await;
                 return Err(SessionError::Ended);
             }
             self.ensure_sweeper();
@@ -1270,41 +1281,27 @@ impl Inner {
                 .factory
                 .map(|factory| factory.effort.clone())
                 .or_else(|| choice.effort.clone());
-            let seat = parts.factory.map(|factory| factory::SeatFiles {
-                folder: factory::folder(&self.dir, id),
-                mark: factory.mark,
-                workspace,
-                body: factory.first_body.clone(),
-                hider: self.hider().also(token.clone()),
-            });
+            let seat = parts
+                .factory
+                .map(|factory| self.seat_files(id, workspace, factory, &token));
             let command = self.config.codex.clone();
             let before = parts
                 .resume
                 .map(|resume| codex::profile_path(&home, resume.from));
             blocking(move || {
-                let resolved =
-                    std::fs::canonicalize(&worktree).map_err(|source| SessionError::Io {
-                        what: format!("{}: resolve the worktree", worktree.display()),
-                        source,
-                    })?;
-                let place = seat.map(|seat| seat.write(&resolved)).transpose()?;
-                let prompt = match place.as_ref().and_then(|place| place.body.as_ref()) {
-                    Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
-                    None => prompt,
-                };
-                let first = match prompt {
-                    Some(prompt) => {
-                        let path = match &place {
-                            Some(place) => place.messages.join("first.md"),
-                            None => prompt_file(&claude::private_dir(&dir)?, id),
-                        };
-                        let (line, body) = codex::first_message(&prompt, &path)?;
-                        if let Some(body) = body {
-                            claude::write_new_private(&path, body.as_bytes())?;
-                        }
-                        Some(line)
+                let resolved = resolved_worktree(&worktree)?;
+                let (messages, first) = match seat {
+                    Some(seat) => {
+                        let start = seat.prepare(&resolved, prompt, codex::first_line)?;
+                        (Some(start.messages), start.first)
                     }
-                    None => None,
+                    None => {
+                        let first = prompt.map(|prompt| {
+                            let path = prompt_file(&claude::private_dir(&dir)?, id);
+                            codex::first_line(&prompt, &path)
+                        });
+                        (None, first.transpose()?)
+                    }
                 };
                 claude::write_curl_config(&curl, &url, &token)?;
                 let inherited: Vec<(&str, String)> = key
@@ -1321,12 +1318,12 @@ impl Inner {
                 })?;
                 let lessons;
                 let program;
-                let bounds = match &place {
-                    Some(place) => {
+                let bounds = match &messages {
+                    Some(messages) => {
                         program =
                             codex::program_folder(&command, std::env::var_os("PATH").as_deref());
                         codex::Bounds::Seat {
-                            messages: named_in_profile(Some(&place.messages))?,
+                            messages: named_in_profile(Some(messages))?,
                             program: named_in_profile(program.as_deref())?,
                         }
                     }
@@ -1350,7 +1347,7 @@ impl Inner {
                     key: key.as_ref(),
                 }
                 .write(&profile)?;
-                Ok((first, place.map(|place| place.messages)))
+                Ok((first, messages))
             })
             .await
         };
@@ -1399,7 +1396,7 @@ impl Inner {
     async fn ready_antigravity(
         &self,
         machine: &str,
-    ) -> Result<crate::antigravity::AgyEnv, SessionError> {
+    ) -> Result<(crate::antigravity::AgyEnv, Option<String>), SessionError> {
         let agy = self.config.agy.clone();
         let missing = blocking(move || {
             crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
@@ -1411,7 +1408,10 @@ impl Inner {
             )));
         }
         let version = crate::antigravity::agy_version(&self.config.agy).await;
-        if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
+        if let Some(version) = version
+            .as_ref()
+            .filter(|v| !crate::antigravity::new_enough(v))
+        {
             return Err(SessionError::Refused(format!(
                 "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
                  Run `agy update` there.",
@@ -1422,6 +1422,23 @@ impl Inner {
         if env.signed_in == Some(false) {
             return Err(SessionError::Refused(format!(
                 "Antigravity is not signed in on {machine}."
+            )));
+        }
+        Ok((env, version))
+    }
+
+    async fn antigravity_seat_env(&self) -> Result<crate::antigravity::AgyEnv, SessionError> {
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let machine = shared.machine_name(self.me);
+        let (env, version) = self.ready_antigravity(&machine).await?;
+        if version.is_none() {
+            return Err(SessionError::Refused(
+                "Antigravity's version could not be read.".into(),
+            ));
+        }
+        if env.signed_in != Some(true) {
+            return Err(SessionError::Refused(format!(
+                "Foundry could not check that Antigravity is signed in on {machine}."
             )));
         }
         Ok(env)
@@ -1436,7 +1453,7 @@ impl Inner {
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
         let shared = self.on_store(|store| store.settings_shared()).await?;
-        let env = self
+        let (env, _) = self
             .ready_antigravity(&shared.machine_name(self.me))
             .await?;
         let resumed = parts.resume.is_some();
@@ -1496,6 +1513,92 @@ impl Inner {
         })
     }
 
+    fn seat_files(
+        &self,
+        id: SessionId,
+        workspace: WorkspaceId,
+        factory: &FactoryLaunch,
+        token: &str,
+    ) -> factory::SeatFiles {
+        factory::SeatFiles {
+            folder: factory::folder(&self.dir, id),
+            mark: factory.mark,
+            workspace,
+            body: factory.first_body.clone(),
+            hider: self.hider().also(token.to_owned()),
+        }
+    }
+
+    async fn prepare_antigravity_seat(
+        &self,
+        id: SessionId,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let Some(factory) = parts.factory else {
+            return Err(SessionError::Refused(
+                "only a council starts an Antigravity seat.".into(),
+            ));
+        };
+        let env = self.antigravity_seat_env().await?;
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let seat = self.seat_files(id, workspace, factory, &token);
+        let written = {
+            let (url, token) = (self.hook_url(id), token.clone());
+            let (dir, data) = (self.dir.clone(), self.data.clone());
+            let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
+            let foundryd = self.config.foundryd.clone();
+            let prompt = prompt.map(str::to_owned);
+            blocking(move || {
+                claude::private_dir(&dir)?;
+                antigravity::mark_seat(&data, id)?;
+                let worktree = resolved_worktree(&worktree)?;
+                let factory::SeatStart { messages, first } =
+                    seat.prepare(&worktree, prompt, codex::first_line)?;
+                let folder = messages.parent().unwrap_or(&seat.folder).to_path_buf();
+                claude::write_curl_config(&curl, &url, &token)?;
+                let given_json = claude::given_json(None, None, &[]);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                antigravity::SeatParts {
+                    folder: &folder,
+                    messages: &messages,
+                    worktree: &worktree,
+                    foundryd: &foundryd,
+                    curl_config: &curl,
+                    refusals: &factory::seat_refusals(&folder),
+                }
+                .write()?;
+                Ok(antigravity::Seat {
+                    folder,
+                    messages,
+                    worktree,
+                    model,
+                    first,
+                    ssh: env.ssh,
+                })
+            })
+            .await
+        };
+        let launch = match written.and_then(|r| r) {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            token,
+            given: Vec::new(),
+            bound: None,
+            prompt: None,
+            agent: Agent::AntigravitySeat(launch),
+        })
+    }
+
     async fn ready_grok(&self, id: SessionId, machine: &str) -> Result<(), SessionError> {
         let command = self.config.grok.clone();
         let missing = blocking(move || {
@@ -1507,15 +1610,10 @@ impl Inner {
                 "Grok is not installed on {machine}."
             )));
         }
-        match self.grok_version(id).await? {
-            Some(version) if !crate::grok_auth::new_enough(&version) => {
-                Err(SessionError::Refused(format!(
-                    "Grok on {machine} is {version}. Foundry needs {} or later. \
-                     Run `grok update` there.",
-                    crate::grok_auth::OLDEST_VERSION
-                )))
-            }
-            _ => Ok(()),
+        let version = self.grok_version(id).await?;
+        match version.and_then(|version| crate::grok_auth::too_old(&version, machine)) {
+            Some(why) => Err(SessionError::Refused(why)),
+            None => Ok(()),
         }
     }
 
@@ -1531,6 +1629,8 @@ impl Inner {
     async fn prepare_grok(
         &self,
         id: SessionId,
+        workspace: WorkspaceId,
+        worktree: &Path,
         model: &str,
         prompt: Option<&str>,
         parts: Parts<'_>,
@@ -1547,6 +1647,7 @@ impl Inner {
                     "this Grok session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
+            None if parts.factory.is_some() => self.login.choose_grok_for_a_seat().await?,
             None => {
                 self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
@@ -1557,11 +1658,18 @@ impl Inner {
         let home = PathBuf::from(&account.directory);
         let token = new_token();
         let (_, curl, given) = self.files(id);
-        let mut set = grok::env(&home);
-        set.push((
-            grok::HOOK_CONFIG.to_owned(),
-            curl.to_string_lossy().into_owned(),
-        ));
+        let seat = parts.factory.map(|factory| factory::GrokSeat {
+            files: self.seat_files(id, workspace, factory, &token),
+            id,
+            resumed: parts.resume.map(|resume| resume.from),
+            dir: self.dir.clone(),
+            home: home.clone(),
+            worktree: worktree.to_path_buf(),
+            effort: factory.effort.clone(),
+            hook_url: self.hook_url(id),
+            token: token.clone(),
+        });
+        let seat_home = parts.factory.map(|_| home.clone());
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
@@ -1573,6 +1681,10 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                if let Some(seat) = seat {
+                    let place = seat.write(prompt)?;
+                    return Ok((None, place.first, place.env, Some(place.messages)));
+                }
                 grok::write_hooks(&home)?;
                 let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
                 let lessons = match &seen {
@@ -1582,14 +1694,23 @@ impl Inner {
                 let first = prompt
                     .map(|prompt| grok::first_message(&prompt, &prompt_file(&dir, id)))
                     .transpose()?;
-                Ok((lessons.filter(|lessons| !lessons.is_empty()), first))
+                let mut set = grok::env(&home);
+                set.push((
+                    grok::HOOK_CONFIG.to_owned(),
+                    curl.to_string_lossy().into_owned(),
+                ));
+                let lessons = lessons.filter(|lessons| !lessons.is_empty());
+                Ok((lessons, first, set, None))
             })
             .await
         };
-        let (lessons, first) = match written.and_then(|r| r) {
+        let (lessons, first, set, seat) = match written.and_then(|r| r) {
             Ok(written) => written,
             Err(error) => {
                 self.discard(id).await;
+                if let Some(home) = seat_home {
+                    let _ = blocking(move || grok::remove_kept(&home, id)).await;
+                }
                 return Err(error);
             }
         };
@@ -1601,10 +1722,14 @@ impl Inner {
             agent: Agent::Grok(
                 grok::Launch {
                     model: Some(model.to_owned()).filter(|model| !model.trim().is_empty()),
-                    effort: choice.effort.clone(),
+                    effort: parts
+                        .factory
+                        .map(|factory| factory.effort.clone())
+                        .or_else(|| choice.effort.clone()),
                     lessons,
                     conversation: parts.resume.map(|resume| resume.conversation.clone()),
                     first,
+                    seat,
                 },
                 set,
             ),
@@ -1826,6 +1951,7 @@ impl Inner {
                 let mut recorded = known.clone();
                 recorded.extend(unreadable);
                 codex::sweep(&data.join("accounts"), &recorded);
+                grok::sweep_seats(&data.join("accounts"), &recorded);
                 antigravity::sweep(&data, &recorded);
             }
             for record in sessions {
@@ -1839,7 +1965,8 @@ impl Inner {
                             .all(|path| !path.exists())
                             && !crate::skills::folder(&data, record.body.id).exists()
                             && !(never_prompted(&record.body)
-                                && antigravity::folder(&data, record.body.id).exists())
+                                && antigravity::folder(&data, record.body.id).exists()
+                                && !antigravity::is_a_seats(&data, record.body.id))
                     }
                     _ => false,
                 };
@@ -1921,6 +2048,7 @@ impl Inner {
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
         let keycurl = self.keycurl(id);
+        let own = factory::hook_config(&factory::folder(&self.dir, id));
         let (helper, token) = blocking(move || {
             let helper = claude::helper_base_url(&settings);
             let Some(token) = claude::curl_token(&curl) else {
@@ -1931,7 +2059,14 @@ impl Inner {
             {
                 tracing::warn!(session = %id, %error, "the session's key curl config was not written again, so its key helper may not reach this daemon");
             }
-            (helper, Some((claude::rewrite_curl_config(&curl, &url, &token), token)))
+            let written = claude::rewrite_curl_config(&curl, &url, &token).and_then(|()| {
+                if own.is_file() {
+                    claude::rewrite_curl_config(&own, &url, &token)
+                } else {
+                    Ok(())
+                }
+            });
+            (helper, Some((written, token)))
         })
         .await
         .unwrap_or_default();
@@ -1985,8 +2120,11 @@ impl Inner {
     ) -> Arc<Live> {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
-        let journal = (session.provider == Provider::Antigravity)
-            .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
+        let seat = lock(&self.factory).marks.contains_key(&id);
+        let journal = (session.provider == Provider::Antigravity
+            && !seat
+            && !antigravity::is_a_seats(&self.data, id))
+        .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
             provider: session.provider,
@@ -2012,6 +2150,7 @@ impl Inner {
             begun: None,
             journal,
             grok: Mutex::default(),
+            seat_events: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -2172,11 +2311,23 @@ impl Inner {
                 )
             }
             Agent::Antigravity(launch) => (worktree, launch.argv(&self.config.agy), Vec::new()),
-            Agent::Grok(launch, set) => (
-                worktree,
-                grok::wrapped(launch.argv(&self.config.grok), set),
-                set.clone(),
+            Agent::AntigravitySeat(launch) => (
+                launch.messages.as_path(),
+                launch.argv(&self.config.agy),
+                factory
+                    .iter()
+                    .flat_map(|factory| factory.env.clone())
+                    .collect(),
             ),
+            Agent::Grok(launch, set) => {
+                let mut env = set.clone();
+                env.extend(factory.iter().flat_map(|factory| factory.env.clone()));
+                (
+                    launch.folder(worktree),
+                    grok::wrapped(launch.argv(&self.config.grok), set),
+                    env,
+                )
+            }
         };
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
@@ -2632,6 +2783,7 @@ impl Inner {
         let data = self.data.clone();
         let _ = blocking(move || {
             codex::remove_profile(&session);
+            grok::remove_seat(&session);
             antigravity::remove_folder(&data, session.id);
         })
         .await;
@@ -3039,6 +3191,7 @@ enum Agent {
     Claude(claude::Launch),
     Codex(codex::Launch),
     Antigravity(antigravity::Launch),
+    AntigravitySeat(antigravity::Seat),
     Grok(grok::Launch, Vec<(String, String)>),
 }
 
@@ -3047,7 +3200,7 @@ impl Agent {
         match self {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
-            Agent::Antigravity(_) => Provider::Antigravity,
+            Agent::Antigravity(_) | Agent::AntigravitySeat(_) => Provider::Antigravity,
             Agent::Grok(..) => Provider::Grok,
         }
     }
@@ -3055,7 +3208,9 @@ impl Agent {
     fn journal(&self) -> Option<hooks::Following> {
         match self {
             Agent::Antigravity(launch) => Some(hooks::Following::new(&launch.folder)),
-            Agent::Claude(_) | Agent::Codex(_) | Agent::Grok(..) => None,
+            Agent::Claude(_) | Agent::Codex(_) | Agent::AntigravitySeat(_) | Agent::Grok(..) => {
+                None
+            }
         }
     }
 }
@@ -3474,6 +3629,13 @@ fn named_in_profile(path: Option<&Path>) -> Result<&str, SessionError> {
             "a folder a Codex seat reads is not found or its path is not text, so its profile cannot name it."
                 .into(),
         )
+    })
+}
+
+fn resolved_worktree(worktree: &Path) -> Result<PathBuf, SessionError> {
+    std::fs::canonicalize(worktree).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the worktree", worktree.display()),
+        source,
     })
 }
 

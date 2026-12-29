@@ -8,6 +8,7 @@ default_permissions = "foundry-build"
 
 [features]
 network_proxy = true
+unbounded_connection_retries = false
 
 [tui]
 resume_cwd = "current"

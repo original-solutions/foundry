@@ -1173,6 +1173,7 @@ mod codex_builds;
 pub(in crate::factory::runs) mod council;
 mod gate_local;
 mod gate_sessions;
+mod out_of_memory;
 mod parallel_review_with_ci;
 mod placement;
 mod recovery;

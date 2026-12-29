@@ -426,6 +426,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             text: Option<String>,
         ) -> GateStep {
             self.show(SessionState::Finished);
+            self.ends(state, text)
+        }
+
+        fn ends(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
             self.rig.worker.on_review_state(Ok(state));
             if let Some(text) = text {
                 if self.posts
@@ -6070,6 +6074,579 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         reported_again(&mut flow.rig, &flow.run, &flow.hub, 3);
                         let step = reviewed(&mut flow, 3, &head, 0);
                         gated_and_reviewed(&flow, &step, &head);
+                    }
+                }
+
+                mod review_settles {
+                    use foundry_proto::messages::REVIEW_SETTLES_SINCE;
+
+                    use super::*;
+                    use crate::factory::decision::{Answer, Asked, ChoiceKind, Decided};
+                    use crate::factory::ledger::steps::{self, Step};
+                    use crate::factory::runs::question::Answered;
+                    use crate::workspaces::ReviewSettle;
+
+                    fn settle(id: &str, reason: &str) -> ReviewSettle {
+                        ReviewSettle {
+                            id: id.into(),
+                            reason: reason.into(),
+                        }
+                    }
+
+                    fn sent(flow: &mut Flow, protocol: Option<u16>) -> Vec<ReviewSettle> {
+                        let before = flow.rig.worker.review_starts().len();
+                        flow.show(SessionState::Finished);
+                        let view = std::mem::take(&mut flow.rig.view);
+                        flow.rig.view = match protocol {
+                            Some(protocol) => view.speaking(machine(), protocol),
+                            None => view.not_heard_speaking(machine()),
+                        };
+                        for _ in 0..4 {
+                            flow.go();
+                            let starts = flow.rig.worker.review_starts();
+                            if starts.len() > before {
+                                return starts.last().unwrap().review.settles.clone();
+                            }
+                        }
+                        panic!("no review began in {:?}", calls(&flow.rig));
+                    }
+
+                    fn ruled_wrong() -> Flow {
+                        let mut flow = arbitrated();
+                        let head = asked_on_a_pushed_head(&mut flow);
+                        let step = ruled_on(&flow, &head, "ruling F1 wrong: the test covers it");
+                        assert_eq!(step, GateStep::NotReady);
+                        flow.turn = 2;
+                        flow.head = head;
+                        flow.gate = gate_number(&flow);
+                        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                        flow.accepted();
+                        flow
+                    }
+
+                    #[test]
+                    fn a_wrong_ruling_goes_with_the_next_review_only_to_a_machine_that_reads_it() {
+                        for (protocol, settles) in [
+                            (
+                                REVIEW_SETTLES_SINCE,
+                                vec![settle(
+                                    "F1",
+                                    "settled by softfac-arbiter: the test covers it",
+                                )],
+                            ),
+                            (REVIEW_SETTLES_SINCE - 1, vec![]),
+                        ] {
+                            let mut flow = ruled_wrong();
+                            assert_eq!(sent(&mut flow, Some(protocol)), settles, "{protocol}");
+                        }
+                    }
+
+                    fn choices(flow: &Flow) -> Vec<String> {
+                        let mut steps = flow.rig.steps(&flow.run);
+                        steps.retain(|step| step.starts_with("review-settles-sent "));
+                        steps
+                    }
+
+                    #[test]
+                    fn a_first_start_that_owes_settles_waits_until_the_protocol_is_known() {
+                        for (mut flow, ids) in [
+                            (ruled_wrong(), vec!["F1"]),
+                            (resumed_on_the_asked_head(), vec!["F2", "F1"]),
+                        ] {
+                            let starts = flow.rig.worker.review_starts().len();
+                            let chosen = choices(&flow);
+                            forget_the_protocol(&mut flow);
+                            for _ in 0..4 {
+                                assert_eq!(flow.go(), GateStep::Running, "{ids:?}");
+                            }
+                            assert_eq!(flow.rig.worker.review_starts().len(), starts, "{ids:?}");
+                            assert!(step_count(&flow.rig, &flow.run, "gate-unseen ") > 0);
+                            assert_eq!(choices(&flow), chosen, "{ids:?}");
+                            let settles = sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
+                            let first: Vec<String> =
+                                settles.into_iter().map(|settle| settle.id).collect();
+                            assert_eq!(first, ids);
+                            assert!(choices(&flow).last().unwrap().ends_with(&ids.join(",")));
+                        }
+                    }
+
+                    #[test]
+                    fn a_first_start_that_owes_settles_could_not_run_when_the_protocol_stays_unknown()
+                     {
+                        let mut flow = resumed_on_the_asked_head();
+                        forget_the_protocol(&mut flow);
+                        for _ in 0..2 * UNSEEN_PASSES {
+                            if flow.go() != GateStep::Running {
+                                break;
+                            }
+                        }
+                        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+                        assert!(flow.rig.worker.review_starts().is_empty());
+                        assert!(choices(&flow).is_empty());
+                    }
+
+                    #[test]
+                    fn a_first_start_that_owes_nothing_does_not_wait_for_the_protocol() {
+                        let mut flow = Flow::ci();
+                        flow.accepted();
+                        assert_eq!(sent(&mut flow, None), []);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "gate-unseen "), 0);
+                    }
+
+                    fn answered(asking: u32) -> String {
+                        let answered = serde_json::to_string(&Answered {
+                            run: RunId::new("rawphp/softfac", 7, asking).unwrap(),
+                            asked: Asked {
+                                pr: 12,
+                                decided: vec![Decided {
+                                    id: "F1".into(),
+                                    stands: false,
+                                    reason: "the caller checks it".into(),
+                                }],
+                                ..Asked::default()
+                            },
+                            answers: vec![Answer {
+                                id: "F2".into(),
+                                kind: ChoiceKind::Settle,
+                                text: "we accept this".into(),
+                                by: "tom".into(),
+                            }],
+                        })
+                        .unwrap();
+                        Step::DirectorAnswered { answered }.to_string()
+                    }
+
+                    #[test]
+                    fn a_resumed_run_sends_what_the_director_and_a_person_settled() {
+                        for (protocol, settles) in [
+                            (
+                                REVIEW_SETTLES_SINCE,
+                                vec![
+                                    settle("F2", "settled by tom: we accept this"),
+                                    settle("F1", "the caller checks it"),
+                                ],
+                            ),
+                            (REVIEW_SETTLES_SINCE - 1, vec![]),
+                        ] {
+                            let mut flow = Flow::ci();
+                            flow.rig.step(&flow.run, &answered(1));
+                            flow.accepted();
+                            assert_eq!(sent(&mut flow, Some(protocol)), settles, "{protocol}");
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            let ids: Vec<String> =
+                                settles.into_iter().map(|settle| settle.id).collect();
+                            let recorded: Vec<Vec<String>> =
+                                log.settles_sent.into_values().collect();
+                            assert_eq!(recorded.concat(), ids, "{protocol}");
+                        }
+                    }
+
+                    fn resumed_on_the_asked_head() -> Flow {
+                        let mut flow = Flow::ci();
+                        let head = flow.head.clone();
+                        let asking = RunId::new("rawphp/softfac", 7, 2).unwrap();
+                        flow.rig.step(
+                            &asking,
+                            &Step::ReviewSaved {
+                                k: 1,
+                                status: "open".into(),
+                                round: 1,
+                                score: "3".into(),
+                                head: head.clone(),
+                                blockers: 2,
+                                actions: 0,
+                                settled: 0,
+                                comment: COMMENT.into(),
+                                ids: vec!["F1".into(), "F2".into()],
+                            }
+                            .to_string(),
+                        );
+                        flow.rig.step(&flow.run, &answered(2));
+                        flow.posts_round(BOT, "open", 3, &head);
+                        flow.accepted();
+                        flow
+                    }
+
+                    fn round_1(head: &str, settled: u64) -> String {
+                        format!("review-gate-state: round 1 head {head} settled {settled}\n")
+                    }
+
+                    #[test]
+                    fn a_first_round_that_posts_nothing_leaves_the_settles_to_the_next_head() {
+                        let mut flow = resumed_on_the_asked_head();
+                        let head = flow.head.clone();
+                        let first = sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
+                        assert_eq!(first.len(), 2);
+                        let step = flow.finishes(
+                            ReviewState::Done,
+                            Some(tail(&head, 14, "open", 1, (1, 0), &round_1(&head, 1))),
+                        );
+                        assert_eq!(step, sent_back_at(1));
+                        flow.again();
+                        assert_ne!(flow.head, head);
+                        assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)), first);
+                    }
+
+                    fn after_an_unposted_round(protocol: u16) -> Flow {
+                        let mut flow = resumed_on_the_asked_head();
+                        let head = flow.head.clone();
+                        let sends = sent(&mut flow, Some(protocol)).len();
+                        assert_eq!(sends, sends_at(protocol));
+                        let unposted = tail(&head, 14, "open", 1, (2, 0), &round_1(&head, 0))
+                            .replace(
+                                &format!("comment {COMMENT}"),
+                                &format!("settled 0 comment {COMMENT}"),
+                            );
+                        let step = flow.finishes(ReviewState::Done, Some(unposted));
+                        assert_eq!(step, sent_back_at(1));
+                        let log = Log::read(&flow.rig.events(&flow.run));
+                        assert_eq!(log.saved.last().unwrap().saved.settled, 0);
+                        flow.again();
+                        flow
+                    }
+
+                    fn sends_at(protocol: u16) -> usize {
+                        if protocol < REVIEW_SETTLES_SINCE {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+
+                    #[track_caller]
+                    fn ends_at(
+                        flow: &mut Flow,
+                        protocol: Option<u16>,
+                        named: &str,
+                        settled: u64,
+                        changed: bool,
+                    ) {
+                        let next = flow.head.clone();
+                        flow.show(SessionState::Finished);
+                        let view = std::mem::take(&mut flow.rig.view);
+                        flow.rig.view = match protocol {
+                            Some(protocol) => view.speaking(machine(), protocol),
+                            None => view.not_heard_speaking(machine()),
+                        };
+                        let step = flow.ends(
+                            ReviewState::Done,
+                            Some(tail(&next, 10, "open", 2, (1, 0), &round_1(named, settled))),
+                        );
+                        if changed {
+                            assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "review-state-changed");
+                        } else {
+                            assert_eq!(step, sent_back_at(2), "{protocol:?} {settled}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_settle_no_round_counted_is_a_changed_state_whatever_settles_were_sent() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (before, protocol, settled, changed) in [
+                            (reads - 1, reads, 0, false),
+                            (reads - 1, reads, 1, true),
+                            (reads, reads, 0, false),
+                            (reads, reads, 1, true),
+                            (reads - 1, reads - 1, 0, false),
+                            (reads - 1, reads - 1, 1, true),
+                        ] {
+                            let mut flow = after_an_unposted_round(before);
+                            let sends = sent(&mut flow, Some(protocol)).len();
+                            assert_eq!(sends, sends_at(protocol));
+                            ends_at(&mut flow, Some(protocol), HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn the_round_after_a_posted_one_that_applied_two_settles_reads_both_and_passes()
+                    {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (settled, changed) in [(2, false), (3, true)] {
+                            let mut flow = after_an_unposted_round(reads);
+                            assert_eq!(sent(&mut flow, Some(reads)).len(), 2);
+                            let posted = flow.head.clone();
+                            flow.show(SessionState::Finished);
+                            let second = tail(&posted, 10, "open", 2, (1, 0), &round_1(HEAD, 0))
+                                .replace(
+                                    &format!("comment {COMMENT}"),
+                                    &format!("settled 2 comment {COMMENT}"),
+                                );
+                            assert_eq!(flow.ends(ReviewState::Done, Some(second)), sent_back_at(2));
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            assert_eq!(log.saved.last().unwrap().saved.settled, 2);
+                            flow.again();
+                            assert_eq!(sent(&mut flow, Some(reads)), []);
+                            third_ends(&mut flow, &posted, settled, changed);
+                        }
+                    }
+
+                    #[track_caller]
+                    fn third_ends(flow: &mut Flow, posted: &str, settled: u64, changed: bool) {
+                        let state =
+                            format!("review-gate-state: round 2 head {posted} settled {settled}\n");
+                        let text = tail(&flow.head, 10, "open", 3, (1, 0), &state);
+                        flow.show(SessionState::Finished);
+                        let step = flow.ends(ReviewState::Done, Some(text));
+                        if changed {
+                            assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "review-state-changed");
+                        } else {
+                            assert_eq!(step, sent_back_at(3));
+                        }
+                    }
+
+                    fn first_start_unanswered() -> Flow {
+                        first_start_unanswered_at(REVIEW_SETTLES_SINCE)
+                    }
+
+                    fn first_start_unanswered_at(protocol: u16) -> Flow {
+                        unanswered_at(after_an_unposted_round(REVIEW_SETTLES_SINCE - 1), protocol)
+                    }
+
+                    fn unanswered_at(mut flow: Flow, protocol: u16) -> Flow {
+                        flow.rig
+                            .worker
+                            .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+                        assert_eq!(sent(&mut flow, Some(protocol)).len(), sends_at(protocol));
+                        assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                        flow
+                    }
+
+                    fn recorded(flow: &Flow) -> usize {
+                        Log::read(&flow.rig.events(&flow.run)).settles_sent[&4].len()
+                    }
+
+                    fn forget_the_protocol(flow: &mut Flow) {
+                        flow.show(SessionState::Finished);
+                        flow.rig.view =
+                            std::mem::take(&mut flow.rig.view).not_heard_speaking(machine());
+                    }
+
+                    #[test]
+                    fn a_start_tried_again_records_what_a_machine_of_known_protocol_is_sent() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (again, settled, changed) in [
+                            (reads - 1, 0, false),
+                            (reads - 1, 1, true),
+                            (reads, 0, false),
+                            (reads, 1, true),
+                        ] {
+                            let mut flow = first_start_unanswered();
+                            let sends = sends_at(again);
+                            assert_eq!(sent(&mut flow, Some(again)).len(), sends, "{again}");
+                            assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            assert_eq!(recorded(&flow), sends, "{again}");
+                            ends_at(&mut flow, Some(again), HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn a_start_tried_again_sends_only_the_settles_its_first_start_recorded() {
+                        let mut flow = first_start_unanswered();
+                        flow.rig.step(
+                            &flow.run,
+                            &Step::RulingSaved {
+                                k: 1,
+                                comment: Some(RULED.into()),
+                                rulings: vec![steps::Ruling {
+                                    id: "F3".into(),
+                                    ruling: steps::Ruled::Wrong,
+                                    reason: "the test covers it".into(),
+                                }],
+                            }
+                            .to_string(),
+                        );
+                        let ids: Vec<String> = sent(&mut flow, Some(REVIEW_SETTLES_SINCE))
+                            .into_iter()
+                            .map(|settle| settle.id)
+                            .collect();
+                        assert_eq!(ids, ["F2", "F1"]);
+                        assert_eq!(recorded(&flow), 2);
+                    }
+
+                    #[test]
+                    fn a_round_first_tried_without_settles_sends_none_when_tried_again() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (again, settled, changed) in [
+                            (Some(reads), 0, false),
+                            (Some(reads), 1, true),
+                            (None, 0, false),
+                            (None, 1, true),
+                        ] {
+                            let mut flow = first_start_unanswered_at(reads - 1);
+                            assert_eq!(recorded(&flow), 0);
+                            assert_eq!(sent(&mut flow, again), [], "{again:?}");
+                            assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            assert_eq!(recorded(&flow), 0, "{again:?}");
+                            ends_at(&mut flow, again, HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn the_round_after_one_tried_without_settles_sends_them() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (settled, changed) in [(0, false), (1, true)] {
+                            let mut flow = first_start_unanswered_at(reads - 1);
+                            assert_eq!(sent(&mut flow, Some(reads)), []);
+                            let posted = flow.head.clone();
+                            ends_at(&mut flow, Some(reads), HEAD, 0, false);
+                            flow.again();
+                            let ids: Vec<String> = sent(&mut flow, Some(reads))
+                                .into_iter()
+                                .map(|settle| settle.id)
+                                .collect();
+                            assert_eq!(ids, ["F2", "F1"]);
+                            third_ends(&mut flow, &posted, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn a_ruling_a_round_was_not_sent_goes_with_the_next_round() {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        let flow = after_an_unposted_round(reads - 1);
+                        flow.rig.step(
+                            &flow.run,
+                            &Step::RulingSaved {
+                                k: 1,
+                                comment: Some(RULED.into()),
+                                rulings: vec![steps::Ruling {
+                                    id: "F3".into(),
+                                    ruling: steps::Ruled::Wrong,
+                                    reason: "the test covers it".into(),
+                                }],
+                            }
+                            .to_string(),
+                        );
+                        let mut flow = unanswered_at(flow, reads - 1);
+                        assert_eq!(sent(&mut flow, Some(reads)), []);
+                        ends_at(&mut flow, Some(reads), HEAD, 0, false);
+                        flow.again();
+                        let ids: Vec<String> = sent(&mut flow, Some(reads))
+                            .into_iter()
+                            .map(|settle| settle.id)
+                            .collect();
+                        assert_eq!(ids, ["F3", "F2", "F1"]);
+                    }
+
+                    #[test]
+                    fn a_choice_recorded_before_an_empty_one_was_written_still_reads() {
+                        let flow = Flow::ci();
+                        for step in [
+                            "review-settles-sent 1 F1",
+                            "review-settles-sent 2 F2,F1",
+                            "review-settles-sent 3",
+                        ] {
+                            flow.rig.step(&flow.run, step);
+                        }
+                        let log = Log::read(&flow.rig.events(&flow.run));
+                        let read: Vec<(u32, Vec<String>)> = log.settles_sent.into_iter().collect();
+                        assert_eq!(
+                            read,
+                            [
+                                (1, vec!["F1".to_owned()]),
+                                (2, vec!["F2".to_owned(), "F1".to_owned()]),
+                                (3, vec![]),
+                            ]
+                        );
+                    }
+
+                    #[test]
+                    fn an_unanswered_start_with_settles_waits_for_the_protocol_and_keeps_its_record()
+                     {
+                        for (settled, changed) in [(0, false), (1, true)] {
+                            let mut flow = first_start_unanswered();
+                            let starts = flow.rig.worker.review_starts().len();
+                            forget_the_protocol(&mut flow);
+                            for _ in 0..2 {
+                                assert_eq!(flow.go(), GateStep::Running);
+                            }
+                            assert_eq!(flow.rig.worker.review_starts().len(), starts);
+                            assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            assert_eq!(recorded(&flow), 2);
+                            assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)).len(), 2);
+                            assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            ends_at(&mut flow, None, HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn a_protocol_that_stays_unknown_ends_the_wait_as_a_review_that_could_not_run()
+                    {
+                        let mut flow = first_start_unanswered();
+                        let starts = flow.rig.worker.review_starts().len();
+                        forget_the_protocol(&mut flow);
+                        for _ in 1..UNSEEN_PASSES {
+                            assert_eq!(flow.go(), GateStep::Running);
+                        }
+                        assert_ne!(flow.go(), GateStep::Running);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+                        assert_eq!(flow.rig.worker.review_starts().len(), starts);
+                        assert_eq!(recorded(&flow), 2);
+                    }
+
+                    #[test]
+                    fn a_finding_this_run_ruled_wrong_and_already_kept_is_sent_and_recorded_once() {
+                        for (settled, changed) in [(1, false), (2, true)] {
+                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1);
+                            flow.rig.step(
+                                &flow.run,
+                                &Step::RulingSaved {
+                                    k: 1,
+                                    comment: Some(RULED.into()),
+                                    rulings: vec![steps::Ruling {
+                                        id: "F1".into(),
+                                        ruling: steps::Ruled::Wrong,
+                                        reason: "the test covers it".into(),
+                                    }],
+                                }
+                                .to_string(),
+                            );
+                            sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            assert_eq!(log.settles_sent[&4], ["F1", "F2"]);
+                            ends_at(
+                                &mut flow,
+                                Some(REVIEW_SETTLES_SINCE),
+                                HEAD,
+                                settled,
+                                changed,
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn a_ruling_of_this_run_goes_with_the_kept_settles_and_alone_is_allowed() {
+                        for first in [REVIEW_SETTLES_SINCE, REVIEW_SETTLES_SINCE - 1] {
+                            for (settled, changed) in [(1, false), (2, true)] {
+                                let mut flow = after_an_unposted_round(first);
+                                flow.rig.step(
+                                    &flow.run,
+                                    &Step::RulingSaved {
+                                        k: 1,
+                                        comment: Some(RULED.into()),
+                                        rulings: vec![steps::Ruling {
+                                            id: "F3".into(),
+                                            ruling: steps::Ruled::Wrong,
+                                            reason: "the test covers it".into(),
+                                        }],
+                                    }
+                                    .to_string(),
+                                );
+                                let ids: Vec<String> = sent(&mut flow, Some(REVIEW_SETTLES_SINCE))
+                                    .into_iter()
+                                    .map(|settle| settle.id)
+                                    .collect();
+                                assert_eq!(ids, ["F3", "F2", "F1"]);
+                                ends_at(
+                                    &mut flow,
+                                    Some(REVIEW_SETTLES_SINCE),
+                                    HEAD,
+                                    settled,
+                                    changed,
+                                );
+                            }
+                        }
                     }
                 }
 

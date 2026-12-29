@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::state::Hook;
 use super::{SessionError, claude, codex};
+use crate::git_auth::GH_TOKEN_VAR;
+use crate::workspaces::REVIEW_TOKEN_VAR;
 
 const SSH: &str = "SSH_CONNECTION";
 const SETTINGS: &str = "settings.json";
@@ -132,6 +134,184 @@ impl Parts<'_> {
     }
 }
 
+pub struct Seat {
+    pub folder: PathBuf,
+    pub messages: PathBuf,
+    pub worktree: PathBuf,
+    pub model: String,
+    pub first: Option<String>,
+    pub ssh: bool,
+}
+
+impl Seat {
+    pub fn argv(&self, command: &[String]) -> Vec<String> {
+        let named = |path: &Path| path.to_string_lossy().into_owned();
+        let mut argv = Vec::new();
+        if self.ssh {
+            argv.push(format!("{SSH}=1"));
+        }
+        argv.extend_from_slice(command);
+        argv.extend(["--mode", "plan", "--sandbox", "--no-server"].map(String::from));
+        argv.extend(["--model".into(), self.model.clone()]);
+        argv.extend(["--settings".into(), named(&self.folder.join(SETTINGS))]);
+        argv.extend(["--add-dir".into(), named(&self.folder)]);
+        argv.extend(["--add-dir".into(), named(&self.worktree)]);
+        argv.extend(
+            self.first
+                .iter()
+                .flat_map(|first| ["-i".into(), first.clone()]),
+        );
+        let removed: Vec<&str> = codex::REMOVED
+            .into_iter()
+            .chain(["GEMINI_API_KEY", SSH, GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
+            .collect();
+        claude::without(&removed, argv)
+    }
+}
+
+const SEAT_DENIED: [&str; 17] = [
+    "write_file(*)",
+    "edit_file(*)",
+    "command(*)",
+    "run_command(*)",
+    "unsandboxed(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "download_url(*)",
+    "search_web(*)",
+    "mcp(*)",
+    "invoke_subagent(*)",
+    "define_subagent(*)",
+    "manage_subagents(*)",
+    "send_message(*)",
+    "manage_task(*)",
+    "schedule(*)",
+    "generate_image(*)",
+];
+
+const SEAT_HOOK_SECONDS: u64 = 90;
+
+pub struct SeatParts<'a> {
+    pub folder: &'a Path,
+    pub messages: &'a Path,
+    pub worktree: &'a Path,
+    pub foundryd: &'a Path,
+    pub curl_config: &'a Path,
+    pub refusals: &'a Path,
+}
+
+impl SeatParts<'_> {
+    pub fn write(&self) -> Result<(), SessionError> {
+        runs_nothing_of_its_own(self.worktree)?;
+        let [folder, messages, worktree] = [self.folder, self.messages, self.worktree].map(text);
+        let (folder, messages, worktree) = (folder?, messages?, worktree?);
+        let stamped = self.stamped_post()?;
+        let settings = json!({
+            "trustedWorkspaces": [worktree, folder, messages],
+            "allowNonWorkspaceAccess": false,
+            "artifactReviewPolicy": "always-proceed",
+            "enableTerminalSandbox": true,
+            "permissions": {
+                "allow": [format!("read_file({worktree})"), format!("read_file({messages})")],
+                "deny": SEAT_DENIED,
+            },
+            "statusLine": {
+                "type": "command",
+                "command": stamped,
+                "enabled": true,
+                "stack_with_default": true,
+            },
+        });
+        claude::write_new_private(&self.folder.join(SETTINGS), settings.to_string().as_bytes())?;
+        let named = json!({"foundry": self.hooks(&stamped)});
+        claude::write_new_private(&self.folder.join(HOOKS), named.to_string().as_bytes())
+    }
+
+    fn stamped_post(&self) -> Result<String, SessionError> {
+        Ok(format!(
+            "p=$(cat); s=$(printf '%s' \"$p\" | {} agy-started $$ 2>/dev/null); \
+             printf '%s' \"${{s:-$p}}\" | {{ {}; }}",
+            claude::shell_quote(text(self.foundryd)?),
+            claude::post_command(self.curl_config),
+        ))
+    }
+
+    fn hooks(&self, stamped: &str) -> Value {
+        let told =
+            |post: &str| json!([{"type": "command", "command": format!("{post}; printf '{{}}'")}]);
+        let post = claude::post_command(self.curl_config);
+        let answers = claude::Answers {
+            allow: tool_allow(),
+            deny: &tool_deny,
+        };
+        let check = claude::check_command_by(
+            self.curl_config,
+            &answers,
+            claude::SEAT_UNCHECKED,
+            Some(self.refusals),
+        );
+        json!({
+            claude::event_name(Hook::SessionStart): told(&post),
+            PRE_INVOCATION: told(stamped),
+            claude::event_name(Hook::Stop): told(&post),
+            claude::event_name(Hook::PreToolUse): [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": check, "timeout": SEAT_HOOK_SECONDS}],
+            }],
+        })
+    }
+}
+
+pub fn tool_allow() -> Value {
+    json!({"decision": "allow"})
+}
+
+pub fn tool_deny(reason: &str) -> Value {
+    json!({"decision": "deny", "reason": reason})
+}
+
+pub const SAVED_OUTPUT: &str = ".gemini/antigravity-cli/brain";
+const WORKSPACE_FOLDERS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+const RUN_BY_AGY: [&str; 4] = ["hooks.json", "mcp_config.json", "plugins", "plugins.json"];
+
+const INSTRUCTION_FILES: [&str; 2] = ["agents.md", "gemini.md"];
+const GEMINI_FOLDER: &str = ".gemini";
+
+pub fn instructs(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| INSTRUCTION_FILES.contains(&name))
+        || path
+            .split('/')
+            .any(|part| part == GEMINI_FOLDER || WORKSPACE_FOLDERS.contains(&part))
+}
+
+fn runs_nothing_of_its_own(worktree: &Path) -> Result<(), SessionError> {
+    let committed = WORKSPACE_FOLDERS
+        .iter()
+        .flat_map(|folder| RUN_BY_AGY.map(|name| Path::new(folder).join(name)))
+        .chain([PathBuf::from(".gemini/config.json")]);
+    for name in committed {
+        match std::fs::symlink_metadata(worktree.join(&name)) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(io(&worktree.join(name), "look for it")(error)),
+            Ok(_) => {
+                return Err(SessionError::Refused(format!(
+                    "this branch holds {}, which Antigravity would load and Foundry cannot turn \
+                     off, so an Antigravity council seat cannot read it.",
+                    name.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn hooks(command: &str) -> Value {
     let run = json!([{"type": "command", "command": command}]);
     let matched = json!([{"matcher": "*", "hooks": run.clone()}]);
@@ -167,6 +347,23 @@ fn root(home: &Path) -> PathBuf {
 
 pub fn folder(home: &Path, id: SessionId) -> PathBuf {
     root(home).join(id.to_string())
+}
+
+const SEAT_MARK: &str = "council-seat";
+
+pub fn mark_seat(home: &Path, id: SessionId) -> Result<(), SessionError> {
+    let folder = folder(home, id);
+    crate::private_folder::make(&root(home))
+        .and_then(|()| crate::private_folder::make_new(&folder))
+        .map_err(io(&folder, "create the folder"))?;
+    claude::write_new_private(&folder.join(SEAT_MARK), b"")
+}
+
+pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
+    folder(home, id)
+        .join(SEAT_MARK)
+        .try_exists()
+        .unwrap_or(true)
 }
 
 pub fn remove_folder(home: &Path, id: SessionId) {
@@ -412,6 +609,398 @@ mod tests {
                     "/data/agy/one",
                 ],
             );
+        }
+    }
+
+    mod council_seat {
+        use std::io::{Read as _, Write as _};
+        use std::process::Stdio;
+
+        use super::*;
+
+        impl Fx {
+            fn seat_folder(&self) -> PathBuf {
+                self.home().join("sessions").join(self.id.to_string())
+            }
+
+            fn refusals(&self) -> PathBuf {
+                self.seat_folder().join("council-refused")
+            }
+
+            fn seat(&self) -> Result<(), SessionError> {
+                SeatParts {
+                    folder: &self.seat_folder(),
+                    messages: &self.seat_folder().join("messages"),
+                    worktree: &self.worktree(),
+                    foundryd: &self.foundryd(),
+                    curl_config: &self.curl(),
+                    refusals: &self.refusals(),
+                }
+                .write()
+            }
+
+            fn seat_json(&self, name: &str) -> Value {
+                let path = self.seat_folder().join(name);
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+            }
+        }
+
+        fn seat(first: Option<&str>, ssh: bool) -> Seat {
+            Seat {
+                folder: "/data/sessions/one".into(),
+                messages: "/data/sessions/one/messages".into(),
+                worktree: "/data/worktrees/pr".into(),
+                model: "gemini-4-argon-high".into(),
+                first: first.map(str::to_owned),
+                ssh,
+            }
+        }
+
+        const RUN: [&str; 14] = [
+            "/opt/agy",
+            "--stand-in",
+            "--mode",
+            "plan",
+            "--sandbox",
+            "--no-server",
+            "--model",
+            "gemini-4-argon-high",
+            "--settings",
+            "/data/sessions/one/settings.json",
+            "--add-dir",
+            "/data/sessions/one",
+            "--add-dir",
+            "/data/worktrees/pr",
+        ];
+
+        fn argv(seat: &Seat) -> Vec<String> {
+            seat.argv(&["/opt/agy".into(), "--stand-in".into()])
+        }
+
+        #[test]
+        fn a_seat_runs_in_plan_mode_in_the_sandbox_with_its_two_folders() {
+            let argv = argv(&seat(Some("review it"), false));
+
+            let run = argv.iter().position(|arg| arg == "/opt/agy").unwrap();
+            assert_eq!(argv[run..], [&RUN[..], &["-i", "review it"]].concat());
+            assert!(!argv.contains(&"--dangerously-skip-permissions".to_owned()));
+        }
+
+        #[test]
+        fn a_seat_with_no_prompt_has_no_prompt_argument() {
+            let argv = argv(&seat(None, true));
+
+            let run = argv.iter().position(|arg| arg == "/opt/agy").unwrap();
+            assert_eq!(argv[run - 1], "SSH_CONNECTION=1");
+            assert_eq!(argv[run..], RUN);
+        }
+
+        #[test]
+        fn a_seats_process_has_no_github_token_and_no_model_key() {
+            let held = [
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GEMINI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "SSH_CONNECTION",
+            ];
+            let left = |ssh: bool| -> Vec<String> {
+                let argv = seat(None, ssh).argv(&["/usr/bin/env".into()]);
+                let end = argv.iter().position(|arg| arg == "--mode").unwrap();
+                let mut run = Command::new(&argv[0]);
+                run.args(&argv[1..end]).env_clear().env("KEPT", "yes");
+                held.iter().for_each(|name| {
+                    run.env(name, "held");
+                });
+                let output = run.output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let text = String::from_utf8(output.stdout).unwrap();
+                text.lines().map(str::to_owned).collect()
+            };
+
+            assert_eq!(left(false), ["KEPT=yes"]);
+            assert_eq!(left(true), ["KEPT=yes", "SSH_CONNECTION=1"]);
+        }
+
+        #[test]
+        fn the_settings_deny_every_tool_that_writes_runs_or_reaches_out() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            let settings = fx.seat_json(SETTINGS);
+
+            let denied = settings["permissions"]["deny"].as_array().unwrap();
+            for tool in [
+                "write_file",
+                "edit_file",
+                "command",
+                "run_command",
+                "unsandboxed",
+                "read_url",
+                "execute_url",
+                "download_url",
+                "search_web",
+                "mcp",
+                "invoke_subagent",
+                "define_subagent",
+                "manage_subagents",
+                "send_message",
+                "manage_task",
+                "schedule",
+                "generate_image",
+            ] {
+                assert!(denied.contains(&json!(format!("{tool}(*)"))), "{tool}");
+            }
+            let [worktree, folder] =
+                [fx.worktree(), fx.seat_folder()].map(|path| path.to_str().unwrap().to_owned());
+            assert_eq!(
+                settings["permissions"]["allow"],
+                json!([
+                    format!("read_file({worktree})"),
+                    format!("read_file({folder}/messages)"),
+                ])
+            );
+            assert_eq!(
+                settings["trustedWorkspaces"],
+                json!([worktree, folder, format!("{folder}/messages")])
+            );
+            assert_eq!(settings["allowNonWorkspaceAccess"], json!(false));
+            assert_eq!(settings["enableTerminalSandbox"], json!(true));
+        }
+
+        #[test]
+        fn the_hooks_and_the_status_line_post_to_the_daemon() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            let settings = fx.seat_json(SETTINGS);
+            let hooks = &fx.seat_json(HOOKS)["foundry"];
+
+            let post = claude::post_command(&fx.curl());
+            assert_eq!(settings["statusLine"]["enabled"], json!(true));
+            for event in ["SessionStart", "Stop"] {
+                let command = hooks[event][0]["command"].as_str().unwrap();
+                assert!(command.starts_with(&post), "{event}: {command}");
+            }
+            let check = &hooks["PreToolUse"];
+            assert_eq!(check.as_array().unwrap().len(), 1);
+            assert_eq!(check[0]["matcher"], json!("*"));
+            assert_eq!(check[0]["hooks"][0]["timeout"], json!(SEAT_HOOK_SECONDS));
+        }
+
+        #[test]
+        fn a_model_call_and_a_status_are_posted_with_the_start_time_of_their_shell() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            let status = fx.seat_json(SETTINGS)["statusLine"]["command"].clone();
+            let call = fx.seat_json(HOOKS)["foundry"][PRE_INVOCATION][0]["command"].clone();
+            let stamps = r#"#!/bin/sh
+[ "$1" = agy-started ] || exit 1
+printf '{"pid":%s,"was":%s}' "$2" "$(cat)"
+"#;
+            let posts = "#!/bin/sh\ncat > \"$POSTED\"\n";
+            let bin = fx.base().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let posted = fx.base().join("posted");
+            let run = |command: &Value| {
+                let mut shell = Command::new("/bin/sh")
+                    .args(["-c", command.as_str().unwrap()])
+                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                    .env("POSTED", &posted)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut input = shell.stdin.take().unwrap();
+                std::io::Write::write_all(&mut input, br#"{"a":"b c"}"#).unwrap();
+                drop(input);
+                let pid = shell.id();
+                let output = shell.wait_with_output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let sent = std::fs::read(&posted).unwrap();
+                let sent: Value = serde_json::from_slice(&sent).unwrap();
+                (pid, sent, String::from_utf8(output.stdout).unwrap())
+            };
+            let program = |path: PathBuf, text: &str| {
+                std::fs::write(&path, text).unwrap();
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(&path, mode).unwrap();
+            };
+            program(bin.join("curl"), posts);
+
+            for (command, printed) in [(&status, ""), (&call, "{}")] {
+                std::fs::remove_file(fx.foundryd()).ok();
+                let (_, sent, _) = run(command);
+                assert_eq!(sent, json!({"a": "b c"}), "with no stamp it still posts");
+
+                program(fx.foundryd(), stamps);
+                let (pid, sent, output) = run(command);
+                assert_eq!(sent, json!({"pid": pid, "was": {"a": "b c"}}));
+                assert_eq!(output, printed);
+            }
+        }
+
+        #[test]
+        fn a_seats_settings_hold_no_hooks_because_agy_refuses_to_start_on_them() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            let settings = fx.seat_json(SETTINGS);
+            let keys: Vec<&str> = settings
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert!(!keys.contains(&"hooks"), "{keys:?}");
+        }
+
+        #[test]
+        fn only_this_user_can_open_a_seats_files() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            for name in [SETTINGS, HOOKS] {
+                assert_eq!(mode(&fx.seat_folder().join(name)), 0o600, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_branch_that_holds_what_antigravity_would_run_is_refused_and_nothing_is_written() {
+            for name in WORKSPACE_FOLDERS
+                .iter()
+                .flat_map(|folder| RUN_BY_AGY.map(|name| format!("{folder}/{name}")))
+                .chain([".gemini/config.json".to_owned()])
+            {
+                let fx = Fx::new();
+                let held = fx.worktree().join(&name);
+                std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+                symlink("nowhere", &held).unwrap();
+
+                let refused = fx.seat().expect_err(&name).to_string();
+
+                assert!(refused.contains(&name), "{refused}");
+                assert!(!fx.seat_folder().exists(), "{name}");
+            }
+        }
+
+        #[test]
+        fn what_antigravity_follows_as_an_instruction_is_known_by_its_path() {
+            for path in [
+                "AGENTS.md",
+                "Agents.MD",
+                "web/GEMINI.md",
+                ".agents/rules/a.md",
+                "a/.AGENT/skills/x/SKILL.md",
+                "_agents/workflows/w.md",
+                "a/b/_agent",
+                ".gemini/x",
+            ] {
+                assert!(instructs(path), "{path}");
+            }
+            for path in [
+                "src/agents.rs",
+                "docs/agents/a.md",
+                "my-AGENTS.md",
+                "gemini",
+                "",
+            ] {
+                assert!(!instructs(path), "{path}");
+            }
+        }
+
+        #[test]
+        fn a_checkout_that_holds_rules_and_skills_for_antigravity_can_have_a_seat() {
+            let fx = Fx::new();
+            let rules = fx.worktree().join(".agents/rules");
+            std::fs::create_dir_all(&rules).unwrap();
+            std::fs::write(rules.join("style.md"), "Be brief.").unwrap();
+            std::fs::write(fx.worktree().join(".gemini"), "a file, not a folder").unwrap();
+
+            fx.seat().unwrap();
+        }
+
+        fn checked(fx: &Fx, status: &str, body: &str) -> (Value, String) {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = server.local_addr().unwrap();
+            let _ = std::fs::remove_file(fx.curl());
+            claude::write_curl_config(&fx.curl(), &format!("http://{at}/hooks/one"), "token")
+                .unwrap();
+            let payload = r#"{"hookEventName":"PreToolUse","toolCall":{"name":"read_file"}}"#;
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let answers = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut seen = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !seen.ends_with(payload.as_bytes()) {
+                    let read = stream.read(&mut chunk).unwrap();
+                    assert!(read > 0, "the request ended early");
+                    seen.extend_from_slice(&chunk[..read]);
+                }
+                stream.write_all(answer.as_bytes()).unwrap();
+            });
+            let check = fx.seat_json(HOOKS)["foundry"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let mut child = Command::new("sh")
+                .args(["-c", &check])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(payload.as_bytes()).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            answers.join().unwrap();
+            assert!(
+                output.status.success(),
+                "agy reads a failed hook as an allow"
+            );
+            (
+                serde_json::from_slice(&output.stdout).unwrap(),
+                std::fs::read_to_string(fx.refusals()).unwrap_or_default(),
+            )
+        }
+
+        #[test]
+        fn the_check_prints_the_daemons_own_answer() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            for answer in [
+                json!({"decision": "allow"}),
+                json!({"decision": "deny", "reason": "/etc/passwd is \"outside\""}),
+            ] {
+                let (printed, noted) = checked(&fx, "200 OK", &answer.to_string());
+                assert_eq!(printed, answer);
+                assert_eq!(noted, "");
+            }
+            assert_eq!(tool_allow(), json!({"decision": "allow"}));
+            assert_eq!(tool_deny("no"), json!({"decision": "deny", "reason": "no"}));
+        }
+
+        #[test]
+        fn the_check_prints_antigravitys_deny_when_the_daemon_gives_no_decision() {
+            let claudes = claude::tool_allow(Hook::PreToolUse).to_string();
+            for (status, body) in [
+                ("500 Internal Server Error", ""),
+                ("500 Internal Server Error", r#"{"decision":"allow"}"#),
+                ("204 No Content", ""),
+                ("200 OK", ""),
+                ("200 OK", "allow"),
+                ("200 OK", claudes.as_str()),
+            ] {
+                let fx = Fx::new();
+                fx.seat().unwrap();
+                let (printed, noted) = checked(&fx, status, body);
+                assert_eq!(
+                    printed,
+                    tool_deny(claude::SEAT_UNCHECKED),
+                    "{status} {body}"
+                );
+                assert_eq!(noted, crate::sessions::factory::SEAT_REFUSAL);
+            }
         }
     }
 
@@ -737,6 +1326,49 @@ mod tests {
                 std::fs::read(fx.folder().join("settings.json")).unwrap(),
                 before
             );
+        }
+    }
+
+    mod a_seats_mark {
+        use super::*;
+
+        #[test]
+        fn it_tells_a_seat_from_a_persons_session() {
+            let fx = Fx::new();
+            let (seat, persons) = (SessionId::random(), fx.id);
+            fx.written(None, None);
+
+            mark_seat(&fx.home(), seat).unwrap();
+
+            assert!(is_a_seats(&fx.home(), seat));
+            assert!(!is_a_seats(&fx.home(), persons));
+            assert!(!is_a_seats(&fx.home(), SessionId::random()));
+            assert_eq!(mode(&folder(&fx.home(), seat)), 0o700);
+        }
+
+        #[test]
+        fn it_lasts_as_long_as_the_sessions_record() {
+            let fx = Fx::new();
+            let (kept, gone, removed) = (fx.id, SessionId::random(), SessionId::random());
+            for seat in [kept, gone, removed] {
+                mark_seat(&fx.home(), seat).unwrap();
+            }
+
+            sweep(&fx.home(), &HashSet::from([kept, removed]));
+            remove_folder(&fx.home(), removed);
+
+            assert!(is_a_seats(&fx.home(), kept));
+            assert!(!is_a_seats(&fx.home(), gone));
+            assert!(!is_a_seats(&fx.home(), removed));
+        }
+
+        #[test]
+        fn one_that_cannot_be_read_counts_as_a_seats() {
+            let fx = Fx::new();
+            std::fs::write(fx.home().join("agy"), "").unwrap();
+
+            assert!(mark_seat(&fx.home(), fx.id).is_err());
+            assert!(is_a_seats(&fx.home(), fx.id));
         }
     }
 

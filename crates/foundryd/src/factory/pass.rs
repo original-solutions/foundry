@@ -1008,6 +1008,7 @@ impl World<'_> {
 /// The pass count for this pass: one more than the last, which at the first pass is the count
 /// of the newest status this machine wrote for the project, so it rises across a restart.
 fn next_pass(world: &World<'_>, memo: &mut Memo) -> u64 {
+    lock(&memo.reads).begin_pass();
     let last = *memo.pass.get_or_insert_with(|| {
         let store = lock(world.store);
         store
@@ -2253,9 +2254,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                     let may_place = matches!(ruled, ruling::Ruling::Ask(_));
                     said = format!("{said}; {}", self.gate(&ctx, run, may_place, Some(ruled))?);
                 } else if gated {
-                    said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
-                }
-                if !gated && !gating::gate_running(&k.events) {
+                    let forwarded = feedback::forward(&ctx, run)?;
+                    if forwarded.holds_the_gate() {
+                        said = format!("{said}; the gate waits: {forwarded:?}");
+                    } else {
+                        said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
+                    }
+                } else if !gating::gate_running(&k.events) {
                     let forwarded = feedback::forward(&ctx, run)?;
                     if forwarded.comments > 0 || forwarded.body_edit {
                         said = format!("{said}; forwarded {forwarded:?}");

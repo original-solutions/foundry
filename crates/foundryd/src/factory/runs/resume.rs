@@ -137,9 +137,9 @@
 //!   end is the detail of the stop in the ledger.
 //! - A pull request from a fork is not resumed from, and the resume continues from the run's own
 //!   branch or the base; a same-repo pull request whose head is not a plain branch name is
-//!   refused (review focus 2), where the runner started from the base. The runner's
-//!   `pr_left` line, which recorded a pull request a stuck run left, is not written (building's
-//!   doc says so too).
+//!   refused (review focus 2), where the runner started from the base. A refused resume
+//!   records no `pr_left`; the build step in `docs/specs/P2-factory.md` says which stops
+//!   record one.
 //! - A resume with no branch (a new branch from the base) starts with [`messages::launch`], not
 //!   [`messages::resumed`]: the resumed paragraph tells the session "the worktree already holds
 //!   its commits", which is false for a new branch from the base. This is the runner's
@@ -1066,10 +1066,7 @@ fn not_this_steps(
             // A stuck path cut short after its state change is finished here, or left to the
             // step that began it.
             Some(State::Stuck) if seen.stuck.is_some() || seen.stuck_stop.is_some() => None,
-            state => Some(format!(
-                "run {run} is in state {}, which another step owns",
-                state.map_or("none", State::name)
-            )),
+            state => Some(super::not_this_steps_state(run, state)),
         };
     };
     Some(format!("run {run} {reason}"))

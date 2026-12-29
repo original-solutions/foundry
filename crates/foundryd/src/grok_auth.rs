@@ -94,6 +94,14 @@ pub fn new_enough(version: &str) -> bool {
     at_least(version, OLDEST_VERSION)
 }
 
+pub fn too_old(version: &str, machine: &str) -> Option<String> {
+    (!new_enough(version)).then(|| {
+        format!(
+            "Grok on {machine} is {version}. Foundry needs {OLDEST_VERSION} or later. Run `grok update` there."
+        )
+    })
+}
+
 #[cfg(test)]
 mod sign_in_file {
     use std::fs::{self, Permissions};

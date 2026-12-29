@@ -4,7 +4,7 @@ import { mergeRun, type Project } from "../api";
 import type { IssueRef } from "../generated/wire";
 import { inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
-import type { MachineView } from "../fleet";
+import { offlineNamed, type MachineView } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
@@ -101,7 +101,7 @@ const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.n
 function machineText(id: string, machines: MachineView[], reach: Reach | undefined): string {
   const machine = machines.find((m) => m.id === id);
   if (machine === undefined) return "";
-  return machine.status === "offline" && reach === undefined ? `${machine.name} (offline)` : machine.name;
+  return offlineNamed(machine.name, machine.status === "offline" && reach === undefined);
 }
 
 function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]; reach?: Reach }) {

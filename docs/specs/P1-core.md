@@ -308,7 +308,7 @@ P2 adds a lease per project on GitHub, so that claiming issues can never happen 
 | Session failed | The session's state is failed | The terminal is closed |
 | Setup failed | A setup command exited non-zero | The workspace is archived or its setup terminal is closed |
 | Gateway unhealthy | The gateway does not answer, or every account is cooling down | It answers with an account free |
-| Claude Code logged out | On a machine with no gateway, the last login check (at daemon start, every 5 minutes, and at each start) answered not logged in or could not be checked. The item is that machine's own and names the machine's default login, not the start refusal's words ([optional-gateway.md](optional-gateway.md)) | A check answers logged in |
+| Claude Code logged out | On a machine with no gateway, the last login check (at daemon start, every 5 minutes, and at each start) answered not logged in or could not be checked. The item is that machine's own and names the machine's default login, not the start refusal's words. It is not listed while a start with no account picked would run on another account ([optional-gateway.md](optional-gateway.md)) | A check answers logged in, or starts run on another account |
 | Disk low | Free disk is under the machine's limit | It is back over |
 | Placement waiting | A request has waited over 5 minutes | It is placed or cancelled |
 | Setting overwritten | Two sides of a split edited the same setting | Tom dismisses it |

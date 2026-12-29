@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = MULTI_PROVIDER_SEATS_SINCE;
+pub const PROTOCOL: u16 = REVIEW_SETTLES_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -116,9 +116,9 @@ pub const CODEX_SEATS_SINCE: u16 = 67;
 pub const GROK_SINCE: u16 = 68;
 pub const INSTALL_CLI_SINCE: u16 = 69;
 pub const CODEX_BUILDS_SINCE: u16 = 70;
-
 pub const INSTALL_GROK_SINCE: u16 = 71;
 pub const MULTI_PROVIDER_SEATS_SINCE: u16 = 72;
+pub const REVIEW_SETTLES_SINCE: u16 = 73;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2320,8 +2320,19 @@ mod multi_provider_seats {
     use super::*;
 
     #[test]
-    fn a_seat_on_any_provider_is_the_newest_thing_this_build_speaks() {
+    fn a_seat_on_any_provider_is_newer_than_installing_a_missing_grok() {
         assert_eq!(MULTI_PROVIDER_SEATS_SINCE, INSTALL_GROK_SINCE + 1);
-        assert_eq!(PROTOCOL, MULTI_PROVIDER_SEATS_SINCE);
+        const { assert!(PROTOCOL >= MULTI_PROVIDER_SEATS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod review_settles {
+    use super::*;
+
+    #[test]
+    fn settles_sent_to_a_review_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(REVIEW_SETTLES_SINCE, MULTI_PROVIDER_SEATS_SINCE + 1);
+        assert_eq!(PROTOCOL, REVIEW_SETTLES_SINCE);
     }
 }

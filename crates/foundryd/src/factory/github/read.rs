@@ -3663,6 +3663,7 @@ pub enum FeedbackKind {
     Review { state: String },
     PrComment,
     IssueComment,
+    IssueBody,
 }
 
 /// A comment a review left on a line of the pull request's diff.
@@ -3677,8 +3678,8 @@ pub struct InlineComment {
 /// One piece of instructor feedback: a review of a pull request, or a comment on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feedback {
-    /// `review:<id>`, `pr-comment:<id>` or `issue-comment:<id>`, so the id spaces cannot
-    /// collide.
+    /// `review:<id>`, `pr-comment:<id>`, `issue-comment:<id>` or `issue-body:<edited at>`, so the
+    /// id spaces cannot collide.
     pub id: String,
     pub author: String,
     pub kind: FeedbackKind,

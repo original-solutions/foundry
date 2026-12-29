@@ -7,6 +7,7 @@ import type { MachineView } from "./fleet";
 import type { ScheduleChange, ScheduleSlot, SlotEvent } from "./generated/rest";
 import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
+import { MachineOptions } from "./MachineOptions";
 import { button, dangerButton, inlineField } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
@@ -361,11 +362,7 @@ function Row({
             <>
               <select name="machine" aria-label="Machine" value={picked} disabled={busy} onChange={(e) => setPicked(e.target.value)} className={`${inlineField} font-sans`}>
                 <option value="">this machine</option>
-                {others.map((m) => (
-                  <option key={m.id} value={m.id} disabled={!m.online}>
-                    {m.online ? m.name : `${m.name} (offline)`}
-                  </option>
-                ))}
+                <MachineOptions machines={others} />
               </select>
               <button type="button" onClick={() => run.mutate(whereOf(picked || undefined))} disabled={busy} className={button}>
                 Run

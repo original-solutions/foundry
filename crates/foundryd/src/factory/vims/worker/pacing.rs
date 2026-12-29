@@ -304,7 +304,7 @@ impl VimsWorker<'_> {
         run: &RunId,
         refusal: &Refusal,
     ) -> String {
-        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
+        let reason = refusal.said();
         if let Some(limit) = refusal.limit {
             self.state
                 .refuse(workspace, run, &reason, limit, self.now(), self.now_ms());

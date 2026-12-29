@@ -395,12 +395,12 @@ impl Inner {
         match hook {
             Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => {
                 let next = self.tally(id).await?.want.after_stop();
-                self.write_file(turn_file(&folder, next.turn), text).await?;
                 let error = error_file(&folder, next.turn);
                 match api_error {
                     Some(api_error) => self.write_file(error, api_error).await?,
                     None => remove(error, "the turn's error file").await?,
                 }
+                self.write_file(turn_file(&folder, next.turn), text).await?;
                 remove(asked_file(&folder), "the asked file").await?;
                 let codex_failed = body.provider == Provider::Codex && hook == Hook::StopFailure;
                 self.save_counts(&folder, next, codex_failed.then_some(turn_id))

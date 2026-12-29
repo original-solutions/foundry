@@ -48,8 +48,8 @@ use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, RunSettings, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
-    newest_own, orphaned, progress_from, session_id, stop_session, stopped_for_sandbox,
-    wind_up_orphaned, workspace_id,
+    newest_own, orphaned, progress_from, record_left_by_stop, session_id, stop_session,
+    stopped_for_sandbox, wind_up_orphaned, workspace_id,
 };
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
@@ -59,7 +59,8 @@ use crate::factory::github::read::{
     is_utc_second,
 };
 use crate::factory::github::{
-    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
+    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OpenPullRequest, OtherKind,
+    TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -750,8 +751,8 @@ fn outcome_of(state: Option<State>) -> Outcome {
 
 /// Finishes every unfinished run of the issue before attempt `below`, by its last state, so it
 /// is not polled again and cannot write to an issue a newer attempt now owns. While the gate of
-/// any of them is running, none of them is finished. A run that names a session or a pull
-/// request is finished in the ledger only: nothing is ended or drafted.
+/// any of them is running, none of them is finished. Nothing is ended or drafted. A pull request
+/// a stop left is recorded first (`pr_left`); a lookup that fails fails the claim.
 fn finish_older_runs(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -763,6 +764,7 @@ fn finish_older_runs(
         if let Some(by) = applied_by {
             cause = cause.actor(by).label(State::Ready.label());
         }
+        record_left_by_stop(ctx, &id, CauseStep::Start)?;
         ctx.ledger
             .finish(&id, outcome_of(seen.state), None, None, &cause, None)?;
     }
@@ -972,10 +974,7 @@ pub fn advance(
         seen.state,
         Some(State::PrOpen | State::NeedsInfo | State::Stuck)
     ) {
-        return skipped(format!(
-            "run {run} is in state {}, which another step owns",
-            seen.state.map_or("none", State::name)
-        ));
+        return skipped(super::not_this_steps_state(run, seen.state));
     }
     let detail = ctx.tracker()?.issue(repo, issue)?;
     if detail.closed {
@@ -1797,17 +1796,26 @@ fn existing_pull_request(
             }
         }
     }
-    let identity = ctx.project.identity();
-    let newest = ctx
+    let pulls = ctx
         .tracker()?
-        .open_pull_requests_closing(ctx.repo(), issue)?
+        .open_pull_requests_closing(ctx.repo(), issue)?;
+    let newest = newest_resumable_own_pull(ctx, pulls, base);
+    Ok(newest.map(|pull| (pull.head_ref, pull.url)))
+}
+
+pub(super) fn newest_resumable_own_pull(
+    ctx: &RunContext<'_>,
+    pulls: Vec<OpenPullRequest>,
+    base: &str,
+) -> Option<OpenPullRequest> {
+    let identity = ctx.project.identity();
+    pulls
         .into_iter()
         .filter(|pull| {
             is_own_pull(pull.author.as_deref(), &identity)
                 && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
         })
-        .max_by_key(|pull| pull.number);
-    Ok(newest.map(|pull| (pull.head_ref, pull.url)))
+        .max_by_key(|pull| pull.number)
 }
 
 /// The branch the run lands on: the issue's `## Base`, else `factory.base`. A named branch must

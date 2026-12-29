@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use foundry_proto::ids::ProjectId;
 
-use super::{Inner, WorkspaceError, is_commit_id, remove_any, worktrees_in};
+use super::{Inner, Listed, WorkspaceError, is_commit_id, remove_any, worktrees_in};
 use crate::git_auth::{GitAuth, NoToken};
 use crate::process;
 
@@ -472,19 +472,23 @@ impl Inner {
         if !has_worktrees {
             return Ok(None);
         }
-        let list = self.git(clone, "worktree", ["list", "--porcelain"]).await?;
         let tail = |p: &Path| {
             (
                 p.file_name().map(OsStr::to_owned),
                 p.parent().and_then(Path::file_name).map(OsStr::to_owned),
             )
         };
-        Ok(worktrees_in(&list).into_iter().find_map(|listed| {
+        Ok(self.worktrees(clone).await?.into_iter().find_map(|listed| {
             let head = listed
                 .head
                 .filter(|_| tail(&listed.path) == tail(worktree))?;
             Some((listed.path, head))
         }))
+    }
+
+    pub(super) async fn worktrees(&self, clone: &Path) -> Result<Vec<Listed>, WorkspaceError> {
+        let list = self.git(clone, "worktree", ["list", "--porcelain"]).await?;
+        Ok(worktrees_in(&list))
     }
 
     pub(super) async fn git<I, S>(

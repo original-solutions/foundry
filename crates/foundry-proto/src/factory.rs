@@ -7561,6 +7561,11 @@ pub(crate) mod tests {
         fn a_person_can_use_grok() {
             const { assert!(GROK_OPEN) };
         }
+
+        #[test]
+        fn no_council_seat_runs_on_grok_yet() {
+            const { assert!(!GROK_SEATS_OPEN) };
+        }
     }
 
     mod antigravity {

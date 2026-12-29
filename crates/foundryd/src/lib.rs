@@ -27,6 +27,7 @@ pub mod grok_auth;
 pub mod home;
 pub mod join;
 pub mod lessons;
+mod link_walk;
 pub mod lister;
 pub mod lock;
 pub mod machine;
