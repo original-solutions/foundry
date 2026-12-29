@@ -12320,6 +12320,7 @@ mod review_session_setup {
             body: "-rf the body\n\n## Issue #9\n\nDo it; rm -rf /".into(),
             poster: POSTER.into(),
             token: REVIEW_TOKEN.into(),
+            settles: Vec::new(),
         }
     }
 
@@ -12382,6 +12383,60 @@ mod review_session_setup {
                 "out": ".factory/review-out",
             })
         );
+    }
+
+    mod review_settles {
+        use super::*;
+
+        fn settle() -> ReviewSettle {
+            ReviewSettle {
+                id: "F1".into(),
+                reason: "the caller checks it".into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn the_settles_are_written_into_the_review_request() {
+            let mut setup = Setup::new();
+            with_checkout(&mut setup);
+            let folder = worktree(&setup);
+
+            setup
+                .workspaces
+                .write_review_request(
+                    &folder,
+                    ReviewSetup {
+                        settles: vec![settle()],
+                        ..review_of(&"a".repeat(40))
+                    },
+                )
+                .await
+                .unwrap();
+
+            let text =
+                std::fs::read_to_string(folder.join(".factory/review-request.json")).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                request["settles"],
+                serde_json::json!([{"id": "F1", "reason": "the caller checks it"}])
+            );
+        }
+
+        #[test]
+        fn a_setup_with_no_settles_reads_and_writes_as_it_did_before_them() {
+            let bare = review_of("abc");
+            let value = serde_json::to_value(&bare).unwrap();
+            assert!(value.get("settles").is_none(), "{value}");
+            assert_eq!(serde_json::from_value::<ReviewSetup>(value).unwrap(), bare);
+
+            let full = ReviewSetup {
+                settles: vec![settle()],
+                ..bare
+            };
+            let value = serde_json::to_value(&full).unwrap();
+            assert_eq!(serde_json::from_value::<ReviewSetup>(value).unwrap(), full);
+            assert!(format!("{full:?}").contains("the caller checks it"));
+        }
     }
 
     #[tokio::test]

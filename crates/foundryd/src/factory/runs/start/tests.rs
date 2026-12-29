@@ -4447,6 +4447,28 @@ mod the_launch {
             }
 
             #[test]
+            fn a_settle_is_credited_to_the_board_whatever_the_director_login() {
+                for director in ["", DIRECTOR, "director-bot"] {
+                    let mut rig = rig_for_second_attempt();
+                    rig.settings.project.director = director.into();
+                    let run = stop(&rig, &asked(&["F1"], &[]));
+                    stored(&rig, &run, AnswerKind::Settle, "Keep it.");
+                    posted(&rig, &run);
+                    let next = starts(&rig);
+                    let reasons: Vec<String> = question::kept_settles(&rig.ctx(), &next, 12, 1)
+                        .unwrap()
+                        .into_iter()
+                        .map(|settle| settle.reason)
+                        .collect();
+                    assert_eq!(
+                        reasons,
+                        ["settled by the Foundry board: Keep it."],
+                        "{director:?}"
+                    );
+                }
+            }
+
+            #[test]
             fn each_recorded_case_reaches_the_next_session_as_it_was_answered_on_the_board() {
                 let shared: serde_json::Value = serde_json::from_str(include_str!(
                     "../../../../../../web/src/recorded_decision_cases.json"

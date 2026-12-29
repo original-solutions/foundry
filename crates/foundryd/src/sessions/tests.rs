@@ -9677,7 +9677,7 @@ mod codex_failed_turn {
             assert_eq!(turn(&f, id, 1).await, written);
             assert_eq!(held(&f, &key).status, AccountStatus::Failed);
 
-            for late in [payload(STOP), payload(INTERRUPT), lost(8)] {
+            for late in [payload(STOP), payload(INTERRUPT), lost(2)] {
                 assert_eq!(post(&f, id, &late).await, SessionState::Idle);
                 assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {late}");
                 assert_eq!(turn(&f, id, 1).await, written);
@@ -9713,7 +9713,7 @@ mod codex_failed_turn {
         assert_eq!(held(&f, &key).status, AccountStatus::Ready);
 
         post(&f, id, &payload(PROMPT)).await;
-        post(&f, id, &lost(7)).await;
+        post(&f, id, &lost(1)).await;
         let mut refused = failed(BAD_KEY);
         refused["turn_id"] = json!(LATER);
         for _ in 0..2 {
@@ -9741,7 +9741,7 @@ mod codex_failed_turn {
             assert_eq!(kinds(), [StepKind::Prompt, StepKind::Done], "{runs:?}");
 
             let late = with(STOP, "last_assistant_message", json!("Too late."));
-            for end in [late, lost(8), payload(INTERRUPT)] {
+            for end in [late, lost(2), payload(INTERRUPT)] {
                 post(&f, id, &end).await;
                 assert_eq!(noted(), at_its_failure, "{runs:?} {end}");
             }
@@ -9986,7 +9986,7 @@ mod codex_failed_turn {
         for runs in [Runs::Seat, Runs::Build] {
             let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
             post(&f, id, &payload(PROMPT)).await;
-            post(&f, id, &lost(7)).await;
+            post(&f, id, &lost(1)).await;
 
             assert_eq!(post(&f, id, &payload(INTERRUPT)).await, SessionState::Idle);
 
@@ -10040,12 +10040,7 @@ mod codex_failed_turn {
                 let before = held(&f, &key);
                 post(&f, id, &payload(PROMPT)).await;
 
-                let ended = if error == LOST {
-                    lost(7)
-                } else {
-                    failed(error)
-                };
-                assert_eq!(post(&f, id, &ended).await, SessionState::Idle);
+                assert_eq!(post(&f, id, &failed(error)).await, SessionState::Idle);
 
                 let (newest, _) = turns(&f, id).unwrap();
                 assert_eq!(turn(&f, id, newest).await, failed_turn(api_error), "{n}");
@@ -10108,53 +10103,18 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
-    async fn six_attempts_on_a_dead_connection_change_nothing_and_the_retry_completes_the_turn() {
+    async fn the_first_attempt_on_a_dead_connection_is_the_failed_turn_and_the_second_adds_none() {
         for runs in [Runs::Seat, Runs::Build] {
             let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
-            post(&f, id, &payload(PROMPT)).await;
-            let before = f.record(id).unwrap().body;
             let account = held(&f, &key);
+            post(&f, id, &payload(PROMPT)).await;
 
-            for attempt in 1..=6 {
+            for attempt in [1, 2] {
                 let state = post(&f, id, &lost(attempt)).await;
-                assert_eq!(state, SessionState::Working, "{runs:?} {attempt}");
-                assert_eq!(f.record(id).unwrap().body, before, "{runs:?} {attempt}");
-                assert_eq!(turns(&f, id), Some((0, 1)), "{runs:?} {attempt}");
+                assert_eq!(state, SessionState::Idle, "{runs:?} {attempt}");
+                assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {attempt}");
+                assert_eq!(turn(&f, id, 1).await, failed_turn("server_error"));
                 assert_eq!(held(&f, &key), account, "{runs:?} {attempt}");
-            }
-
-            let retried = with(MODEL_REQUEST_ENDED, "attempt_number", json!(7));
-            assert_eq!(post(&f, id, &retried).await, SessionState::Working);
-            let done = with(STOP, "last_assistant_message", json!("All done."));
-            assert_eq!(post(&f, id, &done).await, SessionState::Idle);
-            assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?}");
-            let completed = turn(&f, id, 1).await;
-            assert_eq!(completed.message, "All done.");
-            assert_eq!(completed.api_error, None);
-            assert_eq!(held(&f, &key).status, AccountStatus::Ready);
-        }
-    }
-
-    #[tokio::test]
-    async fn the_seventh_attempt_on_a_dead_connection_is_the_failed_turn_and_the_eighth_adds_none()
-    {
-        for runs in [Runs::Seat, Runs::Build] {
-            for first in [1, 7] {
-                let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
-                let account = held(&f, &key);
-                post(&f, id, &payload(PROMPT)).await;
-                for attempt in first..7 {
-                    let state = post(&f, id, &lost(attempt)).await;
-                    assert_eq!(state, SessionState::Working, "{runs:?} {attempt}");
-                }
-
-                for attempt in [7, 8] {
-                    let state = post(&f, id, &lost(attempt)).await;
-                    assert_eq!(state, SessionState::Idle, "{runs:?} {first} {attempt}");
-                    assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {first} {attempt}");
-                    assert_eq!(turn(&f, id, 1).await, failed_turn("server_error"));
-                    assert_eq!(held(&f, &key), account, "{runs:?} {first} {attempt}");
-                }
             }
         }
     }

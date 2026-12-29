@@ -385,6 +385,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewFacts { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. }
+        | Step::ReviewSettlesSent { .. }
         | Step::CouncilRequested { .. }
         | Step::CouncilBase { .. }
         | Step::CouncilStarted { .. }
@@ -571,6 +572,7 @@ mod tests {
                 Some(RunActivity::Reviewing),
             ),
             ("review-session-started 4", Some(RunActivity::Reviewing)),
+            ("review-settles-sent 4 F1", Some(RunActivity::Reviewing)),
             (
                 "council-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02 1",
                 Some(RunActivity::Reviewing),

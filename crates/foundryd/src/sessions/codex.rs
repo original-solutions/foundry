@@ -176,6 +176,10 @@ impl Profile<'_> {
                 );
                 set("project_doc_max_bytes", 0.into());
                 set("tui", table([("resume_cwd", "current".into())]));
+                set(
+                    "features",
+                    table([("unbounded_connection_retries", false.into())]),
+                );
                 set(PERMISSIONS, SEAT_PERMISSIONS.into());
                 let files = [
                     (":root", "deny"),
@@ -2273,6 +2277,22 @@ pub(crate) mod tests {
                 assert_eq!(table["default_permissions"].as_str(), Some("foundry-seat"));
                 assert_eq!(table["approval_policy"].as_str(), Some("never"));
                 assert!(!table.contains_key("sandbox_mode"));
+            });
+        }
+
+        #[test]
+        fn a_seats_profile_turns_off_endless_connection_retries_and_a_persons_does_not() {
+            on_each_account(|key| {
+                let seat = Bounds::Seat {
+                    messages: "/data/sessions/one/messages",
+                    program: "/usr/lib/codex",
+                };
+                let seat = table(seat, key.as_ref());
+                let person = table(Bounds::Person { lessons: None }, key.as_ref());
+
+                let off = toml::toml! { unbounded_connection_retries = false };
+                assert_eq!(seat["features"], toml::Value::Table(off));
+                assert!(!person.contains_key("features"));
             });
         }
 
