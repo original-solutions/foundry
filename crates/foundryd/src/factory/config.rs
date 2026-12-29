@@ -2816,6 +2816,7 @@ factory:
             ("web", "web"),
             ("macos-check", "macos"),
         ];
+        const INDEX_PAGES: [&str; 2] = ["README.md", "docs/specs/README.md"];
 
         fn jobs() -> Value {
             serde_yaml_ng::from_str::<Value>(CHECK).unwrap()["jobs"].clone()
@@ -2868,6 +2869,14 @@ factory:
                 listed("RELEASE_CFG_MODULES"),
                 src_modules_with(|text| contains_ident(text, needle))
             );
+        }
+
+        #[test]
+        fn names_every_check_the_factory_requires() {
+            let required = parse(include_str!("../../../../.dw/config.yml"))
+                .unwrap()
+                .required_checks;
+            assert_eq!(listed("CHECKS"), required.into_iter().collect());
         }
 
         fn git(dir: &Path, args: &[&str]) -> String {
@@ -2944,11 +2953,30 @@ factory:
         }
         "#;
 
-        fn flags_set(dir: &Path, event: &Event) -> Vec<&'static str> {
-            flags_set_on(dir, event, "success\nsuccess")
+        fn every_check_but(name: &str, conclusion: Option<&str>) -> String {
+            let required = parse(include_str!("../../../../.dw/config.yml"))
+                .unwrap()
+                .required_checks;
+            assert!(name.is_empty() || required.iter().any(|check| check == name));
+            required
+                .iter()
+                .filter_map(|check| match check == name {
+                    true => conclusion.map(|conclusion| format!("{conclusion} {check}")),
+                    false => Some(format!("success {check}")),
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         }
 
-        fn flags_set_on(dir: &Path, event: &Event, conclusions: &str) -> Vec<&'static str> {
+        fn every_check_passed() -> String {
+            every_check_but("", None)
+        }
+
+        fn flags_set(dir: &Path, event: &Event) -> Vec<&'static str> {
+            flags_set_on(dir, event, &every_check_passed())
+        }
+
+        fn flags_set_on(dir: &Path, event: &Event, checks: &str) -> Vec<&'static str> {
             let step = flags_step();
             assert_eq!(step["shell"].as_str(), Some("bash"));
             let output = dir.join(".git/flags");
@@ -2959,7 +2987,7 @@ factory:
                 .arg(format!("{GH}{}", step["run"].as_str().unwrap()))
                 .current_dir(dir)
                 .env("GH_ASKED", dir.join(".git/asked"))
-                .env("GH_ANSWER", conclusions)
+                .env("GH_ANSWER", checks)
                 .env("GITHUB_REPOSITORY", "o/r")
                 .env("GITHUB_OUTPUT", &output);
             for (name, value) in step["env"].as_mapping().unwrap() {
@@ -3009,8 +3037,9 @@ factory:
             const BOTH: &[&str] = &["rust", "web", "e2e"];
             const MACOS: &[&str] = &["rust", "e2e", "macos"];
             const RELEASE_CFG: &[&str] = &["rust", "e2e", "release_cfg", "macos"];
-            let cases: [(&str, &[&str]); 48] = [
-                ("README.md", WEB),
+            let cases: [(&str, &[&str]); 49] = [
+                ("README.md", BOTH),
+                ("docs/specs/README.md", BOTH),
                 ("docs/install.md", BOTH),
                 ("docs/adr/0001-no-code-comments.md", BOTH),
                 ("docs/code-map.md", BOTH),
@@ -3112,7 +3141,7 @@ factory:
         fn every_path_the_readme_and_the_spec_index_name_sets_the_web_flag_when_deleted() {
             let root = root();
             let mut named = BTreeSet::new();
-            for page in ["README.md", "docs/specs/README.md"] {
+            for page in INDEX_PAGES {
                 let text = std::fs::read_to_string(root.join(page)).unwrap();
                 for prose in text.split("```").step_by(2) {
                     let spans = prose.split('`').skip(1).step_by(2);
@@ -3200,25 +3229,27 @@ factory:
                 pull_request(&base, &head),
                 push("refs/heads/foundry-queue/2515-1", &head),
             ] {
-                for (conclusions, flags) in [
-                    ("success\nsuccess", &[][..]),
-                    ("success\npending", &[][..]),
-                    ("success\nfailure\npending", &FLAGS[..]),
-                    ("timed_out\nsuccess", &FLAGS[..]),
-                    ("success\ncancelled", &FLAGS[..]),
+                for (checks, flags) in [
+                    (every_check_passed().as_str(), &[][..]),
+                    ("success changes\npending test (1)", &[][..]),
+                    ("success changes", &[][..]),
+                    ("success lint\nfailure web\npending e2e", &FLAGS[..]),
+                    ("timed_out lint\nsuccess web", &FLAGS[..]),
+                    ("success lint\ncancelled web", &FLAGS[..]),
+                    ("skipped lint\nsuccess web", &FLAGS[..]),
                     ("", &FLAGS[..]),
                     ("none", &FLAGS[..]),
                 ] {
                     assert_eq!(
-                        flags_set_on(dir.path(), &event, conclusions),
+                        flags_set_on(dir.path(), &event, checks),
                         flags,
-                        "{} on {conclusions:?}",
+                        "{} on {checks:?}",
                         event.name
                     );
                     assert_eq!(
                         std::fs::read_to_string(dir.path().join(".git/asked")).unwrap(),
                         format!(
-                            "api\nrepos/o/r/commits/{fork}/check-runs?per_page=100&filter=latest&app_id=15368\n--jq\n.check_runs[] | .conclusion // \"pending\"\n"
+                            "api\nrepos/o/r/commits/{fork}/check-runs?per_page=100&filter=latest&app_id=15368\n--jq\n.check_runs[] | (.conclusion // \"pending\") + \" \" + .name\n"
                         )
                     );
                 }
@@ -3235,32 +3266,49 @@ factory:
             let ahead = commit(dir.path(), "docs/specs/a.png");
             let head = commit(dir.path(), "docs/specs/b.png");
             let candidate = "refs/heads/foundry-queue/2515-1";
-            let (unfinished, finished) = ("success\npending", "success\nsuccess");
+            let unfinished = [
+                every_check_but("test (3)", Some("pending")),
+                every_check_but("test (3)", None),
+                every_check_but("changes", None),
+                every_check_but("test (3)", None) + "\nsuccess test (30)",
+                "success changes".to_string(),
+                format!("{}\npending lint", every_check_passed()),
+            ];
 
             for event in [pull_request(&tip, &head), push(candidate, &ahead)] {
-                let flags = |answer| flags_set_on(dir.path(), &event, answer);
-                assert_eq!(flags(unfinished), FLAGS, "{}: no main to read", event.name);
+                let flags = |answer: &str| flags_set_on(dir.path(), &event, answer);
+                for answer in &unfinished {
+                    let what = format!("{} on {answer:?}", event.name);
+                    assert_eq!(flags(answer), FLAGS, "{what}: no main to read");
+                    main_is_at(dir.path(), &tip);
+                    assert_eq!(flags(answer), FLAGS, "{what}");
+                    git(
+                        dir.path(),
+                        &["update-ref", "-d", "refs/remotes/origin/main"],
+                    );
+                }
                 main_is_at(dir.path(), &tip);
-                assert_eq!(flags(unfinished), FLAGS, "{}", event.name);
-                assert_eq!(flags(finished), [""; 0], "{}", event.name);
+                assert_eq!(flags(&every_check_passed()), [""; 0], "{}", event.name);
                 git(
                     dir.path(),
                     &["update-ref", "-d", "refs/remotes/origin/main"],
                 );
             }
 
-            main_is_at(dir.path(), &tip);
-            assert_eq!(
-                flags_set_on(dir.path(), &push(candidate, &head), unfinished),
-                [""; 0],
-                "a candidate built on the candidate ahead of it"
-            );
-            main_is_at(dir.path(), &head);
-            assert_eq!(
-                flags_set_on(dir.path(), &pull_request(&tip, &ahead), unfinished),
-                [""; 0],
-                "a pull request that main has moved past"
-            );
+            for answer in &unfinished {
+                main_is_at(dir.path(), &tip);
+                assert_eq!(
+                    flags_set_on(dir.path(), &push(candidate, &head), answer),
+                    [""; 0],
+                    "a candidate built on the candidate ahead of it, on {answer:?}"
+                );
+                main_is_at(dir.path(), &head);
+                assert_eq!(
+                    flags_set_on(dir.path(), &pull_request(&tip, &ahead), answer),
+                    [""; 0],
+                    "a pull request that main has moved past, on {answer:?}"
+                );
+            }
         }
 
         #[test]
@@ -3328,7 +3376,7 @@ factory:
             let root = root();
             let mut files = Vec::new();
             sources(&root.join("crates"), &["rs"], &mut files);
-            let mut read = BTreeSet::new();
+            let mut read = BTreeSet::from(INDEX_PAGES.map(str::to_string));
             for file in files {
                 let inside = file.strip_prefix(root.join("crates")).unwrap();
                 let package = root.join("crates").join(inside.iter().next().unwrap());
