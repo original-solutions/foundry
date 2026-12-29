@@ -3,14 +3,7 @@
 //! A gate is a workspace of its own, `fac/<N>-<attempt>-g<k>`, detached at the pull request's
 //! head commit with no branch. Its setup is the default branch's `provision` and then `gate`,
 //! each command stopped after 30 minutes, so a pull request cannot change what gates it: the
-//! commands come from the config the caller gives, never from the worktree. The setup
-//! terminal's exit code is the gate's result. Its tail, which the pull request's code writes,
-//! only says which of the gate's commands failed and what it printed.
-//!
-//! A gate that could not run (its create failed, its machine was gone for 5 minutes, or its
-//! setup terminal ended with no exit code) is not a gate failure. It is tried again after 1
-//! pass, then 2, 4 and 8; the fifth failure has no retry. A `provision` that fails in the gate
-//! is a gate failure.
+//! commands come from the config the caller gives, never from the worktree.
 //!
 //! The wording of the results comment is the runner's `src/gate.ts`, less its merge: the
 //! runner gated the head merged with the base branch's tip, and Foundry's gate checks out the
@@ -236,7 +229,11 @@ pub fn out_of_memory(code: i32, tail: &str, commands: &[String]) -> Option<Strin
         format!("setup: the machine killed a process for lack of memory while {command} ran\n");
     tail[..at]
         .contains(&line)
-        .then(|| format!("the gate's machine ran out of memory while `{command}` ran"))
+        .then(|| {
+            format!(
+                "the gate's machine ran out of memory while `{command}` ran, and killed a process that may not be the command's"
+            )
+        })
 }
 
 /// The output of `command` in `before`, the tail up to the setup's line for it: what follows the
