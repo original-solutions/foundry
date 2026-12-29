@@ -46,6 +46,9 @@
 //!   worktree's HEAD), the launch-branch of a worktree path, a Paradev Cloud launch branch,
 //!   `earlierAttempts` and `otherRunHas`. A Foundry workspace is made on its branch, so a
 //!   session has no other.
+//! - The pull request a session left (the `pr_left` line) is recorded only when it said
+//!   `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`. A stop by hand, a refused resume, the
+//!   time limit and a bad result line record none: the next launch finds one by its closing issue.
 //! - The reminder is sent with the turn's prompt count, so a reminder whose line was typed is
 //!   refused with the count risen instead of typed twice (the runner's command id). A refusal
 //!   that typed nothing and will be refused again (`BodyWithoutPath`, `SecretsUnreadable`) is
@@ -116,8 +119,8 @@ use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, abandon, apply_actions,
     closed_issue, closed_issue_live, end_own_merge, end_run, finish_building, finish_decision,
     finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
-    record_send_typed, recorded_decision, recorded_reason, send_once, session_id,
-    settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
+    record_left_by_stop, record_send_typed, recorded_decision, recorded_reason, send_once,
+    session_id, settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::arbiter;
@@ -667,11 +670,11 @@ fn release_old_claim(
 
 /// Ends a run whose questions are on the issue: the session is ended, its workspace archived by
 /// force, and the ledger finished as `needs-info`. Nothing is written on GitHub: the questions,
-/// the label and the release were done before `state_changed`, which is what says so. An archive
-/// that fails is an error with nothing written, so the next call ends the run.
+/// the label and the release were done before `state_changed`, which is what says so. The pull
+/// request it left is recorded first (`pr_left`). If that or the archive fails, it is retried.
 fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     stop_session(ctx, at)?;
-    record_left_pull(ctx, at)?;
+    record_left_by_stop(ctx, &at.run, at.step)?;
     if let Some(workspace) = &at.worktree {
         let workspace = workspace_id(workspace)?;
         if !machine_gone(ctx, workspace, at.machine.as_deref()) {
@@ -689,8 +692,12 @@ fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     Ok(())
 }
 
-pub(super) fn record_left_pull(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
-    let seen = ctx.seen(&at.run)?;
+pub(super) fn record_left_pull(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+) -> Result<(), RunError> {
     if seen.last_pr.is_some() || !seen.left.is_empty() {
         return Ok(());
     }
@@ -707,12 +714,12 @@ pub(super) fn record_left_pull(ctx: &RunContext<'_>, at: &Progress) -> Result<()
         .open_pull_requests_on_head(ctx.repo(), branch)?;
     if let Some(pull) = start::newest_resumable_own_pull(ctx, pulls, base) {
         ctx.record(
-            &at.run,
+            run,
             Event::PrLeft {
                 pr: pull.number,
                 url: pull.url,
             },
-            &Cause::new(at.step, "pr-left"),
+            &Cause::new(step, "pr-left"),
         )?;
     }
     Ok(())

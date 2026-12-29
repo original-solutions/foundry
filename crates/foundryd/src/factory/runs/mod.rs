@@ -1813,12 +1813,12 @@ fn without_session(seen: &Seen) -> Seen {
     }
 }
 
-/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished:
-/// nothing is stopped or kept again. A closed issue (read live when the context holds a snapshot,
-/// and not for a run at `pr-open` or `stuck`; a failed read of the issue changes nothing, a lost
-/// lease is an error) ends the run with nothing written and nothing kept: the session is stopped
-/// as `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
-/// the run's pull requests is an error, with nothing stopped or written.
+/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished,
+/// after the `pr_left` line its own stop may owe; a failed lookup is an error. A closed issue
+/// (read live when the context holds a snapshot, and not for a run at `pr-open` or `stuck`; a
+/// failed read of the issue changes nothing, a lost lease is an error) ends the run with nothing
+/// written and nothing kept: the session is stopped as `ending` says, and `after_stop` does not
+/// run. Once it reads closed, a failed read of the run's pull requests writes and stops nothing.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1830,7 +1830,7 @@ pub fn go_stuck_after(
 ) -> Result<StuckEnd, RunError> {
     let cause = Cause::new(at.step, code.as_str());
     if at.state == State::Stuck {
-        record_left_by_stop(ctx, at)?;
+        record_left_by_stop(ctx, &at.run, at.step)?;
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
         return Ok(StuckEnd::Stuck);
@@ -1887,20 +1887,22 @@ pub fn go_stuck_after(
     )?;
     at.stop = Some(stop);
     apply_actions(ctx, issue, at, &actions, &cause, &ActionPayload::default())?;
-    record_left_by_stop(ctx, at)?;
+    record_left_by_stop(ctx, &at.run, at.step)?;
     ctx.ledger
         .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
     Ok(StuckEnd::Stuck)
 }
 
-fn record_left_by_stop(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
-    let said_stuck = readable_decision(&ctx.seen(&at.run)?).is_some_and(|decision| {
+fn record_left_by_stop(ctx: &RunContext<'_>, run: &RunId, step: CauseStep) -> Result<(), RunError> {
+    let seen = ctx.seen(run)?;
+    let asked = seen.state == Some(State::NeedsInfo) || seen.questions_posted;
+    let said_stuck = readable_decision(&seen).is_some_and(|decision| {
         decision.code == StuckCode::SessionWrongAccount
             || decision.code == StuckCode::SessionStuck
                 && decision.stop.reason.starts_with(SAID_STUCK)
     });
-    if said_stuck {
-        building::record_left_pull(ctx, at)?;
+    if asked || said_stuck {
+        building::record_left_pull(ctx, run, &seen, step)?;
     }
     Ok(())
 }
