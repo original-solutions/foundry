@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 
 use super::tidy::{is_cache, made_again};
-use super::{Inner, WorkspaceError, Workspaces, worktrees_in};
+use super::{Inner, WorkspaceError, Workspaces};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OnDisk {
@@ -109,10 +109,9 @@ impl Inner {
             Err(error) if left_to_the_walk(&error) => return Ok(HashMap::new()),
             Err(error) => return Err(error.into()),
         }
-        let list = self
-            .git(&clone, "worktree", ["list", "--porcelain"])
-            .await?;
-        Ok(worktrees_in(&list)
+        Ok(self
+            .worktrees(&clone)
+            .await?
             .into_iter()
             .filter_map(|listed| {
                 let folder = listed.folder_of(project)?.to_owned();

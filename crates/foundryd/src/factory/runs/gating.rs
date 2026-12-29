@@ -120,7 +120,7 @@
 //!      next turn is asked for first: written, the send was taken and the turn is read; never
 //!      written, it is resumed; failing for 15 minutes, `turn-unreadable`. With no retry left the
 //!      run is stuck (`gate-retries-used-up`) whatever the session, with the factory's fixed line
-//!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
+//!      in the comment and the output in the ledger only. Back to draft follows `redraft`'s rule
 //!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
 //!    - **Pass.** `gate_command` lines then `gate-passed <head> <count>` (cause `attempt`),
 //!      recorded before anything is marked ready. With `review_gate` on, a local setup exit 0
@@ -134,7 +134,7 @@
 //!      the checks were waited for is gated again, like any moved head, instead of stuck. A
 //!      recorded pass is finished only on the head it gated, with no exception: on every path the
 //!      open pull request's head is compared with the gated commit first, and a head that moved is
-//!      put back to draft when it is out of draft (by `building`'s rule), recorded, and gated
+//!      put back to draft when it is out of draft (by `redraft`'s rule), recorded, and gated
 //!      again, spending a retry unless free (CI, below; stuck when none is left). So nothing
 //!      ungated is marked ready, nor is anything left ready on a head that was not gated.
 //! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build session
@@ -311,11 +311,6 @@
 //! `gate::name(run, k)`. A dedicated gate-output event belongs in `ledger/events.rs` and is a
 //! follow-up outside this issue's files.
 //!
-//! Copied from `building.rs`: the back-to-draft rule, which `back_to_draft` repeats around
-//! `RunContext::mark_pr_draft`, so a change to one is to be made in both. Whether `gh` got no
-//! answer from GitHub is not copied: `github::gh` gives such a failure the kind
-//! `OtherKind::NoAnswer`, which both read.
-//!
 //! `start.rs` counts a gate in flight as a `gate_checkout` with no `gate_finished`, which
 //! disagrees with `gate_running` during a backoff: a gate that could not run has a checkout and
 //! no `gate_finished` (none is written for it) and holds no slot. Task 30 should fold that
@@ -350,6 +345,7 @@ use super::progress::{
     CHECKS_TIMED_OUT, CiWaiting, GATE_QUEUE_LEFT, PassRecord, SESSION_AT_WORK, Seen, ci_waiting_of,
     is_lost, parse_machine, read_is_green, read_progress, resume_interrupted, step_text,
 };
+use super::redraft::{Redrafted, redraft};
 use super::resume::ResumeStep;
 use super::round::{agent_of, stuck_step};
 use super::stuck::StuckCode;
@@ -363,9 +359,7 @@ use crate::factory::config;
 use crate::factory::council::{self, FileFact};
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
-use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, OtherKind, PullRequest, TrackerError,
-};
+use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
@@ -628,9 +622,7 @@ pub fn gate_work(events: &[RunEvent]) -> GateWork {
             work.sessions.push(id);
         }
     }
-    work.machine = log
-        .in_flight()
-        .find_map(|(_, req)| parse_machine(&req.machine));
+    work.machine = log.in_flight().find_map(|(_, req)| req.machine_id());
     work
 }
 
@@ -789,9 +781,9 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 /// session is to start.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
     !waiting_to_hear(events)
-        && Log::read(events).in_flight().any(|(_, req)| {
-            req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
-        })
+        && Log::read(events)
+            .in_flight()
+            .any(|(_, req)| req.created.is_some() || !matches!(req.target(), Ok(Target::Host(_))))
 }
 
 fn gate_waits_to_hear(events: &[RunEvent]) -> bool {
@@ -984,7 +976,7 @@ pub fn interrupted(
     let gone = if kind == ReqKind::Review {
         gate.gate_machine_gone(&req)
     } else {
-        parse_machine(&req.machine).and_then(|machine| {
+        req.machine_id().and_then(|machine| {
             gate::could_not_run(
                 None,
                 ctx.view.unreachable_for(Target::Machine(machine)),
@@ -1083,6 +1075,16 @@ enum ReqKind {
 }
 
 impl Req {
+    fn machine_id(&self) -> Option<MachineId> {
+        parse_machine(&self.machine)
+    }
+
+    fn target(&self) -> Result<Target, RunError> {
+        self.machine
+            .parse()
+            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", self.machine)))
+    }
+
     fn held(&self) -> bool {
         !self.archived && self.left.is_none()
     }
@@ -3140,8 +3142,7 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         let unheard = |(_, req): (ReqKind, &Req)| {
-            req.machine
-                .parse()
+            req.target()
                 .is_ok_and(|target| self.ctx.not_heard(target).is_some())
         };
         if log.in_flight().any(unheard) {
@@ -3873,8 +3874,7 @@ impl Gate<'_, '_> {
         placed_now: bool,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
-        let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
+        let target = req.target()?;
         let name = gate::name(self.run, req.k);
         let found = ctx
             .view
@@ -4362,33 +4362,11 @@ impl Gate<'_, '_> {
 
     // ----- a failed attempt -----
 
-    /// A pull request someone took out of draft goes back to draft, by `building`'s rule for
-    /// what GitHub's answer means. `Some` is the step the pass ends with instead: stuck when
-    /// GitHub answered and the pull request is still not a draft, or gone, and ended when it
-    /// was merged or closed meanwhile. A rate limit, a timeout, a refused login, `gh` not
-    /// starting, an answer that cannot be read, a second look that fails, and a `gh` failure
-    /// that got no answer from GitHub are an error with nothing more written, asked again
-    /// next pass.
     fn back_to_draft(&self, pull: &PullRequest) -> Result<Option<GateStep>, RunError> {
-        if !pull.open || pull.is_draft {
-            return Ok(None);
-        }
-        let failed = match self.ctx.mark_pr_draft(self.pr) {
-            Ok(()) => None,
-            Err(
-                error @ RunError::Tracker(
-                    TrackerError::NotFound { .. }
-                    | TrackerError::Other {
-                        kind: OtherKind::Failed | OtherKind::NoAnswer,
-                        ..
-                    },
-                ),
-            ) => Some(error),
-            Err(error) => return Err(error),
-        };
-        match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
-            Err(read) => Err(failed.unwrap_or_else(|| read.into())),
-            Ok(Some(now)) if !now.open => {
+        let cause = self.cause("pr-set-draft");
+        match redraft(self.ctx, self.run, self.pr, pull, &cause)? {
+            Redrafted::Kept => Ok(None),
+            Redrafted::Closed(now) => {
                 self.archive_all()?;
                 let (seen, _) = self.fresh()?;
                 let mut at = self.at(&seen);
@@ -4397,34 +4375,8 @@ impl Gate<'_, '_> {
                 end_run(self.ctx, &at, &self.url, Some(&now), CauseStep::Gate)?;
                 Ok(Some(GateStep::Ended))
             }
-            Ok(Some(now)) if failed.is_none() || now.is_draft => {
-                self.ctx.record(
-                    self.run,
-                    Event::PrSetDraft { pr: self.pr },
-                    &self.cause("pr-set-draft"),
-                )?;
-                Ok(None)
-            }
-            Ok(found) => {
-                let no_answer = |error: &RunError| {
-                    matches!(
-                        error,
-                        RunError::Tracker(TrackerError::Other {
-                            kind: OtherKind::NoAnswer,
-                            ..
-                        })
-                    )
-                };
-                if let Some(error) = failed.filter(no_answer) {
-                    return Err(error);
-                }
-                let unbound = if found.is_some() {
-                    binding::not_a_draft(self.pr)
-                } else {
-                    binding::does_not_exist(self.pr)
-                };
-                let stop = Stop::new(unbound.public);
-                Ok(Some(self.stuck(StuckCode::PrNotBound, stop)?))
+            Redrafted::Refused(unbound) => {
+                Ok(Some(self.stuck(StuckCode::PrNotBound, unbound.stop())?))
             }
         }
     }

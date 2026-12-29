@@ -974,10 +974,7 @@ pub fn advance(
         seen.state,
         Some(State::PrOpen | State::NeedsInfo | State::Stuck)
     ) {
-        return skipped(format!(
-            "run {run} is in state {}, which another step owns",
-            seen.state.map_or("none", State::name)
-        ));
+        return skipped(super::not_this_steps_state(run, seen.state));
     }
     let detail = ctx.tracker()?.issue(repo, issue)?;
     if detail.closed {

@@ -1066,10 +1066,7 @@ fn not_this_steps(
             // A stuck path cut short after its state change is finished here, or left to the
             // step that began it.
             Some(State::Stuck) if seen.stuck.is_some() || seen.stuck_stop.is_some() => None,
-            state => Some(format!(
-                "run {run} is in state {}, which another step owns",
-                state.map_or("none", State::name)
-            )),
+            state => Some(super::not_this_steps_state(run, state)),
         };
     };
     Some(format!("run {run} {reason}"))
