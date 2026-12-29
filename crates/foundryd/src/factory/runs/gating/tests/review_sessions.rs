@@ -6513,6 +6513,67 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
                     }
 
+                    fn saving(
+                        head: &str,
+                        round: u64,
+                        open: &[&str],
+                        settled: u64,
+                        state: &str,
+                    ) -> String {
+                        let count = u64::try_from(open.len()).unwrap();
+                        let findings: String = open
+                            .iter()
+                            .map(|id| format!("finding: {}\n", FINDING.replacen("F1", id, 1)))
+                            .collect();
+                        tail(head, 10, "open", round, (count, 0), state)
+                            .replace(&format!("finding: {}\n", finding_of(round)), &findings)
+                            .replace(
+                                &format!("comment {COMMENT}"),
+                                &format!("settled {settled} comment {COMMENT}"),
+                            )
+                    }
+
+                    #[test]
+                    fn a_ruling_sent_again_is_allowed_only_when_the_round_not_sent_it_left_it_open()
+                    {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (open, before, settled, changed) in [
+                            (["F2"], 1, 1, false),
+                            (["F2"], 1, 2, true),
+                            (["f1"], 1, 2, false),
+                            (["f1"], 1, 3, true),
+                        ] {
+                            let case = format!("{open:?} {before} {settled}");
+                            let mut flow = ruled_wrong();
+                            assert_eq!(sent(&mut flow, Some(reads - 1)), []);
+                            let posted = flow.head.clone();
+                            flow.show(SessionState::Finished);
+                            let second = saving(&posted, 2, &open, before, &round_1(HEAD, before));
+                            let step = flow.ends(ReviewState::Done, Some(second));
+                            assert_eq!(step, sent_back_at(2), "{case}");
+                            flow.again();
+                            let again = sent(&mut flow, Some(reads));
+                            assert_eq!(again.len(), 1, "{case}");
+                            assert_eq!(again[0].id, "F1", "{case}");
+                            let state = format!(
+                                "review-gate-state: round 2 head {posted} settled {settled}\n"
+                            );
+                            let third = saving(&flow.head, 3, &["F3"], settled, &state);
+                            flow.show(SessionState::Finished);
+                            let step = flow.ends(ReviewState::Done, Some(third));
+                            if changed {
+                                assert!(matches!(step, GateStep::Stuck { .. }), "{case} {step:?}");
+                                assert_eq!(
+                                    stuck_code(&flow.rig, &flow.run),
+                                    "review-state-changed",
+                                    "{case}"
+                                );
+                            } else {
+                                assert_eq!(step, sent_back_at(3), "{case}");
+                            }
+                        }
+                    }
+
                     #[test]
                     fn a_ruling_a_round_was_not_sent_goes_with_the_next_round() {
                         let reads = REVIEW_SETTLES_SINCE;
