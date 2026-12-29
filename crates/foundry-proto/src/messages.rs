@@ -2308,8 +2308,19 @@ mod install_grok {
     use super::*;
 
     #[test]
-    fn installing_a_missing_grok_is_the_newest_thing_this_build_speaks() {
+    fn installing_a_missing_grok_is_newer_than_a_build_on_codex() {
         assert_eq!(INSTALL_GROK_SINCE, CODEX_BUILDS_SINCE + 1);
-        assert_eq!(PROTOCOL, INSTALL_GROK_SINCE);
+        const { assert!(PROTOCOL >= INSTALL_GROK_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod multi_provider_seats {
+    use super::*;
+
+    #[test]
+    fn a_seat_on_any_provider_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(MULTI_PROVIDER_SEATS_SINCE, INSTALL_GROK_SINCE + 1);
+        assert_eq!(PROTOCOL, MULTI_PROVIDER_SEATS_SINCE);
     }
 }

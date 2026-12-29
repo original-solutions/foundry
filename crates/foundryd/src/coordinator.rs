@@ -13419,6 +13419,7 @@ mod tests {
 
             fn on(model: &str, effort: &str) -> CouncilSeat {
                 CouncilSeat {
+                    agent: None,
                     model: Some("opus".into()),
                     effort: None,
                     codex: Some(AgentModel {
@@ -13602,6 +13603,7 @@ mod tests {
         }
 
         mod codex_builds;
+        mod multi_provider_seats;
     }
 
     mod relay_listing {
@@ -17440,6 +17442,7 @@ mod tests {
         fn council(model: &str) -> CouncilSettings {
             CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some(model.to_owned()),
                     effort: Some("high".to_owned()),

@@ -526,3 +526,19 @@ mod antigravity {
         }
     }
 }
+
+mod multi_provider_seats {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_which_seats_are_open_and_the_protocol_they_need() {
+        let written = build();
+        for line in [
+            "export const GROK_SEATS_OPEN = false;\n".to_owned(),
+            "export const ANTIGRAVITY_SEATS_OPEN = false;\n".to_owned(),
+            format!("export const MULTI_PROVIDER_SEATS_SINCE = {MULTI_PROVIDER_SEATS_SINCE};\n"),
+        ] {
+            assert!(written.contains(&line), "{line} in {written}");
+        }
+    }
+}

@@ -11355,6 +11355,7 @@ exec "$agent" "$@""#;
             fn settings(codex: Option<AgentModel>) -> SharedSettings {
                 let mut settings = SharedSettings::default();
                 settings.council.intent = CouncilSeat {
+                    agent: None,
                     model: Some("sonnet".into()),
                     effort: Some("low".into()),
                     codex,
@@ -11956,6 +11957,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                agent: None,
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
@@ -11978,6 +11980,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.intent = CouncilSeat {
+                agent: None,
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: None,
@@ -11999,6 +12002,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                agent: None,
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),

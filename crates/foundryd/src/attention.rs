@@ -3806,6 +3806,7 @@ mod tests {
             let mut world = World::new();
             let by = world.peer;
             let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                agent: None,
                 codex: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
