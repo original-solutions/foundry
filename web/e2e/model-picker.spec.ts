@@ -115,8 +115,12 @@ const others = (held: MachineHeld) => ({
 
 const withoutAntigravity = (page: Page) => rewritesHeld(page, (held) => ({ ...held, ...others(held) }));
 
-const withAntigravity = (page: Page) =>
-  rewritesHeld(page, (held) => ({ ...held, ...others(held), agents: [...others(held).agents, { provider: "antigravity", version: "1.6.4", signed_in: true }] }));
+const withEveryProvider = (page: Page) =>
+  rewritesHeld(page, (held) => ({
+    ...held,
+    ...others(held),
+    agents: [...others(held).agents, { provider: "antigravity", version: "1.6.4", signed_in: true }, { provider: "grok", version: "1.0.0", signed_in: true }],
+  }));
 
 test.describe("the model picker's notes on a phone on its side", () => {
   test.use({ viewport: { width: 667, height: 375 } });
@@ -175,11 +179,11 @@ test.describe("the model picker's providers on a phone on its side", () => {
     const name = "model-picker-providers";
     const workspace = await addWorkspace(request, name);
     try {
-      await withAntigravity(page);
+      await withEveryProvider(page);
       const popover = await newSessionPicker(page, name);
       await insideViewport(page, popover);
       const providers = popover.getByRole("group", { name: "Provider" }).getByRole("button");
-      await expect(providers).toHaveText(["Claude", "Codex", "Antigravity"]);
+      await expect(providers).toHaveText(["Claude", "Codex", "Antigravity", "Grok"]);
       await expect(popover.getByText(/ is not installed on /)).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("picker-667x375.png") });
       await threeModelRowsUnder(popover, providers);
