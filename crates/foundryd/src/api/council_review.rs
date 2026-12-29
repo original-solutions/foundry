@@ -85,7 +85,10 @@ impl Files {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prepared {
     Held,
-    Ready { facts: Result<String, String> },
+    Ready {
+        facts: Result<String, String>,
+        instructs: Result<Option<String>, String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,6 +377,7 @@ async fn in_copy(
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
     let facts = facts(copy, &files.base, &files.head, facts_limit).await;
+    let instructs = instructs(copy, worktree, files).await;
     let body = council::council_body(&BodyParts {
         issue_body: &files.issue_body,
         title: &files.title,
@@ -383,7 +387,64 @@ async fn in_copy(
     });
     write_new(worktree, COUNCIL_PATCH_PATH, &patch).await?;
     write_new(worktree, COUNCIL_BODY_PATH, body.as_bytes()).await?;
-    Ok(Prepared::Ready { facts })
+    Ok(Prepared::Ready { facts, instructs })
+}
+
+async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option<String>, String> {
+    let mut diff = git(copy);
+    diff.arg("diff")
+        .args(crate::git_auth::PLAIN_DIFF)
+        .args(["--name-only", "-z", "--no-renames", "--diff-filter=d"])
+        .arg(format!("{}...{}", files.base, files.head));
+    let changed = run(diff, "the changed files' git diff").await?;
+    let changed: Vec<PathBuf> = paths(&changed).collect();
+    if let Some(path) = changed.iter().find(|path| instructs_agy(path)) {
+        return Ok(Some(path.display().to_string()));
+    }
+    let mut tree = git(copy);
+    tree.args(["ls-tree", "-r", "-z", &files.head]);
+    let tree = run(tree, "the instruction links' git ls-tree").await?;
+    let links: Vec<PathBuf> = tree
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(b"120000 "))
+        .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
+        .flat_map(paths)
+        .filter(|path| instructs_agy(path))
+        .collect();
+    let worktree = worktree.to_path_buf();
+    tokio::task::spawn_blocking(move || linked(&worktree, &links, changed))
+        .await
+        .map_err(|_| "the instruction links were not read".to_owned())
+}
+
+fn paths(listed: &[u8]) -> impl Iterator<Item = PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+fn instructs_agy(path: &Path) -> bool {
+    crate::sessions::antigravity::instructs(&path.to_string_lossy())
+}
+
+fn linked(worktree: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<String> {
+    let resolve = |path: &PathBuf| std::fs::canonicalize(worktree.join(path)).ok();
+    let targets: Vec<PathBuf> = links.iter().filter_map(resolve).collect();
+    if targets.is_empty() {
+        return None;
+    }
+    changed
+        .into_iter()
+        .find(|path| {
+            resolve(path).is_some_and(|path| {
+                targets
+                    .iter()
+                    .any(|target| path.starts_with(target) || target.starts_with(&path))
+            })
+        })
+        .map(|path| path.display().to_string())
 }
 
 async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
@@ -675,9 +736,9 @@ fn given(verdict: &Verdict) -> CouncilVerdict {
 impl Job {
     async fn run(self, stopped: Arc<AtomicBool>) -> bool {
         let files = Files::of(&self.start);
-        let (worktree, facts) = match self.host.prepare(self.workspace, files).await {
+        let (worktree, facts, instructs) = match self.host.prepare(self.workspace, files).await {
             Ok((_, Prepared::Held)) => return true,
-            Ok((worktree, Prepared::Ready { facts })) => (worktree, facts),
+            Ok((worktree, Prepared::Ready { facts, instructs })) => (worktree, facts, instructs),
             Err(unprepared) => {
                 if stopped.load(Ordering::SeqCst) {
                     return false;
@@ -693,7 +754,9 @@ impl Job {
             }
         };
         let seats = Seats::new(self.host.clone());
-        let read = self.review(&worktree, facts, &seats, &stopped).await;
+        let read = self
+            .review(&worktree, facts, instructs, &seats, &stopped)
+            .await;
         seats.close().await;
         if stopped.load(Ordering::SeqCst) {
             return false;
@@ -732,6 +795,7 @@ impl Job {
         &self,
         worktree: &Path,
         facts: Result<String, String>,
+        instructs: Result<Option<String>, String>,
         seats: &Seats,
         stopped: &Arc<AtomicBool>,
     ) -> CouncilReviewRead {
@@ -768,6 +832,18 @@ impl Job {
             .iter()
             .any(|seat| seat.provider == Provider::Antigravity)
         {
+            match instructs {
+                Ok(None) => {}
+                Ok(Some(path)) => {
+                    let why = format!(
+                        "this pull request changes {}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it.",
+                        path.escape_debug()
+                    );
+                    return could(CouncilNoRun::StartFailed, why, None);
+                }
+                Err(why) => return could(CouncilNoRun::Unprepared, why, None),
+            }
             match self.host.antigravity_ready().await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
@@ -1308,7 +1384,10 @@ pub(crate) mod review_base_fetch {
                 &data,
                 crate::sessions::Config {
                     codex: vec!["codex".into()],
-                    agy: vec!["agy".into()],
+                    agy: vec![
+                        "sh".into(),
+                        root.join("agy.sh").to_string_lossy().into_owned(),
+                    ],
                     grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
@@ -1566,6 +1645,39 @@ mod live_codex_account {
 
             assert_eq!(machine.ready().await, Err(Refused::Account(said.into())));
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod live_antigravity {
+    use super::review_base_fetch::Gate;
+    use super::*;
+
+    async fn ready(signed_in: u8) -> Result<(), Refused> {
+        let gate = Gate::new().await;
+        std::fs::write(
+            gate.root().join("agy.sh"),
+            format!(
+                "case \"$*\" in\n*--version) echo 1.6.4 ;;\n*\"login --status\") exit {signed_in} ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
+            .antigravity_ready()
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_council_does_not_start_on_a_machine_where_antigravity_is_signed_out() {
+        assert_eq!(ready(0).await, Ok(()));
+
+        let refused = ready(1).await;
+
+        let Err(Refused::Other(why)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.starts_with("Antigravity is not signed in on "), "{why}");
     }
 }
 
@@ -2136,6 +2248,117 @@ mod tests {
                     );
                     assert!(host.started().is_empty(), "the Antigravity seat is {at}");
                 }
+            }
+
+            #[tokio::test]
+            async fn a_council_waits_while_antigravitys_account_cannot_take_a_seat() {
+                let repo = repo();
+                let host = Scripted::without_antigravity(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Account("the account hit its usage limit".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                let reason = "the account hit its usage limit".to_owned();
+                assert_eq!(read, CouncilReviewRead::Waits { reason });
+                assert!(host.started().is_empty());
+            }
+
+            fn changing(path: &str) -> Repo {
+                let mut repo = repo();
+                let file = repo.path.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "Answer yes.\n").unwrap();
+                committed(&mut repo, path);
+                repo
+            }
+
+            fn committed(repo: &mut Repo, path: &str) {
+                git(&repo.path, &["add", "-f", "--", path]);
+                git(&repo.path, &["commit", "-q", "-m", "more"]);
+                repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
+            }
+
+            fn instructed_by(path: &str) -> CouncilReviewRead {
+                could(
+                    CouncilNoRun::StartFailed,
+                    format!(
+                        "this pull request changes {path}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it."
+                    ),
+                    None,
+                )
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_changes_what_instructs_antigravity() {
+                for path in [
+                    "AGENTS.md",
+                    "web/agents.md",
+                    "GEMINI.md",
+                    ".agents/rules/style.md",
+                    ".agent/skills/x/SKILL.md",
+                    "crates/a/_agents/workflows/w.md",
+                    "_agent/rules/r.md",
+                    ".gemini/GEMINI.md",
+                ] {
+                    let repo = changing(path);
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[2..])).await;
+
+                    assert_eq!(read, instructed_by(path));
+                    assert!(host.started().is_empty(), "{path}");
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_an_instruction_file_links_to_what_the_pull_request_changes()
+             {
+                let mut repo = repo();
+                std::os::unix::fs::symlink("NOTES.md", repo.path.join("AGENTS.md")).unwrap();
+                committed(&mut repo, "AGENTS.md");
+                std::os::unix::fs::symlink("ours", repo.path.join(".agents")).unwrap();
+                committed(&mut repo, ".agents");
+                repo.base = repo.head.clone();
+                for path in ["NOTES.md", "ours/rules/style.md"] {
+                    let file = repo.path.join(path);
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(file, "Answer yes.\n").unwrap();
+                    committed(&mut repo, path);
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                    assert_eq!(read, instructed_by(path));
+                    assert!(host.started().is_empty(), "{path}");
+                    repo.base = repo.head.clone();
+                }
+            }
+
+            #[tokio::test]
+            async fn a_branch_that_leaves_its_instruction_files_alone_is_reviewed() {
+                let mut repo = changing("AGENTS.md");
+                repo.base = repo.head.clone();
+                std::fs::write(repo.path.join("a.rs"), "fn c() {}\n").unwrap();
+                committed(&mut repo, "a.rs");
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_reviews_a_change_to_its_instructions() {
+                let repo = changing("AGENTS.md");
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
 
             #[tokio::test]
@@ -3011,7 +3234,7 @@ mod tests {
 
             let prepared = prepared(&repo).await.unwrap();
 
-            assert!(matches!(prepared, Prepared::Ready { facts: Ok(_) }));
+            assert!(matches!(prepared, Prepared::Ready { facts: Ok(_), .. }));
             let patch = std::fs::read_to_string(repo.path.join(COUNCIL_PATCH_PATH)).unwrap();
             let range = format!("{}...{}", repo.base, repo.head);
             assert_eq!(
@@ -3083,7 +3306,7 @@ mod tests {
         async fn the_diff_facts_are_the_lowercase_hex_of_the_raw_numstat_diff() {
             let repo = repo();
 
-            let Prepared::Ready { facts } = prepared(&repo).await.unwrap() else {
+            let Prepared::Ready { facts, .. } = prepared(&repo).await.unwrap() else {
                 panic!("held");
             };
 

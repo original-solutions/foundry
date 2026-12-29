@@ -274,6 +274,19 @@ pub const SAVED_OUTPUT: &str = ".gemini/antigravity-cli/brain";
 const WORKSPACE_FOLDERS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
 const RUN_BY_AGY: [&str; 4] = ["hooks.json", "mcp_config.json", "plugins", "plugins.json"];
 
+const INSTRUCTION_FILES: [&str; 2] = ["agents.md", "gemini.md"];
+const GEMINI_FOLDER: &str = ".gemini";
+
+pub fn instructs(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| INSTRUCTION_FILES.contains(&name))
+        || path
+            .split('/')
+            .any(|part| part == GEMINI_FOLDER || WORKSPACE_FOLDERS.contains(&part))
+}
+
 fn runs_nothing_of_its_own(worktree: &Path) -> Result<(), SessionError> {
     let committed = WORKSPACE_FOLDERS
         .iter()
@@ -852,7 +865,32 @@ printf '{"pid":%s,"was":%s}' "$2" "$(cat)"
         }
 
         #[test]
-        fn a_branch_with_only_rules_and_skills_for_antigravity_is_reviewed() {
+        fn what_antigravity_follows_as_an_instruction_is_known_by_its_path() {
+            for path in [
+                "AGENTS.md",
+                "Agents.MD",
+                "web/GEMINI.md",
+                ".agents/rules/a.md",
+                "a/.AGENT/skills/x/SKILL.md",
+                "_agents/workflows/w.md",
+                "a/b/_agent",
+                ".gemini/x",
+            ] {
+                assert!(instructs(path), "{path}");
+            }
+            for path in [
+                "src/agents.rs",
+                "docs/agents/a.md",
+                "my-AGENTS.md",
+                "gemini",
+                "",
+            ] {
+                assert!(!instructs(path), "{path}");
+            }
+        }
+
+        #[test]
+        fn a_checkout_that_holds_rules_and_skills_for_antigravity_can_have_a_seat() {
             let fx = Fx::new();
             let rules = fx.worktree().join(".agents/rules");
             std::fs::create_dir_all(&rules).unwrap();
