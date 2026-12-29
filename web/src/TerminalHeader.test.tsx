@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { fleet, locate } from "./fleet";
+import type { Column, FlowBoard, FlowCard } from "./flow/place";
+import { RECENT_KEY, recordViewed } from "./flow/recent";
+import { FlowBoardContext } from "./flow/useFlowBoard";
 import { Keyboards } from "./HostRunCard";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { headerFit, TerminalHeader } from "./TerminalHeader";
@@ -355,5 +358,130 @@ describe("Take over and Hand back", () => {
     fireEvent.click(within(bar).getByRole("button", { name: "Hand back" }));
     expect((await within(bar).findByRole("alert")).textContent).toBe("Could not hand back: not yours.");
     refuse = undefined;
+  });
+});
+
+describe("the open terminal's stage on Flow", () => {
+  beforeEach(() => localStorage.clear());
+
+  const card = (key: string, column: Column, extra: Partial<FlowCard> = {}): FlowCard => ({
+    key,
+    kind: "run",
+    column,
+    project: "p1",
+    issue: 7,
+    title: "Fix the login",
+    workspaces: [],
+    terminals: [{ kind: "shell", terminal: "t1", state: "running", exitCode: null, workspace: "w1" }],
+    items: [],
+    feedbackWaiting: false,
+    dead: false,
+    waitsForGateSlot: false,
+    blocked: false,
+    ...extra,
+  });
+  const other = card("o__r__9__1", "gate", { issue: 9, title: "Another job", terminals: [] });
+
+  const boardOf = (...cards: FlowCard[]): FlowBoard => {
+    const columns: FlowBoard["columns"] = { need: [], next: [], building: [], gate: [], merge: [] };
+    for (const one of cards) columns[one.column].push(one);
+    return { columns, offBoard: [] };
+  };
+
+  async function on(first: FlowBoard | undefined, { width = 1400, beside: apart = false } = {}) {
+    layOut(width);
+    let put: (board: FlowBoard | undefined) => void = () => {};
+    let focus: (beside: boolean) => void = () => {};
+    function Page() {
+      const [board, setBoard] = useState(first);
+      const [beside, setBeside] = useState(apart);
+      put = setBoard;
+      focus = (next) => setBeside(next);
+      return (
+        <FlowBoardContext.Provider value={board}>
+          <TerminalHeader id="t1" located={located()} onJump={() => {}} onChanges={() => {}} beside={beside} />
+        </FlowBoardContext.Provider>
+      );
+    }
+    const { router } = await renderApp(<Page />, "/terminals/t1");
+    return { router, put: (board: FlowBoard | undefined) => act(() => put(board)), focus: (beside: boolean) => act(() => focus(beside)) };
+  }
+
+  const pill = () => screen.queryByTitle("Show this card on Flow");
+  const kept = () => (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as { id: string; viewedColumn: Column }[]).map(({ id, viewedColumn }) => `${id} ${viewedColumn}`);
+
+  it.each([
+    ["there is no board", undefined],
+    ["no card holds the terminal", boardOf(other)],
+  ])("shows no stage and records nothing when %s", async (_, board) => {
+    await on(board);
+    expect(await screen.findByRole("banner", { name: "Open terminal" })).toBeTruthy();
+    expect(pill()).toBeNull();
+    expect(kept()).toEqual([]);
+  });
+
+  it("links the card's live stage back to the card on Flow, and follows the card as it moves", async () => {
+    const { router, put } = await on(boardOf(card("o__r__7__1", "building")));
+    expect(pill()?.textContent).toBe("Building");
+    expect(pill()?.querySelector("[data-stage-dot]")?.className).toContain("bg-(--flow-accent)");
+    expect(pill()?.getAttribute("href")).toBe("/?card=o__r__7__1");
+
+    put(boardOf(card("o__r__7__2", "gate")));
+    expect(pill()?.textContent).toBe("Gate");
+    expect(pill()?.querySelector("[data-stage-dot]")?.className).toContain("bg-(--flow-warn)");
+    expect(pill()?.getAttribute("href")).toBe("/?card=o__r__7__2");
+
+    fireEvent.click(pill()!);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.search).toMatchObject({ card: "o__r__7__2" });
+    expect(router.state.location.state).toMatchObject({ focusCard: true });
+  });
+
+  it("finds the card by the terminal's workspace when the card lists no terminal", async () => {
+    await on(boardOf(card("o__r__7__1", "merge", { terminals: [{ kind: "shell", terminal: "t9", state: "running", exitCode: null, workspace: "w1" }] })));
+    expect(pill()?.textContent).toBe("Ready for merge");
+  });
+
+  it("puts the card first when the terminal opens, once, and keeps the stage it had then", async () => {
+    recordViewed(other, other.title);
+    const { put } = await on(boardOf(card("o__r__7__1", "building"), other));
+    expect(kept()).toEqual(["p1#7 building", "p1#9 gate"]);
+
+    act(() => recordViewed(other, other.title));
+    put(boardOf(card("o__r__7__1", "gate"), other));
+    put(undefined);
+    put(boardOf(card("o__r__7__1", "gate"), other));
+    expect(kept()).toEqual(["p1#9 gate", "p1#7 building"]);
+  });
+
+  it("records the card once the board has it", async () => {
+    const { put } = await on(boardOf());
+    expect(kept()).toEqual([]);
+    put(boardOf(card("o__r__7__1", "building")));
+    expect(kept()).toEqual(["p1#7 building"]);
+  });
+
+  it("records the pane beside only when it becomes the open one, each time it does", async () => {
+    const { focus } = await on(boardOf(card("o__r__7__1", "building"), other), { beside: true });
+    expect(pill()?.textContent).toBe("Building");
+    expect(kept()).toEqual([]);
+    focus(false);
+    expect(kept()).toEqual(["p1#7 building"]);
+    focus(true);
+    act(() => recordViewed(other, other.title));
+    focus(false);
+    expect(kept()).toEqual(["p1#7 building", "p1#9 gate"]);
+  });
+
+  it("keeps the stage's name but not its word on a narrow header, with a finger-sized target", async () => {
+    await on(boardOf(card("o__r__7__1", "building")), { width: 360 });
+    expect(screen.getByRole("link", { name: "Building" })).toBe(pill());
+    expect(pill()?.querySelector(".sr-only")?.textContent).toBe("Building");
+    expect(pill()?.className).toMatch(/(^| )pointer-coarse:p-3( |$)/);
+  });
+
+  it("keeps the stage's word on a header with room", async () => {
+    await on(boardOf(card("o__r__7__1", "building")), { width: 900 });
+    expect(pill()?.querySelector(".sr-only")).toBeNull();
   });
 });

@@ -305,6 +305,19 @@ describe("App", () => {
     expect(screen.getByRole("textbox", { name: "Message sonnet" }).getAttribute("placeholder")).toBe("Message sonnet…");
   });
 
+  it("shows an open terminal its card's live stage, records the card, and takes you back to it on Flow", async () => {
+    mockActions();
+    const router = await open("/terminals/t1", live);
+    const pill = await within(screen.getByRole("banner", { name: "Open terminal" })).findByRole("link", { name: "Building" });
+    expect(pill.getAttribute("href")).toBe("/?card=w1");
+    expect(JSON.parse(localStorage.getItem("foundry.flow.recent") ?? "[]")).toMatchObject([{ id: "w1", viewedColumn: "building" }]);
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(await screen.findByRole("complementary", { name: /^Peek at / })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Recently viewed" })).getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("greys the phone bar with the rest of the fleet while the daemon is lost", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     mockActions();
