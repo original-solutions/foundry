@@ -1481,6 +1481,15 @@ impl FakeGitHub {
         });
     }
 
+    pub fn put_empty_head_on(&self, repo: &str, head: &str, onto: &str) {
+        self.edit(repo, |at| {
+            let tree = at.learn(onto).tree;
+            let parents = vec![onto.to_owned()];
+            at.commits
+                .insert(head.to_owned(), CommitShape { tree, parents });
+        });
+    }
+
     pub fn stack_reverting_part(&self, repo: &str, above: &str, below: &str) {
         self.edit(repo, |at| {
             at.stacked.insert(above.to_owned(), below.to_owned());

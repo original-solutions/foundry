@@ -1,5 +1,5 @@
 use super::*;
-use crate::factory::github::Comparison;
+use crate::factory::github::read::{ComparedFile, Comparison};
 
 const NO_CALLS: [(Op, String); 0] = [];
 
@@ -170,4 +170,94 @@ fn a_comparison_github_does_not_answer_builds_nothing_and_is_asked_again() {
     let (k, commit, ..) = queue.built(12).unwrap();
     assert_eq!((k, commit), (2, head(12)));
     assert_eq!(made_on_github(&queue), NO_CALLS);
+}
+
+#[test]
+fn a_head_that_holds_the_tip_and_adds_nothing_waits_for_a_person() {
+    let queue = Queue::with(&[12]);
+    queue.rig.fake.put_empty_head_on(REPO, &head(12), TIP);
+    let board = queue.passes(4);
+    let card = queue.card(&board, 12);
+    assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+    assert_eq!(keys(&card), ["nothing-to-merge:1"]);
+    assert_eq!(card.holds[0].text, "It adds nothing to main.");
+    assert_eq!(queue.built(12), None);
+    assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+}
+
+#[test]
+fn a_tip_moved_to_another_commit_the_head_holds_has_its_files_read_again() {
+    let queue = Queue::with(&[12]);
+    queue.rig.fake.put_head_on(REPO, MOVED, TIP);
+    queue.rig.fake.put_head_on(REPO, &head(12), MOVED);
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    let protected = Comparison {
+        files: vec![ComparedFile {
+            filename: ".github/workflows/check.yml".into(),
+            previous_filename: None,
+            status: "modified".into(),
+        }],
+        complete: true,
+        holds_base: true,
+    };
+    queue
+        .rig
+        .fake
+        .put_comparison(REPO, TIP, &head(12), protected);
+    queue.pass();
+    let (_, commit, _, on) = queue.built(12).unwrap();
+    assert_eq!((commit, on.as_str()), (head(12), MOVED));
+    queue
+        .rig
+        .fake
+        .before(Op::SquashMessage, |fake| fake.set_tip(REPO, "main", TIP));
+    queue.pass();
+    assert_eq!(queue.landed_as(12), None);
+    let board = queue.passes(4);
+    let (k, commit, _, on) = queue.built(12).unwrap();
+    assert_eq!((k, commit, on.as_str()), (2, head(12), TIP));
+    let card = queue.card(&board, 12);
+    assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+    assert_eq!(keys(&card), ["path:.github/workflows/check.yml"]);
+    assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+}
+
+#[test]
+fn checks_that_change_after_the_head_is_judged_are_the_ones_recorded() {
+    let gated = head(12);
+    for (state, result, built) in [
+        (CheckState::Failed, Some("failed lint"), 2),
+        (CheckState::Pending, None, 1),
+        (CheckState::Missing, Some("no-result lint"), 2),
+    ] {
+        let queue = holding(&[12]);
+        queue.pass();
+        let before = queue.steps(12).len();
+        queue.rig.fake.before(Op::ActionsChecks, move |fake| {
+            fake.before(Op::ActionsChecks, move |fake| {
+                let changed = CheckStatus {
+                    name: "lint".into(),
+                    state,
+                    conclusion: String::new(),
+                    url: Some(lint(12)),
+                };
+                fake.put_actions_checks(REPO, &head(12), vec![changed]);
+            });
+        });
+        queue.pass();
+        let steps = queue.steps(12);
+        let recorded: Vec<&String> = steps[before..]
+            .iter()
+            .filter(|step| step.starts_with("queue-result"))
+            .collect();
+        let expected: Vec<String> = result
+            .map(|result| format!("queue-result {gated} 1 {result}"))
+            .into_iter()
+            .collect();
+        assert_eq!(recorded, expected.iter().collect::<Vec<_>>(), "{state:?}");
+        assert_eq!(queue.built(12).unwrap().0, built, "{state:?}");
+        assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+    }
 }
