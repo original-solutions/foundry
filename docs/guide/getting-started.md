@@ -25,7 +25,7 @@ Under the box, from left to right:
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
-When no Claude account is signed in on this machine, the line `No Claude account is signed in on <machine>.` shows under the box. **Sign in** beside it opens the same sign-in as [AI accounts](settings.md#ai-accounts), and the line goes once an account is signed in there.
+When this machine has no Claude account, or only Claude Code's default login and that is signed out, the line `No Claude account is signed in on <machine>.` shows under the box. **Sign in** beside it opens the same sign-in as [AI accounts](settings.md#ai-accounts), and the line goes once an account is signed in there.
 
 **Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 

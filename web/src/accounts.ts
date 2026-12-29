@@ -54,7 +54,7 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
 }
 
 export const noClaudeOn = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean =>
-  !groupAccounts(records, settings).enabled.some((identity) => identity.signins.some((signIn) => signIn.machine === machine));
+  !groupAccounts(records, settings).enabled.some((identity) => identity.signins.some(({ machine: on, record }) => on === machine && !(record.default_login && record.status === "signed_out")));
 
 const heldGrok = (record: AccountRecord) => record.provider === "grok" && !record.removed;
 

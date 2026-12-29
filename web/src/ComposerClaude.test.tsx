@@ -73,6 +73,24 @@ describe("the composer on a machine with no Claude sign-in", () => {
     expect(await screen.findByText(NOTICE)).toBeDefined();
   });
 
+  it("says so when the machine's only account is its default login, signed out", async () => {
+    daemon();
+    await show([account({ default_login: true, status: "signed_out" })]);
+    expect(await screen.findByText(NOTICE)).toBeDefined();
+  });
+
+  it.each([
+    ["another account is listed beside the signed-out default login", [account({ default_login: true, status: "signed_out" }), account({ id: "a2", identity: "org/b@example.com" })]],
+    ["the signed-out account is not the default login", [account({ status: "signed_out" })]],
+    ["the default login is at its limit", [account({ default_login: true, status: "at_limit" })]],
+  ])("says nothing when %s", async (_, accounts) => {
+    const calls = daemon();
+    await show(accounts);
+    await asked(calls);
+    await settle();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
   it("says so when the only account is on another machine", async () => {
     daemon();
     await show([account({ owner: "m2" })]);

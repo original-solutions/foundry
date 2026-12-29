@@ -115,7 +115,10 @@ use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, stor
 impl Source for crate::sessions::claude::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
-            .filter(|out| !starts_without_default(&fleet.accounts, &fleet.settings, fleet.me, *out))
+            .filter(|out| {
+                let (accounts, settings) = (&fleet.accounts, &fleet.settings);
+                !starts_without_default(accounts, settings, fleet.me, *out, &self.lapsed())
+            })
             .map(|out| {
                 fleet.item(
                     Kind::ClaudeLoggedOut,
@@ -3620,7 +3623,18 @@ mod tests {
         #[tokio::test]
         async fn an_account_a_start_would_not_run_on_leaves_the_item() {
             type Change = fn(MachineId, &mut Fleet, AccountRecord);
-            let cases: [(&str, Change); 6] = [
+            let cases: [(&str, Change); 8] = [
+                ("failed", |_, fleet, account| {
+                    let status = AccountStatus::Failed;
+                    fleet.accounts = vec![AccountRecord { status, ..account }];
+                }),
+                (
+                    "in a status this build does not know",
+                    |_, fleet, account| {
+                        let status = AccountStatus::Unknown;
+                        fleet.accounts = vec![AccountRecord { status, ..account }];
+                    },
+                ),
                 ("signed out", |_, fleet, account| {
                     let status = AccountStatus::SignedOut;
                     fleet.accounts = vec![AccountRecord { status, ..account }];

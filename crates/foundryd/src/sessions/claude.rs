@@ -1393,12 +1393,20 @@ fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus
     if by_turn {
         return None;
     }
-    let status = match answer {
-        Ok(Ok(sign_in)) if sign_in.identity == record.identity => AccountStatus::Ready,
-        Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => AccountStatus::SignedOut,
-        Ok(Err(_)) | Err(LoggedOut::Unchecked) => return None,
+    let status = if login_works(record, answer)? {
+        AccountStatus::Ready
+    } else {
+        AccountStatus::SignedOut
     };
     (status != record.status).then_some(status)
+}
+
+fn login_works(record: &AccountRecord, answer: &Answer) -> Option<bool> {
+    match answer {
+        Ok(Ok(sign_in)) => Some(sign_in.identity == record.identity),
+        Err(LoggedOut::NotLoggedIn) => Some(false),
+        Ok(Err(_)) | Err(LoggedOut::Unchecked) => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1534,10 +1542,12 @@ pub(crate) fn starts_without_default(
     settings: &SharedSettings,
     me: MachineId,
     out: LoggedOut,
+    lapsed: &BTreeSet<AccountId>,
 ) -> bool {
     chosen(records, settings, me, Provider::Claude, None).is_some_and(|record| {
         !record.default_login
             && matches!(record.status, AccountStatus::Ready | AccountStatus::AtLimit)
+            && !lapsed.contains(&record.id)
             && (out == LoggedOut::NotLoggedIn || !last_resort(record, settings))
     })
 }
@@ -1651,6 +1661,7 @@ struct Held {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     default_dir: Option<PathBuf>,
+    lapsed: Mutex<BTreeSet<AccountId>>,
 }
 
 impl Held {
@@ -1714,24 +1725,35 @@ impl Held {
 
     async fn settle(&self, id: AccountId, answer: Answer) {
         let me = self.me;
-        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
+        let written = on_store(&self.store, move |store| -> Result<_, StoreError> {
             let held = store
                 .accounts()?
                 .into_iter()
                 .find(|record| record.id == id && live_any(me)(record));
-            if let Some(record) = held
-                && let Some(status) = status_after(&record, &answer)
-            {
+            let Some(record) = held else {
+                return Ok(None);
+            };
+            let works = login_works(&record, &answer);
+            if let Some(status) = status_after(&record, &answer) {
                 store.write_own_factory(
                     me,
                     FactoryBody::Account(AccountRecord { status, ..record }),
                 )?;
             }
-            Ok(())
+            Ok(works)
         })
         .await;
-        if let Err(error) = written {
-            tracing::warn!(%error, "an account's login status could not be written");
+        match written {
+            Ok(Some(true)) => {
+                lock(&self.lapsed).remove(&id);
+            }
+            Ok(Some(false)) => {
+                lock(&self.lapsed).insert(id);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "an account's login status could not be written");
+            }
         }
     }
 
@@ -1985,6 +2007,7 @@ impl Login {
             me,
             store,
             default_dir,
+            lapsed: Mutex::default(),
         });
     }
 
@@ -2003,6 +2026,13 @@ impl Login {
 
     pub(crate) fn default_dir(&self) -> Option<PathBuf> {
         self.held.get().and_then(|held| held.default_dir.clone())
+    }
+
+    pub(crate) fn lapsed(&self) -> BTreeSet<AccountId> {
+        self.held
+            .get()
+            .map(|held| lock(&held.lapsed).clone())
+            .unwrap_or_default()
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
@@ -6302,6 +6332,40 @@ mod account_checks {
 
         assert_eq!(rig.record(back.id).status, AccountStatus::Ready);
         assert_eq!(rig.record(other.id).status, AccountStatus::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn an_account_at_its_limit_hides_the_logged_out_item_only_while_its_own_login_works() {
+        let rig = Rig::new(None);
+        let record = rig.account("a@example.com", AccountStatus::AtLimit);
+        rig.write(&record);
+        let listed = || {
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+            let fleet = crate::raise::Fleet {
+                me: rig.me,
+                accounts: rig.records(),
+                records: Vec::new(),
+                settings,
+                online: BTreeSet::from([rig.me]),
+            };
+            !crate::raise::Source::items(&*rig.login, &fleet).is_empty()
+        };
+        let (works, another) = (signed_in("a@example.com"), signed_in("b@example.com"));
+        for (answer, expected) in [
+            (Some(works.as_str()), false),
+            (None, true),
+            (Some("not json"), true),
+            (Some(works.as_str()), false),
+            (Some("not json"), false),
+            (Some(another.as_str()), true),
+        ] {
+            rig.answer(Path::new(&record.directory), answer);
+
+            rig.login.round().await;
+
+            assert_eq!(listed(), expected, "{answer:?}");
+            assert_eq!(rig.record(record.id).status, AccountStatus::AtLimit);
+        }
     }
 
     #[tokio::test]
