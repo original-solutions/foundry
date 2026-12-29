@@ -1615,6 +1615,7 @@ enum Numbering {
 }
 
 /// What [`breaks`] found of an edit.
+#[allow(clippy::large_enum_variant)]
 enum Verdict {
     /// No rule is broken: number this edit, which is the one given with a login written in.
     Holds(Edit),

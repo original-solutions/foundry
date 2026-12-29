@@ -1607,6 +1607,7 @@ impl PartialOrd for Stamp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum SettingValue {
     Machine(Machine),
     Priority(Vec<MachineId>),
@@ -1660,6 +1661,7 @@ impl KeptFactory {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Edit {
     SetMachine {
         machine: Machine,
