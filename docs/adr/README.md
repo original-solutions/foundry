@@ -173,3 +173,4 @@
 - [171. A machine lookup, who acts and a CLI probe have one owner](0171-a-machine-lookup-who-acts-and-a-cli-probe-have-one-owner.md)
 - [172. Signing in to Grok installs a missing grok](0172-signing-in-to-grok-installs-a-missing-grok.md)
 - [173. An Antigravity council seat is held by its hook, its settings and its start](0173-an-antigravity-council-seat-is-held-by-its-hook-its-settings-and-its-start.md)
+- [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
