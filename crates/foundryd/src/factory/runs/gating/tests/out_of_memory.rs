@@ -138,6 +138,19 @@ fn the_fifth_gate_whose_machine_ran_out_of_memory_makes_the_run_stuck() {
         &run,
         &format!("stuck-detail {}", stuck_text(REASON))
     ));
+    let comments = rig.sim.comments();
+    assert!(
+        comments
+            .iter()
+            .any(|comment| comment.contains("the gate could not run")),
+        "{comments:?}"
+    );
+    assert!(
+        comments
+            .iter()
+            .all(|comment| !comment.contains("could not compile")),
+        "{comments:?}"
+    );
     let finish = rig.events(&run).pop().unwrap();
     assert_eq!(finish.cause.unwrap()["reason"], "gate-could-not-run");
 }
