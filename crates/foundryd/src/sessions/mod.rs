@@ -354,6 +354,7 @@ struct Live {
     begun: Option<Duration>,
     journal: Option<hooks::Following>,
     grok: Mutex<grok_events::GrokEvents>,
+    seat_events: Mutex<antigravity_events::SeatEvents>,
 }
 
 impl Sessions {
@@ -774,6 +775,12 @@ impl Inner {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
             }
+            Provider::Antigravity
+                if factory.is_some_and(|f| f.args == factory::FactoryArgs::Council) =>
+            {
+                self.prepare_antigravity_seat(id, workspace, worktree, model, prompt, parts)
+                    .await?
+            }
             Provider::Grok if factory.is_none() => {
                 self.prepare_grok(id, model, prompt, parts).await?
             }
@@ -836,6 +843,7 @@ impl Inner {
             begun: Some(self.clock_now()),
             journal: agent.journal(),
             grok: Mutex::default(),
+            seat_events: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -1508,6 +1516,98 @@ impl Inner {
         })
     }
 
+    async fn prepare_antigravity_seat(
+        &self,
+        id: SessionId,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let Some(factory) = parts.factory else {
+            return Err(SessionError::Refused(
+                "only a council starts an Antigravity seat.".into(),
+            ));
+        };
+        let env = self.antigravity_seat_env().await?;
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let seat = factory::SeatFiles {
+            folder: factory::folder(&self.dir, id),
+            mark: factory.mark,
+            workspace,
+            body: factory.first_body.clone(),
+            hider: self.hider().also(token.clone()),
+        };
+        let written = {
+            let (url, token) = (self.hook_url(id), token.clone());
+            let dir = self.dir.clone();
+            let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
+            let prompt = prompt.map(str::to_owned);
+            blocking(move || {
+                claude::private_dir(&dir)?;
+                let worktree =
+                    std::fs::canonicalize(&worktree).map_err(|source| SessionError::Io {
+                        what: format!("{}: resolve the worktree", worktree.display()),
+                        source,
+                    })?;
+                let place = seat.write(&worktree)?;
+                let messages = place.messages;
+                let folder = messages.parent().unwrap_or(&seat.folder).to_path_buf();
+                let prompt = match &place.body {
+                    Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
+                    None => prompt,
+                };
+                let first = match prompt {
+                    Some(prompt) => {
+                        let path = messages.join("first.md");
+                        let (line, body) = codex::first_message(&prompt, &path)?;
+                        if let Some(body) = body {
+                            claude::write_new_private(&path, body.as_bytes())?;
+                        }
+                        Some(line)
+                    }
+                    None => None,
+                };
+                claude::write_curl_config(&curl, &url, &token)?;
+                let given_json = claude::given_json(None, None, &[]);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                antigravity::SeatParts {
+                    folder: &folder,
+                    messages: &messages,
+                    worktree: &worktree,
+                    curl_config: &curl,
+                    refusals: &factory::seat_refusals(&folder),
+                }
+                .write()?;
+                Ok(antigravity::Seat {
+                    folder,
+                    messages,
+                    worktree,
+                    model,
+                    first,
+                    ssh: env.ssh,
+                })
+            })
+            .await
+        };
+        let launch = match written.and_then(|r| r) {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            token,
+            given: Vec::new(),
+            bound: None,
+            prompt: None,
+            agent: Agent::AntigravitySeat(launch),
+        })
+    }
+
     async fn prepare_grok(
         &self,
         id: SessionId,
@@ -1964,7 +2064,8 @@ impl Inner {
     ) -> Arc<Live> {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
-        let journal = (session.provider == Provider::Antigravity)
+        let seat = lock(&self.factory).marks.contains_key(&id);
+        let journal = (session.provider == Provider::Antigravity && !seat)
             .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
@@ -1991,6 +2092,7 @@ impl Inner {
             begun: None,
             journal,
             grok: Mutex::default(),
+            seat_events: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -2151,6 +2253,14 @@ impl Inner {
                 )
             }
             Agent::Antigravity(launch) => (worktree, launch.argv(&self.config.agy), Vec::new()),
+            Agent::AntigravitySeat(launch) => (
+                launch.messages.as_path(),
+                launch.argv(&self.config.agy),
+                factory
+                    .iter()
+                    .flat_map(|factory| factory.env.clone())
+                    .collect(),
+            ),
             Agent::Grok(launch, set) => (
                 worktree,
                 grok::wrapped(launch.argv(&self.config.grok), set),
@@ -3018,6 +3128,7 @@ enum Agent {
     Claude(claude::Launch),
     Codex(codex::Launch),
     Antigravity(antigravity::Launch),
+    AntigravitySeat(antigravity::Seat),
     Grok(grok::Launch, Vec<(String, String)>),
 }
 
@@ -3026,7 +3137,7 @@ impl Agent {
         match self {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
-            Agent::Antigravity(_) => Provider::Antigravity,
+            Agent::Antigravity(_) | Agent::AntigravitySeat(_) => Provider::Antigravity,
             Agent::Grok(..) => Provider::Grok,
         }
     }
@@ -3034,7 +3145,9 @@ impl Agent {
     fn journal(&self) -> Option<hooks::Following> {
         match self {
             Agent::Antigravity(launch) => Some(hooks::Following::new(&launch.folder)),
-            Agent::Claude(_) | Agent::Codex(_) | Agent::Grok(..) => None,
+            Agent::Claude(_) | Agent::Codex(_) | Agent::AntigravitySeat(_) | Agent::Grok(..) => {
+                None
+            }
         }
     }
 }
