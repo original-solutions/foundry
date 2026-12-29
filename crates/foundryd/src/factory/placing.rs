@@ -212,7 +212,9 @@ impl<'a> For<'a> {
         let settings = self
             .codex_seats
             .filter(|_| matches!(need, Need::Council | Need::Shadow))?;
-        codex_reason(view, settings, machine, held, |codex| &codex.seat, "seat")
+        let can = |codex: &AgentHeld| codex.seat.clone();
+        agent_reason(settings, machine, held, CODEX, can, "a Codex seat")
+            .or_else(|| no_factory_account(view, settings, machine))
     }
 
     fn antigravity_seat_reason(
@@ -224,19 +226,9 @@ impl<'a> For<'a> {
         let settings = self
             .antigravity_seats
             .filter(|_| matches!(need, Need::Council | Need::Shadow))?;
-        let name = settings.machine_name(machine);
-        let Some(agy) = held
-            .agents
-            .iter()
-            .find(|agent| agent.provider == Provider::Antigravity)
-        else {
-            return Some(format!("Antigravity is not installed on {name}."));
-        };
-        (!agy.seat.can).then(|| {
-            agy.seat.why.clone().unwrap_or_else(|| {
-                format!("{name} has not reported that it can run an Antigravity seat.")
-            })
-        })
+        let agent = (Provider::Antigravity, "Antigravity");
+        let can = |agy: &AgentHeld| agy.seat.clone();
+        agent_reason(settings, machine, held, agent, can, "an Antigravity seat")
     }
 
     fn codex_build_reason(
@@ -247,7 +239,9 @@ impl<'a> For<'a> {
         need: Need,
     ) -> Option<String> {
         let settings = self.codex_build.filter(|_| need == Need::Run)?;
-        codex_reason(view, settings, machine, held, |codex| &codex.build, "build")
+        let can = |codex: &AgentHeld| codex.build.clone();
+        agent_reason(settings, machine, held, CODEX, can, "a Codex build")
+            .or_else(|| no_factory_account(view, settings, machine))
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -257,29 +251,23 @@ impl<'a> For<'a> {
     }
 }
 
-fn codex_reason(
-    view: &dyn FleetView,
+const CODEX: (Provider, &str) = (Provider::Codex, "Codex");
+
+fn agent_reason(
     settings: &SharedSettings,
     machine: MachineId,
     held: &MachineHeld,
-    can: impl Fn(&AgentHeld) -> &AgentCan,
+    (provider, called): (Provider, &str),
+    can: impl Fn(&AgentHeld) -> AgentCan,
     work: &str,
 ) -> Option<String> {
     let name = settings.machine_name(machine);
-    let Some(codex) = held
-        .agents
-        .iter()
-        .find(|agent| agent.provider == Provider::Codex)
-    else {
-        return Some(format!("Codex is not installed on {name}."));
+    let Some(agent) = held.agents.iter().find(|agent| agent.provider == provider) else {
+        return Some(format!("{called} is not installed on {name}."));
     };
-    let can = can(codex);
-    if !can.can {
-        return Some(can.why.clone().unwrap_or_else(|| {
-            format!("{name} has not reported that it can run a Codex {work}.")
-        }));
-    }
-    no_factory_account(view, settings, machine)
+    let AgentCan { can, why } = can(agent);
+    (!can)
+        .then(|| why.unwrap_or_else(|| format!("{name} has not reported that it can run {work}.")))
 }
 
 #[cfg(test)]

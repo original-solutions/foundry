@@ -448,13 +448,37 @@ pub(super) struct SeatFiles {
     pub hider: turns::Hider,
 }
 
-pub(super) struct SeatPlace {
+struct SeatPlace {
+    messages: PathBuf,
+    body: Option<PathBuf>,
+}
+
+pub(super) struct SeatStart {
     pub messages: PathBuf,
-    pub body: Option<PathBuf>,
+    pub first: Option<String>,
 }
 
 impl SeatFiles {
-    pub(super) fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
+    pub(super) fn prepare(
+        &self,
+        worktree: &Path,
+        prompt: Option<String>,
+    ) -> Result<SeatStart, SessionError> {
+        let SeatPlace { messages, body } = self.write(worktree)?;
+        let first = prompt.map(|line| {
+            let prompt = match &body {
+                Some(body) => with_body_path(&line, body),
+                None => line,
+            };
+            codex::first_line(&prompt, &messages.join("first.md"))
+        });
+        Ok(SeatStart {
+            first: first.transpose()?,
+            messages,
+        })
+    }
+
+    fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
         let messages = claude::private_dir(&self.folder.join(MESSAGES))?;
         let folder = messages.parent().unwrap_or(&self.folder);
         let body = write_files(
@@ -11649,6 +11673,93 @@ exec cat
                 })
                 .await;
                 assert!(!f.state(id).unwrap().is_ended());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seats_last_message_is_its_turns_text_and_a_missing_transcript_is_an_empty_one()
+             {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let hooks = hooks_of(&f, id);
+                let of = |event: &str| hooks[event][0]["command"].clone();
+                let answer = format!("The verdict.\n{}\nThe end.", "word ".repeat(400));
+                let last = json!({
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "status": "DONE",
+                    "content": answer,
+                });
+                let told = f.data.path().join("transcript_full.jsonl");
+                std::fs::write(&told, format!("{}\n{last}\n", json!({"type": "USER"}))).unwrap();
+                let missing = f.data.path().join("none").join("transcript_full.jsonl");
+
+                for (turn, transcript, message) in [(1, told, answer.as_str()), (2, missing, "")] {
+                    let named = |event: &str| {
+                        json!({
+                            "hookEventName": event,
+                            "conversationId": "one",
+                            "transcriptPath": transcript,
+                        })
+                    };
+                    posted(&of("PreInvocation"), named("PreInvocation")).await;
+                    until("the seat to work", || {
+                        f.state(id) == Some(SessionState::Working)
+                    })
+                    .await;
+                    posted(&of("Stop"), named("Stop")).await;
+                    until("the seat's turn to end", || {
+                        f.turn_of(id).is_some_and(|held| held.turn == turn)
+                    })
+                    .await;
+
+                    let text = f.sessions.turn_text(id, turn).await.unwrap();
+                    assert_eq!(text.message, message, "turn {turn}");
+                    assert_eq!(text.api_error, None, "turn {turn}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_whose_council_file_is_gone_reads_nothing_after_a_restart() {
+                let mut f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let inside = f.worktree.path().join("lib.rs");
+                std::fs::write(&inside, "fn main() {}").unwrap();
+                assert_eq!(
+                    asked_to_read(&f, id, &inside).await,
+                    json!({"decision": "allow"})
+                );
+                std::fs::remove_file(folder_of(&f, id).join(COUNCIL)).unwrap();
+
+                f.restart().await;
+
+                for path in [inside.as_path(), Path::new("/etc/passwd")] {
+                    assert_eq!(
+                        asked_to_read(&f, id, path).await,
+                        json!({"decision": "deny", "reason": claude::SEAT_UNCHECKED}),
+                        "{path:?}"
+                    );
+                }
+                let noted_by_the_hook_alone = std::fs::read(seat_refusals(&folder_of(&f, id)));
+                assert_eq!(noted_by_the_hook_alone.unwrap(), b"");
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_does_not_start_where_antigravitys_version_cannot_be_read() {
+                let f = machine("0").await;
+                let silent = STAND_IN.replace("echo 1.6.4", "echo unknown");
+                assert_ne!(silent, STAND_IN);
+                std::fs::write(f.data.path().join("agy.sh"), silent).unwrap();
+
+                let refused = seated(&f).await;
+
+                let Err(SessionError::Refused(said)) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!(said, "Antigravity's version could not be read.");
+                assert!(f.sessions.antigravity_factory_ready().await.is_err());
+                f.assert_nothing_left(&f.sessions, ProjectId::random());
             }
 
             #[tokio::test(flavor = "multi_thread")]

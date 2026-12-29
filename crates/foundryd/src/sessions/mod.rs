@@ -1278,41 +1278,27 @@ impl Inner {
                 .factory
                 .map(|factory| factory.effort.clone())
                 .or_else(|| choice.effort.clone());
-            let seat = parts.factory.map(|factory| factory::SeatFiles {
-                folder: factory::folder(&self.dir, id),
-                mark: factory.mark,
-                workspace,
-                body: factory.first_body.clone(),
-                hider: self.hider().also(token.clone()),
-            });
+            let seat = parts
+                .factory
+                .map(|factory| self.seat_files(id, workspace, factory, &token));
             let command = self.config.codex.clone();
             let before = parts
                 .resume
                 .map(|resume| codex::profile_path(&home, resume.from));
             blocking(move || {
-                let resolved =
-                    std::fs::canonicalize(&worktree).map_err(|source| SessionError::Io {
-                        what: format!("{}: resolve the worktree", worktree.display()),
-                        source,
-                    })?;
-                let place = seat.map(|seat| seat.write(&resolved)).transpose()?;
-                let prompt = match place.as_ref().and_then(|place| place.body.as_ref()) {
-                    Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
-                    None => prompt,
-                };
-                let first = match prompt {
-                    Some(prompt) => {
-                        let path = match &place {
-                            Some(place) => place.messages.join("first.md"),
-                            None => prompt_file(&claude::private_dir(&dir)?, id),
-                        };
-                        let (line, body) = codex::first_message(&prompt, &path)?;
-                        if let Some(body) = body {
-                            claude::write_new_private(&path, body.as_bytes())?;
-                        }
-                        Some(line)
+                let resolved = resolved_worktree(&worktree)?;
+                let (messages, first) = match seat {
+                    Some(seat) => {
+                        let start = seat.prepare(&resolved, prompt)?;
+                        (Some(start.messages), start.first)
                     }
-                    None => None,
+                    None => {
+                        let first = prompt.map(|prompt| {
+                            let path = prompt_file(&claude::private_dir(&dir)?, id);
+                            codex::first_line(&prompt, &path)
+                        });
+                        (None, first.transpose()?)
+                    }
                 };
                 claude::write_curl_config(&curl, &url, &token)?;
                 let inherited: Vec<(&str, String)> = key
@@ -1329,12 +1315,12 @@ impl Inner {
                 })?;
                 let lessons;
                 let program;
-                let bounds = match &place {
-                    Some(place) => {
+                let bounds = match &messages {
+                    Some(messages) => {
                         program =
                             codex::program_folder(&command, std::env::var_os("PATH").as_deref());
                         codex::Bounds::Seat {
-                            messages: named_in_profile(Some(&place.messages))?,
+                            messages: named_in_profile(Some(messages))?,
                             program: named_in_profile(program.as_deref())?,
                         }
                     }
@@ -1358,7 +1344,7 @@ impl Inner {
                     key: key.as_ref(),
                 }
                 .write(&profile)?;
-                Ok((first, place.map(|place| place.messages)))
+                Ok((first, messages))
             })
             .await
         };
@@ -1407,7 +1393,7 @@ impl Inner {
     async fn ready_antigravity(
         &self,
         machine: &str,
-    ) -> Result<crate::antigravity::AgyEnv, SessionError> {
+    ) -> Result<(crate::antigravity::AgyEnv, Option<String>), SessionError> {
         let agy = self.config.agy.clone();
         let missing = blocking(move || {
             crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
@@ -1419,7 +1405,10 @@ impl Inner {
             )));
         }
         let version = crate::antigravity::agy_version(&self.config.agy).await;
-        if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
+        if let Some(version) = version
+            .as_ref()
+            .filter(|v| !crate::antigravity::new_enough(v))
+        {
             return Err(SessionError::Refused(format!(
                 "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
                  Run `agy update` there.",
@@ -1432,13 +1421,18 @@ impl Inner {
                 "Antigravity is not signed in on {machine}."
             )));
         }
-        Ok(env)
+        Ok((env, version))
     }
 
     async fn antigravity_seat_env(&self) -> Result<crate::antigravity::AgyEnv, SessionError> {
         let shared = self.on_store(|store| store.settings_shared()).await?;
         let machine = shared.machine_name(self.me);
-        let env = self.ready_antigravity(&machine).await?;
+        let (env, version) = self.ready_antigravity(&machine).await?;
+        if version.is_none() {
+            return Err(SessionError::Refused(
+                "Antigravity's version could not be read.".into(),
+            ));
+        }
         if env.signed_in != Some(true) {
             return Err(SessionError::Refused(format!(
                 "Foundry could not check that Antigravity is signed in on {machine}."
@@ -1456,7 +1450,7 @@ impl Inner {
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
         let shared = self.on_store(|store| store.settings_shared()).await?;
-        let env = self
+        let (env, _) = self
             .ready_antigravity(&shared.machine_name(self.me))
             .await?;
         let resumed = parts.resume.is_some();
@@ -1516,6 +1510,22 @@ impl Inner {
         })
     }
 
+    fn seat_files(
+        &self,
+        id: SessionId,
+        workspace: WorkspaceId,
+        factory: &FactoryLaunch,
+        token: &str,
+    ) -> factory::SeatFiles {
+        factory::SeatFiles {
+            folder: factory::folder(&self.dir, id),
+            mark: factory.mark,
+            workspace,
+            body: factory.first_body.clone(),
+            hider: self.hider().also(token.to_owned()),
+        }
+    }
+
     async fn prepare_antigravity_seat(
         &self,
         id: SessionId,
@@ -1533,13 +1543,7 @@ impl Inner {
         let env = self.antigravity_seat_env().await?;
         let token = new_token();
         let (_, curl, given) = self.files(id);
-        let seat = factory::SeatFiles {
-            folder: factory::folder(&self.dir, id),
-            mark: factory.mark,
-            workspace,
-            body: factory.first_body.clone(),
-            hider: self.hider().also(token.clone()),
-        };
+        let seat = self.seat_files(id, workspace, factory, &token);
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let dir = self.dir.clone();
@@ -1548,29 +1552,9 @@ impl Inner {
             let prompt = prompt.map(str::to_owned);
             blocking(move || {
                 claude::private_dir(&dir)?;
-                let worktree =
-                    std::fs::canonicalize(&worktree).map_err(|source| SessionError::Io {
-                        what: format!("{}: resolve the worktree", worktree.display()),
-                        source,
-                    })?;
-                let place = seat.write(&worktree)?;
-                let messages = place.messages;
+                let worktree = resolved_worktree(&worktree)?;
+                let factory::SeatStart { messages, first } = seat.prepare(&worktree, prompt)?;
                 let folder = messages.parent().unwrap_or(&seat.folder).to_path_buf();
-                let prompt = match &place.body {
-                    Some(body) => prompt.map(|line| factory::with_body_path(&line, body)),
-                    None => prompt,
-                };
-                let first = match prompt {
-                    Some(prompt) => {
-                        let path = messages.join("first.md");
-                        let (line, body) = codex::first_message(&prompt, &path)?;
-                        if let Some(body) = body {
-                            claude::write_new_private(&path, body.as_bytes())?;
-                        }
-                        Some(line)
-                    }
-                    None => None,
-                };
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
@@ -3601,6 +3585,13 @@ fn named_in_profile(path: Option<&Path>) -> Result<&str, SessionError> {
             "a folder a Codex seat reads is not found or its path is not text, so its profile cannot name it."
                 .into(),
         )
+    })
+}
+
+fn resolved_worktree(worktree: &Path) -> Result<PathBuf, SessionError> {
+    std::fs::canonicalize(worktree).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the worktree", worktree.display()),
+        source,
     })
 }
 

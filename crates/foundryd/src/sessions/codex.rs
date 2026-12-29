@@ -389,6 +389,14 @@ pub(super) fn first_message(
     Ok((line, Some(prompt.to_owned())))
 }
 
+pub(super) fn first_line(prompt: &str, path: &Path) -> Result<String, SessionError> {
+    let (line, body) = first_message(prompt, path)?;
+    if let Some(body) = body {
+        claude::write_new_private(path, body.as_bytes())?;
+    }
+    Ok(line)
+}
+
 fn one_try(curl_config: &Path) -> String {
     format!(
         "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 2 -K {} -X POST --data-binary @- \
