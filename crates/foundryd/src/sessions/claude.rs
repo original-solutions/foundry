@@ -2047,10 +2047,15 @@ impl Login {
         settings: &SharedSettings,
         me: MachineId,
     ) -> bool {
-        first_usable(records, settings, me, Provider::Claude, |record| {
-            !self.is_default(record)
-        })
-        .is_none()
+        let claude = Provider::Claude;
+        !records
+            .iter()
+            .filter(|record| startable(me, claude)(record))
+            .any(|record| match barred(settings, claude, &record.identity) {
+                Some(Refusal::Removed) => false,
+                Some(_) => true,
+                None => !self.is_default(record),
+            })
     }
 
     fn is_default(&self, record: &AccountRecord) -> bool {

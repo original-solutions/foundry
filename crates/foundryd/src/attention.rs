@@ -3630,7 +3630,7 @@ mod tests {
                 ..account
             };
             let world = World::new();
-            let cases: [(&str, &str, Change, Option<bool>); 7] = [
+            let cases: [(&str, &str, Change, Option<bool>); 9] = [
                 ("none", OUT, |_, _| {}, Some(true)),
                 ("none, unchecked", UNREAD, |_, _| {}, None),
                 (
@@ -3657,6 +3657,30 @@ mod tests {
                     |fleet, account| {
                         let held = fleet.settings.accounts.providers.entry(Provider::Claude);
                         held.or_default().disabled.insert(account.identity.clone());
+                        fleet.accounts = vec![account];
+                    },
+                    None,
+                ),
+                (
+                    "the default login, disabled",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().disabled.insert(account.identity.clone());
+                        let default_login = true;
+                        fleet.accounts = vec![AccountRecord {
+                            default_login,
+                            ..account
+                        }];
+                    },
+                    None,
+                ),
+                (
+                    "a removed account",
+                    OUT,
+                    |fleet, account| {
+                        let held = fleet.settings.accounts.providers.entry(Provider::Claude);
+                        held.or_default().removed.insert(account.identity.clone());
                         fleet.accounts = vec![account];
                     },
                     Some(true),
