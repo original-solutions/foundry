@@ -377,12 +377,7 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .rev()
-            .filter(|req| {
-                req.attempt == attempt
-                    && req.dropped
-                    && req.ended.is_none()
-                    && req.council.is_none()
-            })
+            .filter(|req| req.attempt == attempt && req.ended.is_none())
             .find(|req| {
                 log.saved.iter().any(|round| {
                     round.k == req.k
