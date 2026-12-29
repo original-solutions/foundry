@@ -653,7 +653,10 @@ fn tool_named<'a>(tools: &'a Value, name: &str) -> Option<(Option<&'a str>, &'a 
 }
 
 fn hands_out(request: &Value) -> Option<String> {
-    let (namespace, tool) = tool_named(&request["tools"], "spawn_agent")?;
+    let listed = request["input"].as_array().into_iter().flatten();
+    let (namespace, tool) = std::iter::once(request)
+        .chain(listed)
+        .find_map(|holder| tool_named(&holder["tools"], "spawn_agent"))?;
     let takes = &tool["parameters"];
     let mut given = serde_json::Map::new();
     let required = takes["required"].as_array().into_iter().flatten();
@@ -686,6 +689,20 @@ fn took_the_result(request: &Value) -> bool {
         .any(|item| item["type"] == "function_call_output" && item["call_id"] == HANDED_OUT)
 }
 
+fn asks_for_a_title(request: &Value) -> bool {
+    request["text"]["format"]["schema"]["required"] == json!(["title"])
+}
+
+fn parsed(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_default()
+}
+
+fn of_the_session(asked: &[String]) -> Vec<String> {
+    let mut asked = asked.to_vec();
+    asked.retain(|body| !asks_for_a_title(&parsed(body)));
+    asked
+}
+
 #[derive(Clone, Default)]
 struct Asked(Arc<Mutex<Vec<String>>>);
 
@@ -700,14 +717,16 @@ impl Asked {
                 return StatusCode::NOT_FOUND.into_response();
             }
             let text = String::from_utf8_lossy(&body).to_string();
-            let request: Value = serde_json::from_str(&text).unwrap_or_default();
+            let request = parsed(&text);
+            let titles = asks_for_a_title(&request);
             let before = {
                 let mut asked = asked.0.lock().unwrap();
                 asked.push(text);
-                asked.len() - 1
+                of_the_session(&asked).len() - usize::from(!titles)
             };
             let events = [(CONTENT_TYPE, "text/event-stream")];
             let answer = match answer {
+                Answer::Each(_) | Answer::HandsOut if titles => Answer::Reply,
                 Answer::Each(answer) => answer(before),
                 Answer::HandsOut if before == 0 => match hands_out(&request) {
                     Some(call) => return (events, call).into_response(),
@@ -760,6 +779,10 @@ impl Asked {
 
     fn all(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
+    }
+
+    fn of_the_session(&self) -> Vec<String> {
+        of_the_session(&self.all())
     }
 }
 
@@ -1798,7 +1821,11 @@ mod c4_one_attempt {
             let calls = rig.posted.named(name);
             assert_eq!(calls.len(), 1, "{name} after {cause}: {calls:?}");
         }
-        assert_eq!(rig.asked.all().len(), requests, "requests after {cause}");
+        assert_eq!(
+            rig.asked.of_the_session().len(),
+            requests,
+            "requests after {cause}"
+        );
     }
 
     fn answered(kind: Kind, answer: Answer, cause: &str) {
@@ -1824,7 +1851,7 @@ mod c4_one_attempt {
         let _session = rig.start("Hand a task to a sub-agent.");
         rig.posted.arrived("Stop", TURN);
         assert!(
-            rig.asked.all().len() > 1,
+            rig.asked.of_the_session().len() > 1,
             "not produced: Codex offers no spawn_agent tool"
         );
         let failed = |hook: &Value| is(hook, "PostModelRequest") && hook["status"] == "failed";
@@ -1997,6 +2024,30 @@ mod c4_one_attempt {
     }
 
     #[test]
+    fn a_title_call_is_kept_but_takes_no_turn_of_the_session() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let title = json!({"input": [], "text": {"format": {"type": "json_schema", "schema": {
+            "type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"],
+        }}}});
+        let title = title.to_string();
+        let asked = Asked::default();
+        let first = |before| match before {
+            0 => BROKEN,
+            _ => Answer::Reply,
+        };
+        let url = runtime.block_on(asked.serve("127.0.0.1", Answer::Each(first)));
+        assert!(asks(&url, &title).unwrap().contains("response.completed"));
+        assert!(asks(&url, "hello").unwrap().contains("server_error"));
+        assert_eq!(asked.all(), [title.as_str(), "hello"]);
+        assert_eq!(asked.of_the_session(), ["hello"]);
+
+        let asked = Asked::default();
+        let url = runtime.block_on(asked.serve("127.0.0.1", BROKEN));
+        assert!(asks(&url, &title).unwrap().contains("server_error"));
+        assert_eq!(asked.of_the_session(), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_task_is_handed_out_once_and_only_the_sub_agent_fails() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let tool = json!({"type": "function", "name": "spawn_agent", "parameters": {
@@ -2010,13 +2061,15 @@ mod c4_one_attempt {
             "required": ["task_name"],
         }});
         let nested = json!({"type": "namespace", "name": "agents", "tools": [tool]});
-        for (tools, namespace) in [
-            (json!([tool]), Value::Null),
-            (json!([nested]), "agents".into()),
+        let listed = json!([{"type": "additional_tools", "role": "developer", "tools": [nested]}]);
+        for (tools, input, namespace) in [
+            (json!([tool]), json!([]), Value::Null),
+            (json!([nested]), json!([]), "agents".into()),
+            (Value::Null, listed, "agents".into()),
         ] {
             let asked = Asked::default();
             let url = runtime.block_on(asked.serve("127.0.0.1", Answer::HandsOut));
-            let said = asks(&url, &json!({"tools": tools, "input": []}).to_string()).unwrap();
+            let said = asks(&url, &json!({"tools": tools, "input": input}).to_string()).unwrap();
             let call = said
                 .lines()
                 .find(|line| line.contains("function_call"))

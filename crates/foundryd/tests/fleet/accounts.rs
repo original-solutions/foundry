@@ -8,7 +8,7 @@ use foundry_proto::factory::{AccountRecord, IdentityKey, Provider};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{ACCOUNTS_SINCE, PeerMessage};
 use foundry_proto::settings::Machine;
-use foundryd::accounts::SignIns;
+use foundryd::accounts::{GrokHome, SignIns};
 use foundryd::api::{self, Api};
 use foundryd::coordinator::Coordinator;
 use foundryd::secrets::{FileSecrets, Secrets as _};
@@ -38,6 +38,16 @@ const AGY_SCRIPT: &str = "
 - sign_in
 - wait_prompt
 ";
+
+const GROK_SCRIPT: &str = "
+- wait_prompt
+";
+
+const GROK: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+{ printf 'GROK RUN %s\n' "$(printf '%s' "$*" | tr '\n' ' ')"; env; } >> "$here/grok-env"
+exec 'AGENT' grok --script "$here/../grok.yaml" "$@"
+"#;
 
 pub(crate) fn built(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -157,6 +167,12 @@ impl Served {
             "--script".into(),
             script.display().to_string(),
         ];
+        std::fs::write(data.path().join("grok.yaml"), GROK_SCRIPT).unwrap();
+        let grok = bin.join("grok");
+        let agent = built("foundry-fake-agent").display().to_string();
+        std::fs::write(&grok, GROK.replace("AGENT", &agent)).unwrap();
+        std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let grok = vec![grok.display().to_string()];
         let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let terminals = Arc::new(Terminals::new(
             me,
@@ -178,7 +194,7 @@ impl Served {
             sessions::Config {
                 codex,
                 agy: agy.clone(),
-                grok: vec!["grok".into()],
+                grok: grok.clone(),
                 foundryd: built("foundryd"),
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),
@@ -195,7 +211,17 @@ impl Served {
             terminals.clone(),
             coordinator,
         )
-        .with_agy(agy);
+        .with_agy(agy)
+        .with_grok(
+            grok,
+            GrokHome {
+                env: sessions::grok::env,
+                wrapped: sessions::grok::wrapped,
+                write_hooks: |home| {
+                    sessions::grok::write_hooks(home).map_err(std::io::Error::other)
+                },
+            },
+        );
         let secrets = Arc::new(FileSecrets::new(data.path().join("secrets.json")));
         let keys = api::accounts::provider_keys(
             me,

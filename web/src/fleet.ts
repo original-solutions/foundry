@@ -184,7 +184,7 @@ const providerOf = (s: { provider?: Provider }): { provider?: Provider } => (s.p
 
 const ranOf = (s: { ran_model?: string }): { ranModel?: string } => (s.ran_model ? { ranModel: s.ran_model } : {});
 
-function endedOf(s: { model: string; ran_model?: string; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
+function endedOf(s: { model: string; ran_model?: string; provider?: Provider; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
   return s ? { ended: { model: modelName(s), state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
 }
 

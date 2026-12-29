@@ -1754,28 +1754,34 @@ impl Held {
     }
 
     async fn check_grok(&self) {
-        let me = self.me;
-        let checked = on_store(&self.store, move |store| -> Result<(), StoreError> {
-            let live = store
-                .accounts()?
-                .into_iter()
-                .filter(live_of(me, Provider::Grok));
-            let changed: Vec<AccountRecord> = live
-                .filter_map(|record| {
-                    let found = grok_auth::sign_in_file(Path::new(&record.directory));
-                    let status = grok_auth::after_check(record.status, &found);
-                    (status != record.status).then_some(AccountRecord { status, ..record })
-                })
-                .collect();
-            for record in changed {
-                store.write_own_factory(me, FactoryBody::Account(record))?;
-            }
-            Ok(())
-        })
-        .await;
-        if let Err(error) = checked {
+        if let Err(error) = self.look_at_grok(None).await {
             tracing::warn!(%error, "the Grok accounts of this machine were not checked");
         }
+    }
+
+    async fn look_at_grok(&self, only: Option<&IdentityKey>) -> Result<(), SessionError> {
+        let (me, only) = (self.me, only.cloned());
+        Ok(
+            on_store(&self.store, move |store| -> Result<(), StoreError> {
+                let live = store
+                    .accounts()?
+                    .into_iter()
+                    .filter(live_of(me, Provider::Grok))
+                    .filter(|record| only.as_ref().is_none_or(|only| record.identity == *only));
+                let changed: Vec<AccountRecord> = live
+                    .filter_map(|record| {
+                        let found = grok_auth::sign_in_file(Path::new(&record.directory));
+                        let status = grok_auth::after_check(record.status, &found);
+                        (status != record.status).then_some(AccountRecord { status, ..record })
+                    })
+                    .collect();
+                for record in changed {
+                    store.write_own_factory(me, FactoryBody::Account(record))?;
+                }
+                Ok(())
+            })
+            .await?,
+        )
     }
 
     async fn default_answer(&self, answer: Answer) {
@@ -2182,6 +2188,9 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Err(none.refused("", "this machine"));
         };
+        if let Some(pick) = pick {
+            held.look_at_grok(Some(pick)).await?;
+        }
         let (records, settings) = held.read().await?;
         let machine = machine_name(&settings, held.me);
         let candidate = pick
@@ -2204,6 +2213,7 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
+        held.look_at_grok(Some(&account.identity)).await?;
         let (records, settings) = held.read().await?;
         let on_record = records.iter().find(|record| {
             record.owner == held.me

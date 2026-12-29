@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, parse_error};
-use super::write::queue_branch;
+use super::write::{github_refusal, queue_branch};
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
@@ -1679,6 +1679,14 @@ struct RawContext {
     context: String,
 }
 
+fn plan_has_no_rulesets(error: &TrackerError) -> bool {
+    github_refusal(error).is_some_and(|(status, words)| {
+        status == 403
+            && words.starts_with("Upgrade to GitHub ")
+            && words.ends_with(" to enable this feature.")
+    })
+}
+
 pub fn branch_rules<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -1694,7 +1702,10 @@ pub fn branch_rules<G: Gh + ?Sized>(
         "--paginate".into(),
     ];
     let expected = "JSON arrays of a branch's rules";
-    let raw: Vec<RawRule> = gh_pages(gh, &args, expected)?;
+    let raw: Vec<RawRule> = match gh_pages(gh, &args, expected) {
+        Err(error) if plan_has_no_rulesets(&error) => return Ok(BranchRules::default()),
+        read => read?,
+    };
     let mut rules = BranchRules::default();
     for rule in raw {
         if !rules.rulesets.contains(&rule.ruleset_id) {
@@ -13313,6 +13324,32 @@ mod tests {
             let fake = FakeTracker::answering([]);
             branch_rules(&fake, REPO, "a//b").unwrap_err();
             assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
+        }
+
+        #[test]
+        fn a_private_repo_whose_plan_has_no_rulesets_has_no_rules_and_any_other_refusal_is_an_error()
+         {
+            for stderr in [
+                "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+                "gh: Upgrade to GitHub Team or make this repository public to enable this feature. (HTTP 403)\n",
+            ] {
+                let fake = FakeTracker::answering([Answer::fail(1, stderr)]);
+                assert_eq!(
+                    branch_rules(&fake, REPO, "main").unwrap(),
+                    BranchRules::default(),
+                    "{stderr}"
+                );
+            }
+            for stderr in [
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "gh: Upgrade to GitHub Pro to see this. (HTTP 403)",
+                "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 500)",
+                "gh: API rate limit exceeded (HTTP 403)",
+                "gh: Not Found (HTTP 404)",
+            ] {
+                let fake = FakeTracker::answering([Answer::fail(1, stderr)]);
+                assert!(branch_rules(&fake, REPO, "main").is_err(), "{stderr}");
+            }
         }
 
         #[test]

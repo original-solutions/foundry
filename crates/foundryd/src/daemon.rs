@@ -674,6 +674,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::task::spawn_blocking(move || {
             crate::accounts::sweep(&home.join("accounts"), &store);
             crate::github_sign_in::sweep(&home);
+            sessions::grok::sweep(&home);
         })
         .await?;
     }

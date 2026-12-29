@@ -215,7 +215,7 @@ Foundry refuses `When I press` and `Automatic` until all of these hold, and says
 
 - Every machine that could coordinate the fleet, one that is offline too, runs a build that has the queue. Until then the setting says `Waits for <machines> to update.`
 - `factory.autonomy` in the repo's `.dw/config.yml` is `pr`. The queue takes the place of `autonomy: merge`, and the two cannot both be on.
-- At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count.
+- At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count. A private repo on GitHub's free plan has no rulesets, so name its checks in `required_checks`. GitHub does not refuse a merge there: Foundry's own checks are the only guard.
 - No active ruleset on the default branch lets the login that merges bypass it, and none requires branches to be up to date before merging.
 
 Foundry does not check the next three for you:

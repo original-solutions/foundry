@@ -6,6 +6,7 @@ import { MoreIcon } from "./icons";
 import { couldNot } from "./labels";
 import { FleetViewContext, useFleetView } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
+import { agentLabel } from "./accounts";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
 import { locate, workspaceIn, type Located, type MachineView, type WorkspaceView } from "./fleet";
@@ -643,14 +644,17 @@ export function useCardCommands(): CardCommands | undefined {
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {
   const end = useMutation({ mutationFn: () => closeTerminal(id), onSuccess: onDone });
   const records = useContext(FleetViewContext)?.state.records ?? [];
-  const resumable = !!found.session && records.some((r) => r.kind === "session" && !r.deleted && r.body.id === found.session && !!r.body.conversation && !r.body.run);
+  const record = found.session ? records.find((r) => r.kind === "session" && !r.deleted && r.body.id === found.session) : undefined;
+  const session = record?.kind === "session" ? record.body : undefined;
+  const resumable = !!session?.conversation && !session.run;
+  const agent = agentLabel(session?.provider);
   const what = !found.session
     ? "Whatever runs in it stops and the terminal closes."
     : found.glyph === "working"
-      ? "It is in the middle of a turn: the turn stops where it is and Claude Code closes."
+      ? `It is in the middle of a turn: the turn stops where it is and ${agent} closes.`
       : found.glyph === "waiting"
-        ? "It is waiting for your answer: Claude Code closes without one."
-        : "Claude Code closes, and so does its terminal.";
+        ? `It is waiting for your answer: ${agent} closes without one.`
+        : `${agent} closes, and so does its terminal.`;
   return (
     <Modal open onOpenChange={(open) => !open && onDone()} title={`End ${found.title ?? found.name}?`} description={`${resumable ? "You can resume it for 7 days. " : ""}${what} The workspace, its worktree and its branch stay.`}>
       <p className="mt-3 flex min-w-0 items-center gap-2 rounded border border-neutral-800 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-300">
