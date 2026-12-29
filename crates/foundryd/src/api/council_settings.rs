@@ -140,6 +140,9 @@ fn read_agent(
         Some(why) => Err(unprocessable_field(why.to_owned(), &agent_field)),
         None => Ok(()),
     };
+    if stored.is_none_or(|held| held.provider != provider) {
+        shut()?;
+    }
     let text = |key: &str| match &sent[key] {
         Value::Null => Ok(None),
         Value::String(text) if text.trim().is_empty() => Ok(None),
