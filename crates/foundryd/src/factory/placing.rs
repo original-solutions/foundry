@@ -3756,6 +3756,7 @@ mod tests {
         }
     }
 
+    mod antigravity_seats;
     mod codex_builds;
 
     mod council_seat {
