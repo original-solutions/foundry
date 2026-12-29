@@ -4383,7 +4383,7 @@ mod live_grok_account {
         let gate = Gate::new().await;
         let folder = gate.root().join("accounts/ada");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("auth.json"), "{}").unwrap();
+        std::fs::write(folder.join("auth.json"), r#"{"signed":"in"}"#).unwrap();
         ready_in(&gate, status).await
     }
 
