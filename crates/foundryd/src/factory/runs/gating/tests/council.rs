@@ -13,7 +13,7 @@ use crate::factory::worker::{
     CouncilReviewStart, CouncilSeatDone, CouncilVerdict,
 };
 use crate::sessions::turns::TurnText;
-use foundry_proto::settings::{CouncilLens, CouncilSeat};
+use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings};
 
 pub(in crate::factory::runs) const BOT: &str = "softfac-app[bot]";
 pub(super) const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
@@ -982,6 +982,7 @@ mod start {
     fn a_seat_runs_on_the_model_its_setting_names() {
         let mut flow = begin(Review::Council);
         flow.settings.council.shipping_risk = CouncilSeat {
+            agent: None,
             codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
@@ -999,7 +1000,7 @@ mod start {
         );
     }
 
-    fn with_a_codex_seat() -> MachineHeld {
+    pub(super) fn with_a_codex_seat() -> MachineHeld {
         MachineHeld {
             agents: vec![AgentHeld {
                 provider: Provider::Codex,
@@ -1016,7 +1017,7 @@ mod start {
         }
     }
 
-    fn openai_key() -> AccountRecord {
+    pub(super) fn openai_key() -> AccountRecord {
         let id = AccountId::random();
         AccountRecord {
             id,
@@ -1036,6 +1037,7 @@ mod start {
 
     fn put_a_seat_on_codex(flow: &mut Flow) {
         flow.settings.council.shipping_risk = CouncilSeat {
+            agent: None,
             codex: Some(foundry_proto::factory::AgentModel {
                 model: "gpt-5.5-codex".into(),
                 effort: "xhigh".into(),
@@ -1045,7 +1047,7 @@ mod start {
         };
     }
 
-    fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
+    pub(super) fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
         let gate = Some((flow.k, SessionState::Finished));
         let view = built_at(&flow.run, SessionState::Idle, gate, None, flow.turn);
         flow.rig.view = keys
@@ -2995,5 +2997,118 @@ mod cleanup {
         let stop = stop_of(&flow, 1).expect("the council is stopped");
         assert!(end_of(&flow, 1, stop).is_some(), "{:#?}", calls(&flow.rig));
         assert_eq!(flow.starts().len(), starts);
+    }
+}
+
+mod seat_agent {
+    use foundry_proto::factory::AgentModel;
+    use foundry_proto::settings::SeatAgent;
+
+    use super::start::{its_machine_has, openai_key, with_a_codex_seat};
+    use super::*;
+
+    fn agent(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
+        CouncilSeat {
+            agent: Some(SeatAgent {
+                provider,
+                model: model.into(),
+                effort: effort.map(Into::into),
+            }),
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+            codex: None,
+        }
+    }
+
+    fn started_with(council: CouncilSettings) -> Vec<(CouncilLens, Provider, String, String)> {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.settings.council = council;
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+        flow.starts()[0]
+            .seats
+            .iter()
+            .map(|seat| {
+                (
+                    seat.lens,
+                    seat.provider,
+                    seat.model.clone(),
+                    seat.effort.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_seat_starts_on_the_agent_the_model_and_the_effort_its_setting_names() {
+        assert_eq!(
+            started_with(CouncilSettings {
+                correctness: agent(Provider::Grok, "grok-4.5", Some("high")),
+                shipping_risk: agent(Provider::Antigravity, "gemini-3.6-flash-high", None),
+                intent: agent(Provider::Antigravity, "gemini-3.6-pro", Some("medium")),
+            }),
+            [
+                (
+                    CouncilLens::Correctness,
+                    Provider::Grok,
+                    "grok-4.5".to_owned(),
+                    "high".to_owned()
+                ),
+                (
+                    CouncilLens::ShippingRisk,
+                    Provider::Antigravity,
+                    "gemini-3.6-flash-high".to_owned(),
+                    String::new()
+                ),
+                (
+                    CouncilLens::Intent,
+                    Provider::Antigravity,
+                    "gemini-3.6-pro".to_owned(),
+                    "medium".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_seat_with_no_agent_starts_on_its_codex_or_on_claude() {
+        assert_eq!(
+            started_with(CouncilSettings {
+                correctness: CouncilSeat {
+                    codex: Some(AgentModel {
+                        model: "gpt-5.5".into(),
+                        effort: "xhigh".into(),
+                    }),
+                    ..CouncilSeat::default()
+                },
+                shipping_risk: CouncilSeat {
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                    ..CouncilSeat::default()
+                },
+                intent: agent(Provider::Codex, "gpt-5.4", Some("high")),
+            }),
+            [
+                (
+                    CouncilLens::Correctness,
+                    Provider::Codex,
+                    "gpt-5.5".to_owned(),
+                    "xhigh".to_owned()
+                ),
+                (
+                    CouncilLens::ShippingRisk,
+                    Provider::Claude,
+                    "sonnet".to_owned(),
+                    "low".to_owned()
+                ),
+                (
+                    CouncilLens::Intent,
+                    Provider::Codex,
+                    "gpt-5.4".to_owned(),
+                    "high".to_owned()
+                ),
+            ]
+        );
     }
 }

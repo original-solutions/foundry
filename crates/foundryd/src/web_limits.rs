@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use foundry_proto::factory::{
-    ANTIGRAVITY_OPEN, CODEX_OPEN, FactorySettings, GROK_OPEN, POLL_SECONDS_MAX, POLL_SECONDS_MIN,
+    ANTIGRAVITY_OPEN, ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, FactorySettings, GROK_OPEN,
+    GROK_SEATS_OPEN, POLL_SECONDS_MAX, POLL_SECONDS_MIN,
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
     DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, HOSTS_SINCE, INSTALL_CLI_SINCE,
     INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
-    QUEUE_RECORD_SINCE, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
+    MULTI_PROVIDER_SEATS_SINCE, QUEUE_RECORD_SINCE, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -100,8 +101,19 @@ fn build() -> String {
         ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("ANTIGRAVITY_SINCE", None, json!(ANTIGRAVITY_SINCE)),
         ("ANTIGRAVITY_OPEN", None, json!(ANTIGRAVITY_OPEN)),
+        (
+            "ANTIGRAVITY_SEATS_OPEN",
+            None,
+            json!(ANTIGRAVITY_SEATS_OPEN),
+        ),
         ("GROK_SINCE", None, json!(GROK_SINCE)),
         ("GROK_OPEN", None, json!(GROK_OPEN)),
+        ("GROK_SEATS_OPEN", None, json!(GROK_SEATS_OPEN)),
+        (
+            "MULTI_PROVIDER_SEATS_SINCE",
+            None,
+            json!(MULTI_PROVIDER_SEATS_SINCE),
+        ),
         ("COUNCIL_LENSES", None, json!(CouncilLens::ALL.len())),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
@@ -521,6 +533,22 @@ mod antigravity {
         for line in [
             format!("export const ANTIGRAVITY_SINCE = {ANTIGRAVITY_SINCE};\n"),
             "export const ANTIGRAVITY_OPEN = true;\n".to_owned(),
+        ] {
+            assert!(written.contains(&line), "{line} in {written}");
+        }
+    }
+}
+
+mod multi_provider_seats {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_which_seats_are_open_and_the_protocol_they_need() {
+        let written = build();
+        for line in [
+            "export const GROK_SEATS_OPEN = false;\n".to_owned(),
+            "export const ANTIGRAVITY_SEATS_OPEN = false;\n".to_owned(),
+            format!("export const MULTI_PROVIDER_SEATS_SINCE = {MULTI_PROVIDER_SEATS_SINCE};\n"),
         ] {
             assert!(written.contains(&line), "{line} in {written}");
         }

@@ -6,7 +6,7 @@ import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
 import { EffortPicker } from "./EffortPicker";
-import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexModels, codexSent, defaultText, everyFactoryField, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type AgentChoice, type CodexTexts, type FactoryTexts } from "./factoryFields";
+import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexSent, defaultText, everyFactoryField, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, reportedModels, type AgentChoice, type CodexTexts, type FactoryTexts } from "./factoryFields";
 import { CODEX_OPEN } from "./generated/limits";
 import type { AgentHeldModel } from "./generated/wire";
 import { couldNot } from "./labels";
@@ -67,9 +67,8 @@ export function CodexControl({ part, id, values, models, onChange }: { part: key
       </select>
     );
   }
-  const look = `${field} font-mono`;
   if (part === "codex_model" && models.length === 0) {
-    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={look} />;
+    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={`${field} font-mono`} />;
   }
   const offered = part === "codex_model" ? models.map((m) => m.model) : codexEfforts(models, values.codex_model);
   const pick = (picked: string) => {
@@ -77,9 +76,15 @@ export function CodexControl({ part, id, values, models, onChange }: { part: key
     const keeps = codexEfforts(models, picked).includes(values.codex_effort);
     onChange({ codex_model: picked, ...(!keeps && { codex_effort: "" }) });
   };
+  return <OfferedSelect id={id} value={value} offered={offered} unset={part === "codex_model" ? CHOOSE_MODEL : "Choose an effort"} onPick={pick} />;
+}
+
+export const CHOOSE_MODEL = "Choose a model";
+
+export function OfferedSelect({ id, value, offered, unset, onPick }: { id: string; value: string; offered: readonly string[]; unset: string; onPick: (picked: string) => void }) {
   return (
-    <select id={id} value={value} onChange={(e) => pick(e.target.value)} className={look}>
-      <option value="">{part === "codex_model" ? "Choose a model" : "Choose an effort"}</option>
+    <select id={id} value={value} onChange={(e) => onPick(e.target.value)} className={`${field} font-mono`}>
+      <option value="">{unset}</option>
       {[...offered, ...(value && !offered.includes(value) ? [value] : [])].map((o) => (
         <option key={o} value={o}>
           {o}
@@ -101,7 +106,7 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
       <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
-      {overview && <Form saved={overview.settings} access={access} models={codexModels(state.held, machines)} />}
+      {overview && <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} />}
     </Page>
   );
 };
