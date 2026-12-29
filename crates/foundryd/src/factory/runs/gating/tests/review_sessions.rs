@@ -6318,6 +6318,56 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn the_settles_a_round_was_sent_are_allowed_whatever_its_machine_speaks_at_the_end()
+                     {
+                        let reads = REVIEW_SETTLES_SINCE;
+                        for (started, ended, settled, changed) in [
+                            (reads - 1, Some(reads), 0, false),
+                            (reads - 1, Some(reads), 1, true),
+                            (reads - 1, None, 0, false),
+                            (reads - 1, None, 1, true),
+                            (reads, Some(reads - 1), 2, false),
+                            (reads, Some(reads - 1), 3, true),
+                        ] {
+                            let mut flow = after_an_unposted_round(reads - 1, 0);
+                            let sends = sent(&mut flow, Some(started)).len();
+                            assert_eq!(sends, sends_at(started));
+                            ends_at(&mut flow, ended, HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn a_finding_this_run_ruled_wrong_and_already_kept_is_recorded_and_counted_once()
+                     {
+                        for (settled, changed) in [(2, false), (3, true)] {
+                            let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1, 0);
+                            flow.rig.step(
+                                &flow.run,
+                                &Step::RulingSaved {
+                                    k: 1,
+                                    comment: Some(RULED.into()),
+                                    rulings: vec![steps::Ruling {
+                                        id: "F1".into(),
+                                        ruling: steps::Ruled::Wrong,
+                                        reason: "the test covers it".into(),
+                                    }],
+                                }
+                                .to_string(),
+                            );
+                            sent(&mut flow, Some(REVIEW_SETTLES_SINCE));
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            assert_eq!(log.settles_sent[&4], ["F1", "F2"]);
+                            ends_at(
+                                &mut flow,
+                                Some(REVIEW_SETTLES_SINCE),
+                                HEAD,
+                                settled,
+                                changed,
+                            );
+                        }
+                    }
+
+                    #[test]
                     fn a_ruling_of_this_run_and_the_kept_settles_are_sent_and_counted_together() {
                         for (first, before) in
                             [(REVIEW_SETTLES_SINCE, 2), (REVIEW_SETTLES_SINCE - 1, 0)]

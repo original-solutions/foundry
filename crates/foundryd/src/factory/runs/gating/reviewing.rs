@@ -1539,10 +1539,10 @@ impl Gate<'_, '_> {
         }))
     }
 
-    fn reads_settles(&self, req: &Req) -> Option<bool> {
-        let machine = parse_machine(&req.machine)?;
-        let speaks = self.ctx.view.protocol(Target::Machine(machine))?;
-        Some(speaks >= REVIEW_SETTLES_SINCE)
+    fn reads_settles(&self, req: &Req) -> bool {
+        parse_machine(&req.machine)
+            .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
+            .is_some_and(|speaks| speaks >= REVIEW_SETTLES_SINCE)
     }
 
     fn settles_sent(&self, req: &Req, log: &Log, settles: &[ReviewSettle]) -> Result<(), RunError> {
@@ -1563,24 +1563,18 @@ impl Gate<'_, '_> {
         Ok(())
     }
 
-    fn may_settle(&self, req: &Req) -> Result<MaySettle, RunError> {
+    fn may_settle(&self, req: &Req, log: &Log) -> Result<MaySettle, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
         let ruled = ruling::arbiter_settled(&events, req.k);
-        if self.reads_settles(req) == Some(false) {
-            return Ok(MaySettle {
-                ruled,
-                kept: Vec::new(),
-            });
-        }
         let counted = finding_ids(&ids_of(ruling::settled_rulings(&events, req.k)));
-        let mut kept = ids_of(question::kept_settles(self.ctx, self.run, self.pr, req.k)?);
+        let mut kept = log.settles_sent.get(&req.k).cloned().unwrap_or_default();
         kept.retain(|id| !counted.holds(id));
         Ok(MaySettle { ruled, kept })
     }
 
     fn settles(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
         let ctx = self.ctx;
-        if self.reads_settles(req) != Some(true) {
+        if !self.reads_settles(req) {
             return Ok(Vec::new());
         }
         let director = &ctx.settings.project.director;
@@ -1669,7 +1663,7 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let may_settle = self.may_settle(&req)?;
+        let may_settle = self.may_settle(&req, &log)?;
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()
