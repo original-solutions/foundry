@@ -3202,7 +3202,9 @@ impl Gate<'_, '_> {
             Some(req) if req.cut_short(log) => {
                 return self.could_not_run(log, req.attempt, req.k, GATE_CUT_OFF);
             }
-            Some(req) if !req.session && req.ended.is_some() && !closed(req.attempt) => {
+            Some(req)
+                if !req.session && !req.cnr && req.ended.is_some() && !closed(req.attempt) =>
+            {
                 return self.settle(req.clone(), turn, slots);
             }
             _ => {}
@@ -4157,6 +4159,9 @@ impl Gate<'_, '_> {
         let (_, held) = self.fresh()?;
         if let Some(step) = self.resume_session_stuck(&held, req.attempt)? {
             return Ok(step);
+        }
+        if let Some(reason) = self.out_of_memory(code, &tail)? {
+            return self.could_not_run(&held, req.attempt, req.k, &reason);
         }
         // The verdict waits for the gate's workspace to be archived or left.
         if self.archive_gate(ReqKind::Gate, &req, Mode::Place)? == Archive::Waiting {

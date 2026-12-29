@@ -216,19 +216,28 @@ impl Gate<'_, '_> {
         }
     }
 
+    pub(super) fn out_of_memory(&self, code: i32, tail: &str) -> Result<Option<String>, RunError> {
+        let (tail, commands) = self.hidden_tail(tail)?;
+        Ok(gate::out_of_memory(code, &tail, &commands))
+    }
+
     pub(super) fn read_tail(
         &self,
         code: i32,
         tail: &str,
     ) -> Result<(GateResult, Vec<String>), RunError> {
+        let (tail, commands) = self.hidden_tail(tail)?;
+        let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
+        Ok((result, commands))
+    }
+
+    fn hidden_tail(&self, tail: &str) -> Result<(String, Vec<String>), RunError> {
         let commands = self
             .commands()
             .iter()
             .map(|command| self.hidden(command, GATE_VERDICT))
             .collect::<Result<Vec<_>, _>>()?;
-        let tail = self.hidden(tail, GATE_VERDICT)?;
-        let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
-        Ok((result, commands))
+        Ok((self.hidden(tail, GATE_VERDICT)?, commands))
     }
 
     pub(super) fn failed_checks(

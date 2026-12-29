@@ -230,6 +230,18 @@ fn failure_line<'a>(tail: &str, code: i32, commands: &'a [String]) -> Option<(us
         .max_by_key(|&(at, _)| at)
 }
 
+pub fn out_of_memory(code: i32, tail: &str, commands: &[String]) -> Option<String> {
+    if code == 0 || code == TIMED_OUT {
+        return None;
+    }
+    let (at, command) = failure_line(tail, code, commands)?;
+    let line =
+        format!("setup: the machine killed a process for lack of memory while {command} ran\n");
+    tail[..at]
+        .contains(&line)
+        .then(|| format!("the gate's machine ran out of memory while `{command}` ran"))
+}
+
 /// The output of `command` in `before`, the tail up to the setup's line for it: what follows the
 /// last `$ <command>` line, which may start mid-line after output with no final newline. All of
 /// `before` when the tail was cut after that line's start.
