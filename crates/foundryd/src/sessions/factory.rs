@@ -551,7 +551,10 @@ impl BuildSources {
             program: &program,
         })?;
         let lessons = match &seen {
-            Some(seen) => Some(super::prepare_lessons(at.skills_folder, seen, &self.shared)?.1),
+            Some(seen) => {
+                let (folder, _) = super::prepare_lessons(at.skills_folder, seen, &self.shared)?;
+                Some(crate::lessons::read_lessons_prompt(&folder))
+            }
             None => None,
         };
         Ok(BuildListed {
@@ -11402,7 +11405,7 @@ exec "$agent" "$@""#;
                     &resume,
                     f.start_for(project),
                     f.line(),
-                    None,
+                    Some(31),
                 )
                 .await
                 .unwrap();
@@ -11412,6 +11415,7 @@ exec "$agent" "$@""#;
             assert_eq!(session.account, resume.account);
             assert_eq!(f.sessions.factory_sessions(project), [id]);
             assert!(codex::is_a_builds(&codex::profile_path(home.path(), id)));
+            assert_eq!(asking_comment(&folder(&f.sessions.inner.dir, id)), Some(31));
         }
 
         #[tokio::test]

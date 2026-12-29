@@ -67,6 +67,17 @@ pub fn lessons_prompt(folder: &Path) -> String {
     LESSONS_PROMPT.replace("<session folder>", &folder.to_string_lossy())
 }
 
+pub const READ_LESSONS_PROMPT: &str = "For any skill `<name>` that has a file \
+     `<session folder>/lessons/<name>.md`, that file is its field lessons. Before you run such a \
+     skill, read it in full if it exists, and apply it. This session may only read the file. Where \
+     the skill's own text says to add a lesson, leave that step out and go on: it is no reason to \
+     stop. This file is the skill's lessons path even where the skill's own text names \
+     `references/field-lessons.md` or any other path.";
+
+pub fn read_lessons_prompt(folder: &Path) -> String {
+    READ_LESSONS_PROMPT.replace("<session folder>", &folder.to_string_lossy())
+}
+
 pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -> io::Result<()> {
     if skills.is_empty() {
         return Ok(());

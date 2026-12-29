@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,8 @@ use toml::{Table, Value};
 use crate::codex_auth::HOME_VAR;
 
 use super::factory::{BuildAt, BuildSources};
+pub(super) use super::opened::Files;
+use super::opened::around_the_denied;
 use super::state::Hook;
 use super::{SessionError, claude};
 
@@ -26,7 +28,6 @@ const SEAT_CHECK: &str = "seat-check";
 const CHECK_EFFORT: &str = "high";
 const BUILD_PERMISSIONS: &str = "foundry-build";
 const BUILD_CHECK: &str = "build-check";
-const LINKS_AT_MOST: usize = 40;
 
 pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
@@ -145,8 +146,6 @@ pub(super) enum Bounds<'a> {
         hosts: &'a [String],
     },
 }
-
-pub(super) type Files = BTreeMap<String, &'static str>;
 
 impl Profile<'_> {
     fn text(&self) -> Result<String, SessionError> {
@@ -400,7 +399,7 @@ pub(super) struct BuildPlaces<'a> {
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
     if cfg!(target_os = "linux") {
-        opened_around_the_denied(files)
+        around_the_denied(files).map_err(SessionError::Refused)
     } else {
         Ok(files)
     }
@@ -463,102 +462,6 @@ fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
         files.insert(name.to_owned(), access);
     }
     Ok(files)
-}
-
-fn opened_around_the_denied(mut files: Files) -> Result<Files, SessionError> {
-    let mut denied = BTreeSet::new();
-    for (path, _) in files.iter().filter(|(_, access)| **access == "deny") {
-        denied.extend(with_links_followed(Path::new(path))?);
-    }
-    let mut around = Vec::new();
-    open_around(Path::new("/"), &denied, &mut around);
-
-    let granted: Vec<String> = files
-        .iter()
-        .filter(|(_, access)| **access != "deny")
-        .map(|(path, _)| path.clone())
-        .collect();
-    files.retain(|folder, access| {
-        *access != "deny"
-            || !granted
-                .iter()
-                .any(|path| Path::new(path).starts_with(folder))
-    });
-    files.remove(":root");
-    files.insert(":minimal".to_owned(), "read");
-    for path in around {
-        files.entry(path).or_insert("read");
-    }
-    Ok(files)
-}
-
-fn with_links_followed(path: &Path) -> Result<Vec<PathBuf>, SessionError> {
-    let mut names = vec![path.to_path_buf()];
-    let mut at = 0;
-    while let Some(name) = names.get(at).cloned() {
-        at += 1;
-        let Some(next) = past_its_first_link(&name) else {
-            continue;
-        };
-        if names.contains(&next) {
-            continue;
-        }
-        if names.len() == LINKS_AT_MOST {
-            return Err(SessionError::Refused(format!(
-                "{} leads through more than {LINKS_AT_MOST} links, so a Codex build's profile \
-                 cannot close every name it has.",
-                path.display()
-            )));
-        }
-        names.push(next);
-    }
-    Ok(names)
-}
-
-fn past_its_first_link(name: &Path) -> Option<PathBuf> {
-    let above: Vec<&Path> = name.ancestors().collect();
-    let (link, target) = above
-        .into_iter()
-        .rev()
-        .find_map(|above| Some((above, std::fs::read_link(above).ok()?)))?;
-    let rest = name.strip_prefix(link).ok()?;
-    Some(without_dots(&link.parent()?.join(target).join(rest)))
-}
-
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        if part == std::path::Component::ParentDir {
-            plain.pop();
-        } else {
-            plain.push(part);
-        }
-    }
-    plain
-}
-
-fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
-    let held = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for path in held.map(|held| held.path()) {
-        let Ok(real) = path.canonicalize() else {
-            continue;
-        };
-        let of_the_system = ["/dev", "/proc"].map(Path::new);
-        let mut shut = denied.iter().map(PathBuf::as_path).chain(of_the_system);
-        if shut.any(|shut| real.starts_with(shut)) {
-            continue;
-        }
-        if denied.iter().any(|denied| denied.starts_with(&real)) {
-            if real == path {
-                open_around(&path, denied, into);
-            }
-            continue;
-        }
-        let name = path
-            .to_str()
-            .filter(|name| !name.contains(['*', '?', '[', ']']));
-        into.extend(name.map(str::to_owned));
-    }
 }
 
 pub(crate) struct Check {
@@ -681,7 +584,11 @@ pub(crate) fn build_check(
     let clone = place.join("clone.git");
     let own = made(&clone.join("worktrees/tree"))?;
     let worktree = made(&place.join("worktree"))?;
-    let folder = made(&place.join(format!("messages/{}", std::process::id())))?;
+    let checks = made(&place.join("messages"))?;
+    for left in std::fs::read_dir(&checks).into_iter().flatten().flatten() {
+        drop(CheckFolder(left.path()));
+    }
+    let folder = made(&checks.join(std::process::id().to_string()))?;
     let kept = CheckFolder(folder.clone());
     let messages = made(&folder.join("messages"))?;
     for (file, text) in [
@@ -1207,6 +1114,7 @@ pub(crate) mod tests {
     }
 
     mod build {
+        use super::super::super::opened;
         use super::seat::{filled, parsed};
         use super::*;
 
@@ -1408,7 +1316,7 @@ pub(crate) mod tests {
                         (path.clone(), access)
                     })
                     .collect();
-                let opened = opened_around_the_denied(named).unwrap();
+                let opened = around_the_denied(named).unwrap();
                 *files = opened
                     .into_iter()
                     .map(|(path, access)| (path, Value::from(access)))
@@ -1746,7 +1654,7 @@ pub(crate) mod tests {
                     files.insert(self.named(denied), "deny");
                 }
                 files.insert(self.named("shut/work"), "write");
-                opened_around_the_denied(files).unwrap()
+                around_the_denied(files).unwrap()
             }
         }
 
@@ -1814,17 +1722,17 @@ pub(crate) mod tests {
                 std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
             }
             assert_eq!(
-                with_links_followed(&disk.root.join("ring")).unwrap(),
+                opened::with_links_followed(&disk.root.join("ring")).unwrap(),
                 [disk.root.join("ring"), disk.root.join("gnir")]
             );
-            for at in 0..=LINKS_AT_MOST {
+            for at in 0..=opened::LINKS_AT_MOST {
                 let (link, target) = (format!("chain{at}"), format!("chain{}", at + 1));
                 std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
             }
 
-            let refused = with_links_followed(&disk.root.join("chain0")).unwrap_err();
+            let refused = opened::with_links_followed(&disk.root.join("chain0")).unwrap_err();
 
-            assert!(matches!(refused, SessionError::Refused(_)), "{refused}");
+            assert!(refused.contains("more than 40 links"), "{refused}");
         }
 
         #[test]
@@ -1881,6 +1789,36 @@ pub(crate) mod tests {
             assert!(!folder.exists());
             assert!(short.iter().all(|short| !short.is_symlink()));
             assert!(build_check(&codex, &home, &sources).is_ok());
+        }
+
+        #[test]
+        fn a_check_removes_what_an_interrupted_one_left() {
+            let machinery = machinery();
+            let home = machinery.data.join("codex-home");
+            let left = home.join("build-check/messages").join(format!(
+                "left-{}-{}",
+                machinery.folder.file_name().unwrap().to_str().unwrap(),
+                "x".repeat(80)
+            ));
+            std::fs::create_dir_all(left.join(claude::TMP)).unwrap();
+            let short = claude::short_tmp(&left);
+            assert_eq!(short.is_some(), cfg!(target_os = "linux"));
+            if let Some(short) = &short {
+                claude::make_short_tmp(short, &left.join(claude::TMP)).unwrap();
+            }
+            let program = machinery.program.join("codex");
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sources = BuildSources {
+                user_home: Some(machinery.home.clone()),
+                ..BuildSources::default()
+            };
+
+            let check = build_check(&[text(&program).to_owned()], &home, &sources).unwrap();
+
+            assert!(!left.exists());
+            assert!(short.iter().all(|short| !short.is_symlink()));
+            assert!(check.command.get_current_dir().unwrap().is_dir());
         }
 
         #[test]

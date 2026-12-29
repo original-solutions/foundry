@@ -1000,7 +1000,7 @@ fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
-fn make_short_tmp(short: &Path, tmp: &Path) -> Result<(), SessionError> {
+pub(super) fn make_short_tmp(short: &Path, tmp: &Path) -> Result<(), SessionError> {
     match std::os::unix::fs::symlink(relative_tmp(short, tmp), short) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && leads_to(short, tmp) => {
             Ok(())
@@ -3254,12 +3254,15 @@ mod tests {
         }
 
         fn checked(event: Hook, curl: &Path, path: Option<&str>) -> Value {
+            let check = command(&factory_settings_json(curl, None), event_name(event));
+            let text = printed(&check, path);
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
+        }
+
+        fn printed(check: &str, path: Option<&str>) -> String {
             let mut run = std::process::Command::new("sh");
             run.arg("-c")
-                .arg(command(
-                    &factory_settings_json(curl, None),
-                    event_name(event),
-                ))
+                .arg(check)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
@@ -3273,11 +3276,14 @@ mod tests {
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "the check fails");
             assert!(output.stderr.is_empty(), "the check complains");
-            let text = String::from_utf8(output.stdout).unwrap();
-            serde_json::from_str(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
+            String::from_utf8(output.stdout).unwrap()
         }
 
         fn answered(event: Hook, status: &str, body: &str) -> Value {
+            asked(status, body, |curl| checked(event, curl, None))
+        }
+
+        fn asked<T>(status: &str, body: &str, check: impl FnOnce(&Path) -> T) -> T {
             let dir = tempfile::tempdir().unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -3299,7 +3305,7 @@ mod tests {
                 }
                 stream.write_all(answer.as_bytes()).unwrap();
             });
-            let printed = checked(event, &curl, None);
+            let printed = check(&curl);
             server.join().unwrap();
             printed
         }
@@ -3390,6 +3396,53 @@ mod tests {
                     posts.contains(&format!("-m {SEAT_CHECK_SECONDS} ")),
                     "{posts}"
                 );
+            }
+        }
+
+        fn codex_answered(status: &str, body: &str) -> String {
+            asked(status, body, |curl| {
+                printed(&codex_check_command(curl), None)
+            })
+        }
+
+        #[test]
+        fn a_codex_builds_check_is_silent_on_an_allow_alone_and_prints_the_daemons_deny() {
+            let event = Hook::PreToolUse;
+            let allow = tool_allow(event).to_string();
+            let deny =
+                tool_deny(event, "It's \"outside\" $HOME `x` \\ %s\n200, so no.").to_string();
+            assert_eq!(codex_answered("200 OK", &allow), "");
+            assert_eq!(codex_answered("200 OK", &deny), deny);
+            for (status, body) in [
+                ("204 No Content", ""),
+                ("200 OK", ""),
+                ("200 OK", "allow"),
+                ("200 OK", &allow[..allow.len() - 1]),
+                ("200 OK", &deny[..deny.len() - 1]),
+                ("500 Internal Server Error", &allow),
+                ("403 Forbidden", ""),
+            ] {
+                let said = codex_answered(status, body);
+                assert_eq!(said, unanswered(event).to_string(), "{status} {body}");
+            }
+        }
+
+        #[test]
+        fn a_codex_builds_check_refuses_when_its_post_fails() {
+            let allow = tool_allow(Hook::PreToolUse);
+            for (exit, tries) in [(28, 1), (7, HOOK_RETRIES as usize + 1)] {
+                let dir = tempfile::tempdir().unwrap();
+                let posts = dir.path().join("posts");
+                let script = format!(
+                    "echo post >> '{}'; printf '%s200' '{allow}'; exit {exit}",
+                    posts.display()
+                );
+                standing_in(dir.path(), "sleep", "exit 0");
+                let path = standing_in(dir.path(), "curl", &script);
+                let said = printed(&codex_check_command(Path::new(CURL)), Some(&path));
+                assert_eq!(said, unanswered(Hook::PreToolUse).to_string(), "{exit}");
+                let posts = std::fs::read_to_string(&posts).unwrap();
+                assert_eq!(posts.lines().count(), tries, "{exit}");
             }
         }
 

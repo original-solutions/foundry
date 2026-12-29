@@ -7786,6 +7786,52 @@ mod codex_sessions {
         }
 
         #[tokio::test]
+        async fn a_live_builds_tool_calls_are_answered_with_an_allow_or_a_deny() {
+            let c = Codex::new().await;
+            builder(&c);
+            let worktree = c.f.worktree.path().canonicalize().unwrap();
+            let start = start_for(ProjectId::random());
+            let id =
+                c.f.sessions
+                    .start_factory(c.workspace, &worktree, start, brief("the issue"))
+                    .await
+                    .unwrap();
+            seen(&c.f, id).await;
+            let tree = worktree.display();
+            let ask = async |tool: &str, input: serde_json::Value| {
+                let payload = serde_json::json!({
+                    "hook_event_name": "PreToolUse",
+                    "cwd": messages(&c, id),
+                    "tool_name": tool,
+                    "tool_input": input,
+                });
+                let (status, body) = codex_hooks::answer(&c.f, id, &payload).await;
+                assert_eq!(status, StatusCode::OK, "{tool}");
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            };
+            let patch = |name: &str| {
+                let patch = format!("*** Begin Patch\n*** Add File: {name}\n+x\n*** End Patch");
+                serde_json::json!({"command": patch})
+            };
+
+            let allow = claude::tool_allow(state::Hook::PreToolUse);
+            let open = patch(&format!("{tree}/src/new.rs"));
+            assert_eq!(ask("apply_patch", open).await, allow);
+            let task = serde_json::json!({"message": "look"});
+            assert_eq!(ask("collaborationspawn_agent", task).await, allow);
+            for shut in [format!("{tree}/.codex/config.toml"), "notes.txt".to_owned()] {
+                let answer = ask("apply_patch", patch(&shut)).await;
+                let said = &answer["hookSpecificOutput"];
+                assert_eq!(said["permissionDecision"], "deny", "{answer}");
+                let reason = said["permissionDecisionReason"].as_str().unwrap();
+                assert!(
+                    reason.starts_with(&format!("{shut} is outside")),
+                    "{reason}"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn a_build_is_never_paid_by_a_chatgpt_plan() {
             let c = Codex::new().await;
             builder(&c);

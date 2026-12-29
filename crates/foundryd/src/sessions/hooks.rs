@@ -615,19 +615,25 @@ pub(super) fn seat_decision(
     }
 }
 
-const PATCHED: [&str; 4] = [
-    "*** Add File: ",
-    "*** Update File: ",
-    "*** Delete File: ",
-    "*** Move to: ",
-];
+const UPDATED: &str = "*** Update File: ";
+const MOVED: &str = "*** Move to: ";
+const PATCHED: [&str; 4] = ["*** Add File: ", UPDATED, "*** Delete File: ", MOVED];
 
 fn patched(patch: &str) -> impl Iterator<Item = &str> {
-    patch.lines().filter_map(|line| {
-        let named = PATCHED
+    let mut updating = false;
+    patch.lines().filter_map(move |line| {
+        let line = if updating {
+            line.trim_end()
+        } else {
+            line.trim()
+        };
+        let (header, named) = PATCHED
             .iter()
-            .find_map(|header| line.strip_prefix(header))?;
-        Some(named.trim_end())
+            .find_map(|header| Some((*header, line.strip_prefix(header)?)))?;
+        if header != MOVED {
+            updating = header == UPDATED;
+        }
+        Some(named)
     })
 }
 
@@ -647,6 +653,21 @@ const PATH_FREE: [&str; 15] = [
     "BashOutput",
     "update_plan",
     "write_stdin",
+];
+
+const CODEX_SUB_AGENTS: [&str; 12] = [
+    "spawn_agent",
+    "multi_agent_v1send_input",
+    "multi_agent_v1resume_agent",
+    "multi_agent_v1wait_agent",
+    "multi_agent_v1close_agent",
+    "collaborationspawn_agent",
+    "collaborationsend_message",
+    "collaborationfollowup_task",
+    "collaborationwait_agent",
+    "collaborationinterrupt_agent",
+    "collaborationlist_agents",
+    "list_agent_models",
 ];
 
 fn stuck_naming(what: &str) -> String {
@@ -741,7 +762,7 @@ fn tool_decision(
             Err(whole_suite::REFUSED.into())
         }
         "Bash" => Ok(None),
-        _ if PATH_FREE.contains(&tool) => Ok(None),
+        _ if PATH_FREE.contains(&tool) || CODEX_SUB_AGENTS.contains(&tool) => Ok(None),
         _ => Err(format!(
             "Foundry does not know the tool {tool:?}, so it was refused. Use another tool: {}",
             stuck_naming("tool")
@@ -4555,6 +4576,73 @@ mod a_codex_builds_tools {
         assert_refused(&tree, &shut, refused);
         let moved = patched(&tree, &[first, format!("Move to: {shut}")]);
         assert_refused(&tree, &shut, moved);
+    }
+
+    #[test]
+    fn a_header_codex_reads_with_space_around_it_is_judged() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("src/main.rs"));
+        let shut = text(&tree.worktree.join(".codex/config.toml"));
+        let first = [
+            format!("*** Add File: {open}\n+x"),
+            format!("*** Delete File: {open}"),
+            format!("*** Update File: {open}\n@@\n-a\n+b\n*** Add File: {open}\n+x"),
+            format!("*** Update File: {open}\n@@\n-a\n+b\n*** Delete File: {open}"),
+        ];
+        for first in first {
+            for space in [" ", "\t", "  "] {
+                for header in ["Add", "Update", "Delete"] {
+                    let patch = format!(
+                        "*** Begin Patch\n{first}\n{space}*** {header} File: {shut}{space}\n+y\n*** End Patch"
+                    );
+                    let answer = asked(&tree, "apply_patch", json!({"command": patch}));
+                    assert_refused(&tree, &shut, answer);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_in_a_context_line_of_an_update_names_no_file() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("docs/patches.md"));
+        let hunk = "@@\n *** Add File: /etc/passwd\n-a\n+b";
+        for (moved, rest, allowed) in [
+            (String::new(), "", true),
+            (format!("*** Move to: {open}.old\n"), "", true),
+            (String::new(), "\n*** Add File: /etc/passwd\n+x", false),
+            ("*** Move to: /etc/passwd\n".to_owned(), "", false),
+        ] {
+            let patch = format!(
+                "*** Begin Patch\n*** Update File: {open}\n{moved}{hunk}{rest}\n*** End Patch"
+            );
+            let answer = asked(&tree, "apply_patch", json!({"command": patch}));
+            assert_eq!(answer.is_ok(), allowed, "{moved:?} {rest:?}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn its_sub_agent_tools_are_allowed_by_the_names_codex_gives_its_hooks() {
+        let tree = tree();
+        for tool in [
+            "spawn_agent",
+            "multi_agent_v1send_input",
+            "multi_agent_v1resume_agent",
+            "multi_agent_v1wait_agent",
+            "multi_agent_v1close_agent",
+            "collaborationspawn_agent",
+            "collaborationsend_message",
+            "collaborationfollowup_task",
+            "collaborationwait_agent",
+            "collaborationinterrupt_agent",
+            "collaborationlist_agents",
+            "list_agent_models",
+        ] {
+            assert_eq!(asked(&tree, tool, json!({})), Ok(None), "{tool}");
+        }
+        for tool in ["collaboration", "collaborationrun", "mcp__x__spawn_agent"] {
+            assert!(asked(&tree, tool, json!({})).is_err(), "{tool}");
+        }
     }
 
     #[test]

@@ -1,12 +1,15 @@
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 use foundry_proto::factory::{AgentCan, AgentHeldModel};
 use foundry_proto::settings::is_effort;
 use serde::Deserialize;
 
 use crate::clock::Clock;
-use crate::process::{probed, ran};
+use crate::process::{PROBE_LIMIT, probed, ran};
 use crate::sessions::claude::ClaudeVersion;
 use crate::sessions::codex::{Check, build_check, seat_check};
 use crate::sessions::factory::BuildSources;
@@ -21,6 +24,8 @@ const NO_HOME: &str =
     "this user has no home folder, so the files a build must not read cannot be told";
 pub(crate) const NO_BUILD_ON_A_MAC: &str =
     "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there.";
+
+pub(crate) type Walk = Arc<tokio::sync::Mutex<()>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodexRead {
@@ -57,6 +62,7 @@ pub(crate) fn read(
     codex: &[String],
     home: &Path,
     sources: &Result<BuildSources, String>,
+    walk: &Walk,
     clock: &dyn Clock,
 ) -> Result<CodexRead, String> {
     let (program, args) = codex
@@ -74,7 +80,7 @@ pub(crate) fn read(
         models: listed(&mut command(&["debug", "models"]), clock)
             .map_err(|why| cut(&why, REASON_SHOWN)),
         seat: can(seat_check(codex, home), clock),
-        build: build(codex, home, sources, clock),
+        build: build(codex, home, sources, walk, clock),
     })
 }
 
@@ -82,6 +88,7 @@ fn build(
     codex: &[String],
     home: &Path,
     sources: &Result<BuildSources, String>,
+    walk: &Walk,
     clock: &dyn Clock,
 ) -> AgentCan {
     let no = |why: &str| AgentCan {
@@ -92,8 +99,43 @@ fn build(
         _ if cfg!(target_os = "macos") => no(NO_BUILD_ON_A_MAC),
         Err(why) => no(&cut(why, REASON_SHOWN)),
         Ok(sources) if sources.user_home.is_none() => no(NO_HOME),
-        Ok(sources) => can(build_check(codex, home, sources), clock),
+        Ok(sources) => {
+            let (codex, home, sources) = (codex.to_vec(), home.to_owned(), sources.clone());
+            let check = walked(walk, PROBE_LIMIT, move || {
+                build_check(&codex, &home, &sources)
+            });
+            can(check, clock)
+        }
     }
+}
+
+fn walked<T: Send + 'static>(
+    walk: &Walk,
+    limit: Duration,
+    look: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let late = format!(
+        "the folders beside what a build must not read were not listed in {} s",
+        limit.as_secs()
+    );
+    let Ok(walking) = walk.clone().try_lock_owned() else {
+        return Err(late);
+    };
+    let (send, looked) = channel();
+    std::thread::Builder::new()
+        .name("codex-build-walk".to_owned())
+        .spawn(move || {
+            let send = send;
+            let _walking = walking;
+            drop(send.send(look()));
+        })
+        .map_err(|error| format!("the look at the folders did not start: {error}"))?;
+    looked.recv_timeout(limit).unwrap_or_else(|gone| {
+        Err(match gone {
+            RecvTimeoutError::Timeout => late,
+            RecvTimeoutError::Disconnected => "the look at the folders stopped".to_owned(),
+        })
+    })
 }
 
 fn can(check: Result<Check, String>, clock: &dyn Clock) -> AgentCan {
@@ -244,6 +286,7 @@ pub(crate) mod tests {
             &[codex.display().to_string()],
             &dir.join("home"),
             &of_user(dir.join("user")),
+            &Walk::default(),
             &FakeClock::new(),
         )
     }
@@ -349,7 +392,7 @@ pub(crate) mod tests {
         let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
         let reading = std::thread::spawn({
             let clock = clock.clone();
-            move || read(&command, &home, &no_home(), &*clock)
+            move || read(&command, &home, &no_home(), &Walk::default(), &*clock)
         });
         while calls(dir.path()).len() < 2 && !reading.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -433,7 +476,7 @@ pub(crate) mod tests {
             let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
             let reading = std::thread::spawn({
                 let clock = clock.clone();
-                move || read(&command, &home, &no_home(), &*clock)
+                move || read(&command, &home, &no_home(), &Walk::default(), &*clock)
             });
             while !dir.path().join("codex-sandboxed").exists() && !reading.is_finished() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -585,7 +628,14 @@ pub(crate) mod tests {
             let codex = vec![stand_in(&root, VERSION, "exit 1").display().to_string()];
             let home = root.join("data/codex-models");
 
-            let read = read(&codex, &home, &Ok(sources.clone()), &FakeClock::new()).unwrap();
+            let read = read(
+                &codex,
+                &home,
+                &Ok(sources.clone()),
+                &Walk::default(),
+                &FakeClock::new(),
+            )
+            .unwrap();
 
             assert_eq!(read.build.why, None);
             let ran = std::fs::read_to_string(&kept).unwrap();
@@ -610,6 +660,11 @@ pub(crate) mod tests {
             assert_eq!(bounds["filesystem"][&credentials].as_str(), Some("deny"));
             let told = profile["developer_instructions"].as_str().unwrap();
             assert!(told.contains("/lessons/"), "{told}");
+            assert!(
+                told.contains("This session may only read the file."),
+                "{told}"
+            );
+            assert!(!told.contains("Append it"), "{told}");
         }
 
         #[cfg(target_os = "linux")]
@@ -622,6 +677,7 @@ pub(crate) mod tests {
                 &[codex.display().to_string()],
                 &dir.path().join("home"),
                 &Err("the store is closed".to_owned()),
+                &Walk::default(),
                 &FakeClock::new(),
             )
             .unwrap();
@@ -630,6 +686,63 @@ pub(crate) mod tests {
             assert_eq!(read.build, no("the store is closed"));
             let ran = std::fs::read_to_string(dir.path().join("codex-sandboxed")).unwrap();
             assert!(!ran.contains("foundry-build"), "{ran}");
+        }
+
+        const LATE: &str = "the folders beside what a build must not read were not listed in";
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn folders_still_being_listed_for_the_last_check_report_no_build_and_keep_the_rest() {
+            let dir = tempfile::tempdir().unwrap();
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+            let walk = Walk::default();
+            let last = walk.blocking_lock();
+
+            let read = read(
+                &[codex.display().to_string()],
+                &dir.path().join("home"),
+                &of_user(dir.path().join("user")),
+                &walk,
+                &FakeClock::new(),
+            )
+            .unwrap();
+            drop(last);
+
+            assert!(read.seat.can);
+            let why = format!("codex sandbox did not start: {LATE} 30 s");
+            assert_eq!(read.build, no(&why));
+        }
+
+        #[test]
+        fn a_look_that_hangs_is_left_and_no_second_one_starts_until_it_ends() {
+            let walk = Walk::default();
+            let (free, held) = channel::<()>();
+            let late = Err(format!("{LATE} 0 s"));
+            let limit = Duration::from_millis(50);
+
+            let hung = walked(&walk, limit, move || {
+                let _ = held.recv();
+                Ok(1)
+            });
+            assert_eq!(hung, late);
+            let second = walked(&walk, crate::process::PROBE_LIMIT, || -> Result<i32, _> {
+                panic!("a second look started")
+            });
+            assert_eq!(second, Err(format!("{LATE} 30 s")));
+
+            drop(free);
+            drop(walk.blocking_lock());
+            assert_eq!(walked(&walk, crate::process::PROBE_LIMIT, || Ok(2)), Ok(2));
+        }
+
+        #[test]
+        fn a_look_that_panics_says_it_stopped_and_the_next_one_runs() {
+            let walk = Walk::default();
+            let stopped = walked(&walk, crate::process::PROBE_LIMIT, || -> Result<i32, _> {
+                panic!("the look")
+            });
+            assert_eq!(stopped, Err("the look at the folders stopped".to_owned()));
+            assert_eq!(walked(&walk, crate::process::PROBE_LIMIT, || Ok(2)), Ok(2));
         }
 
         #[cfg(target_os = "linux")]
@@ -679,7 +792,7 @@ pub(crate) mod tests {
             let (home, user) = (dir.path().join("home"), dir.path().join("user"));
             let reading = std::thread::spawn({
                 let clock = clock.clone();
-                move || read(&command, &home, &of_user(user), &*clock)
+                move || read(&command, &home, &of_user(user), &Walk::default(), &*clock)
             });
             while !dir.path().join("asked").exists() && !reading.is_finished() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -705,6 +818,7 @@ pub(crate) mod tests {
                 &[codex.display().to_string()],
                 &dir.path().join("home"),
                 &no_home(),
+                &Walk::default(),
                 &FakeClock::new(),
             )
             .unwrap();
@@ -778,6 +892,7 @@ pub(crate) mod tests {
             &["sh".into(), codex, "extra".into()],
             &home,
             &no_home(),
+            &Walk::default(),
             &FakeClock::new(),
         )
         .unwrap();
@@ -785,7 +900,7 @@ pub(crate) mod tests {
         assert!(calls[0].starts_with("extra --version|"), "{calls:?}");
         assert!(calls[1].starts_with("extra debug models|"), "{calls:?}");
 
-        let error = read(&[], &home, &no_home(), &FakeClock::new()).unwrap_err();
+        let error = read(&[], &home, &no_home(), &Walk::default(), &FakeClock::new()).unwrap_err();
         assert_eq!(error, "no codex command is set");
     }
 }

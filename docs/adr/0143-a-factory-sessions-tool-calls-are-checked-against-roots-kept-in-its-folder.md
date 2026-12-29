@@ -16,6 +16,8 @@ Status: accepted, 2026-12-23
 - **Roots.** The daemon writes a session's roots to `reach.json` in the session's folder when it starts the session, from the same lists as the sandbox block, and reads the file for each call. A restart changes nothing. The session cannot edit the file. A file that is there and cannot be read refuses the call and says to try again.
 - **No roots.** A session with no `reach.json` gets the daemon's older answer, which carries no decision. A session started before this change has settings without the new hook, so it goes on as before. A session with the new hook and no file is refused, because the hook's command prints a deny for any answer that is not a well-formed decision.
 - **Tools with no path.** Allowed: `TodoWrite`, `WebSearch`, `Agent`, `Task`, `Skill`, `ToolSearch`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `TaskOutput`, `TaskStop` and `BashOutput`. Every other name is refused, MCP tools included. That covers tools Claude Code has today and a build does not need, such as `Monitor`, `EnterWorktree` and `AskUserQuestion`.
+- **A Codex build's tools.** The same check answers a Codex build. Also allowed with no path: `update_plan`, `write_stdin`, and the tools of `CODEX_SUB_AGENTS`, which start and message its sub-agents, as `Agent` does for Claude Code. Codex gives a hook a tool's name with its namespace in front and nothing between them, so `spawn_agent` in the namespace `collaboration` arrives as `collaborationspawn_agent`. A sub-agent's own calls go through the same check. `view_image` is checked as a read. `apply_patch` is checked as a write to every file its headers name, read as Codex reads them: white space around a header counts for nothing, except that in an update a line that starts with a space is context.
+- **What a Codex build's hook prints.** Codex takes no output as its go-ahead, so the hook prints nothing when the daemon's answer is exactly the allow, and a deny for anything else.
 - **Read-only sessions.** The review, arbiter and Director sessions have no write root and no sandbox, so `Bash` and the three write tools are refused there as well as left out of their tool lists.
 - **Skill commands.** `PreSkillShellCommand` is allowed in a session with a sandbox, because the contract tests found such a command runs inside it (A18). It is refused in one without.
 - **Paths.** The daemon follows links itself, one part at a time, and checks where the path ends. It refuses a path it could read differently from Claude Code: one that starts with `~`, starts or ends with white space, holds a NUL, or is not in Unicode's composed form. A path with `..` must be inside the roots both when `..` is followed through links and when it is removed from the text first. Closed and denied paths match in any letter case, as a macOS disk does.
@@ -37,8 +39,8 @@ Status: accepted, 2026-12-23
 
 ## Code
 
-- `crates/foundryd/src/sessions/claude.rs`: `Reach`, `reach`, `write_reach`, `read_reach`, `check_command`, `blocking_hook`, `is_own_saved_output`
-- `crates/foundryd/src/sessions/hooks.rs`: `decided`, `tool_decision`, `PATH_FREE`, `Paths`, `in_any_case`, `is_same_file_as_any`, `follow`, `has_no_fixed_target`, `fetched_host`, `host_outside`
+- `crates/foundryd/src/sessions/claude.rs`: `Reach`, `reach`, `write_reach`, `read_reach`, `check_command`, `codex_check_command`, `blocking_hook`, `is_own_saved_output`
+- `crates/foundryd/src/sessions/hooks.rs`: `decided`, `tool_decision`, `PATH_FREE`, `CODEX_SUB_AGENTS`, `patched`, `Paths`, `in_any_case`, `is_same_file_as_any`, `follow`, `has_no_fixed_target`, `fetched_host`, `host_outside`
 - `crates/foundryd/src/sessions/mod.rs`: `start_kind_with_terminal`
 - `crates/foundryd/src/factory/placing.rs`: `not_held`
 - `crates/foundry-proto/src/messages.rs`: `SANDBOX_SINCE`

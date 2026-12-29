@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod contract_support;
+#[path = "../src/sessions/opened.rs"]
+mod opened;
 
 use contract_support::{
     filled, git, on_path, placeholders, plain, printable, send_all, terminal_replies, write,
@@ -279,87 +281,29 @@ fn on_this_system(profile: &str) -> String {
 }
 
 fn opened_around_the_denied(profile: &str) -> String {
-    let entry = |line: &str| -> Option<(PathBuf, bool)> {
+    let entry = |line: &str| -> Option<(String, &'static str)> {
         let (path, access) = line.split_once(" = ")?;
-        let path = serde_json::from_str::<PathBuf>(path).ok()?;
-        ["\"read\"", "\"write\"", "\"deny\""]
-            .contains(&access)
-            .then(|| (path, access == "\"deny\""))
+        let path = serde_json::from_str::<String>(path).ok()?;
+        let access = ["read", "write", "deny"]
+            .into_iter()
+            .find(|known| access == format!("\"{known}\""))?;
+        (path == ":root" || Path::new(&path).is_absolute()).then_some((path, access))
     };
-    let entries: Vec<_> = profile.lines().filter_map(entry).collect();
-    let mut denied = BTreeSet::new();
-    let a_denied_file = |(path, denied): &&(PathBuf, bool)| *denied && path.is_absolute();
-    for (path, _) in entries.iter().filter(a_denied_file) {
-        denied.extend(with_links_followed(path));
-    }
-    let mut around = Vec::new();
-    open_around(Path::new("/"), &denied, &mut around);
-    around.retain(|path| !entries.iter().any(|(named, _)| named == Path::new(path)));
+    let named = profile.lines().filter_map(entry).collect();
+    let opened = opened::around_the_denied(named).unwrap();
     let mut lines = Vec::new();
     for line in profile.lines() {
         match entry(line) {
-            Some((path, _)) if path == Path::new(":root") => {
-                lines.push("\":minimal\" = \"read\"".to_string());
-                let open = |path: &String| format!("{} = \"read\"", Value::from(path.as_str()));
-                lines.extend(around.iter().map(open));
-            }
-            Some((folder, true))
-                if entries
+            Some((path, _)) if path == ":root" => lines.extend(
+                opened
                     .iter()
-                    .any(|(path, denied)| !denied && path.starts_with(&folder)) => {}
-            _ => lines.push(line.to_string()),
+                    .map(|(path, access)| format!("{} = \"{access}\"", Value::from(path.as_str()))),
+            ),
+            Some(_) => {}
+            None => lines.push(line.to_string()),
         }
     }
     lines.join("\n") + "\n"
-}
-
-fn with_links_followed(path: &Path) -> Vec<PathBuf> {
-    let mut names = vec![path.to_path_buf()];
-    let mut at = 0;
-    while let Some(name) = names.get(at).cloned() {
-        at += 1;
-        let above: Vec<_> = name.ancestors().collect();
-        let link = above
-            .into_iter()
-            .rev()
-            .find_map(|above| Some((above, std::fs::read_link(above).ok()?)));
-        let Some((link, target)) = link else {
-            continue;
-        };
-        let target = link.parent().unwrap().join(target);
-        let next = without_dots(&target.join(name.strip_prefix(link).unwrap()));
-        if !names.contains(&next) {
-            assert!(names.len() < 40, "{path:?} leads through too many links");
-            names.push(next);
-        }
-    }
-    names
-}
-
-fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
-    let held = std::fs::read_dir(folder).unwrap();
-    let mut held: Vec<PathBuf> = held.map(|held| held.unwrap().path()).collect();
-    held.sort();
-    for path in held {
-        let Ok(real) = path.canonicalize() else {
-            continue;
-        };
-        let of_the_sandbox = ["/dev", "/proc"].map(Path::new);
-        let mut closed = denied.iter().map(PathBuf::as_path).chain(of_the_sandbox);
-        if closed.any(|closed| real.starts_with(closed)) {
-            continue;
-        }
-        if denied.iter().any(|denied| denied.starts_with(&real)) {
-            if real == path {
-                open_around(&path, denied, into);
-            }
-            continue;
-        }
-        let name = path
-            .to_str()
-            .filter(|name| !name.contains(['*', '?', '[', ']']));
-        into.extend(name.map(str::to_string));
-    }
 }
 
 fn denied_in_home(profile: &str) -> Vec<String> {

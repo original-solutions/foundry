@@ -70,6 +70,7 @@ mod hooks;
 mod limit;
 pub(crate) mod links;
 pub mod message;
+mod opened;
 pub mod result_line;
 pub mod state;
 #[cfg(test)]
