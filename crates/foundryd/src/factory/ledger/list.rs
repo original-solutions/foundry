@@ -971,6 +971,30 @@ mod tests {
         assert_eq!(reported(&store), [false]);
     }
 
+    mod a_comment_sent_over_a_reported_pull_request {
+        use super::*;
+
+        #[test]
+        fn is_a_report_taken_back_until_every_try_of_the_send_is_refused() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            let opened = || Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            };
+            assert!(write(opened()));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(write(step("send-refused forward-comment 101")));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(step("send-typed forward-comment 101")));
+            assert!(write(opened()));
+        }
+    }
+
     #[test]
     fn every_confirmed_unfinished_run_holds_a_slot_but_one_waiting_in_pr_open() {
         assert!(holds_slot(&info(softfac(1), Some(State::Building), true)));

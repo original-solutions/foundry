@@ -6633,6 +6633,99 @@ mod tests {
         world.reads()
     }
 
+    fn reported(world: &World) {
+        world.rig.write(
+            &world.run,
+            Event::PrOpened {
+                pr: 12,
+                url: "https://github.com/rawphp/softfac/pull/12".into(),
+            },
+        );
+    }
+
+    mod a_send_that_overtakes_a_reported_pull_request {
+        use super::*;
+
+        fn sends(world: &World) -> usize {
+            world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, Call::Send { .. }))
+                .count()
+        }
+
+        #[test]
+        fn is_not_made_once_the_run_waits_in_the_gate_queue_or_for_the_checks() {
+            for asked in [
+                "gate-queued 1 gate 1000".to_string(),
+                format!("ci-waiting 1 {HEAD} 1 1000 {HEAD}"),
+            ] {
+                let world = forwarding();
+                instructor_activity(&world);
+                reported(&world);
+                world.rig.step(&world.run, &asked);
+                allow(&world, 2);
+                assert_eq!(forward_in(&world), skipped(Skip::NotBuilding), "{asked}");
+                assert_eq!(sends(&world), 0, "{asked}");
+                assert_eq!(activity_reads(&world), Vec::<String>::new(), "{asked}");
+                assert!(world.seen().pr_reported, "{asked}");
+            }
+        }
+
+        #[test]
+        fn refused_for_good_leaves_the_pull_request_reported() {
+            let world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, false));
+            assert!(world.seen().pr_reported);
+        }
+
+        #[test]
+        fn is_held_back_while_the_session_cannot_take_it() {
+            let mut world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.view = building_view(SessionState::Working, Some((1, 1)));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, true));
+            assert_eq!(sends(&world), 0);
+            assert!(world.seen().pr_reported);
+        }
+
+        #[test]
+        fn is_not_waited_for_when_the_session_has_ended() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let mut world = forwarding();
+                script(&world, vec![bare_comment("101", "tom", "one")], None);
+                reported(&world);
+                world.rig.view = building_view(state, Some((1, 1)));
+                assert_eq!(forward_in(&world), skipped(Skip::SessionGone), "{state:?}");
+                assert_eq!(sends(&world), 0);
+            }
+        }
+
+        #[test]
+        fn whose_comment_is_gone_before_it_landed_gives_the_report_back() {
+            let world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: None,
+            }));
+            assert!(forward(&world.ctx(), &world.run).is_err());
+            assert!(!world.seen().pr_reported);
+            script(&world, vec![], None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(world.seen().pr_reported);
+        }
+    }
+
     /// A building run's and a `pr-open` run's reads of their issue, from the pass's snapshot,
     /// and the reads that repeat only when the issue's `updatedAt` moves or a timer is due.
     mod reads_from_the_snapshot {
@@ -8640,19 +8733,15 @@ mod tests {
         }
 
         #[test]
-        fn a_reported_pull_request_holds_instructor_comments_back() {
+        fn a_reported_pull_request_is_sent_instructor_comments_until_its_gate_is_asked_for() {
             let world = forwarding();
             instructor_activity(&world);
-            world.rig.write(
-                &world.run,
-                Event::PrOpened {
-                    pr: 12,
-                    url: URL12.into(),
-                },
-            );
+            reported(&world);
             allow(&world, 2);
-            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
-            assert_eq!(sends(&world), 0);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(sends(&world), 1);
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(!world.seen().pr_reported);
         }
 
         #[test]

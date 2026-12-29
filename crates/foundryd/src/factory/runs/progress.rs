@@ -315,6 +315,7 @@ pub struct Seen {
     /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate.
     pub pr_reported: bool,
     pub pr_reported_ms: Option<u64>,
+    pub gate_asked: bool,
     /// The ordinal in the newest `result-line-reminding` step: a reminder send was started.
     pub reminding: Option<u32>,
     /// A `result-line-reminded` step: the session has had its one reminder.
@@ -2487,6 +2488,88 @@ mod tests {
             ]);
             assert_eq!(seen.opened, [12]);
             assert!(seen.pr_reported);
+        }
+
+        fn reported_at(ms: u64) -> Line {
+            line(ms, "pr_opened", json!({"pr": 12, "url": URL}))
+        }
+
+        #[test]
+        fn is_not_reported_from_the_intent_of_a_forward_until_the_session_reports_again() {
+            let intent = "send-intent forward-comment 101 1";
+            let typed = "send-typed forward-comment 101";
+            let mut lines = vec![reported_at(1), step(2, intent)];
+            assert!(!seen_of(&lines).pr_reported);
+            assert_eq!(seen_of(&lines).pr_reported_ms, None);
+            lines.push(step(3, typed));
+            assert!(!seen_of(&lines).pr_reported);
+            lines.push(reported_at(4));
+            assert!(seen_of(&lines).pr_reported);
+            assert_eq!(seen_of(&lines).pr_reported_ms, Some(4));
+        }
+
+        #[test]
+        fn is_reported_again_as_it_was_when_every_try_of_the_forward_was_refused() {
+            let intent = "send-intent forward-comment 101 1";
+            let refused = "send-refused forward-comment 101";
+            let seen = seen_of(&[
+                reported_at(1),
+                step(2, intent),
+                step(3, intent),
+                step(4, refused),
+                step(5, refused),
+            ]);
+            assert!(seen.pr_reported);
+            assert_eq!(seen.pr_reported_ms, Some(1));
+            assert!(
+                !seen_of(&[
+                    reported_at(1),
+                    step(2, intent),
+                    step(3, intent),
+                    step(4, refused)
+                ])
+                .pr_reported
+            );
+        }
+
+        #[test]
+        fn stays_reported_over_a_send_that_forwards_nothing() {
+            let seen = seen_of(&[reported_at(1), step(2, "send-intent nudge-1 1")]);
+            assert!(seen.pr_reported);
+        }
+
+        #[test]
+        fn has_its_gate_asked_for_from_the_first_wait_until_the_session_works_again() {
+            assert!(!seen_of(&[reported_at(1)]).gate_asked);
+            for asked in [
+                "gate-queued 1 gate 1000",
+                "gate-waiting 1",
+                "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+                "checks-waiting 1 1000",
+                "gate-could-not-run 1 1 5 - disk full",
+            ] {
+                assert!(
+                    seen_of(&[reported_at(1), step(2, asked)]).gate_asked,
+                    "{asked}"
+                );
+            }
+            let queued = vec![reported_at(1), step(2, "gate-queued 1 gate 1000")];
+            for again in [
+                line(3, "gate_sent_back", json!({"attempt": 1, "run_ordinal": 1})),
+                reported_at(3),
+                moved(3, "pr-open", "building"),
+                line(
+                    3,
+                    "session_interrupted",
+                    json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": false, "ended_in_pass": 0}),
+                ),
+            ] {
+                assert!(
+                    !seen_of(&plus(&queued, vec![again.clone()])).gate_asked,
+                    "{}",
+                    again.event
+                );
+            }
         }
 
         #[test]
