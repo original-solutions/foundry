@@ -13650,6 +13650,256 @@ mod tests {
                 review_state(&fake, REPO, 7).unwrap_err();
             }
         }
+
+        mod review_gate_threads {
+            use super::*;
+
+            const EPOCH: &str = "4f305767081b242b7f0f311d77fb88ebdb3282eb";
+
+            fn finding(severity: &str, more: &[&str]) -> String {
+                let mut parts = vec![
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                    format!("**The warning repeats on every pass** · {severity}"),
+                    "Scenario: GitHub keeps refusing the delete.".to_owned(),
+                    "Fix: Warn only when the text changes.".to_owned(),
+                ];
+                parts.extend(more.iter().map(|part| (*part).to_owned()));
+                parts.join("\n\n")
+            }
+
+            fn marked(marker: &str) -> String {
+                format!("{marker}\n\n**A title** · nit\n\nScenario: x")
+            }
+
+            fn comments(total: u64, typename: &str, body: &str) -> Value {
+                json!({
+                    "totalCount": total,
+                    "nodes": [{"body": body, "author": {"__typename": typename}}],
+                })
+            }
+
+            fn open(comments: Value) -> Value {
+                json!({"isResolved": false, "comments": comments})
+            }
+
+            fn bot(body: &str) -> Value {
+                open(comments(1, "Bot", body))
+            }
+
+            fn read(nodes: Vec<Value>) -> ReviewState {
+                let fake = FakeTracker::new();
+                fake.on(
+                    state_call(THREADS_QUERY, None),
+                    state_page("reviewThreads", json!(nodes), None),
+                );
+                fake.on(state_call(LATEST_REVIEWS_QUERY, None), reviews(&[], None));
+                review_state(&fake, REPO, 7).unwrap()
+            }
+
+            fn assert_blocks(node: Value) {
+                let got = read(vec![node.clone()]);
+                assert_eq!(got.threads, [false], "{node}");
+                assert_eq!(got.unresolved_threads(), 1, "{node}");
+            }
+
+            fn assert_does_not_block(node: Value) {
+                let got = read(vec![node.clone()]);
+                assert_eq!(got.threads, [true], "{node}");
+                assert_eq!(got.unresolved_threads(), 0, "{node}");
+            }
+
+            #[test]
+            fn the_query_asks_for_the_first_comment_its_author_and_how_many_there_are() {
+                assert!(THREADS_QUERY.contains(
+                    "nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename } } } }"
+                ));
+            }
+
+            #[test]
+            fn nit_fixed_and_settled_findings_leave_no_unresolved_thread() {
+                let got = read(vec![
+                    bot(&finding("nit", &[])),
+                    bot(&finding("action", &["fixed in 4f30576"])),
+                    bot(&finding("blocker", &["settled: the caller checks it"])),
+                ]);
+                assert_eq!(got.threads, [true, true, true]);
+                assert_eq!(got.unresolved_threads(), 0);
+            }
+
+            #[test]
+            fn a_fix_or_a_settlement_counts_in_any_paragraph_after_the_title() {
+                for paragraph in [
+                    "fixed in 4f30576",
+                    &format!("fixed in {EPOCH}"),
+                    "  fixed in 4f30576  ",
+                    "settled:",
+                    "settled: a person said so\non the pull request",
+                ] {
+                    for severity in ["action", "blocker"] {
+                        assert_does_not_block(bot(&finding(severity, &[paragraph])));
+                        assert_does_not_block(bot(&finding(severity, &[paragraph, "Also: a"])));
+                    }
+                }
+            }
+
+            #[test]
+            fn space_around_the_marker_and_the_title_does_not_matter() {
+                let marker = format!("<!-- review-gate-v2:finding {EPOCH} f1 -->");
+                for body in [
+                    format!("\n\n  {marker}  \n\n\n\n**A title** · nit  \n\nScenario: x"),
+                    format!("{marker}\n**A title** · nit\n\nScenario: x"),
+                    finding("nit", &[]).replace('\n', "\r\n"),
+                    finding("action", &["fixed in 4f30576"]).replace('\n', "\r\n"),
+                ] {
+                    assert_does_not_block(bot(&body));
+                }
+            }
+
+            #[test]
+            fn a_thread_that_is_no_review_gate_finding_blocks() {
+                for body in [
+                    "",
+                    "Please rename this · nit",
+                    "Please rename this\n\nA title · nit\n\nfixed in 4f30576",
+                    "settled: we talked about it",
+                ] {
+                    assert_blocks(bot(body));
+                    assert_blocks(open(comments(1, "User", body)));
+                }
+            }
+
+            #[test]
+            fn an_open_action_or_blocker_blocks() {
+                for severity in ["action", "blocker"] {
+                    for more in [
+                        &[][..],
+                        &["fixed in 4f3057"],
+                        &["fixed in 4F30576"],
+                        &["fixed in main123"],
+                        &[&format!("fixed in {EPOCH}0")],
+                        &["fixed in 4f30576 or so"],
+                        &["It was fixed in 4f30576"],
+                        &["Not settled: ask again"],
+                        &["Another line · nit"],
+                    ] {
+                        assert_blocks(bot(&finding(severity, more)));
+                    }
+                    assert_blocks(bot(
+                        &finding(severity, &["Also · nit"]).replace('\n', "\r\n")
+                    ));
+                }
+            }
+
+            #[test]
+            fn a_title_that_reads_as_a_fix_or_a_settlement_blocks() {
+                for title in ["fixed in 4f30576", "settled: **A title** · action"] {
+                    let marker = format!("<!-- review-gate-v2:finding {EPOCH} f1 -->");
+                    assert_blocks(bot(&format!("{marker}\n\n{title}\n\nScenario: x")));
+                }
+            }
+
+            #[test]
+            fn a_marker_that_is_not_exact_or_not_first_blocks() {
+                for marker in [
+                    String::new(),
+                    "<!-- review-gate-v2:finding -->".to_owned(),
+                    format!("<!-- review-gate-v2:finding {EPOCH} -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH}  -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 f2 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f\t1 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f>1 -->"),
+                    format!("<!-- review-gate-v2:finding {} f1 -->", &EPOCH[1..]),
+                    format!("<!-- review-gate-v2:finding {EPOCH}0 f1 -->"),
+                    format!(
+                        "<!-- review-gate-v2:finding {} f1 -->",
+                        EPOCH.to_uppercase()
+                    ),
+                    format!("<!-- review-gate-v2:finding g{} f1 -->", &EPOCH[1..]),
+                    format!("<!-- review-gate-v2:state {EPOCH} f1 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 --> and more"),
+                    format!("> <!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                    format!("Look:\n\n<!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                ] {
+                    assert_blocks(bot(&marked(&marker)));
+                }
+                assert_blocks(bot(&format!("<!-- review-gate-v2:finding {EPOCH} f1 -->")));
+            }
+
+            fn passing_bodies() -> [String; 3] {
+                [
+                    finding("nit", &[]),
+                    finding("action", &["fixed in 4f30576"]),
+                    finding("action", &["settled: known"]),
+                ]
+            }
+
+            #[test]
+            fn a_reply_blocks() {
+                for body in passing_bodies() {
+                    for total in [0, 2, 3] {
+                        assert_blocks(open(comments(total, "Bot", &body)));
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_whose_author_is_not_a_bot_blocks() {
+                for body in passing_bodies() {
+                    for typename in ["User", "Mannequin", "Organization", "bot", ""] {
+                        assert_blocks(open(comments(1, typename, &body)));
+                    }
+                    for author in [
+                        Value::Null,
+                        json!({}),
+                        json!({"login": "app"}),
+                        json!("Bot"),
+                    ] {
+                        assert_blocks(open(
+                            json!({"totalCount": 1, "nodes": [{"body": body, "author": author}]}),
+                        ));
+                    }
+                    assert_blocks(open(json!({"totalCount": 1, "nodes": [{"body": body}]})));
+                }
+            }
+
+            #[test]
+            fn comments_that_are_missing_empty_or_malformed_block_and_the_rest_is_still_read() {
+                let author = json!({"__typename": "Bot"});
+                let node = json!({"body": finding("nit", &[]), "author": author});
+                for broken in [
+                    Value::Null,
+                    json!({}),
+                    json!([]),
+                    json!("one"),
+                    json!({"totalCount": 1}),
+                    json!({"totalCount": 1, "nodes": []}),
+                    json!({"totalCount": 1, "nodes": null}),
+                    json!({"totalCount": 1, "nodes": [null]}),
+                    json!({"totalCount": 1, "nodes": [{"author": author}]}),
+                    json!({"totalCount": 1, "nodes": [{"body": null, "author": author}]}),
+                    json!({"nodes": [node]}),
+                    json!({"totalCount": null, "nodes": [node]}),
+                    json!({"totalCount": "1", "nodes": [node]}),
+                ] {
+                    assert_blocks(open(broken.clone()));
+                    let resolved = json!({"isResolved": true, "comments": broken});
+                    assert_eq!(read(vec![resolved]).threads, [true]);
+                }
+                assert_blocks(json!({"isResolved": false}));
+            }
+
+            #[test]
+            fn one_blocking_thread_among_passing_ones_still_counts() {
+                let got = read(vec![
+                    bot(&finding("nit", &[])),
+                    bot(&finding("action", &[])),
+                    open(comments(1, "User", "Why?")),
+                    json!({"isResolved": true, "comments": comments(4, "User", "Done")}),
+                ]);
+                assert_eq!(got.threads, [true, false, false, true]);
+                assert_eq!(got.unresolved_threads(), 2);
+            }
+        }
     }
 
     mod an_instructor_wrote {
