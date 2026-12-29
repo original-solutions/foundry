@@ -2835,6 +2835,7 @@ mod rig {
         assert_eq!(lines, tests);
         let mut known: BTreeSet<_> = (1..=12).map(|n| format!("R{n}")).collect();
         known.insert("Events".to_string());
+        known.insert("Seat".to_string());
         assert_eq!(rows, known);
         for event in EVENTS {
             assert!(page.contains(&format!("### `{event}`")), "{event}");
