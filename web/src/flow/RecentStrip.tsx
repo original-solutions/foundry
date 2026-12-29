@@ -53,7 +53,9 @@ export function RecentStrip({
   onLost: () => void;
 }) {
   const shown = resolveRecent(useRecent(), board, statuses).filter((recent) => "card" in recent || settled);
-  if (shown.length === 0) return null;
+  const [first, second] = shown;
+  if (!first) return null;
+  if (!second && "card" in first && idOf(first.card) === current) return null;
   const click = (card: FlowCard, id: string, event: MouseEvent) => {
     if (event.metaKey || event.ctrlKey) {
       promoteRecent(id);
