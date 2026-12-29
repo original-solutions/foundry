@@ -393,7 +393,7 @@ pub fn ci_results_comment(checks: &[CheckStatus], attempt: u32, head_sha: &str) 
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-mod tests {
+pub(in crate::factory) mod tests {
     use super::*;
     use crate::factory::config::{Autonomy, Limits, MergeConfig, Review};
     use crate::factory::github::CheckState;
@@ -985,7 +985,11 @@ mod tests {
         }
 
         /// [`run_setup`] under `shell`, or `None` when the machine has no such shell.
-        fn run_setup_in(shell: &str, stub: &str, commands: &[&str]) -> Option<(String, i32)> {
+        pub(super) fn run_setup_in(
+            shell: &str,
+            stub: &str,
+            commands: &[&str],
+        ) -> Option<(String, i32)> {
             let script = format!("exec 2>&1\n{stub}\n{}", crate::workspaces::setup_limited());
             let ran = match std::process::Command::new(shell)
                 .arg("-c")
@@ -1007,7 +1011,7 @@ mod tests {
 
         /// The shells a test runs the setup under: `/bin/sh`, and `bash` where there is one,
         /// which stands in for macOS's `/bin/sh`.
-        const SHELLS: [&str; 2] = ["/bin/sh", "bash"];
+        pub(super) const SHELLS: [&str; 2] = ["/bin/sh", "bash"];
 
         #[test]
         fn the_real_setup_prints_only_the_commands_own_lines_and_its_own_for_a_failure() {
@@ -1146,6 +1150,185 @@ mod tests {
                 (Some("sleep 3187"), RAN_TOO_LONG),
                 "{tail:?}"
             );
+        }
+    }
+
+    pub(in crate::factory) mod out_of_memory {
+        use super::results::{SHELLS, run_setup_in};
+        use super::*;
+        use std::path::Path;
+
+        pub(in crate::factory) struct Counted {
+            dir: tempfile::TempDir,
+        }
+
+        impl Counted {
+            pub(in crate::factory) fn at(kills: u32) -> Self {
+                let counted = Self::unreadable();
+                std::fs::write(counted.vmstat(), Self::text(kills)).unwrap();
+                counted
+            }
+
+            fn unreadable() -> Self {
+                Self {
+                    dir: tempfile::tempdir().unwrap(),
+                }
+            }
+
+            fn text(kills: u32) -> String {
+                format!("pgfault 900\noom_kill {kills}\noom_kill_other 77\n")
+            }
+
+            fn vmstat(&self) -> std::path::PathBuf {
+                self.dir.path().join("vmstat")
+            }
+
+            fn sets(path: &Path, kills: u32) -> String {
+                format!("printf 'oom_kill {kills}\\n' > '{}'", path.display())
+            }
+
+            pub(in crate::factory) fn rises_to(&self, kills: u32) -> String {
+                Self::sets(&self.vmstat(), kills)
+            }
+
+            fn stub(&self) -> String {
+                format!(
+                    "awk() {{ case \"$*\" in *' /proc/vmstat') command awk \"$1\" '{}';; *) command awk \"$@\";; esac; }}",
+                    self.vmstat().display()
+                )
+            }
+
+            pub(in crate::factory) fn run_in(
+                &self,
+                shell: &str,
+                more: &str,
+                commands: &[&str],
+            ) -> Option<(String, i32)> {
+                run_setup_in(shell, &format!("{}\n{more}", self.stub()), commands)
+            }
+        }
+
+        fn line(command: &str) -> String {
+            format!("setup: the machine killed a process for lack of memory while {command} ran\n")
+        }
+
+        #[test]
+        fn the_real_setup_says_the_count_rose_while_a_command_that_failed_ran() {
+            for shell in SHELLS {
+                let counted = Counted::at(9);
+                let command = format!("echo boom; {}; exit 101", counted.rises_to(10));
+                let Some((tail, code)) = counted.run_in(shell, "", &["echo fine", &command]) else {
+                    continue;
+                };
+                assert_eq!(code, 101, "{shell}: {tail:?}");
+                assert_eq!(
+                    tail,
+                    format!(
+                        "$ echo fine\nfine\n$ {command}\nboom\n{}setup failed: {command} exited 101\n",
+                        line(&command)
+                    ),
+                    "{shell}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_real_setup_prints_what_it_always_did_when_the_count_did_not_rise() {
+            for shell in SHELLS {
+                let counted = Counted::at(12);
+                let Some((tail, code)) = counted.run_in(shell, "", &["echo boom; exit 3"]) else {
+                    continue;
+                };
+                assert_eq!(code, 3, "{shell}: {tail:?}");
+                assert_eq!(
+                    tail, "$ echo boom; exit 3\nboom\nsetup failed: echo boom; exit 3 exited 3\n",
+                    "{shell}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_real_setup_does_not_blame_a_command_for_a_rise_during_the_one_before_it() {
+            for shell in SHELLS {
+                let counted = Counted::at(9);
+                let first = counted.rises_to(10);
+                let Some((tail, code)) = counted.run_in(shell, "", &[&first, "exit 3"]) else {
+                    continue;
+                };
+                assert_eq!(code, 3, "{shell}: {tail:?}");
+                assert_eq!(
+                    tail,
+                    format!("$ {first}\n$ exit 3\nsetup failed: exit 3 exited 3\n"),
+                    "{shell}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_real_setup_prints_what_it_always_did_when_the_command_passed() {
+            for shell in SHELLS {
+                let counted = Counted::at(4);
+                let command = counted.rises_to(5);
+                let Some((tail, code)) = counted.run_in(shell, "", &[&command]) else {
+                    continue;
+                };
+                assert_eq!(code, 0, "{shell}: {tail:?}");
+                assert_eq!(tail, format!("$ {command}\nsetup passed\n"), "{shell}");
+            }
+        }
+
+        #[test]
+        fn the_real_setup_prints_what_it_always_did_when_the_count_cannot_be_read() {
+            for shell in SHELLS {
+                let never = Counted::unreadable();
+                let appears = Counted::unreadable();
+                let goes = Counted::at(4);
+                let cases = [
+                    (&never, "exit 3".to_string()),
+                    (&appears, format!("{}; exit 3", appears.rises_to(5))),
+                    (&goes, format!("rm '{}'; exit 3", goes.vmstat().display())),
+                ];
+                for (counted, command) in cases {
+                    let Some((tail, code)) = counted.run_in(shell, "", &[&command]) else {
+                        continue;
+                    };
+                    assert_eq!(code, 3, "{shell}: {tail:?}");
+                    assert_eq!(
+                        tail,
+                        format!("$ {command}\nsetup failed: {command} exited 3\n"),
+                        "{shell}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn the_real_setup_prints_what_it_always_did_for_a_command_past_its_limit() {
+            for shell in SHELLS {
+                let counted = Counted::at(4);
+                let printed = counted.dir.path().join("printed");
+                let command = format!(
+                    "{}; : > '{}'; exec sleep 3191",
+                    counted.rises_to(5),
+                    printed.display()
+                );
+                let sleep = format!(
+                    "sleep() {{ n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do command sleep 0.01; n=$((n + 1)); done; }}",
+                    printed.display()
+                );
+                let Some((tail, code)) = counted.run_in(shell, &sleep, &[&command]) else {
+                    continue;
+                };
+                assert_eq!(code, TIMED_OUT, "{shell}: {tail:?}");
+                assert_eq!(
+                    tail,
+                    format!(
+                        "$ {command}\nsetup failed: {command} ran past {} s and was stopped\n",
+                        COMMAND_LIMIT.as_secs()
+                    ),
+                    "{shell}"
+                );
+            }
         }
     }
 
