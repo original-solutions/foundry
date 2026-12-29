@@ -77,9 +77,6 @@ pub const NOT_KEPT: &str = "The login worked, but the account could not be kept 
 
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
-pub const NO_GROK: &str =
-    "Grok is not installed on this machine. Install it there, then start the sign-in again.";
-
 pub const GROK_NOT_SIGNED_IN: &str = "The sign-in ended before Grok was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const GROK_AGAIN_NOT_SIGNED_IN: &str =
@@ -238,8 +235,6 @@ pub enum SignInError {
     Order(#[from] NotOrdered),
     #[error("Foundry could not reach the rest of the fleet. Try again.")]
     Unreached,
-    #[error("{NO_GROK}")]
-    NoGrok,
     #[error("this Foundry was given no way to run Grok")]
     GrokUnset,
 }
@@ -254,6 +249,10 @@ pub enum GrokRemoval {
 type Set = Vec<(String, String)>;
 
 type Wrap = fn(Vec<String>, &[(String, String)]) -> Vec<String>;
+
+fn unwrapped(argv: Vec<String>, _: &[(String, String)]) -> Vec<String> {
+    argv
+}
 
 #[derive(Clone, Copy)]
 pub struct GrokHome {
@@ -651,7 +650,7 @@ impl SignIns {
             &[]
         };
         let (installer, agy) = (&self.inner.installers().antigravity, self.inner.agy());
-        let (terminal, install) = match self.hold(installer, agy, argv, env).await {
+        let (terminal, install) = match self.hold(installer, agy, argv, env, unwrapped).await {
             Ok(held) => held,
             Err(error) => {
                 remove(dir).await;
@@ -675,9 +674,6 @@ impl SignIns {
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
         let Grok { command, home } = inner.grok.get().ok_or(SignInError::GrokUnset)?;
-        if not_installed(command).await {
-            return Err(SignInError::NoGrok);
-        }
         let id = AccountId::random();
         let again = inner.grok_labelled(label).await?;
         let dir = match &again {
@@ -700,14 +696,17 @@ impl SignIns {
             "--oauth"
         };
         argv.extend(["login".to_owned(), way.to_owned()]);
-        let argv = (home.wrapped)(argv, &env);
-        let terminal = match inner.terminals.hold(&argv, &env).await {
-            Ok(terminal) => terminal,
+        let installer = &inner.installers().grok;
+        let held = self
+            .hold(installer, command, argv, &env, home.wrapped)
+            .await;
+        let (terminal, install) = match held {
+            Ok(held) => held,
             Err(error) => {
                 if first {
                     remove(dir).await;
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
         let login = GrokLogin { dir, before };
@@ -715,9 +714,10 @@ impl SignIns {
         inner.opened(id, terminal, standing);
         let (inner, label) = (inner.clone(), label.to_owned());
         tokio::spawn(async move {
+            let ended = inner.grok_ends(id, terminal, &login, install).await;
             let outcome = match again {
-                Some(record) => inner.follow_grok_again(id, terminal, &login, record).await,
-                None => inner.follow_new_grok(id, terminal, login, label).await,
+                Some(record) => inner.follow_grok_again(id, ended, record).await,
+                None => inner.follow_new_grok(id, ended, login.dir, label).await,
             };
             inner.settled(id, outcome).await;
         });
@@ -755,11 +755,12 @@ impl SignIns {
         program: &[String],
         argv: Vec<String>,
         env: &[(String, String)],
+        wrap: Wrap,
     ) -> Result<(TerminalId, Option<Install>), SignInError> {
         let terminals = &self.inner.terminals;
         let missing = match program.first() {
             Some(name) if not_installed(program).await => name,
-            _ => return Ok((terminals.hold(&argv, env).await?, None)),
+            _ => return Ok((terminals.hold(&wrap(argv, env), env).await?, None)),
         };
         let scratch = self.inner.dir.join(AccountId::random().to_string());
         let made = scratch.clone();
@@ -767,7 +768,7 @@ impl SignIns {
             .await
             .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
             .map_err(|error| SignInError::Folder(error.kind()))?;
-        let argv = installer.then(missing, &scratch, &argv);
+        let argv = wrap(installer.then(missing, &scratch, &argv, env), env);
         match terminals.hold(&argv, env).await {
             Ok(terminal) => {
                 let name = installer.name;
@@ -795,7 +796,7 @@ impl SignIns {
         };
         let made_here = standing.is_none();
         let (installer, program) = self.inner.cli(&signing);
-        let (terminal, install) = match self.hold(installer, program, argv, &env).await {
+        let (terminal, install) = match self.hold(installer, program, argv, &env, unwrapped).await {
             Ok(held) => held,
             Err(error) => {
                 if made_here {
@@ -1007,6 +1008,7 @@ impl Inner {
         id: AccountId,
         terminal: TerminalId,
         login: &GrokLogin,
+        install: Option<Install>,
     ) -> Result<(), GrokEnd> {
         let terminals: &dyn Holds = self.terminals.as_ref();
         let late = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal))
@@ -1016,6 +1018,11 @@ impl Inner {
             .get_mut(&id)
             .and_then(|entry| entry.last_code(terminals));
         close(terminals, terminal).await;
+        if let (Some(install), Some(grok)) = (install, self.grok.get())
+            && let Installed::Failed(name) = install.result(&grok.command).await
+        {
+            return Err(GrokEnd::NotInstalled(name));
+        }
         match login.now().await {
             Ok(now) if grok_auth::signed_in(login.before, now, code) => Ok(()),
             Ok(now) if grok_auth::new_sign_in(login.before, now) => {
@@ -1034,24 +1041,28 @@ impl Inner {
     async fn follow_new_grok(
         &self,
         id: AccountId,
-        terminal: TerminalId,
-        login: GrokLogin,
+        ended: Result<(), GrokEnd>,
+        dir: PathBuf,
         label: String,
     ) -> Outcome {
-        let ended = self.grok_ends(id, terminal, &login).await;
-        let dir = login.dir;
         let refused = match ended {
             Ok(()) if self.begins_keeping(id) => None,
-            Err(GrokEnd::Late | GrokEnd::NotConfirmed { late: true }) => Some(TOO_LATE),
+            Err(GrokEnd::NotInstalled(name)) if !self.cancelled(id) => {
+                Some(could_not_be_installed(name, "no account was added"))
+            }
+            Err(GrokEnd::Late | GrokEnd::NotConfirmed { late: true }) => Some(TOO_LATE.to_owned()),
             Ok(())
             | Err(
-                GrokEnd::NotSignedIn | GrokEnd::NotConfirmed { late: false } | GrokEnd::LoginGone,
-            ) => Some(GROK_NOT_SIGNED_IN),
-            Err(GrokEnd::NotChecked) => Some(NOT_CHECKED),
+                GrokEnd::NotInstalled(_)
+                | GrokEnd::NotSignedIn
+                | GrokEnd::NotConfirmed { late: false }
+                | GrokEnd::LoginGone,
+            ) => Some(GROK_NOT_SIGNED_IN.to_owned()),
+            Err(GrokEnd::NotChecked) => Some(NOT_CHECKED.to_owned()),
         };
         if let Some(reason) = refused {
             remove(dir).await;
-            return failed(reason);
+            return failed(&reason);
         }
         let sign_in = SignIn {
             identity: IdentityKey::new("grok", &id.to_string()),
@@ -1090,12 +1101,14 @@ impl Inner {
     async fn follow_grok_again(
         &self,
         id: AccountId,
-        terminal: TerminalId,
-        login: &GrokLogin,
+        ended: Result<(), GrokEnd>,
         started: AccountRecord,
     ) -> Outcome {
-        if let Err(end) = self.grok_ends(id, terminal, login).await {
+        if let Err(end) = ended {
             return failed(match end {
+                GrokEnd::NotInstalled(name) => {
+                    return failed(&could_not_be_installed(name, "nothing changed"));
+                }
                 GrokEnd::NotSignedIn => GROK_AGAIN_NOT_SIGNED_IN,
                 GrokEnd::NotConfirmed { .. } => GROK_AGAIN_NOT_CONFIRMED,
                 GrokEnd::LoginGone => GROK_AGAIN_LOGIN_GONE,
@@ -1783,6 +1796,7 @@ impl Inner {
 }
 
 enum GrokEnd {
+    NotInstalled(&'static str),
     NotSignedIn,
     NotConfirmed { late: bool },
     LoginGone,
@@ -8066,6 +8080,7 @@ pub(crate) mod grok_sign_in {
                 let child = tokio::process::Command::new(&argv[0])
                     .args(&argv[1..])
                     .envs(env.iter().cloned())
+                    .stdin(std::process::Stdio::null())
                     .process_group(0)
                     .kill_on_drop(true)
                     .spawn()
@@ -8186,6 +8201,7 @@ pub(crate) mod grok_sign_in {
                      'login --oauth'|'login --device-auth') ;;\n\
                      *) exit 9 ;;\n\
                      esac\n\
+                     env > \"$here/login-env\"\n\
                      while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n\
                      if [ -f \"$here/writes\" ]; then\n\
                        rm -f \"$GROK_HOME/auth.json\"\n\
@@ -8208,7 +8224,8 @@ pub(crate) mod grok_sign_in {
                 orders.clone(),
                 timing,
             )
-            .with_grok(vec![grok.display().to_string()], home);
+            .with_grok(vec![grok.display().to_string()], home)
+            .with_installers(Installers::stand_in(&data.path().join("install.sh")));
             Self {
                 data,
                 me,
@@ -8234,7 +8251,20 @@ pub(crate) mod grok_sign_in {
         }
 
         pub(crate) fn has_no_grok(&self) {
-            std::fs::remove_file(self.bin("grok")).unwrap();
+            std::fs::rename(self.bin("grok"), self.bin("away")).unwrap();
+        }
+
+        pub(crate) fn installs(&self, script: &str) {
+            let bin = self.data.path().join("bin");
+            std::fs::write(
+                self.data.path().join("install.sh"),
+                format!("bin='{}'\n{script}\n", bin.display()),
+            )
+            .unwrap();
+        }
+
+        pub(crate) fn installs_grok(&self) {
+            self.installs("env > \"$bin/installer-env\"\nmv \"$bin/away\" \"$bin/grok\"");
         }
 
         pub(crate) fn finishes(&self) {
@@ -8366,6 +8396,227 @@ pub(crate) mod grok_sign_in {
 
     fn details(folder: &Path) -> Option<SignInFile> {
         grok_auth::sign_in_file(folder).unwrap()
+    }
+
+    mod a_machine_without_grok {
+        use super::*;
+
+        const FAILED: &str = "Grok could not be installed on this machine, so no account was added. Its terminal says why.";
+
+        const FAILED_AGAIN: &str = "Grok could not be installed on this machine, so nothing changed. Its terminal says why.";
+
+        const WAITS_AFTER_FAILING: &str =
+            "rm -rf \"$(dirname \"$0\")\"\ntouch \"$bin/installing\"\nexec sleep 600";
+
+        fn failed(reason: &str) -> Outcome {
+            Outcome::Failed {
+                reason: reason.into(),
+            }
+        }
+
+        fn read_env(file: &Path) -> HashMap<String, String> {
+            std::fs::read_to_string(file)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect()
+        }
+
+        fn hurried() -> Rig {
+            Rig::with(
+                Timing {
+                    deadline: Duration::from_millis(700),
+                    ..quick()
+                },
+                grok_home(),
+            )
+        }
+
+        async fn installing(rig: &Rig) {
+            rig.until("the installer runs", |rig| rig.bin("installing").exists())
+                .await;
+        }
+
+        #[tokio::test]
+        async fn installs_it_and_then_signs_in_by_browser_or_device_code() {
+            for (device_auth, way) in [(false, "--oauth"), (true, "--device-auth")] {
+                let rig = Rig::new();
+                rig.has_no_grok();
+                rig.installs_grok();
+                rig.finishes();
+
+                let (id, _) = rig.sign_ins.start_grok("Work", device_auth).await.unwrap();
+
+                assert_eq!(rig.outcome(id).await, signed_in());
+                let folder = rig.accounts().join(id.to_string());
+                assert_eq!(rig.folders(), [folder]);
+                assert_eq!(rig.records().len(), 1);
+                let argv = lock(&rig.screens.opened)[0].argv.clone();
+                let grok = rig.bin("grok").display().to_string();
+                assert!(
+                    argv.ends_with(&[grok, "login".into(), way.into()]),
+                    "{argv:?}"
+                );
+                let script = format!("file://{}", rig.data.path().join("install.sh").display());
+                let said = ["Grok".to_owned(), script, "bash".to_owned()];
+                assert!(argv.windows(3).any(|words| words == said), "{argv:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_installer_gets_no_name_the_sign_in_sets_and_grok_login_gets_each() {
+            let rig = Rig::new();
+            rig.has_no_grok();
+            rig.installs_grok();
+            rig.finishes();
+
+            let (id, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, signed_in());
+            let installer = read_env(&rig.bin("installer-env"));
+            let login = read_env(&rig.bin("login-env"));
+            let set = grok::env(&rig.accounts().join(id.to_string()));
+            assert!(set.iter().any(|(name, _)| name == "GROK_HOME"), "{set:?}");
+            for (name, value) in &set {
+                assert_eq!(installer.get(name), None, "{name}");
+                assert_eq!(login.get(name), Some(value), "{name}");
+            }
+            let local_bin = format!("{}/.local/bin", std::env::var("HOME").unwrap());
+            assert_eq!(installer.get("GROK_BIN_DIR"), Some(&local_bin));
+            assert_eq!(login.get("GROK_BIN_DIR"), None);
+        }
+
+        #[tokio::test]
+        async fn nothing_the_daemon_keeps_from_grok_reaches_the_installer() {
+            let rig = Rig::new();
+            rig.has_no_grok();
+            rig.installs_grok();
+            rig.finishes();
+
+            rig.signs().await;
+
+            let argv = lock(&rig.screens.opened)[0].argv.clone();
+            let shell = argv.iter().position(|word| word == "sh").unwrap();
+            assert_eq!(argv[0], "/usr/bin/env");
+            assert!(
+                argv[..shell]
+                    .windows(2)
+                    .any(|pair| pair == ["-u", "OPENAI_API_KEY"]),
+                "{argv:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_install_leaves_no_folder_and_no_record() {
+            for script in [Some("exit 5"), Some("true"), None] {
+                let rig = Rig::new();
+                rig.has_no_grok();
+                if let Some(script) = script {
+                    rig.installs(script);
+                }
+
+                let (_, outcome) = rig.signs().await;
+
+                assert_eq!(outcome, failed(FAILED), "{script:?}");
+                rig.never_began();
+                assert!(!rig.bin("login-env").exists());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_install_leaves_an_account_already_there_untouched() {
+            let rig = Rig::new();
+            let record = rig.has(Provider::Grok, AccountStatus::SignedOut);
+            let folder = PathBuf::from(&record.directory);
+            let (before, version) = (details(&folder), rig.version());
+            rig.has_no_grok();
+            rig.installs("exit 5");
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, failed(FAILED_AGAIN));
+            assert_eq!(details(&folder), before);
+            assert!(folder.join("sessions").join("one.json").exists());
+            assert_eq!(rig.folders(), [folder]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+        }
+
+        #[tokio::test]
+        async fn a_cancel_during_or_after_the_install_leaves_nothing() {
+            for script in [
+                "touch \"$bin/installing\"\nexec sleep 600",
+                WAITS_AFTER_FAILING,
+            ] {
+                let rig = Rig::new();
+                rig.has_no_grok();
+                rig.installs(script);
+                let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+                installing(&rig).await;
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+                assert_eq!(rig.outcome(id).await, failed(GROK_NOT_SIGNED_IN));
+                rig.never_began();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancel_during_the_install_leaves_an_account_already_there_untouched() {
+            let rig = Rig::new();
+            let record = rig.has(Provider::Grok, AccountStatus::SignedOut);
+            let folder = PathBuf::from(&record.directory);
+            let (before, version) = (details(&folder), rig.version());
+            rig.has_no_grok();
+            rig.installs("touch \"$bin/installing\"\nexec sleep 600");
+            let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+            installing(&rig).await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(GROK_AGAIN_NOT_SIGNED_IN));
+            assert_eq!(details(&folder), before);
+            assert_eq!(rig.folders(), [folder]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+        }
+
+        #[tokio::test]
+        async fn an_install_still_running_at_the_limit_is_a_sign_in_that_took_too_long() {
+            let rig = hurried();
+            rig.has_no_grok();
+            rig.installs("exec sleep 600");
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, failed(TOO_LATE));
+            rig.never_began();
+        }
+
+        #[tokio::test]
+        async fn a_failed_install_left_open_until_the_limit_still_says_it_failed() {
+            let rig = hurried();
+            rig.has_no_grok();
+            rig.installs(WAITS_AFTER_FAILING);
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, failed(FAILED));
+            rig.never_began();
+        }
+
+        #[tokio::test]
+        async fn a_terminal_that_does_not_open_leaves_no_folder() {
+            let rig = Rig::new();
+            rig.has_no_grok();
+            rig.screens.refuses.store(true, Ordering::SeqCst);
+
+            let error = rig.sign_ins.start_grok("Work", false).await.unwrap_err();
+
+            assert!(matches!(error, SignInError::Terminal(_)), "{error}");
+            rig.never_began();
+        }
     }
 
     #[tokio::test]
@@ -8891,14 +9142,6 @@ pub(crate) mod grok_sign_in {
             Err(SignInError::GrokUnset)
         ));
         unset.never_began();
-
-        let missing = Rig::new();
-        missing.has_no_grok();
-        assert!(matches!(
-            missing.sign_ins.start_grok("Work", false).await,
-            Err(SignInError::NoGrok)
-        ));
-        missing.never_began();
 
         let hookless = Rig::with(quick(), no_hooks());
         assert!(matches!(
