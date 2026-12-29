@@ -19111,6 +19111,10 @@ mod grok_sessions {
             }
 
             fn once(&self, record: &AccountRecord) -> SessionId {
+                self.begun_in(record, None)
+            }
+
+            fn begun_in(&self, record: &AccountRecord, first: Option<SessionId>) -> SessionId {
                 let body = Session {
                     workspace: self.workspace,
                     ..self.grok.ended_on(record)
@@ -19118,7 +19122,7 @@ mod grok_sessions {
                 let old = put(&self.grok.f, self.grok.f.me, false, body);
                 let kept = grok::Seat {
                     effort: "high".into(),
-                    first: old,
+                    first: first.unwrap_or(old),
                 };
                 kept.keep(Path::new(&record.directory), old).unwrap();
                 old
@@ -19321,12 +19325,7 @@ mod grok_sessions {
             let record = seats.grok.account("work", AccountStatus::Ready);
             let home = Path::new(&record.directory);
             let began = SessionId::random();
-            let old = seats.once(&record);
-            let kept = grok::Seat {
-                effort: "high".into(),
-                first: began,
-            };
-            kept.keep(home, old).unwrap();
+            let old = seats.begun_in(&record, Some(began));
             assert!(!seats.messages(began).exists());
 
             let outcome = resumed(&seats.grok.f, old).await;

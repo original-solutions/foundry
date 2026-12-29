@@ -234,6 +234,24 @@ mod command_line {
     }
 
     #[test]
+    fn a_council_seats_flags_run_its_prompt() {
+        let grok = Grok::new("seat-flags").sign_in();
+        let flags = [
+            &BYPASS[..],
+            &["--tools", "read_file,grep,list_dir"],
+            &["--disable-web-search", "--no-memory"],
+            &["--no-subagents", "--no-plan"],
+            &["--sandbox", "foundry-seat", "-m", "grok-5"],
+            &["--effort", "high", "Say hi."],
+        ]
+        .concat();
+        let output = grok.session("[wait_prompt]", &flags, "");
+        assert_ok(&output);
+        assert_eq!(stdout(&output), "PROMPT=\"Say hi.\"\n");
+        assert_eq!(grok.only("UserPromptSubmit")["prompt"], "Say hi.");
+    }
+
+    #[test]
     fn an_unknown_flag_is_refused_and_runs_no_step() {
         for flag in ["--yolo", "-p", "--model", "--resume=x", "--"] {
             let grok = Grok::new("unknown-flag").sign_in();
@@ -252,13 +270,24 @@ mod command_line {
             "--effort",
             "--rules",
             "--resume",
+            "--tools",
+            "--sandbox",
             "--script",
         ] {
             let grok = Grok::new("repeated").sign_in();
             let output = grok.output(&[flag, "default", flag, "default"], "");
             assert_refused(&output, &format!("{flag} is given twice"));
         }
-        for flag in ["--trust", "--version", "--oauth", "--device-auth"] {
+        for flag in [
+            "--trust",
+            "--disable-web-search",
+            "--no-memory",
+            "--no-subagents",
+            "--no-plan",
+            "--version",
+            "--oauth",
+            "--device-auth",
+        ] {
             let grok = Grok::new("repeated").sign_in();
             let output = grok.session("[{print: RAN}]", &[flag, flag], "");
             assert_refused(&output, &format!("{flag} is given twice"));
@@ -268,7 +297,15 @@ mod command_line {
 
     #[test]
     fn a_flag_with_no_value_is_refused() {
-        for flag in ["--permission-mode", "-m", "--effort", "--rules", "--resume"] {
+        for flag in [
+            "--permission-mode",
+            "-m",
+            "--effort",
+            "--rules",
+            "--resume",
+            "--tools",
+            "--sandbox",
+        ] {
             let grok = Grok::new("no-value").sign_in();
             for args in [&[flag][..], &[flag, "--trust"]] {
                 let output = grok.session("[{print: RAN}]", args, "");
