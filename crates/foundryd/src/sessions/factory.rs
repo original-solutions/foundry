@@ -452,13 +452,37 @@ pub(super) struct SeatFiles {
     pub hider: turns::Hider,
 }
 
-pub(super) struct SeatPlace {
+struct SeatPlace {
+    messages: PathBuf,
+    body: Option<PathBuf>,
+}
+
+pub(super) struct SeatStart {
     pub messages: PathBuf,
-    pub body: Option<PathBuf>,
+    pub first: Option<String>,
 }
 
 impl SeatFiles {
-    pub(super) fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
+    pub(super) fn prepare(
+        &self,
+        worktree: &Path,
+        prompt: Option<String>,
+    ) -> Result<SeatStart, SessionError> {
+        let SeatPlace { messages, body } = self.write(worktree)?;
+        let first = prompt.map(|line| {
+            let prompt = match &body {
+                Some(body) => with_body_path(&line, body),
+                None => line,
+            };
+            codex::first_line(&prompt, &messages.join("first.md"))
+        });
+        Ok(SeatStart {
+            first: first.transpose()?,
+            messages,
+        })
+    }
+
+    fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
         let messages = claude::private_dir(&self.folder.join(MESSAGES))?;
         let folder = messages.parent().unwrap_or(&self.folder);
         let body = write_files(
@@ -475,7 +499,7 @@ impl SeatFiles {
 }
 
 fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
-    if provider != Provider::Codex {
+    if !matches!(provider, Provider::Codex | Provider::Antigravity) {
         return Ok(folder);
     }
     std::fs::canonicalize(&folder).map_err(|source| SessionError::Io {
@@ -1260,6 +1284,14 @@ pub(super) async fn resumed_seat(
     worktree: &Path,
     resume: &Resume,
 ) -> Result<Option<FactoryLaunch>, SessionError> {
+    if resume.provider == Provider::Antigravity {
+        let mark = folder(&inner.dir, resume.from).join(MARK);
+        if blocking(move || mark.try_exists().unwrap_or(true)).await? {
+            return Err(SessionError::Refused(
+                "an Antigravity council seat cannot be resumed.".into(),
+            ));
+        }
+    }
     let (Provider::Codex, Some(account)) = (resume.provider, &resume.account) else {
         return Ok(None);
     };
@@ -1578,6 +1610,10 @@ impl Sessions {
             .choose_codex_for_factory_work(false)
             .await
             .map(drop)
+    }
+
+    pub async fn antigravity_factory_ready(&self) -> Result<(), SessionError> {
+        self.inner.antigravity_seat_env().await.map(drop)
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
@@ -6773,6 +6809,7 @@ exec "$agent" "$@""#;
                 .ok()
                 .and_then(|text| turns::Counts::parse(&text))
                 .map(|counts| counts.turn);
+            assert!(!f.turn_file(id, 1).exists());
             assert_ne!(counted, Some(1));
             assert_ne!(f.turn_of(id).map(|turn| turn.turn), Some(1));
         }
@@ -11447,6 +11484,380 @@ exec "$agent" "$@""#;
                         }
                     }
                 }
+            }
+        }
+
+        mod on_antigravity {
+            use std::io::Write as _;
+            use std::process::{Command, Stdio};
+
+            use foundry_proto::factory::Provider;
+            use serde_json::json;
+
+            use super::super::factory_resume::resume_of;
+            use super::*;
+
+            const STAND_IN: &str = r#"case "$*" in
+  *--version) echo 1.6.4; exit ;;
+  *"login --status") exit "$(cat "$0.signed-in")" ;;
+esac
+printf 'CWD=%s\n' "$(pwd -P)"
+for name in GH_TOKEN GITHUB_TOKEN FOUNDRY_GIT_TOKEN GEMINI_API_KEY; do
+  eval "printf '%s=%s\n' $name \"\${$name-unset}\""
+done
+printf 'ARG=%s\n' "$@"
+echo READY=yes
+exec cat
+"#;
+            const DENIED: &str = "/etc/passwd is outside this seat's workspace and its message files, so this read was refused.";
+
+            async fn machine(signed_in: &str) -> Fx {
+                let mut f = Fx::new("- wait_input\n").await;
+                let stand_in = f.data.path().join("agy.sh");
+                std::fs::write(&stand_in, STAND_IN).unwrap();
+                std::fs::write(f.data.path().join("agy.sh.signed-in"), signed_in).unwrap();
+                f.config.agy = vec!["sh".into(), stand_in.to_string_lossy().into_owned()];
+                f.config.foundryd = built("foundryd");
+                f.restart().await;
+                f
+            }
+
+            async fn seated(f: &Fx) -> Result<SessionId, SessionError> {
+                let start = CouncilStart {
+                    provider: Provider::Antigravity,
+                    effort: String::new(),
+                    ..seat(ProjectId::random())
+                };
+                f.sessions
+                    .start_council_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        start,
+                        Message {
+                            line: format!("{SEAT_LINE} The change is in {BODY_PATH}."),
+                            body: Some("the diff".into()),
+                        },
+                    )
+                    .await
+            }
+
+            fn folder_of(f: &Fx, id: SessionId) -> PathBuf {
+                std::fs::canonicalize(folder(&f.sessions_dir(), id)).unwrap()
+            }
+
+            fn written(f: &Fx, id: SessionId, name: &str) -> serde_json::Value {
+                let path = folder_of(f, id).join(name);
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+            }
+
+            fn hooks_of(f: &Fx, id: SessionId) -> serde_json::Value {
+                written(f, id, ".agents/hooks.json")["foundry"].clone()
+            }
+
+            async fn posted(command: &serde_json::Value, payload: serde_json::Value) -> String {
+                let command = command.as_str().unwrap().to_owned();
+                tokio::task::spawn_blocking(move || {
+                    let mut child = Command::new("sh")
+                        .args(["-c", &command])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(payload.to_string().as_bytes()).unwrap();
+                    drop(stdin);
+                    let output = child.wait_with_output().unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    String::from_utf8(output.stdout).unwrap()
+                })
+                .await
+                .unwrap()
+            }
+
+            async fn asked_to_read(f: &Fx, id: SessionId, path: &Path) -> serde_json::Value {
+                let check = &hooks_of(f, id)["PreToolUse"][0]["hooks"][0]["command"];
+                let payload = json!({
+                    "hookEventName": "PreToolUse",
+                    "conversationId": "conversation-one",
+                    "toolCall": {"id": "1", "name": "read_file", "args": {"Path": path}},
+                });
+                serde_json::from_str(&posted(check, payload).await).unwrap()
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_starts_in_its_messages_folder_in_plan_mode_with_no_github_token() {
+                let f = machine("0").await;
+
+                let id = seated(&f).await.unwrap();
+
+                let seen = f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let folder = folder_of(&f, id);
+                let messages = folder.join("messages");
+                let at = |path: &Path| path.to_string_lossy().into_owned();
+                assert_eq!(value(&seen, "CWD="), Some(at(&messages)), "{seen}");
+                for name in ["GH_TOKEN=", "GITHUB_TOKEN=", "GEMINI_API_KEY="] {
+                    assert_eq!(value(&seen, name).as_deref(), Some("unset"), "{seen}");
+                }
+                assert!(
+                    value(&seen, "FOUNDRY_GIT_TOKEN=")
+                        .is_some_and(|token| ["", "unset"].contains(&&*token)),
+                    "{seen}"
+                );
+                assert!(!seen.contains(TOKEN), "{seen}");
+                let args = args(&seen);
+                let settings = at(&folder.join("settings.json"));
+                let worktree = at(&std::fs::canonicalize(f.worktree.path()).unwrap());
+                assert_eq!(
+                    args[..13],
+                    [
+                        "--mode",
+                        "plan",
+                        "--sandbox",
+                        "--no-server",
+                        "--model",
+                        SEAT_MODEL,
+                        "--settings",
+                        &settings,
+                        "--add-dir",
+                        &at(&folder),
+                        "--add-dir",
+                        &worktree,
+                        "-i",
+                    ],
+                    "{args:?}"
+                );
+                assert!(args[13].starts_with(SEAT_LINE), "{args:?}");
+                assert_eq!(args.len(), 14, "{args:?}");
+                let denied = rules(&written(&f, id, "settings.json"), "deny");
+                for rule in ["write_file(*)", "command(*)", "read_url(*)"] {
+                    assert!(denied.contains(&rule.to_owned()), "{rule}: {denied:?}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seats_hook_answers_as_antigravity_reads_it_also_after_a_restart() {
+                let mut f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let inside = f.worktree.path().join("lib.rs");
+                std::fs::write(&inside, "fn main() {}").unwrap();
+
+                for refused in 1..=2 {
+                    assert_eq!(
+                        asked_to_read(&f, id, &inside).await,
+                        json!({"decision": "allow"})
+                    );
+                    assert_eq!(
+                        asked_to_read(&f, id, Path::new("/etc/passwd")).await,
+                        json!({"decision": "deny", "reason": DENIED})
+                    );
+                    assert_eq!(f.sessions.seat_reads_refused(id), refused);
+                    f.restart().await;
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seats_state_comes_from_its_hooks() {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let hooks = hooks_of(&f, id);
+                let of = |event: &str| hooks[event][0]["command"].clone();
+                let named = |event: &str| json!({"hookEventName": event, "conversationId": "one"});
+
+                assert_eq!(
+                    posted(&of("PreInvocation"), named("PreInvocation")).await,
+                    "{}"
+                );
+                until("the seat to work", || {
+                    f.state(id) == Some(SessionState::Working)
+                })
+                .await;
+                assert_eq!(posted(&of("Stop"), named("Stop")).await, "{}");
+                until("the seat's turn to end", || {
+                    f.state(id) != Some(SessionState::Working)
+                })
+                .await;
+                assert!(!f.state(id).unwrap().is_ended());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn an_idle_status_that_starts_after_the_prompt_ends_the_turn() {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let prompt = &hooks_of(&f, id)["PreInvocation"][0]["command"];
+                let status = &written(&f, id, "settings.json")["statusLine"]["command"];
+
+                let prompted = json!({"hookEventName": "PreInvocation", "conversationId": "one"});
+                posted(prompt, prompted).await;
+                until("the seat to work", || {
+                    f.state(id) == Some(SessionState::Working)
+                })
+                .await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                posted(status, json!({"agent_state": "idle", "session_id": "one"})).await;
+
+                until("the seat's turn to end", || {
+                    f.state(id) != Some(SessionState::Working)
+                })
+                .await;
+                assert!(!f.state(id).unwrap().is_ended());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seats_last_message_is_its_turns_text_and_a_missing_transcript_is_an_empty_one()
+             {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let hooks = hooks_of(&f, id);
+                let of = |event: &str| hooks[event][0]["command"].clone();
+                let answer = format!("The verdict.\n{}\nThe end.", "word ".repeat(400));
+                let last = json!({
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "status": "DONE",
+                    "content": answer,
+                });
+                let told = f.data.path().join("transcript_full.jsonl");
+                std::fs::write(&told, format!("{}\n{last}\n", json!({"type": "USER"}))).unwrap();
+                let missing = f.data.path().join("none").join("transcript_full.jsonl");
+
+                for (turn, transcript, message) in [(1, told, answer.as_str()), (2, missing, "")] {
+                    let named = |event: &str| {
+                        json!({
+                            "hookEventName": event,
+                            "conversationId": "one",
+                            "transcriptPath": transcript,
+                        })
+                    };
+                    posted(&of("PreInvocation"), named("PreInvocation")).await;
+                    until("the seat to work", || {
+                        f.state(id) == Some(SessionState::Working)
+                    })
+                    .await;
+                    posted(&of("Stop"), named("Stop")).await;
+                    until("the seat's turn to end", || {
+                        f.turn_of(id).is_some_and(|held| held.turn == turn)
+                    })
+                    .await;
+
+                    let text = f.sessions.turn_text(id, turn).await.unwrap();
+                    assert_eq!(text.message, message, "turn {turn}");
+                    assert_eq!(text.api_error, None, "turn {turn}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_whose_council_file_is_gone_reads_nothing_after_a_restart() {
+                let mut f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let inside = f.worktree.path().join("lib.rs");
+                std::fs::write(&inside, "fn main() {}").unwrap();
+                assert_eq!(
+                    asked_to_read(&f, id, &inside).await,
+                    json!({"decision": "allow"})
+                );
+                std::fs::remove_file(folder_of(&f, id).join(COUNCIL)).unwrap();
+
+                f.restart().await;
+
+                for path in [inside.as_path(), Path::new("/etc/passwd")] {
+                    assert_eq!(
+                        asked_to_read(&f, id, path).await,
+                        json!({"decision": "deny", "reason": claude::SEAT_UNCHECKED}),
+                        "{path:?}"
+                    );
+                }
+                let noted_by_the_hook_alone = std::fs::read(seat_refusals(&folder_of(&f, id)));
+                assert_eq!(noted_by_the_hook_alone.unwrap(), b"");
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_does_not_start_where_antigravitys_version_cannot_be_read() {
+                let f = machine("0").await;
+                let silent = STAND_IN.replace("echo 1.6.4", "echo unknown");
+                assert_ne!(silent, STAND_IN);
+                std::fs::write(f.data.path().join("agy.sh"), silent).unwrap();
+
+                let refused = seated(&f).await;
+
+                let Err(SessionError::Refused(said)) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!(said, "Antigravity's version could not be read.");
+                assert!(f.sessions.antigravity_factory_ready().await.is_err());
+                f.assert_nothing_left(&f.sessions, ProjectId::random());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_does_not_start_where_antigravity_is_signed_out_or_unchecked() {
+                for signed_in in ["1", "7"] {
+                    let f = machine(signed_in).await;
+
+                    let refused = seated(&f).await;
+
+                    let Err(SessionError::Refused(said)) = refused else {
+                        panic!("{refused:?}");
+                    };
+                    assert!(said.contains("signed in on"), "{said}");
+                    assert!(f.sessions.antigravity_factory_ready().await.is_err());
+                    f.assert_nothing_left(&f.sessions, ProjectId::random());
+                }
+                let f = machine("0").await;
+                assert!(f.sessions.antigravity_factory_ready().await.is_ok());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_branch_that_commits_antigravity_hooks_starts_no_seat() {
+                let f = machine("0").await;
+                let hooks = f.worktree.path().join(".agents/hooks.json");
+                std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+                std::fs::write(hooks, "{}").unwrap();
+
+                let refused = seated(&f).await;
+
+                let Err(SessionError::Refused(said)) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert!(said.contains(".agents/hooks.json"), "{said}");
+                f.assert_nothing_left(&f.sessions, ProjectId::random());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_is_never_resumed() {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                let resume = Resume {
+                    provider: Provider::Antigravity,
+                    ..resume_of(WorkspaceId::random(), id)
+                };
+
+                let refused = resumed_seat(&f.sessions.inner, f.worktree.path(), &resume).await;
+
+                let Err(SessionError::Refused(said)) = refused else {
+                    panic!("an Antigravity seat was resumed");
+                };
+                assert_eq!(said, "an Antigravity council seat cannot be resumed.");
+                let manual = Resume {
+                    from: SessionId::random(),
+                    ..resume
+                };
+                let allowed = resumed_seat(&f.sessions.inner, f.worktree.path(), &manual).await;
+                assert!(matches!(allowed, Ok(None)));
+            }
+
+            #[test]
+            fn a_follow_ups_path_is_the_one_an_antigravity_seats_settings_allow() {
+                let data = tempfile::tempdir().unwrap();
+                let real = data.path().canonicalize().unwrap().join("real");
+                std::fs::create_dir(&real).unwrap();
+                let link = data.path().join("link");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+
+                assert_eq!(messages_home(link, Provider::Antigravity).unwrap(), real);
             }
         }
 

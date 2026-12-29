@@ -3008,6 +3008,20 @@ mod session_file_owners {
     }
 
     #[test]
+    fn only_link_walk_follows_a_path_one_link_at_a_time() {
+        assert_eq!(
+            files_that_name("read_link"),
+            set(&[
+                "link_walk.rs",
+                "sessions/claude.rs",
+                "skills/hub.rs",
+                "update.rs"
+            ]),
+            "follow it with link_walk::walk; the other files read one link that Foundry made"
+        );
+    }
+
+    #[test]
     fn only_plain_file_opens_a_worktrees_file_without_following_a_link() {
         let namers = files_that_name("O_NOFOLLOW");
         assert_eq!(

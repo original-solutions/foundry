@@ -1,6 +1,5 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
-use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -18,12 +17,14 @@ use foundry_proto::state::SessionState;
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use super::antigravity;
 use super::antigravity_events::{Followed, Reader};
 use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
+use crate::link_walk::{Step, walk};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
 /// try starts after it, so the answer usually reaches the hook command within the 5 seconds it
@@ -59,11 +60,31 @@ pub(super) async fn hook(
             None => StatusCode::NO_CONTENT.into_response(),
         };
     }
+    if live.provider == Provider::Antigravity {
+        return of_an_antigravity_seat(inner, live, payload, started).await;
+    }
     let Some((payload, hook)) = payload.and_then(|p| Hook::from_payload(&p).map(|hook| (p, hook)))
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     answered(inner, live, hook, payload, started).await
+}
+
+async fn of_an_antigravity_seat(
+    inner: Arc<Inner>,
+    live: Arc<Live>,
+    payload: Option<serde_json::Value>,
+    started: std::time::Instant,
+) -> Response {
+    let Some(payload) = payload else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let of = live.clone();
+    match super::blocking(move || lock(&of.seat_events).translate(payload)).await {
+        Ok(Some((hook, payload))) => answered(inner, live, hook, payload, started).await,
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 pub(super) async fn received(
@@ -416,8 +437,8 @@ pub(super) async fn answered(
         let hook = match live.provider {
             Provider::Codex if turn_failed => Hook::StopFailure,
             Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
-            Provider::Antigravity => Hook::Other,
-            Provider::Claude | Provider::Grok | Provider::Unknown => hook,
+            Provider::Antigravity if live.journal.is_some() => Hook::Other,
+            Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => hook,
         };
         let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
         let late = if on_codex_for_the_factory && ends_the_turn {
@@ -484,14 +505,20 @@ pub(super) async fn answered(
         Ok(Ok(StatusCode::NO_CONTENT)) => {}
         _ => tracing::warn!(session = %session, "tool call answered, hook not recorded"),
     }
+    let on_antigravity = live.provider == Provider::Antigravity;
     let answer = match decided {
+        Ok(()) if on_antigravity => antigravity::tool_allow(),
         Ok(()) => claude::tool_allow(hook),
         Err(refusal) => {
             if refusal.counted && counts_refusal(started.elapsed()) {
                 inner.seat_read_refused(live.id);
             }
             tracing::warn!(session = %session, counted = refusal.counted, "tool call refused");
-            claude::tool_deny(hook, &refusal.reason)
+            if on_antigravity {
+                antigravity::tool_deny(&refusal.reason)
+            } else {
+                claude::tool_deny(hook, &refusal.reason)
+            }
         }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
@@ -511,6 +538,23 @@ async fn decided(
         return None;
     }
     let payload = payload.clone();
+    if live.provider == Provider::Antigravity {
+        if live.journal.is_some() {
+            return None;
+        }
+        let unchecked = || Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()));
+        let Some((worktree, folder)) = inner.seat_roots(live.id) else {
+            return Some(unchecked());
+        };
+        let home = inner.hub_home().map(PathBuf::from);
+        return Some(
+            super::blocking(move || {
+                antigravity_seat_decision(&payload, &worktree, &folder, home.as_deref())
+            })
+            .await
+            .unwrap_or_else(|_| unchecked()),
+        );
+    }
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
         let config = live
             .account_dir
@@ -610,6 +654,73 @@ pub(super) fn seat_decision(
             "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
+}
+
+pub(super) fn antigravity_seat_decision(
+    payload: &serde_json::Value,
+    worktree: &FsPath,
+    folder: &FsPath,
+    home: Option<&FsPath>,
+) -> Result<(), Refusal> {
+    let text = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let tool = text(payload.get("tool_name"));
+    if tool != "read_file" {
+        return Err(Refusal::uncounted(format!(
+            "This session reads with read_file only, so the tool {tool:?} was refused."
+        )));
+    }
+    let given = text(payload.pointer("/tool_input/Path"));
+    if !FsPath::new(&given).is_absolute() {
+        return Err(Refusal::counted(format!(
+            "A read_file names an absolute Path in this session, so reading {given:?} was refused."
+        )));
+    }
+    let Some(every_reading) = settled(worktree, &given) else {
+        return Err(Refusal::counted(format!(
+            "{given} could not be resolved, so this read was refused."
+        )));
+    };
+    let roots: Vec<PathBuf> = [worktree.to_path_buf(), folder.join("messages")]
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    let conversation = text(payload.get("session_id"));
+    let open = every_reading.iter().all(|real| {
+        roots.iter().any(|root| real.starts_with(root))
+            || is_own_antigravity_output(real, home, &conversation)
+    });
+    if open {
+        return Ok(());
+    }
+    Err(Refusal::counted(format!(
+        "{given} is outside this seat's workspace and its message files, so this read was refused."
+    )))
+}
+
+fn is_own_antigravity_output(real: &FsPath, home: Option<&FsPath>, conversation: &str) -> bool {
+    let mut parts = FsPath::new(conversation).components();
+    let (Some(Component::Normal(only)), None) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if only != conversation {
+        return false;
+    }
+    let own = home
+        .map(|home| home.join(antigravity::SAVED_OUTPUT).join(conversation))
+        .and_then(|own| std::fs::canonicalize(own).ok());
+    let Some(inside) = own.and_then(|own| real.strip_prefix(own).ok().map(FsPath::to_path_buf))
+    else {
+        return false;
+    };
+    let log = inside
+        .extension()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("jsonl"));
+    !log && !inside.starts_with(".system_generated/logs")
 }
 
 const PATH_FREE: [&str; 13] = [
@@ -714,6 +825,21 @@ fn tool_decision(
 
 const PROCESSES: &str = "/proc";
 
+fn settled(cwd: &FsPath, given: &str) -> Option<Vec<PathBuf>> {
+    let plain = |c: char| !c.is_whitespace() && c != '\u{feff}';
+    let exact = given.starts_with(plain) && given.ends_with(plain) && !given.starts_with('~');
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    if !exact || given.contains('\0') || !nfc.is_normalized(given) {
+        return None;
+    }
+    let path = cwd.join(given);
+    let mut settled = vec![resolve(&path)?];
+    if path.components().any(|part| part == Component::ParentDir) {
+        settled.push(resolve(&without_climbs(&path))?);
+    }
+    Some(settled)
+}
+
 struct Paths<'a> {
     reach: &'a claude::Reach,
     cwd: &'a FsPath,
@@ -721,18 +847,7 @@ struct Paths<'a> {
 
 impl Paths<'_> {
     fn settled(&self, given: &str) -> Option<Vec<PathBuf>> {
-        let plain = |c: char| !c.is_whitespace() && c != '\u{feff}';
-        let exact = given.starts_with(plain) && given.ends_with(plain) && !given.starts_with('~');
-        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
-        if !exact || given.contains('\0') || !nfc.is_normalized(given) {
-            return None;
-        }
-        let path = self.cwd.join(given);
-        let mut settled = vec![resolve(&path)?];
-        if path.components().any(|part| part == Component::ParentDir) {
-            settled.push(resolve(&without_climbs(&path))?);
-        }
-        Some(settled)
+        settled(self.cwd, given)
     }
 
     fn written(&self, given: &str) -> Result<(), String> {
@@ -1074,46 +1189,19 @@ impl Within {
     }
 }
 
-const MOST_LINKS: usize = 40;
-
 fn follow(path: &FsPath) -> Option<PathBuf> {
-    let mut at = PathBuf::from("/");
-    let mut rest: Vec<OsString> = Vec::new();
-    let ahead = |rest: &mut Vec<OsString>, path: &FsPath| {
-        let parts: Vec<OsString> = path.components().map(|c| c.as_os_str().into()).collect();
-        rest.extend(parts.into_iter().rev());
-    };
-    ahead(&mut rest, path);
-    let mut links = 0;
     let mut missing = false;
-    while let Some(part) = rest.pop() {
-        if part == ".." {
-            if missing {
-                return None;
-            }
-            at.pop();
-            continue;
+    let walked = walk(FsPath::new("/"), path, |step| match step {
+        Step::Up => !missing,
+        Step::Into(next, _) if has_no_fixed_target(next) => false,
+        Step::Into(_, Ok(_)) => true,
+        Step::Into(_, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            missing = true;
+            true
         }
-        let next = at.join(&part);
-        if has_no_fixed_target(&next) {
-            return None;
-        }
-        match std::fs::symlink_metadata(&next) {
-            Ok(found) if found.is_symlink() => {
-                links += 1;
-                if links > MOST_LINKS {
-                    return None;
-                }
-                ahead(&mut rest, &std::fs::read_link(&next).ok()?);
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing = true,
-            Err(_) => return None,
-        }
-        at = next;
-    }
-    Some(at)
+        Step::Into(_, Err(_)) => false,
+    });
+    walked.ok().and_then(|walked| walked.end)
 }
 
 fn has_no_fixed_target(path: &FsPath) -> bool {
@@ -1852,8 +1940,6 @@ const CODEX_TURN_KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
 
 const CODEX_LOST_CONNECTION: &str = "Connection failed: error sending request";
 
-const CODEX_LAST_ATTEMPT: u64 = 7;
-
 const CODEX_PASSING_TEXTS: [&str; 3] = [
     CODEX_LOST_CONNECTION,
     "stream disconnected before completion: idle timeout waiting for SSE",
@@ -1880,11 +1966,7 @@ fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
         && text("status") == Some("failed")
         && text("kind").is_some_and(|kind| CODEX_TURN_KINDS.contains(&kind))
         && own_thread;
-    let tries_again = text("error") == Some(CODEX_LOST_CONNECTION)
-        && payload["attempt_number"]
-            .as_u64()
-            .is_none_or(|attempt| attempt < CODEX_LAST_ATTEMPT);
-    (failed && !tries_again).then(|| {
+    failed.then(|| {
         serde_json::json!({
             "hook_event_name": Hook::StopFailure.name(),
             "session_id": payload["session_id"],
@@ -2388,6 +2470,270 @@ mod ran_model {
         ] {
             assert_eq!(ran_model_of(&payload), None, "{payload}");
         }
+    }
+}
+
+#[cfg(test)]
+mod antigravity_seat {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const ID: &str = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    const CONVERSATION: &str = "0b7c1f0e-3a35-4b0c-9f7e-1a2b3c4d5e6f";
+
+    struct Seat {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        worktree: PathBuf,
+        folder: PathBuf,
+        home: PathBuf,
+    }
+
+    fn put(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "text").unwrap();
+    }
+
+    fn seat() -> Seat {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let seat = Seat {
+            _dir: dir,
+            worktree: root.join("worktree"),
+            folder: root.join("sessions").join(ID),
+            home: root.join("home"),
+            root,
+        };
+        put(&seat.worktree.join("src/main.rs"));
+        put(&seat.folder.join("messages/first.md"));
+        put(&seat.folder.join("settings.json"));
+        put(&seat.folder.join(".agents/hooks.json"));
+        put(&seat.root.join("sessions").join(format!("{ID}.curl")));
+        put(&seat.root.join("secret"));
+        put(&seat.root.join("worktree-beside/secret"));
+        seat
+    }
+
+    impl Seat {
+        fn saved(&self, conversation: &str, file: &str) -> PathBuf {
+            let saved = self
+                .home
+                .join(antigravity::SAVED_OUTPUT)
+                .join(conversation)
+                .join(file);
+            put(&saved);
+            saved
+        }
+
+        fn asks(&self, payload: &Value) -> Result<(), Refusal> {
+            antigravity_seat_decision(payload, &self.worktree, &self.folder, Some(&self.home))
+        }
+
+        fn reads(&self, path: &Path) -> Result<(), Refusal> {
+            self.asks(&read(json!({"Path": path}), CONVERSATION))
+        }
+
+        fn refuses(&self, path: &Path) {
+            let refusal = self.reads(path).expect_err(&path.to_string_lossy());
+            assert!(refusal.counted, "{refusal:?}");
+            assert!(
+                refusal.reason.contains(&*path.to_string_lossy()),
+                "{refusal:?}"
+            );
+        }
+    }
+
+    fn read(input: Value, conversation: &str) -> Value {
+        json!({"tool_name": "read_file", "tool_input": input, "session_id": conversation})
+    }
+
+    #[test]
+    fn a_read_of_the_worktree_or_of_the_seats_message_files_is_allowed() {
+        let s = seat();
+        for file in [
+            s.worktree.join("src/main.rs"),
+            s.worktree.join("src/../src/main.rs"),
+            s.worktree.join("src/missing.rs"),
+            s.worktree.clone(),
+            s.folder.join("messages/first.md"),
+        ] {
+            assert_eq!(s.reads(&file), Ok(()), "{}", file.display());
+        }
+    }
+
+    #[test]
+    fn a_read_of_anything_else_is_refused_and_its_reason_names_the_path() {
+        let s = seat();
+        for file in [
+            s.root.join("secret"),
+            s.worktree.join("../secret"),
+            s.root.join("worktree-beside/secret"),
+            s.folder.clone(),
+            s.folder.join("settings.json"),
+            s.folder.join(".agents/hooks.json"),
+            s.folder.join("messages/../settings.json"),
+            s.root.join("sessions").join(format!("{ID}.curl")),
+            s.home.join(".gemini/antigravity-cli/settings.json"),
+            PathBuf::from("/etc/passwd"),
+            PathBuf::from("/"),
+        ] {
+            s.refuses(&file);
+        }
+    }
+
+    #[test]
+    fn a_link_that_leaves_the_worktree_or_the_messages_is_refused() {
+        let s = seat();
+        symlink(s.root.join("secret"), s.worktree.join("link")).unwrap();
+        symlink(&s.root, s.worktree.join("dir")).unwrap();
+        symlink("../settings.json", s.folder.join("messages/up")).unwrap();
+        symlink("loop", s.worktree.join("loop")).unwrap();
+        for file in [
+            s.worktree.join("link"),
+            s.worktree.join("dir/secret"),
+            s.worktree.join("dir/missing"),
+            s.worktree.join("loop"),
+            s.folder.join("messages/up"),
+        ] {
+            s.refuses(&file);
+        }
+        symlink(s.worktree.join("src/main.rs"), s.worktree.join("main")).unwrap();
+        assert_eq!(s.reads(&s.worktree.join("main")), Ok(()));
+    }
+
+    #[test]
+    fn a_path_is_followed_through_forty_links_and_no_more() {
+        let s = seat();
+        symlink("src/main.rs", s.worktree.join("1")).unwrap();
+        for at in 2..=41 {
+            symlink((at - 1).to_string(), s.worktree.join(at.to_string())).unwrap();
+        }
+
+        assert_eq!(s.reads(&s.worktree.join("40")), Ok(()));
+        s.refuses(&s.worktree.join("41"));
+    }
+
+    #[test]
+    fn a_climb_past_a_link_is_refused_when_either_way_of_reading_it_leaves_the_roots() {
+        let s = seat();
+        let deep = s.worktree.join("deep/er/est");
+        std::fs::create_dir_all(&deep).unwrap();
+        symlink(&deep, s.worktree.join("link")).unwrap();
+        symlink(s.root.join("sessions"), s.worktree.join("away")).unwrap();
+
+        s.refuses(&s.worktree.join("link/../../worktree-beside/secret"));
+        s.refuses(&s.worktree.join("away/../secret"));
+        let still_inside = s.worktree.join("link/../note.md");
+        assert_eq!(s.reads(&still_inside), Ok(()));
+    }
+
+    #[test]
+    fn a_path_antigravity_could_read_as_another_one_is_refused() {
+        let s = seat();
+        symlink(s.root.join("secret"), s.worktree.join("link")).unwrap();
+        for given in ["link ", "link\n", "link\u{feff}", "li\0nk", "cafe\u{301}"] {
+            s.refuses(&s.worktree.join(given));
+        }
+    }
+
+    #[test]
+    fn a_read_with_no_absolute_path_is_refused() {
+        let s = seat();
+        for input in [
+            json!({}),
+            json!({"Path": ""}),
+            json!({"Path": 7}),
+            json!({"Path": "src/main.rs"}),
+            json!({"Path": "first.md"}),
+            json!({"Path": "~/.ssh/id_ed25519"}),
+            json!({"file_path": s.worktree.join("src/main.rs")}),
+        ] {
+            assert!(
+                s.asks(&read(input.clone(), CONVERSATION)).is_err(),
+                "{input}"
+            );
+        }
+        assert!(s.asks(&json!({"tool_name": "read_file"})).is_err());
+    }
+
+    #[test]
+    fn every_tool_but_read_file_is_refused_and_named_and_does_not_count_as_a_read() {
+        let s = seat();
+        let inside = s.worktree.join("src/main.rs");
+        for tool in [
+            "write_file",
+            "edit_file",
+            "run_command",
+            "search_web",
+            "call_mcp_tool",
+            "list_resources",
+            "read_resource",
+            "invoke_subagent",
+            "define_subagent",
+            "ask_question",
+            "browser_open",
+            "a_tool_of_a_later_release",
+            "Read",
+        ] {
+            let payload = json!({
+                "tool_name": tool,
+                "tool_input": {"Path": inside},
+                "session_id": CONVERSATION,
+            });
+            let refusal = s.asks(&payload).expect_err(tool);
+            assert!(refusal.reason.contains(tool), "{refusal:?}");
+            assert!(!refusal.counted, "{refusal:?}");
+        }
+        let unnamed = s.asks(&json!({"tool_input": {"Path": inside}}));
+        assert!(!unnamed.unwrap_err().counted);
+    }
+
+    #[test]
+    fn a_seat_reads_its_own_saved_output_and_no_other_conversations() {
+        let s = seat();
+        for file in ["output.txt", ".system_generated/steps/3/output.txt"] {
+            assert_eq!(s.reads(&s.saved(CONVERSATION, file)), Ok(()), "{file}");
+        }
+        s.refuses(&s.saved("9c1d2e3f-0000-4000-8000-000000000001", "output.txt"));
+        s.refuses(&s.home.join(antigravity::SAVED_OUTPUT));
+        let saved = s.saved(CONVERSATION, "output.txt");
+        assert!(
+            antigravity_seat_decision(
+                &read(json!({"Path": saved}), CONVERSATION),
+                &s.worktree,
+                &s.folder,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_seat_reads_no_transcript_its_own_included() {
+        let s = seat();
+        for file in [
+            ".system_generated/logs/transcript_full.jsonl",
+            ".system_generated/logs/overview.txt",
+            "copy.jsonl",
+            "copy.JSONL",
+        ] {
+            s.refuses(&s.saved(CONVERSATION, file));
+        }
+    }
+
+    #[test]
+    fn a_conversation_id_that_is_not_one_folder_name_opens_nothing() {
+        let s = seat();
+        let saved = s.saved("another", "output.txt");
+        for conversation in ["", ".", "..", "another/", "x/../another", "/"] {
+            let asked = s.asks(&read(json!({"Path": saved}), conversation));
+            assert!(asked.is_err(), "{conversation:?}");
+        }
+        assert_eq!(s.asks(&read(json!({"Path": saved}), "another")), Ok(()));
     }
 }
 
@@ -4716,29 +5062,31 @@ mod codex_failed_turn {
     }
 
     #[test]
-    fn a_dead_connection_is_a_failed_turn_only_from_the_seventh_attempt() {
+    fn a_dead_connection_is_a_failed_turn_at_the_first_attempt_and_whatever_its_number() {
         let server_error = Some(json!("server_error"));
         for kind in KINDS {
-            for attempt in 0..7 {
-                let payload = failure(kind, LOST, json!(attempt));
-                assert_eq!(api_error(&payload), None, "{kind} {attempt}");
-            }
-            for attempt in [7, 8, 70] {
-                let payload = failure(kind, LOST, json!(attempt));
+            for attempt in [
+                json!(1),
+                json!(2),
+                json!(7),
+                json!(0),
+                json!("1"),
+                json!(-1),
+                Value::Null,
+            ] {
+                let payload = failure(kind, LOST, attempt.clone());
                 assert_eq!(api_error(&payload), server_error, "{kind} {attempt}");
             }
         }
     }
 
     #[test]
-    fn a_dead_connection_with_no_attempt_number_is_not_a_failed_turn() {
-        for attempt in [Value::Null, json!("7"), json!([7]), json!(-7)] {
-            let payload = failure("sampling", LOST, attempt.clone());
-            assert_eq!(api_error(&payload), None, "{attempt}");
+    fn a_dead_connection_with_no_attempt_number_is_a_failed_turn() {
+        for kind in KINDS {
+            let mut payload = failure(kind, LOST, json!(1));
+            payload.as_object_mut().unwrap().remove("attempt_number");
+            assert_eq!(api_error(&payload), Some(json!("server_error")), "{kind}");
         }
-        let mut payload = failure("sampling", LOST, json!(7));
-        payload.as_object_mut().unwrap().remove("attempt_number");
-        assert_eq!(api_error(&payload), None);
     }
 
     #[test]

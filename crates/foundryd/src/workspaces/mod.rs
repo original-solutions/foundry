@@ -149,6 +149,7 @@ pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 pub const REVIEW_SCRATCH: &str = ".factory";
 pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
 pub const REVIEW_STATE: &str = ".factory/review-state.json";
+pub const REVIEW_STATE_READ: &str = ".factory/review-state-read.json";
 pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
 pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
 
@@ -337,6 +338,9 @@ stop_tree() {
   done
   for p in $known; do kill -KILL "$p" 2>/dev/null; done
 }
+oom_kills() {
+  awk '$1 == "oom_kill" { print $2 }' /proc/vmstat
+}
 exec 3>&2 2>/dev/null
 dir=
 trap 'rm -rf "$dir"' EXIT
@@ -344,6 +348,7 @@ trap 'exit 1' HUP INT TERM
 for command do
   printf '$ %s\n' "$command"
   dir=$(mktemp -d 2>&3) || exit 1
+  kills=$(oom_kills)
   /bin/sh -c "$command" 2>&3 3>&- &
   pid=$!
   ( sleep "$limit"; : > "$dir/killed"; stop_tree "$pid" ) &
@@ -357,6 +362,9 @@ for command do
   fi
   rm -rf "$dir"
   if [ "$code" -ne 0 ]; then
+    if [ "$(oom_kills)" -gt "$kills" ]; then
+      printf 'setup: the machine killed a process for lack of memory while %s ran\n' "$command"
+    fi
     printf 'setup failed: %s exited %s\n' "$command" "$code"
     exit "$code"
   fi
@@ -566,6 +574,14 @@ pub enum Setup {
     None,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSettle {
+    pub id: String,
+    pub reason: String,
+}
+
+pub const SETTLED_BY: &str = "foundry-director";
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSetup {
@@ -582,6 +598,8 @@ pub struct ReviewSetup {
     pub body: String,
     pub poster: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settles: Vec<ReviewSettle>,
 }
 
 impl fmt::Debug for ReviewSetup {
@@ -596,6 +614,7 @@ impl fmt::Debug for ReviewSetup {
             .field("base_sha", &self.base_sha)
             .field("head", &self.head)
             .field("poster", &self.poster)
+            .field("settles", &self.settles)
             .finish_non_exhaustive()
     }
 }

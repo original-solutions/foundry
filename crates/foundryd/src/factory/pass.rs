@@ -1008,6 +1008,7 @@ impl World<'_> {
 /// The pass count for this pass: one more than the last, which at the first pass is the count
 /// of the newest status this machine wrote for the project, so it rises across a restart.
 fn next_pass(world: &World<'_>, memo: &mut Memo) -> u64 {
+    lock(&memo.reads).begin_pass();
     let last = *memo.pass.get_or_insert_with(|| {
         let store = lock(world.store);
         store

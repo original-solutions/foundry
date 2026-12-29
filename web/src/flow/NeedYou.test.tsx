@@ -259,7 +259,6 @@ describe("need you table rows", () => {
     ["machine_offline", "err"],
     ["disk_low", "warn"],
     ["update_refused", "warn"],
-    ["claude_logged_out", "err"],
     ["webhook_failing", "warn"],
     ["gateway_unhealthy", "err"],
     ["gateway_refuses_keys", "err"],
@@ -271,6 +270,14 @@ describe("need you table rows", () => {
     expectReason(card, "it went wrong", tone);
     expect(actionsOf(card)).toEqual(["Open Settings"]);
     expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
+  });
+
+  it("claude_logged_out: a machine alert in err, with Open Settings to AI accounts, where Claude is signed in", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("claude_logged_out", { what: "foundry-studio: it went wrong" })));
+    expectReason(card, "it went wrong", "err");
+    expect(actionsOf(card)).toEqual(["Open Settings"]);
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/accounts");
   });
 
   it("placement_waiting: a fleet alert in warn, with Open Machines", async () => {

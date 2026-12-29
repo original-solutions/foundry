@@ -975,6 +975,13 @@ impl StoreView {
         self
     }
 
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub fn not_heard_speaking(mut self, machine: MachineId) -> Self {
+        self.protocols.remove(&machine);
+        self
+    }
+
     /// Reads the snapshot from `store`. `online` is the machines heard from, as P1's
     /// `Peers::online` gives them, and `unreachable` how long each offline machine has been
     /// unreachable, measured by the caller on the sleep-counting clock of [`crate::clock`].

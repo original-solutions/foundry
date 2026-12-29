@@ -692,6 +692,10 @@ pub enum Step {
     ReviewSessionStarted {
         k: u32,
     },
+    ReviewSettlesSent {
+        k: u32,
+        ids: Vec<String>,
+    },
     ReviewCouldNotRun {
         attempt: u32,
         k: u32,
@@ -1782,6 +1786,17 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("review-session-started", Some(rest)) => Some(Step::ReviewSessionStarted {
             k: canonical(rest)?,
         }),
+        ("review-settles-sent", Some(rest)) => {
+            let (k, ids) = match rest.split_once(' ') {
+                Some((_, ids)) if ids.contains(' ') => return None,
+                Some((k, ids)) => (k, review_ids(ids)?),
+                None => (rest, Vec::new()),
+            };
+            Some(Step::ReviewSettlesSent {
+                k: canonical(k)?,
+                ids,
+            })
+        }
         ("review-could-not-run", Some(rest)) => {
             let mut part = rest.splitn(5, ' ');
             Some(Step::ReviewCouldNotRun {
@@ -2565,6 +2580,12 @@ impl fmt::Display for Step {
                 "review-session-requested {attempt} {k} {head} {target} {workspace}"
             ),
             Step::ReviewSessionStarted { k } => write!(f, "review-session-started {k}"),
+            Step::ReviewSettlesSent { k, ids } if ids.is_empty() => {
+                write!(f, "review-settles-sent {k}")
+            }
+            Step::ReviewSettlesSent { k, ids } => {
+                write!(f, "review-settles-sent {k} {}", ids.join(","))
+            }
             Step::ReviewCouldNotRun {
                 attempt,
                 k,
@@ -3078,6 +3099,7 @@ mod tests {
                 Step::ReviewRequested { .. } => "ReviewRequested",
                 Step::ReviewSessionRequested { .. } => "ReviewSessionRequested",
                 Step::ReviewSessionStarted { .. } => "ReviewSessionStarted",
+                Step::ReviewSettlesSent { .. } => "ReviewSettlesSent",
                 Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
@@ -3214,7 +3236,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 136);
+            assert_eq!(distinct.len(), 137);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3781,6 +3803,11 @@ mod tests {
                     workspace: "00000000-0000-0000-0000-000000000b02".into(),
                 },
                 Step::ReviewSessionStarted { k: 4 },
+                Step::ReviewSettlesSent {
+                    k: 4,
+                    ids: vec!["F2".into(), "F1".into()],
+                },
+                Step::ReviewSettlesSent { k: 4, ids: vec![] },
                 Step::ReviewCouldNotRun {
                     attempt: 1,
                     k: 3,
@@ -3912,7 +3939,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 136);
+            assert_eq!(named.len(), 137);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5170,6 +5197,9 @@ pub(crate) mod gate_forms {
             "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
         ),
         ("ReviewSessionStarted", "review-session-started 4"),
+        ("ReviewSettlesSent", "review-settles-sent 4"),
+        ("ReviewSettlesSent", "review-settles-sent 4 F1"),
+        ("ReviewSettlesSent", "review-settles-sent 4 F2,F1"),
         (
             "ReviewCouldNotRun",
             "review-could-not-run 1 3 2 2 no machine can review now: vps: no review-gate",
@@ -5273,6 +5303,12 @@ pub(crate) mod gate_forms {
         ("ReviewSessionStarted", "review-session-started"),
         ("ReviewSessionStarted", "review-session-started 04"),
         ("ReviewSessionStarted", "review-session-started 4 extra"),
+        ("ReviewSettlesSent", "review-settles-sent"),
+        ("ReviewSettlesSent", "review-settles-sent 4 "),
+        ("ReviewSettlesSent", "review-settles-sent 04"),
+        ("ReviewSettlesSent", "review-settles-sent 04 F1"),
+        ("ReviewSettlesSent", "review-settles-sent 4 F1,F1"),
+        ("ReviewSettlesSent", "review-settles-sent 4 F1 F2"),
         ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
         ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
         ("ReviewWaiting", "review-waiting"),

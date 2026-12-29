@@ -881,6 +881,527 @@ mod review_facts {
     }
 }
 
+mod posted_findings {
+    use super::*;
+    use crate::factory::github::{Hider, Hiding, Poster};
+    use crate::factory::messages::BODY_LIMIT;
+    use crate::factory::worker::ReviewRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const F1: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
+    const SECRET: &str = "ghp_posted0123456789";
+    const THIRD: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    fn lost() -> WorkerError {
+        WorkerError::Unreachable("gone".into())
+    }
+
+    fn conflicting(hub: &Hub) {
+        hub.set_mergeable("CONFLICTING");
+    }
+
+    fn open_round() -> String {
+        result(10, "open", 1, (1, 0))
+    }
+
+    fn reviewed_with(flow: &Flow, posted: bool, read: FileRead) {
+        flow.rig.worker.on_review_read(Ok(ReviewRead {
+            posted: Some(posted),
+            ..ReviewRead::from(ReviewState::Running)
+        }));
+        flow.rig.worker.on_factory_file(Ok(read));
+    }
+
+    fn reviewed(flow: &Flow, posted: bool, text: String) {
+        let read = FileRead {
+            head: flow.head.clone(),
+            text: Some(text.replace(HEAD, &flow.head)),
+            ..FileRead::default()
+        };
+        reviewed_with(flow, posted, read);
+    }
+
+    fn sent_after(posted: bool, text: String, fail: fn(&Hub)) -> (Flow, String) {
+        let flow = started_while_ci_pending();
+        reviewed(&flow, posted, text);
+        fail(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let body = last_send_body(&flow.rig);
+        (flow, body)
+    }
+
+    fn without_findings(fail: fn(&Hub)) -> String {
+        let flow = started_while_ci_pending();
+        fail(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        last_send_body(&flow.rig)
+    }
+
+    fn interrupted_after_the_drop(text: String, fail: fn(&Hub)) -> Flow {
+        let flow = started_while_ci_pending();
+        reviewed(&flow, true, text);
+        fail(&flow.hub);
+        flow.rig.worker.on_end_sessions(Err(lost()));
+        flow.rig.worker.on_end_sessions(Err(lost()));
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert!(has_step(&flow.rig, &flow.run, "review-dropped 2"));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-sending 1 "));
+        flow
+    }
+
+    fn reviewing_the_next_push(flow: &mut Flow) {
+        reviewing_push(flow, 2, MOVED);
+    }
+
+    fn reviewing_push(flow: &mut Flow, attempt: u32, sha: &str) {
+        let k = 2 * attempt - 1;
+        let turn = u64::from(attempt);
+        flow.hub.set_head(sha);
+        flow.hub.set_tip(BRANCH, sha);
+        flow.hub.set_mergeable("MERGEABLE");
+        pending_on(&flow.hub, sha);
+        flow.head = sha.into();
+        done_again(&mut flow.rig, &flow.run, turn);
+        flow.rig.worker.on_create(Ok(gate_ws(k)));
+        flow.rig.worker.on_start_session(Ok(gsession(k)));
+        assert_eq!(flow.go(), GateStep::Running);
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Idle,
+            Some((k, SessionState::Finished)),
+            None,
+            turn,
+        );
+        flow.rig
+            .worker
+            .on_factory_file(Ok(receipt_on(PASSING, sha)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("review-session-started {}", k + 1)
+        ));
+    }
+
+    fn red_on_the_next_push(hub: &Hub) {
+        hub.set_runs(
+            MOVED,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "completed", Some("failure"), ACTIONS_APP_ID),
+            ],
+        );
+    }
+
+    #[test]
+    fn red_checks_go_back_with_the_findings_the_dropped_review_posted() {
+        let (_, body) = sent_after(true, open_round(), red);
+        let today = without_findings(red);
+        assert!(today.contains("Check: test"), "{today}");
+        assert!(
+            body.starts_with(&format!("{today}\n\nreview-gate ")),
+            "{body}"
+        );
+        assert!(body.contains("round 1"), "{body}");
+        assert!(body.contains("3/5"), "{body}");
+        assert!(
+            body.contains("https://github.com/rawphp/softfac/pull/12#issuecomment-77"),
+            "{body}"
+        );
+        assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
+    }
+
+    #[test]
+    fn a_merge_conflict_goes_back_with_the_findings_the_dropped_review_posted() {
+        let (flow, body) = sent_after(true, open_round(), conflicting);
+        let today = without_findings(conflicting);
+        assert!(today.contains("conflict"), "{today}");
+        assert!(
+            body.starts_with(&format!("{today}\n\nreview-gate ")),
+            "{body}"
+        );
+        assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 conflict"));
+        let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+        assert_eq!(tally.review_rounds, 0);
+    }
+
+    #[test]
+    fn the_findings_are_read_from_the_ledger_after_a_restart() {
+        for fail in [red as fn(&Hub), conflicting] {
+            let flow = interrupted_after_the_drop(open_round(), fail);
+            for _ in 0..4 {
+                flow.rig.worker.on_review_read(Err(lost()));
+                flow.rig.worker.on_factory_file(Err(lost()));
+            }
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+            let body = last_send_body(&flow.rig);
+            assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
+        }
+    }
+
+    #[test]
+    fn the_result_is_on_record_before_the_round_it_holds() {
+        let (flow, _) = sent_after(true, open_round(), red);
+        let events = flow.rig.events(&flow.run);
+        let text = events
+            .iter()
+            .position(|event| {
+                event.event == "gate_cleanup_failed" && event.data.to_string().contains(F1)
+            })
+            .expect("the result is on record");
+        let saved = events
+            .iter()
+            .position(|event| {
+                event.data["step"]
+                    .as_str()
+                    .is_some_and(|step| step.starts_with("review-saved 2 "))
+            })
+            .expect("the round is saved");
+        assert!(text < saved, "{text} {saved}");
+    }
+
+    #[test]
+    fn a_dropped_review_with_nothing_to_send_leaves_the_message_as_it_was() {
+        let other = open_round().replace(HEAD, &"9".repeat(40));
+        let listed =
+            result(0, "done", 1, (0, 0)).replace("last: ", &format!("finding: {F1}\nlast: "));
+        let unlisted = open_round().replace(&format!("finding: {F1}\n"), "");
+        for fail in [red as fn(&Hub), conflicting] {
+            let today = without_findings(fail);
+            for (why, posted, text, saved) in [
+                ("not posted", false, open_round(), false),
+                ("done", true, result(0, "done", 1, (0, 0)), true),
+                ("done with a finding line", true, listed.clone(), true),
+                ("open with no finding line", true, unlisted.clone(), true),
+                ("another commit", true, other.clone(), false),
+            ] {
+                let (flow, body) = sent_after(posted, text, fail);
+                assert_eq!(body, today, "{why}");
+                assert_eq!(
+                    has_step(&flow.rig, &flow.run, "review-saved 2 "),
+                    saved,
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    fn conflict_message(flow: &Flow, attempt: u32) -> String {
+        let ctx = flow.rig.ctx();
+        let seen = read_progress(&flow.rig.events(&flow.run));
+        let gate = Gate::of_the_ledger(&ctx, &flow.run, &seen)
+            .unwrap()
+            .expect("the run has a gate");
+        let (seen, log) = gate.fresh().unwrap();
+        let pull = ctx
+            .tracker()
+            .unwrap()
+            .pull_request(ctx.repo(), 12)
+            .unwrap()
+            .expect("the pull request is there");
+        gate.failure_message(&seen, &log, attempt, Kind::Conflict, &pull, None)
+            .unwrap()
+            .body
+            .unwrap()
+    }
+
+    #[test]
+    fn only_a_round_dropped_on_this_attempt_and_commit_goes_back() {
+        let today = without_findings(conflicting);
+        let flow = interrupted_after_the_drop(open_round(), conflicting);
+        assert!(conflict_message(&flow, 1).ends_with(&format!("\n\n{F1}")));
+        assert_eq!(conflict_message(&flow, 2), today, "another attempt");
+
+        flow.hub.set_head(MOVED);
+        assert_eq!(
+            conflict_message(&flow, 1),
+            format!("{today}\n\n{CONFIG_DIFFERS}"),
+            "another commit"
+        );
+
+        flow.hub.set_head(HEAD);
+        assert!(conflict_message(&flow, 1).ends_with(&format!("\n\n{F1}")));
+        flow.rig.step(&flow.run, "gate-ended 2 10");
+        assert_eq!(conflict_message(&flow, 1), today, "a review that ended");
+    }
+
+    #[test]
+    fn a_round_an_earlier_attempt_dropped_is_not_sent_again() {
+        let second = |text: Option<String>| {
+            let mut flow = started_while_ci_pending();
+            if let Some(text) = text {
+                reviewed(&flow, true, text);
+            }
+            red(&flow.hub);
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+            reviewing_the_next_push(&mut flow);
+            red_on_the_next_push(&flow.hub);
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 2 });
+            last_send_body(&flow.rig)
+        };
+        let body = second(Some(open_round()));
+        assert!(body.contains("Check: test"), "{body}");
+        assert_eq!(body, second(None));
+    }
+
+    #[test]
+    fn the_dropped_round_is_neither_spent_nor_the_round_the_next_one_is_measured_against() {
+        let (mut flow, body) = sent_after(true, open_round(), red);
+        assert!(body.contains(F1), "{body}");
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 checks"));
+        let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+        assert_eq!(tally.gate_retries, 1);
+        assert_eq!(tally.review_rounds, 0);
+
+        reviewing_the_next_push(&mut flow);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: MOVED.into(),
+            text: Some(
+                result(10, "open", 2, (1, 0))
+                    .replace("F2", "F1")
+                    .replace(HEAD, MOVED),
+            ),
+            ..FileRead::default()
+        }));
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 2 });
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 2 review"));
+        let tally = Log::read(&flow.rig.events(&flow.run)).tally(3);
+        assert_eq!(tally.gate_retries, 1);
+        assert_eq!(tally.review_rounds, 1);
+    }
+
+    #[test]
+    fn a_secret_held_after_the_result_was_recorded_is_hidden_in_the_findings() {
+        let mut flow = interrupted_after_the_drop(
+            open_round().replace("mend it", &format!("mend it {SECRET}")),
+            red,
+        );
+        let hider: Hider = Arc::new(|text: &str| text.replace(SECRET, "***"));
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), hider).with_poster(Arc::new(|| {
+            Ok(Poster {
+                login: "softfac".into(),
+                token: "a-token".into(),
+            })
+        }));
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let body = last_send_body(&flow.rig);
+        assert!(!body.contains(SECRET), "{body}");
+        assert!(body.ends_with(&format!("\n\n{F1} ***")), "{body}");
+    }
+
+    #[test]
+    fn a_stopped_review_that_changed_its_workspace_sends_no_findings_and_its_round_is_saved() {
+        let clean = || FileRead {
+            head: HEAD.into(),
+            text: Some(open_round()),
+            ..FileRead::default()
+        };
+        for fail in [red as fn(&Hub), conflicting] {
+            let today = without_findings(fail);
+            for (why, read, trusted) in [
+                (
+                    "a changed file",
+                    FileRead {
+                        status: vec!["src/a.rs".into()],
+                        ..clean()
+                    },
+                    false,
+                ),
+                (
+                    "a moved head",
+                    FileRead {
+                        head: MOVED.into(),
+                        ..clean()
+                    },
+                    false,
+                ),
+                (
+                    "only its own report",
+                    FileRead {
+                        status: vec![".factory/review-result.txt".into()],
+                        ..clean()
+                    },
+                    true,
+                ),
+            ] {
+                let flow = started_while_ci_pending();
+                reviewed_with(&flow, true, read);
+                fail(&flow.hub);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{why}");
+                let body = last_send_body(&flow.rig);
+                assert_eq!(body.contains(F1), trusted, "{why} {body}");
+                assert_eq!(body == today, !trusted, "{why} {body}");
+                assert!(has_step(&flow.rig, &flow.run, "review-dropped 2"), "{why}");
+                assert!(has_step(&flow.rig, &flow.run, "review-saved 2 "), "{why}");
+                assert_eq!(
+                    flow.rig
+                        .events(&flow.run)
+                        .iter()
+                        .any(|event| event.data.to_string().contains(F1)),
+                    trusted,
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_whose_findings_were_kept_back_is_the_one_the_next_review_names() {
+        for fail in [red_on_the_next_push as fn(&Hub), conflicting] {
+            for (head, status) in [(MOVED, vec!["src/a.rs".to_owned()]), (THIRD, vec![])] {
+                let mut flow = started_while_ci_pending();
+                assert_eq!(
+                    flow.finishes(ReviewState::Done, Some(open_round())),
+                    GateStep::SentBack { attempt: 1 }
+                );
+                reviewing_the_next_push(&mut flow);
+                let second = result(10, "open", 2, (1, 0)).replace(HEAD, MOVED);
+                reviewed_with(
+                    &flow,
+                    true,
+                    FileRead {
+                        head: head.into(),
+                        status,
+                        text: Some(second),
+                        ..FileRead::default()
+                    },
+                );
+                fail(&flow.hub);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 2 });
+                assert!(!last_send_body(&flow.rig).contains("F2 | "));
+
+                reviewing_push(&mut flow, 3, THIRD);
+                let named = format!("review-gate-state: round 2 head {MOVED} settled 0\n");
+                let third = result_with_state(0, "done", 3, (0, 0), &named);
+                let step = flow.finishes(ReviewState::Done, Some(third));
+                assert_eq!(
+                    step,
+                    GateStep::ChecksPending,
+                    "{:?}",
+                    flow.rig.steps(&flow.run)
+                );
+                assert!(has_step(&flow.rig, &flow.run, "review-passed 6"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_failure_waits_until_the_secret_store_can_be_read() {
+        for fail in [red as fn(&Hub), conflicting] {
+            let mut flow = interrupted_after_the_drop(open_round(), fail);
+            let unreadable = Arc::new(AtomicBool::new(true));
+            let read = unreadable.clone();
+            let hider: Hider = Arc::new(move |text: &str| {
+                if text.contains(F1) && read.load(Ordering::SeqCst) {
+                    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+            flow.rig.tracker = Hiding::new(flow.hub.clone(), hider).with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: "softfac".into(),
+                    token: "a-token".into(),
+                })
+            }));
+            let sent = sends(&flow.rig).len();
+            for _ in 0..2 {
+                match try_go(&flow.rig, &flow.run) {
+                    Err(RunError::Invalid(why)) => {
+                        assert!(why.ends_with("the secret store could not be read"), "{why}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(sends(&flow.rig).len(), sent);
+                assert!(!has_step(&flow.rig, &flow.run, "gate-sending 1 "));
+            }
+
+            unreadable.store(false, Ordering::SeqCst);
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sends(&flow.rig).len(), sent + 1);
+            let body = last_send_body(&flow.rig);
+            assert!(body.ends_with(&format!("\n\n{F1}")), "{body}");
+        }
+    }
+
+    #[test]
+    fn the_config_note_stays_last_after_the_findings() {
+        let flow = started_while_ci_pending();
+        reviewed(&flow, true, open_round());
+        flow.hub.set_file(HEAD, "factory:\n  gate:\n    - true\n");
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let body = last_send_body(&flow.rig);
+        assert!(
+            body.ends_with(&format!("\n\n{F1}\n\n{CONFIG_DIFFERS}")),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn findings_longer_than_the_room_left_are_counted_and_the_failure_is_kept() {
+        let long: String = (1..=6)
+            .map(|n| {
+                format!(
+                    "finding: F{n} | blocker | src/a.rs:{n} | {} | fix: mend\n",
+                    "x".repeat(120)
+                )
+            })
+            .collect();
+        for (fail, kind) in [(red as fn(&Hub), "checks"), (conflicting, "conflict")] {
+            let today = without_findings(fail);
+            let mut flow = started_while_ci_pending();
+            reviewed(
+                &flow,
+                true,
+                open_round().replace(&format!("finding: {F1}\n"), &long),
+            );
+            fail(&flow.hub);
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Finished,
+                None,
+                None,
+                1,
+            );
+            assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-failing 1 {kind}")
+            ));
+            let owed = |room: usize| {
+                crate::factory::runs::gating::owed_failure(
+                    &flow.rig.ctx(),
+                    &flow.run,
+                    &flow.rig.events(&flow.run),
+                    room,
+                )
+                .unwrap()
+                .expect("the failure is owed")
+                .body
+                .unwrap()
+            };
+            let all = owed(BODY_LIMIT);
+            assert!(all.starts_with(&format!("{today}\n\n")), "{all}");
+            assert!(all.contains("\nF6 "), "{all}");
+            let room = all.len() - 200;
+            let cut = owed(room);
+            assert!(cut.len() <= room, "{} > {room}", cut.len());
+            assert!(cut.starts_with(&format!("{today}\n\n")), "{cut}");
+            assert!(cut.contains("\nF1 "), "{cut}");
+            assert!(!cut.contains("\nF6 "), "{cut}");
+            assert!(cut.ends_with(" more"), "{cut}");
+            assert_eq!(owed(today.len()), today);
+        }
+    }
+}
+
 #[test]
 fn review_could_not_run_exhausts_while_ci_pending() {
     let mut flow = started_while_ci_pending();

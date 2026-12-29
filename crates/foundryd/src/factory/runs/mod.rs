@@ -81,6 +81,7 @@ use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
 use crate::lock::lock;
 use crate::sessions::factory::SendRefused;
+use crate::sessions::result_line::SAID_STUCK;
 use crate::store::StoreError;
 use crate::store::factory::StoredResumeAsk;
 use progress::{Current, Seen, SendTries};
@@ -256,6 +257,12 @@ struct NotShown {
     since: Duration,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CiRead {
+    Pull,
+    Checks,
+}
+
 /// What one run keeps.
 #[derive(Debug, Default)]
 struct Kept {
@@ -273,6 +280,14 @@ struct Kept {
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
     gate_session_stalled: Option<(SessionId, Duration)>,
+    ci_failing: BTreeMap<CiRead, CiFailing>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CiFailing {
+    attempt: u32,
+    since: Duration,
+    this_pass: bool,
 }
 
 impl Kept {
@@ -339,6 +354,13 @@ impl<T> KeptRead<T> {
 }
 
 impl RunReads {
+    pub(crate) fn begin_pass(&mut self) {
+        for kept in self.runs.values_mut() {
+            kept.ci_failing
+                .retain(|_, failing| std::mem::take(&mut failing.this_pass));
+        }
+    }
+
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
@@ -386,6 +408,36 @@ impl RunReads {
     pub(super) fn clear_gate_session_stalled(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.gate_session_stalled = None;
+        }
+    }
+
+    pub(super) fn ci_read_failing_for(
+        &mut self,
+        run: &RunId,
+        read: CiRead,
+        attempt: u32,
+        now: Duration,
+    ) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let since = kept
+            .ci_failing
+            .get(&read)
+            .filter(|failing| failing.attempt == attempt)
+            .map_or(now, |failing| failing.since);
+        kept.ci_failing.insert(
+            read,
+            CiFailing {
+                attempt,
+                since,
+                this_pass: true,
+            },
+        );
+        now.saturating_sub(since)
+    }
+
+    pub(super) fn ci_read_answered(&mut self, run: &RunId, read: CiRead) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.ci_failing.remove(&read);
         }
     }
 
@@ -1812,12 +1864,12 @@ fn without_session(seen: &Seen) -> Seen {
     }
 }
 
-/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished:
-/// nothing is stopped or kept again. A closed issue (read live when the context holds a snapshot,
-/// and not for a run at `pr-open` or `stuck`; a failed read of the issue changes nothing, a lost
-/// lease is an error) ends the run with nothing written and nothing kept: the session is stopped
-/// as `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
-/// the run's pull requests is an error, with nothing stopped or written.
+/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished,
+/// after the `pr_left` line its own stop may owe; a failed lookup is an error. A closed issue
+/// (read live when the context holds a snapshot, and not for a run at `pr-open` or `stuck`; a
+/// failed read of the issue changes nothing, a lost lease is an error) ends the run with nothing
+/// written and nothing kept: the session is stopped as `ending` says, and `after_stop` does not
+/// run. Once it reads closed, a failed read of the run's pull requests writes and stops nothing.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1829,6 +1881,7 @@ pub fn go_stuck_after(
 ) -> Result<StuckEnd, RunError> {
     let cause = Cause::new(at.step, code.as_str());
     if at.state == State::Stuck {
+        record_left_by_stop(ctx, &at.run, at.step)?;
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
         return Ok(StuckEnd::Stuck);
@@ -1885,9 +1938,25 @@ pub fn go_stuck_after(
     )?;
     at.stop = Some(stop);
     apply_actions(ctx, issue, at, &actions, &cause, &ActionPayload::default())?;
+    record_left_by_stop(ctx, &at.run, at.step)?;
     ctx.ledger
         .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
     Ok(StuckEnd::Stuck)
+}
+
+fn record_left_by_stop(ctx: &RunContext<'_>, run: &RunId, step: CauseStep) -> Result<(), RunError> {
+    let seen = ctx.seen(run)?;
+    let by_a_person = recorded_code(&seen) == Some(StuckCode::StopRequested);
+    let asked = seen.state == Some(State::NeedsInfo) || (seen.questions_posted && !by_a_person);
+    let said_stuck = readable_decision(&seen).is_some_and(|decision| {
+        decision.code == StuckCode::SessionWrongAccount
+            || decision.code == StuckCode::SessionStuck
+                && decision.stop.reason.starts_with(SAID_STUCK)
+    });
+    if asked || said_stuck {
+        building::record_left_pull(ctx, run, &seen, step)?;
+    }
+    Ok(())
 }
 
 /// Ends a run whose pull request was merged or closed, from `pr-open` or from `building` (a
@@ -2540,6 +2609,17 @@ pub(crate) mod testing {
             }));
         }
 
+        pub fn listed_pull(&self, number: u64, head: &str, base: &str, author: &str, cross: bool) {
+            self.lock().listed.push(json!({
+                "number": number,
+                "url": format!("https://github.com/{REPO}/pull/{number}"),
+                "headRefName": head,
+                "baseRefName": base,
+                "isCrossRepository": cross,
+                "author": {"login": author},
+            }));
+        }
+
         /// A comment by `author`, as if posted on GitHub.
         pub fn comment_as(&self, author: &str, body: &str) -> u64 {
             let mut state = self.lock();
@@ -2848,7 +2928,16 @@ pub(crate) mod testing {
                         None => Err(Self::other(args, "Could not resolve to a PullRequest")),
                     }
                 }
-                (Some("pr"), Some("list")) => Ok(Value::Array(state.listed.clone()).to_string()),
+                (Some("pr"), Some("list")) => {
+                    let heads = Self::flag_values(args, "--head");
+                    let on_head: Vec<Value> = state
+                        .listed
+                        .iter()
+                        .filter(|pull| heads.iter().any(|head| pull["headRefName"] == **head))
+                        .cloned()
+                        .collect();
+                    Ok(Value::Array(on_head).to_string())
+                }
                 (Some("pr"), Some("comment")) => {
                     let body = Self::flag_values(args, "--body").pop().unwrap_or_default();
                     let id = state.next_comment;
