@@ -1326,7 +1326,7 @@ pub struct CodexOpen {
 
 pub const CODEX_OPEN: CodexOpen = CodexOpen {
     sessions: true,
-    seats: false,
+    seats: true,
     builds: false,
 };
 
