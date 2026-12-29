@@ -12,13 +12,22 @@
 #            each suite below. A suite whose flag is false still runs and succeeds, on Linux, with
 #            one echo step, because the factory reads a skipped check as missing: so no job here
 #            has an `if:`, its steps do. A suite's flag covers the files outside its folder that
-#            its tests read, too. Every flag is true on a push to main, when the base cannot be
-#            read, when a file that every suite depends on changed, and when a check did not pass
-#            on the commit the change is built on, or none ran there: a suite with nothing to do
-#            would succeed on top of a failure it never saw, and the merge queue would merge it.
-#            Tests in crates/foundryd/src/factory/config.rs run its script, and fail when its
-#            module lists differ from the ones macos-check and release-cfg test, or when a test
-#            reads a file that sets no flag for it
+#            its tests read, too, and a deleted or moved file sets web and e2e whatever its path,
+#            because web/guide.test.ts checks that the paths README.md and docs/specs/README.md
+#            name exist. Every flag is true on a push to main, when the base cannot be read, when a
+#            file that every suite depends on changed, and when a check did not pass on the commit
+#            the change is built on, or none ran there: a suite with nothing to do would succeed on
+#            top of a failure it never saw, and the merge queue would merge it. For the same reason
+#            every flag is true while that commit is main's tip and its checks have not finished:
+#            the queue does not rebuild a change on the tip when the tip fails later. It does
+#            rebuild one that is built on a candidate that fails, so that one is narrowed.
+#            Tests in crates/foundryd/src/factory/config.rs run its script. They fail when its
+#            module lists differ from the ones macos-check and release-cfg test, and when no flag
+#            is set for: a file outside crates/ that a Rust test names through include_str!,
+#            include_bytes! or CARGO_MANIFEST_DIR; a file that docs/code-map.md or an ADR names; one
+#            of the daemon files the web tests read; a path that README.md or docs/specs/README.md
+#            names, when it is deleted. No test finds any other file that a web or e2e test reads
+#            from outside web/: add it to the web or e2e rule by hand
 #   lint     cargo fmt --all --check, cargo clippy
 #   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
 #            run are in progress at once, as changes ends before the others start, so two
@@ -120,7 +129,7 @@ jobs:
           MACOS_TESTS: daemon|cli|service|update|holder
           RELEASE_CFG_MODULES: daemon|tailscale|secrets
         run: |
-          base='' head='' paths='' all=false
+          base='' head='' paths='' deleted='' all=false
           case "$EVENT:$REF" in
             pull_request:*) base=$PR_BASE head=$PR_HEAD ;;
             # A queue candidate is one commit on top of the tip, or of the candidate before it.
@@ -128,7 +137,8 @@ jobs:
           esac
           # --no-renames lists a moved file's old path too.
           if [ -z "$base" ] || [ -z "$head" ] ||
-            ! paths=$(git diff --name-only --no-renames -z "$base...$head" -- | tr '\0' '\n'); then
+            ! paths=$(git diff --name-only --no-renames -z "$base...$head" -- | tr '\0' '\n') ||
+            ! deleted=$(git diff --name-only --no-renames --diff-filter=D "$base...$head" --); then
             echo "no base to compare with: every suite runs"
             all=true
           # 15368 is GitHub Actions, the app whose checks the factory reads.
@@ -139,6 +149,10 @@ jobs:
             all=true
           elif grep -qvxE 'success|pending' <<<"$conclusions"; then
             echo "a check did not pass, or none ran, on $built_on, which this is built on: every suite runs"
+            all=true
+          elif grep -qx pending <<<"$conclusions" &&
+            [ "$(git rev-parse -q --verify refs/remotes/origin/main || echo "$built_on")" = "$built_on" ]; then
+            echo "the checks of main's tip $built_on, which this is built on, have not finished: every suite runs"
             all=true
           fi
           touches() { grep -qE "^($1)" <<<"$paths"; }
@@ -159,6 +173,9 @@ jobs:
           # Markdown page, the guide's images, the flow board's reference and three daemon files.
           rust='crates/|web/|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(agent-providers|antigravity|grok)\.md$)'
           web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
+          if [ -n "$deleted" ]; then
+            web='.*'
+          fi
           flag rust "$rust"
           flag web "$web"
           flag e2e "$rust|$web|docs/specs/(flow-board|ai-accounts)/"
