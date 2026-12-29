@@ -1233,14 +1233,15 @@ pub(crate) mod tests {
         impl Machinery {
             fn without_other_tests(&self, mut profile: Table) -> Table {
                 let root = self.home.parent().unwrap();
+                let mut around = root.ancestors().skip(1).collect::<Vec<_>>();
+                around.retain(|folder| folder.parent().is_some());
                 profile["permissions"][BUILD_PERMISSIONS]["filesystem"]
                     .as_table_mut()
                     .unwrap()
                     .retain(|path, _| {
                         let path = Path::new(path);
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        let another = path.parent() == root.parent() || name.contains(".tmp");
-                        path.starts_with(root) || !another
+                        let beside = path.parent().is_some_and(|at| around.contains(&at));
+                        !beside || root.starts_with(path)
                     });
                 profile
             }
