@@ -14,6 +14,7 @@ import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
+import { RECENT_KEY, recordViewed } from "./recent";
 
 const panes = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -2819,5 +2820,86 @@ describe("flow peek with the merge queue on", () => {
     fireEvent.click(within(drawer).getByRole("button", { name: "Take out of the queue" }));
     await within(drawer).findByRole("button", { name: "Taken out" });
     expect(daemon.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", "/api/factory/runs/o__r__42__1/queue", { do: "take-out" }]]);
+  });
+});
+
+describe("flow peek and the recently viewed cards", () => {
+  beforeEach(() => localStorage.clear());
+
+  const header = () => screen.getByRole("heading", { level: 2 }).previousElementSibling as HTMLElement;
+  const pill = () => header().querySelector("[data-stage-pill]") as HTMLElement;
+  const dot = () => /bg-\(--flow-\w+\)/.exec(pill().querySelector("[data-stage-dot]")?.className ?? "")?.[0];
+  const kept = () => (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as { id: string }[]).map((entry) => entry.id);
+  const other = placed({ key: "w9", title: "other", workspaces: [{ workspace: view({ id: "w9", name: "other" }), machine: studio }] });
+
+  it.each([
+    ["need", "Need you", "bg-(--flow-accent)"],
+    ["next", "Up next", "bg-(--flow-muted)"],
+    ["building", "Building", "bg-(--flow-accent)"],
+    ["gate", "Gate", "bg-(--flow-warn)"],
+    ["merge", "Ready for merge", "bg-(--flow-ok)"],
+  ] as const)("shows a card in %s as %s with that stage's dot", async (column, name, color) => {
+    await peek(placed({ column }));
+    expect(pill().textContent).toBe(name);
+    expect(dot()).toBe(color);
+  });
+
+  it("says where the card moved from while it is open, and follows the card's stage", async () => {
+    const card = runCard({}, "building");
+    recordViewed(card, card.title);
+    let move: (column: Column) => void = () => {};
+    function Moving() {
+      const [column, setColumn] = useState<Column>("gate");
+      useEffect(() => {
+        move = setColumn;
+      }, []);
+      return <FlowPeek card={runCard({}, column)} projects={projects} here={ME} onClose={() => {}} />;
+    }
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <Moving />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    expect(pill().textContent).toBe("Gate moved from Building");
+    act(() => move("merge"));
+    expect(pill().textContent).toBe("Ready for merge moved from Building");
+    act(() => move("building"));
+    expect(pill().textContent).toBe("Building");
+  });
+
+  it.each(["Attach", "Open workspace"])("puts the card first when you open its terminal with %s", async (name) => {
+    const card = runCard({}, "gate");
+    recordViewed(runCard({}, "building"), card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    expect(kept()).toEqual(["w9", "p0#42"]);
+    fireEvent.click(within(drawer).getByRole("link", { name }));
+    expect(kept()).toEqual(["p0#42", "w9"]);
+  });
+
+  it("puts the card first when you open the session that needs you", async () => {
+    const waiting = sessionRow("waiting_for_you");
+    const item: AttentionItem = { id: "i1", kind: "session_waiting", project: null, machine: ME, machine_name: "foundry-studio", what: "Asks", todo: "answer", terminal: "t1", issue_url: null, pr_url: null, retryable: false };
+    const card = placed({ column: "need", terminals: [waiting], lead: waiting, items: [item] });
+    recordViewed(card, card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    fireEvent.click(within(drawer).getByRole("link", { name: "Open" }));
+    expect(kept()).toEqual(["k", "w9"]);
+  });
+
+  it("leaves the order alone when you follow a link that opens no terminal", async () => {
+    const card = runCard({}, "gate");
+    recordViewed(card, card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    const issue = within(drawer).getAllByRole("link", { name: "#42" })[0];
+    issue.addEventListener("click", (event) => event.preventDefault());
+    fireEvent.click(issue);
+    expect(kept()).toEqual(["w9", "p0#42"]);
   });
 });
