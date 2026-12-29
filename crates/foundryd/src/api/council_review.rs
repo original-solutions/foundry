@@ -25,7 +25,7 @@ use crate::factory::worker::{
     CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
     FactoryFile,
 };
-use crate::link_walk::walk;
+use crate::link_walk::{MOST_LINKS, Walked, walk};
 use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{CouncilStart, SendRefused};
@@ -472,7 +472,9 @@ fn linked(
                 .is_some_and(|place| place.starts_with(&at))
     };
     for path in changed {
-        if instructing(root.join(&path)) || followed(root, &path)?.into_iter().any(instructing) {
+        let Walked { links, end } = walked(root, &path)?;
+        let mut passed = std::iter::once(root.join(&path)).chain(links).chain(end);
+        if passed.any(instructing) {
             return Ok(Some(path.display().to_string()));
         }
     }
@@ -484,13 +486,21 @@ fn folded(path: &Path) -> PathBuf {
 }
 
 fn followed(root: &Path, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let walked = walk(root, path, |_| true).map_err(|error| {
+    let Walked { mut links, end } = walked(root, path)?;
+    let end = end.ok_or_else(|| {
+        let path = path.to_string_lossy();
+        let path = path.escape_debug();
+        std::io::Error::other(format!("{path}: passes more than {MOST_LINKS} links"))
+    })?;
+    links.push(end);
+    Ok(links)
+}
+
+fn walked(root: &Path, path: &Path) -> std::io::Result<Walked> {
+    walk(root, path, |_| true).map_err(|error| {
         let path = path.to_string_lossy();
         std::io::Error::new(error.kind(), format!("{}: {error}", path.escape_debug()))
-    })?;
-    let mut passed = walked.links;
-    passed.push(walked.end);
-    Ok(passed)
+    })
 }
 
 async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
@@ -2242,7 +2252,6 @@ mod tests {
 
         mod antigravity_seats {
             use super::*;
-            use crate::link_walk::MOST_LINKS;
 
             fn on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
                 let mut start = start(repo);

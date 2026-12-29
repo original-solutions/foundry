@@ -1201,7 +1201,7 @@ fn follow(path: &FsPath) -> Option<PathBuf> {
         }
         Step::Into(_, Err(_)) => false,
     });
-    walked.ok().map(|walked| walked.end)
+    walked.ok().and_then(|walked| walked.end)
 }
 
 fn has_no_fixed_target(path: &FsPath) -> bool {

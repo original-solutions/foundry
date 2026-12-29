@@ -8,7 +8,7 @@ pub(crate) const MOST_LINKS: usize = 40;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Walked {
     pub links: Vec<PathBuf>,
-    pub end: PathBuf,
+    pub end: Option<PathBuf>,
 }
 
 pub(crate) enum Step<'a> {
@@ -43,14 +43,15 @@ pub(crate) fn walk(
             continue;
         }
         if links.len() == MOST_LINKS {
-            return Err(io::Error::other(format!(
-                "passes more than {MOST_LINKS} links"
-            )));
+            return Ok(Walked { links, end: None });
         }
         left.extend(parts(&std::fs::read_link(&next)?));
         links.push(next);
     }
-    Ok(Walked { links, end })
+    Ok(Walked {
+        links,
+        end: Some(end),
+    })
 }
 
 fn parts(path: &Path) -> Vec<OsString> {
@@ -72,8 +73,20 @@ mod tests {
         let walked = walk(root, Path::new("one/../file"), |_| true).unwrap();
 
         let links = vec![root.join("one"), root.join("two")];
-        let end = root.join("deep/file");
+        let end = Some(root.join("deep/file"));
         assert_eq!(walked, Walked { links, end });
+    }
+
+    #[test]
+    fn a_walk_past_the_last_link_followed_gives_the_links_and_no_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let round = dir.path().join("round");
+        std::os::unix::fs::symlink("round", &round).unwrap();
+
+        let walked = walk(dir.path(), Path::new("round"), |_| true).unwrap();
+
+        let links = vec![round; MOST_LINKS];
+        assert_eq!(walked, Walked { links, end: None });
     }
 
     #[test]
