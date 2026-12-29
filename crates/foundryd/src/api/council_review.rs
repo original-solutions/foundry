@@ -2563,6 +2563,38 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn a_changed_link_to_itself_that_instructs_no_one_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                write(&repo, "tests/round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                std::fs::remove_file(repo.path.join("tests/round")).unwrap();
+                link(&repo, "tests/round", "round");
+                link(&repo, "tests/added", "added");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_changed_link_to_itself_passes_an_instruction_link() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                link(&repo, "tests/round", "../.agents/../tests/round");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "tests/round").await;
+            }
+
+            #[tokio::test]
             async fn no_seat_starts_when_the_pull_request_removes_what_instructs_antigravity() {
                 let mut repo = repo();
                 link(&repo, "GEMINI.md", "docs/agents/one.md");
