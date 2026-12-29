@@ -200,19 +200,62 @@ pub fn deny_edit(settings: &mut Value, path: &Path) {
     add_permission(settings, "deny", permission_rule("Edit", path, "/**"));
 }
 
-pub fn deny_read(settings: &mut Value, path: &Path, worktree: &Path) {
-    let ends = if path.ends_with(PROJECTS) {
-        let mut ends = vec!["/**/*.jsonl".to_owned()];
-        ends.extend(other_projects(path, worktree));
-        ends
-    } else {
-        vec![String::new(), "/**".to_owned()]
-    };
+pub fn deny_read(
+    settings: &mut Value,
+    path: &Path,
+    worktree: &Path,
+    seen: Option<&crate::skills::hub::Seen>,
+) {
+    let whole = || vec![String::new(), "/**".to_owned()];
+    let is_codexs = path.ends_with(CODEX_HOME);
     for path in [path.to_path_buf(), resolved(path)] {
+        let ends = if path.ends_with(PROJECTS) {
+            let mut ends = vec!["/**/*.jsonl".to_owned()];
+            ends.extend(other_projects(&path, worktree));
+            ends
+        } else if is_codexs {
+            let opened = seen
+                .into_iter()
+                .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
+            let opened: Vec<&Path> = opened.map(PathBuf::as_path).collect();
+            let mut shut = beside(&path, &opened);
+            if !shut.contains(&path) {
+                shut.insert(path.join("auth.json"));
+            }
+            for shut in shut {
+                for end in whole() {
+                    add_permission(settings, "deny", permission_rule("Read", &shut, &end));
+                }
+            }
+            continue;
+        } else {
+            whole()
+        };
         for end in &ends {
             add_permission(settings, "deny", permission_rule("Read", &path, end));
         }
     }
+}
+
+fn beside(folder: &Path, opened: &[&Path]) -> BTreeSet<PathBuf> {
+    let whole = || BTreeSet::from([folder.to_path_buf()]);
+    if !opened
+        .iter()
+        .any(|open| *open != folder && open.starts_with(folder))
+    {
+        return whole();
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return whole();
+    };
+    let mut shut = BTreeSet::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return whole() };
+        if !opened.contains(&entry.path().as_path()) {
+            shut.extend(beside(&entry.path(), opened));
+        }
+    }
+    shut
 }
 
 fn other_projects(projects: &Path, worktree: &Path) -> BTreeSet<String> {
@@ -1065,6 +1108,8 @@ const HOME_CREDENTIALS: [&str; 24] = [
     ".claude.json",
     ".codex",
 ];
+
+const CODEX_HOME: &str = ".codex";
 
 pub(super) const NOT_SEARCHED: [&str; 18] = [
     ".netrc",
@@ -4026,6 +4071,42 @@ mod tests {
         }
 
         #[test]
+        fn a_skill_kept_in_codexs_folder_is_read_and_all_beside_it_stays_denied() {
+            let h = hub();
+            let codex = h.home.join(".codex");
+            let skill = codex.join("skills/kept");
+            for made in [&skill, &codex.join("skills/other"), &codex.join("sessions")] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(codex.join("config.toml"), "x").unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: kept\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let worktree = h.root.join("elsewhere-worktree");
+            let denies = |seen: &crate::skills::hub::Seen| {
+                let mut settings = json!({});
+                deny_read(&mut settings, &codex, &worktree, Some(seen));
+                list(&settings, "deny")
+            };
+            let both = |path: &Path| [permission_rule("Read", path, ""), folder_rule("Read", path)];
+
+            let without = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert_eq!(denies(&without), both(&codex));
+
+            symlink(&skill, h.root.join("real-hub/kept")).unwrap();
+            let with = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert!(with.sources.contains(&skill), "{:?}", with.sources);
+            let shut = ["auth.json", "config.toml", "sessions", "skills/other"];
+            let shut: Vec<String> = shut
+                .iter()
+                .flat_map(|name| both(&codex.join(name)))
+                .collect();
+            assert_eq!(denies(&with), shut);
+        }
+
+        #[test]
         fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
             let h = hub();
             let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
@@ -4783,8 +4864,13 @@ mod tests {
             std::fs::create_dir(root.join("real")).unwrap();
             symlink(root.join("real"), root.join(".ssh")).unwrap();
             let mut settings = json!({});
-            deny_read(&mut settings, &root.join(".ssh"), Path::new("/w"));
-            deny_read(&mut settings, Path::new("/none/a[1]"), Path::new("/w"));
+            deny_read(&mut settings, &root.join(".ssh"), Path::new("/w"), None);
+            deny_read(
+                &mut settings,
+                Path::new("/none/a[1]"),
+                Path::new("/w"),
+                None,
+            );
             let root = root.display();
             assert_eq!(
                 settings["permissions"]["deny"],
@@ -4801,7 +4887,7 @@ mod tests {
 
         fn denied(projects: &Path, worktree: &Path) -> Vec<String> {
             let mut settings = json!({});
-            deny_read(&mut settings, projects, worktree);
+            deny_read(&mut settings, projects, worktree, None);
             let start = format!("Read(/{}", projects.display());
             texts_of(&settings["permissions"]["deny"])
                 .into_iter()

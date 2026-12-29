@@ -493,6 +493,7 @@ pub(crate) struct BuildSources {
     pub(crate) accounts: Vec<PathBuf>,
     pub(crate) names: Vec<String>,
     pub(crate) shared: SharedSettings,
+    pub(crate) walk: super::Walk,
 }
 
 pub(crate) type ReadBuildSources =
@@ -508,6 +509,7 @@ pub(super) struct BuildAt<'a> {
     pub command: &'a [String],
     pub listed: Option<hub::Listed>,
     pub suite_elsewhere: bool,
+    pub walk: Option<&'a super::Walk>,
 }
 
 pub(super) struct BuildListed {
@@ -553,6 +555,7 @@ impl BuildSources {
             data: at.data,
             given: at.given,
             program: &program,
+            walk: at.walk,
         })?;
         let lessons = match &seen {
             Some(seen) => {
@@ -634,6 +637,7 @@ impl BuildFiles {
             command: &self.command,
             listed: self.listed,
             suite_elsewhere: self.suite_elsewhere,
+            walk: Some(&self.sources.walk),
         })?;
         claude::write_reach(folder, &listed.reach)?;
         Ok(BuildPlace { own, listed })
@@ -13662,7 +13666,10 @@ exec "$agent" "$@""#;
 
         impl Build {
             fn new(endpoint: Option<&str>) -> Build {
-                let dir = tempfile::tempdir().unwrap();
+                Self::new_in(tempfile::tempdir().unwrap(), endpoint)
+            }
+
+            fn new_in(dir: TempDir, endpoint: Option<&str>) -> Build {
                 let root = dir.path().canonicalize().unwrap();
                 let (data, home) = (root.join("data"), root.join("home"));
                 let (me, project) = (MachineId::random(), ProjectId::random());
@@ -14150,6 +14157,42 @@ exec "$agent" "$@""#;
             .await;
         }
 
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn the_short_name_of_its_temporary_folder_is_one_it_may_follow_and_write() {
+            let long = "a-data-folder-far-from-tmp-".repeat(4);
+            let dir = tempfile::Builder::new()
+                .prefix(&long)
+                .tempdir_in("/var/tmp")
+                .unwrap();
+            let build = Build::new_in(dir, None);
+            let ready = build.ready(false).await;
+            let id = ready.launch.id;
+            let tmp = ready.env.iter().find(|(name, _)| name == "TMPDIR");
+            let short = PathBuf::from(&tmp.unwrap().1);
+            let real = short.canonicalize();
+            claude::remove_short_tmp(&short, &build.own(id).join("tmp")).unwrap();
+
+            assert_eq!(short, Path::new(&format!("/tmp/foundry-{id}")));
+            assert_eq!(real.unwrap(), build.own(id).join("tmp"));
+            let files = files(&profile(&ready));
+            assert_eq!(access(&files, &short).as_deref(), Some("read"));
+            let real = access(&files, &build.own(id).join("tmp"));
+            assert_eq!(real.as_deref(), Some("write"));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn its_start_waits_for_the_folders_another_look_is_listing() {
+            let build = Build::new(None);
+            let other = build.sessions.inner.walk.hold();
+            let mut start = Box::pin(build.ready(false));
+            let early = tokio::time::timeout(Duration::from_millis(500), &mut start).await;
+            assert!(early.is_err());
+            drop(other);
+            start.await;
+        }
+
         #[tokio::test]
         async fn its_token_and_its_key_are_held_out_of_every_answer() {
             each(async |build, ready, _, _| {
@@ -14218,15 +14261,32 @@ exec "$agent" "$@""#;
                     .starts_with("this machine's skills hub has no factory-build"),
                 "{refused}"
             );
-            let left = |folder: &Path| {
-                std::fs::read_dir(folder)
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| entry.unwrap().path())
-                    .collect::<Vec<_>>()
-            };
-            assert!(left(Path::new(&build.account.directory)).is_empty());
-            assert!(left(&build.at("data/sessions")).is_empty());
+            assert_eq!(left(&build), Vec::<PathBuf>::new());
+        }
+
+        #[tokio::test]
+        async fn a_build_refused_after_its_folder_was_made_leaves_no_file_behind() {
+            let build = Build::new(None);
+            std::fs::remove_file(build.at("codex-program/codex")).unwrap();
+            let refused = build.prepare(None, LINE).await.err().unwrap();
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("the folder of this machine's Codex is not found"),
+                "{refused}"
+            );
+            assert_eq!(left(&build), Vec::<PathBuf>::new());
+        }
+
+        fn left(build: &Build) -> Vec<PathBuf> {
+            [
+                build.account.directory.clone().into(),
+                build.at("data/sessions"),
+            ]
+            .iter()
+            .flat_map(|folder: &PathBuf| std::fs::read_dir(folder).into_iter().flatten())
+            .map(|entry| entry.unwrap().path())
+            .collect()
         }
 
         #[tokio::test]

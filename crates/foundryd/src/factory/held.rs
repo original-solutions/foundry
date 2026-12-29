@@ -28,7 +28,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::antigravity::{AgyEnv, AgyRead, agy_env, agy_read};
 use crate::clock::Clock;
-use crate::codex_models::{self, CODEX_READ_HOME, CodexRead, Walk};
+use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
 use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
@@ -253,7 +253,6 @@ struct CodexWatch {
     command: Vec<String>,
     home: Option<PathBuf>,
     sources: Option<ReadBuildSources>,
-    walk: Walk,
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
@@ -267,7 +266,6 @@ impl CodexWatch {
             command,
             home: data.map(|data| data.join(CODEX_READ_HOME)),
             sources,
-            walk: Walk::default(),
             read: CodexKept::default(),
             running: None,
             models_unable: None,
@@ -288,14 +286,14 @@ impl CodexWatch {
         if self.running.is_none() && self.read.due(now, &found) {
             self.read.begun(found);
             let (command, home, clock) = (self.command.clone(), home.clone(), clock.clone());
-            let (sources, walk) = (self.sources.clone(), self.walk.clone());
+            let sources = self.sources.clone();
             self.running = Some(tokio::spawn(async move {
                 let sources = match sources {
                     Some(read) => read().await,
                     None => Ok(BuildSources::default()),
                 };
                 let read = tokio::task::spawn_blocking(move || {
-                    codex_models::read(&command, &home, &sources, &walk, &*clock)
+                    codex_models::read(&command, &home, &sources, &*clock)
                 });
                 joined(CODEX_READ, read.await)
             }));

@@ -394,15 +394,19 @@ pub(super) struct BuildPlaces<'a> {
     pub(super) data: &'a Path,
     pub(super) given: &'a Path,
     pub(super) program: &'a Path,
+    pub(super) walk: Option<&'a super::Walk>,
 }
 
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
-    if cfg!(target_os = "linux") {
-        around_the_denied(files).map_err(SessionError::Refused)
-    } else {
-        Ok(files)
+    if !cfg!(target_os = "linux") {
+        return Ok(files);
     }
+    match places.walk {
+        Some(walk) => walk.run(move || around_the_denied(files)),
+        None => around_the_denied(files),
+    }
+    .map_err(SessionError::Refused)
 }
 
 fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
@@ -411,6 +415,7 @@ fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
         data,
         given,
         program,
+        ..
     } = *places;
     let sign_ins = reach
         .denied
@@ -616,6 +621,7 @@ pub(crate) fn build_check(
             command: codex,
             listed: None,
             suite_elsewhere: false,
+            walk: None,
         })
         .map_err(|error| error.to_string())?;
     let profile = Profile {
@@ -1234,6 +1240,7 @@ pub(crate) mod tests {
                     data: &self.data,
                     given,
                     program: &self.program,
+                    walk: None,
                 }
             }
 
@@ -1581,6 +1588,26 @@ pub(crate) mod tests {
             if cfg!(target_os = "linux") {
                 assert!(closed(&listed, &codex.join("config.toml")));
             }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_start_whose_folders_are_not_listed_in_time_is_refused() {
+            let machinery = machinery();
+            let (reach, given) = (machinery.reach(), machinery.given());
+            let walk = crate::sessions::Walk::within(std::time::Duration::from_millis(50));
+            let _other = walk.hold();
+
+            let refused = build_files(&BuildPlaces {
+                walk: Some(&walk),
+                ..machinery.places(&reach, &given)
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(&refused, SessionError::Refused(why) if why.contains("were not listed in")),
+                "{refused}"
+            );
         }
 
         #[test]

@@ -4576,7 +4576,7 @@ exit 0
             let denied = f.denied_paths();
             let mut read = json!({});
             for path in &denied {
-                claude::deny_read(&mut read, path, &f.worktree);
+                claude::deny_read(&mut read, path, &f.worktree, None);
             }
             let mut deny_read: Vec<String> = denied.iter().map(|p| text(p)).collect();
             deny_read.push(text(&f.home));

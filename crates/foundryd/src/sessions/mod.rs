@@ -77,9 +77,11 @@ pub mod state;
 mod tests;
 pub mod turns;
 mod unsettle;
+mod walk;
 mod whole_suite;
 
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
+pub(crate) use walk::Walk;
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -310,6 +312,7 @@ struct Inner {
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     walking: Arc<tokio::sync::Mutex<()>>,
+    walk: Walk,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
     #[cfg(test)]
@@ -414,6 +417,7 @@ impl Sessions {
                 session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
                 walking: Arc::default(),
+                walk: Walk::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
                 #[cfg(test)]
@@ -1134,7 +1138,7 @@ impl Inner {
                     claude::person_settings_json(&curl)
                 };
                 for path in &credentials {
-                    claude::deny_read(&mut json, path, &worktree);
+                    claude::deny_read(&mut json, path, &worktree, seen.as_ref());
                 }
                 if marked.is_some() {
                     claude::deny_foundry(&mut json, &data);
@@ -2680,6 +2684,7 @@ impl Inner {
             accounts: self.login.config_dirs().await?,
             names: self.fleet_names(&shared.machines).await,
             shared: shared.clone(),
+            walk: self.walk.clone(),
         })
     }
 
