@@ -180,6 +180,12 @@ describe("a session with no model of its own", () => {
     expect(await peekRows(card, seen(state))).toEqual([expect.stringMatching(/^grokIdle/)]);
   });
 
+  it("shows its provider once on the Done row of a run in Ready for merge", async () => {
+    const merging = { ...building, runs: [liveRun({ run: RUN, step: "pr-open", workspaces: ["w1"] })] };
+    const state = heard([workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1"), by("grok", session(ME, "s1", "w1", "t1", "idle", { model: "" }))], merging);
+    expect(await cardRows(placedCard(state, RUN), seen(state))).toEqual([expect.stringMatching(/^grokDone/)]);
+  });
+
   it("shows its provider beside gate in a gate workspace, live and ended", async () => {
     const gating = { ...building, runs: [liveRun({ run: RUN, step: "building", workspaces: ["w1"], gating: true, holds_gate: true })] };
     const at = (terminals: AnyRecord[]) => heard([workspace(ME, "w1", "fac/12-1"), workspace(ME, "g1", "fac/12-1-g1"), ...terminals], gating);
