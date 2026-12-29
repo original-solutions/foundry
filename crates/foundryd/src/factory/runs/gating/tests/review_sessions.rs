@@ -6336,36 +6336,76 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
                     }
 
+                    fn first_start_unanswered() -> Flow {
+                        let mut flow = after_an_unposted_round(REVIEW_SETTLES_SINCE - 1, 0);
+                        flow.rig
+                            .worker
+                            .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+                        assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)).len(), 2);
+                        assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                        flow
+                    }
+
+                    fn recorded(flow: &Flow) -> usize {
+                        Log::read(&flow.rig.events(&flow.run)).settles_sent[&4].len()
+                    }
+
+                    fn forget_the_protocol(flow: &mut Flow) {
+                        flow.show(SessionState::Finished);
+                        flow.rig.view =
+                            std::mem::take(&mut flow.rig.view).not_heard_speaking(machine());
+                    }
+
                     #[test]
-                    fn a_start_tried_again_without_settles_takes_back_what_the_first_try_recorded()
-                    {
+                    fn a_start_tried_again_records_what_a_machine_of_known_protocol_is_sent() {
                         let reads = REVIEW_SETTLES_SINCE;
                         for (again, settled, changed) in [
-                            (Some(reads - 1), 0, false),
-                            (Some(reads - 1), 1, true),
-                            (None, 0, false),
-                            (None, 1, true),
-                            (Some(reads), 2, false),
-                            (Some(reads), 3, true),
+                            (reads - 1, 0, false),
+                            (reads - 1, 1, true),
+                            (reads, 2, false),
+                            (reads, 3, true),
                         ] {
-                            let mut flow = after_an_unposted_round(reads - 1, 0);
-                            flow.rig
-                                .worker
-                                .on_start_review(Err(WorkerError::Unreachable("no route".into())));
-                            assert_eq!(sent(&mut flow, Some(reads)).len(), 2);
-                            assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
-                            if again.is_none() {
-                                flow.show(SessionState::Finished);
-                                flow.rig.view = std::mem::take(&mut flow.rig.view)
-                                    .not_heard_speaking(machine());
-                            }
-                            let sends = again.map_or(0, sends_at);
-                            assert_eq!(sent(&mut flow, again).len(), sends, "{again:?}");
+                            let mut flow = first_start_unanswered();
+                            let sends = sends_at(again);
+                            assert_eq!(sent(&mut flow, Some(again)).len(), sends, "{again}");
                             assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
-                            let log = Log::read(&flow.rig.events(&flow.run));
-                            assert_eq!(log.settles_sent[&4].len(), sends, "{again:?}");
-                            ends_at(&mut flow, again, HEAD, settled, changed);
+                            assert_eq!(recorded(&flow), sends, "{again}");
+                            ends_at(&mut flow, Some(again), HEAD, settled, changed);
                         }
+                    }
+
+                    #[test]
+                    fn an_unanswered_start_with_settles_waits_for_the_protocol_and_keeps_its_record()
+                     {
+                        for (settled, changed) in [(2, false), (3, true)] {
+                            let mut flow = first_start_unanswered();
+                            let starts = flow.rig.worker.review_starts().len();
+                            forget_the_protocol(&mut flow);
+                            for _ in 0..2 {
+                                assert_eq!(flow.go(), GateStep::Running);
+                            }
+                            assert_eq!(flow.rig.worker.review_starts().len(), starts);
+                            assert!(!has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            assert_eq!(recorded(&flow), 2);
+                            assert_eq!(sent(&mut flow, Some(REVIEW_SETTLES_SINCE)).len(), 2);
+                            assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+                            ends_at(&mut flow, None, HEAD, settled, changed);
+                        }
+                    }
+
+                    #[test]
+                    fn a_protocol_that_stays_unknown_ends_the_wait_as_a_review_that_could_not_run()
+                    {
+                        let mut flow = first_start_unanswered();
+                        let starts = flow.rig.worker.review_starts().len();
+                        forget_the_protocol(&mut flow);
+                        for _ in 1..UNSEEN_PASSES {
+                            assert_eq!(flow.go(), GateStep::Running);
+                        }
+                        assert_ne!(flow.go(), GateStep::Running);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+                        assert_eq!(flow.rig.worker.review_starts().len(), starts);
+                        assert_eq!(recorded(&flow), 2);
                     }
 
                     #[test]

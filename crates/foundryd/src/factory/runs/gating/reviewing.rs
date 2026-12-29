@@ -1286,6 +1286,9 @@ impl Gate<'_, '_> {
         {
             return Ok(step);
         }
+        if may_run_with_settles(req, log) && self.review_protocol(req).is_none() {
+            return self.read_waits(req, "the protocol of the review's machine is not known");
+        }
         let review = match self.review_setup(req) {
             Ok(Ok(review)) => review,
             Ok(Err(why)) => {
@@ -1539,9 +1542,13 @@ impl Gate<'_, '_> {
         }))
     }
 
+    fn review_protocol(&self, req: &Req) -> Option<u16> {
+        let machine = parse_machine(&req.machine)?;
+        self.ctx.view.protocol(Target::Machine(machine))
+    }
+
     fn reads_settles(&self, req: &Req) -> bool {
-        parse_machine(&req.machine)
-            .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
+        self.review_protocol(req)
             .is_some_and(|speaks| speaks >= REVIEW_SETTLES_SINCE)
     }
 
@@ -2152,6 +2159,12 @@ impl RunContext<'_> {
         }
         Ok(Some((seats, verdicts)))
     }
+}
+
+fn may_run_with_settles(req: &Req, log: &Log) -> bool {
+    log.settles_sent
+        .get(&req.k)
+        .is_some_and(|sent| !sent.is_empty())
 }
 
 #[cfg(test)]
