@@ -75,13 +75,7 @@ for (const [what, viewport] of [
       const name = `model-picker-${viewport.width}`;
       const workspace = await addWorkspace(request, name);
       try {
-        await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-        await page.keyboard.press("ControlOrMeta+k");
-        await page.getByRole("dialog", { name: "Jump to" }).waitFor();
-        await page.keyboard.type(name);
-        await page.keyboard.press("Tab");
-        await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
-        const popover = await openPicker(page, sessionTrigger(page));
+        const popover = await newSessionPicker(page, name);
         await reachesEveryRow(page, popover);
         const effort = popover.getByRole("combobox", { name: "Effort" });
         await effort.scrollIntoViewIfNeeded();
@@ -130,13 +124,7 @@ test.describe("the model picker's notes on a phone on its side", () => {
     const workspace = await addWorkspace(request, name);
     try {
       await withoutAgents(page);
-      await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-      await page.keyboard.press("ControlOrMeta+k");
-      await page.getByRole("dialog", { name: "Jump to" }).waitFor();
-      await page.keyboard.type(name);
-      await page.keyboard.press("Tab");
-      await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
-      const popover = await openPicker(page, sessionTrigger(page));
+      const popover = await newSessionPicker(page, name);
       await insideViewport(page, popover);
       const provider = (await popover.getByTestId("provider").boundingBox())!;
       for (const agent of ["Codex", "Antigravity"]) {
@@ -178,7 +166,9 @@ test("New session opens from the jump palette on a page that gets its first stat
 async function newSessionPicker(page: Page, name: string) {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  const palette = page.getByRole("dialog", { name: "Jump to" });
+  await palette.waitFor();
+  await palette.getByRole("option", { name: /^New shell in / }).filter({ hasText: name }).waitFor();
   await page.keyboard.type(name);
   await page.keyboard.press("Tab");
   await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
