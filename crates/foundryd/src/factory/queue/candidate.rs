@@ -54,7 +54,8 @@ pub(super) struct Asked<'a> {
     pub(super) misses: u32,
 }
 
-enum Outcome {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
     Built { commit: String, tree: String },
     Not(QueueUnbuilt),
 }
@@ -102,7 +103,11 @@ pub(super) fn build(
     write(ctx, &member.run, &step)
 }
 
-fn make(ctx: &RunContext<'_>, pull: u64, asked: &Asked<'_>) -> Result<Outcome, RunError> {
+pub(super) fn make(
+    ctx: &RunContext<'_>,
+    pull: u64,
+    asked: &Asked<'_>,
+) -> Result<Outcome, RunError> {
     let repo = ctx.repo();
     let scratch = build_branch(pull, asked.k);
     let name = branch(pull, asked.k);

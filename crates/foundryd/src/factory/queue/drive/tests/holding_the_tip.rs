@@ -1,5 +1,6 @@
 use super::*;
 use crate::factory::github::read::{ComparedFile, Comparison};
+use crate::factory::queue::candidate::{Asked, Outcome};
 
 const NO_CALLS: [(Op, String); 0] = [];
 
@@ -32,6 +33,35 @@ fn push_checks_read(queue: &Queue) -> Vec<String> {
 fn shape(queue: &Queue, commit: &str) -> CommitShape {
     let ctx = queue.rig.ctx();
     ctx.tracker().unwrap().commit_shape(REPO, commit).unwrap()
+}
+
+fn made_of(queue: &Queue, gated: &str, tip: &str) -> Outcome {
+    let asked = Asked {
+        entered: 1,
+        head: gated,
+        k: 1,
+        on: tip,
+        tip,
+        failed: None,
+        misses: 0,
+    };
+    candidate::make(&queue.rig.ctx(), 12, &asked).unwrap()
+}
+
+#[test]
+fn a_head_ahead_of_or_identical_to_the_tip_is_made_of_itself() {
+    let ahead = holding(&[12]);
+    let empty = Queue::with(&[12]);
+    empty.rig.fake.put_empty_head_on(REPO, &head(12), TIP);
+    let gated = head(12);
+    for (queue, tip) in [(&ahead, TIP), (&empty, TIP), (&ahead, gated.as_str())] {
+        let own = Outcome::Built {
+            commit: gated.clone(),
+            tree: shape(queue, &gated).tree,
+        };
+        assert_eq!(made_of(queue, &gated, tip), own);
+        assert_eq!(made_on_github(queue), NO_CALLS);
+    }
 }
 
 #[test]
@@ -182,6 +212,19 @@ fn a_head_that_holds_the_tip_and_adds_nothing_waits_for_a_person() {
     assert_eq!(keys(&card), ["nothing-to-merge:1"]);
     assert_eq!(card.holds[0].text, "It adds nothing to main.");
     assert_eq!(queue.built(12), None);
+    assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+}
+
+#[test]
+fn a_head_that_is_the_tip_waits_for_a_person() {
+    let queue = holding(&[12]);
+    queue.main_is_at(&head(12));
+    queue.main_says(&head(12), "success");
+    let board = queue.passes(4);
+    let card = queue.card(&board, 12);
+    assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+    assert_eq!(keys(&card), ["nothing-to-merge:1"]);
     assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
     assert_eq!(made_on_github(&queue), NO_CALLS);
 }
