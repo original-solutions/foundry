@@ -315,7 +315,9 @@ describe("App", () => {
 
     fireEvent.click(pill);
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(await screen.findByRole("complementary", { name: /^Peek at / })).toBeTruthy();
+    const peek = await screen.findByRole("complementary", { name: /^Peek at / });
+    expect(screen.queryByRole("region", { name: "Recently viewed" })).toBeNull();
+    fireEvent.click(within(peek).getByRole("button", { name: "Close peek" }));
     expect(within(screen.getByRole("region", { name: "Recently viewed" })).getAllByRole("listitem")).toHaveLength(1);
   });
 

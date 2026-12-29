@@ -103,6 +103,25 @@ describe("the recently viewed strip", () => {
     expect(pills().map((pill) => within(pill).getByRole("button").getAttribute("aria-current"))).toEqual([null, "true"]);
   });
 
+  it("draws nothing while its only pill is the live card that is open", () => {
+    record(run(1));
+    const { again, container } = show({ board: board(run(1)), current: "p1#1" });
+    expect(container.innerHTML).toBe("");
+    again({ board: board(run(1), run(2)), current: "p1#2" });
+    expect(texts()).toEqual(["#1 job 1 Building"]);
+    again({ board: board(run(1)), current: undefined });
+    expect(texts()).toEqual(["#1 job 1 Building"]);
+  });
+
+  it("shows an ended card on its own, and beside the card that is open", () => {
+    record(run(1));
+    const { again } = show({ board: board(), statuses: ended(1, "merged"), current: "p1#1" });
+    expect(texts()).toEqual(["#1 job 1 Merged"]);
+    record(run(2));
+    again({ board: board(run(2)), statuses: ended(1, "merged"), current: "p1#2" });
+    expect(texts()).toEqual(["#2 job 2 Building", "#1 job 1 Merged"]);
+  });
+
   it("dims a card that left the board, says how it ended, and lets it be dismissed", () => {
     record(run(1), run(2), run(3), run(4));
     const { onOpen, onLost } = show({ board: board(run(4)), statuses: { ...ended(1, "merged"), p2: { ...ended(2, "closed").p1, project: "p1" } } });

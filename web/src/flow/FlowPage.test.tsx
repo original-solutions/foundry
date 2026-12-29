@@ -3705,13 +3705,41 @@ describe("the recently viewed strip on Flow", () => {
   it("puts a card picked on the board first at once, and sits between the slots and the columns", async () => {
     await showFlow(board());
     fireEvent.click(card("one"));
-    expect(pills()).toEqual([ONE]);
     fireEvent.click(card("two"));
     expect(pills()).toEqual([TWO, ONE]);
     fireEvent.click(card("one"));
     expect(pills()).toEqual([ONE, TWO]);
     expect(strip().compareDocumentPosition(recent()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(recent()!.compareDocumentPosition(screen.getByRole("region", { name: "Need you" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("stays hidden while the peek shows the only card viewed, then shows that card once the peek closes", async () => {
+    await showFlow(board());
+    fireEvent.click(card("one"));
+    expect(peeked()).toBe("o__r__1__1");
+    expect(kept()).toEqual(["p1#1"]);
+    expect(recent()).toBeNull();
+    fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
+    expect(peek()).toBeNull();
+    expect(pills()).toEqual([ONE]);
+  });
+
+  it("shows while the peek is open once a second card was viewed", async () => {
+    saw(1);
+    await showFlow(board());
+    fireEvent.click(card("two"));
+    expect(peeked()).toBe("o__r__2__1");
+    expect(pills()).toEqual([TWO, ONE]);
+    expect(pill("two").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("stays hidden while One by one shows the only card viewed, then shows that card once it closes", async () => {
+    await showFlow(board({ factory: { p1: status("p1", { runs, held_up: [heldUp({ run: "o__r__7__1", title: "held 7", reason: "why" })] }) } }));
+    fireEvent.click(screen.getByRole("button", { name: "Go through what needs you, one by one" }));
+    expect(kept()).toEqual(["p1#7"]);
+    expect(screen.queryByRole("region", { name: "Recently viewed", hidden: true })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "NEED YOU" }), { key: "Escape" });
+    await waitFor(() => expect(pills()).toEqual(["#7 held 7 Need you"]));
   });
 
   it("records a ready card whose issue a click opens", async () => {
@@ -3727,8 +3755,11 @@ describe("the recently viewed strip on Flow", () => {
     press("j");
     expect(recent()).toBeNull();
     press("j");
+    expect(kept()).toEqual([]);
     press(" ");
     expect(peek()).not.toBeNull();
+    expect(kept()).toEqual(["p1#2"]);
+    press(" ");
     expect(pills()).toEqual([TWO]);
   });
 
@@ -3831,6 +3862,7 @@ describe("the recently viewed strip on Flow", () => {
   });
 
   it("keeps the peek and the selection on a card whose key changes as it moves, and says where it moved from", async () => {
+    saw(2);
     const setView = await showLive(board());
     fireEvent.click(card("one"));
     const shown = peek();
@@ -3839,10 +3871,10 @@ describe("the recently viewed strip on Flow", () => {
     expect(peeked()).toBe("o__r__1__2");
     expect(card("one").getAttribute("aria-current")).toBe("true");
     expect(within(screen.getByRole("region", { name: "Need you" })).getByRole("article", { name: "one" })).toBeDefined();
-    expect(pills()).toEqual(["#1 one Need you from Building"]);
+    expect(pills()).toEqual(["#1 one Need you from Building", TWO]);
     fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
     expect(document.activeElement).toBe(card("one"));
-    expect(pills()).toEqual(["#1 one Need you"]);
+    expect(pills()).toEqual(["#1 one Need you", TWO]);
   });
 
   it("closes the peek and keeps the selection when the card goes back to Up next, and leaves it closed on the next claim", async () => {
