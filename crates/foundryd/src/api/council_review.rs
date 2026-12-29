@@ -4381,11 +4381,18 @@ mod live_grok_account {
 
     async fn ready(status: Option<AccountStatus>) -> Result<(), Refused> {
         let gate = Gate::new().await;
+        let folder = gate.root().join("accounts/ada");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("auth.json"), "{}").unwrap();
+        ready_in(&gate, status).await
+    }
+
+    async fn ready_in(gate: &Gate, status: Option<AccountStatus>) -> Result<(), Refused> {
         gate.sessions
             .login()
             .hold(gate.me, gate.store.clone(), None);
         if let Some(status) = status {
-            account(&gate, gate.me, status);
+            account(gate, gate.me, status);
         }
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
             .grok_ready()
@@ -4395,6 +4402,18 @@ mod live_grok_account {
     #[tokio::test]
     async fn a_signed_in_grok_account_lets_the_council_start() {
         assert_eq!(ready(Some(AccountStatus::Ready)).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_ready_grok_account_whose_sign_in_file_is_gone_refuses_the_council_in_words() {
+        let gate = Gate::new().await;
+
+        assert_eq!(
+            ready_in(&gate, Some(AccountStatus::Ready)).await,
+            Err(Refused::Account(
+                "ada@example.com is signed out on this machine.".into()
+            ))
+        );
     }
 
     #[tokio::test]
