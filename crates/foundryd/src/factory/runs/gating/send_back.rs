@@ -16,6 +16,7 @@ use crate::factory::messages::{
     self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
     prepare_output_tail,
 };
+use crate::factory::review;
 use crate::factory::runs::progress::Seen;
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{
@@ -340,6 +341,15 @@ impl Gate<'_, '_> {
             Kind::Review => self.review_found(log, attempt, room)?,
             Kind::Receipt => messages::receipt_failed(&self.receipt_text(log, attempt)?, BODY_PATH),
         };
+        let message = match (kind, &seen.checks_failed) {
+            (Kind::Checks, Some(failed)) => {
+                self.add_posted_findings(message, log, attempt, &failed.sha, room)?
+            }
+            (Kind::Conflict, _) => {
+                self.add_posted_findings(message, log, attempt, &pull.head_sha, room)?
+            }
+            _ => message,
+        };
         let after = if note {
             Some(CONFIG_DIFFERS.to_owned())
         } else {
@@ -351,6 +361,43 @@ impl Gate<'_, '_> {
                 format!("{}\n\n{after}", message.body.unwrap_or_default()),
             ),
             None => message,
+        })
+    }
+
+    fn add_posted_findings(
+        &self,
+        message: Message,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+        room: usize,
+    ) -> Result<Message, RunError> {
+        let on_record = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .filter(|req| req.attempt == attempt && req.ended.is_none())
+            .find(|req| {
+                log.saved.iter().any(|round| {
+                    round.k == req.k
+                        && round.saved.status == "open"
+                        && round.saved.head.eq_ignore_ascii_case(sha)
+                })
+            })
+            .and_then(|req| log.tail_of(req.k));
+        let Some(tail) = on_record else {
+            return Ok(message);
+        };
+        let text = self.review_text(tail)?;
+        let Some(file) = review::parse(text.as_bytes()) else {
+            return Ok(message);
+        };
+        Ok(match file.last {
+            Some(saved) if !file.findings.is_empty() => {
+                messages::with_posted_findings(message, &saved, &file.findings, room)
+            }
+            _ => message,
         })
     }
 
