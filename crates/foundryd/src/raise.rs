@@ -99,6 +99,9 @@ pub struct Item {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub card: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub unchecked: bool,
     #[serde(skip)]
     pub approved_at: Option<String>,
     #[serde(skip)]
@@ -157,6 +160,7 @@ impl Fleet {
             pr_url: None,
             retryable: false,
             card: None,
+            unchecked: false,
             approved_at: None,
             raised_at: None,
             sentence: None,

@@ -34,7 +34,7 @@ function Box({ accounts, shared }: { accounts: AccountRecord[]; shared?: Account
   });
 }
 
-function daemon(items = [loggedOut]) {
+function daemon(items: (typeof loggedOut & { unchecked?: boolean })[] = [loggedOut]) {
   return fakeDaemon({
     "/api/machines": () => json(200, { me: "m1", machines }),
     "/api/attention": () => json(200, { items }),
@@ -107,6 +107,14 @@ describe("the composer on a machine with no Claude sign-in", () => {
 
   it("says nothing while the machine does not report its login as out, as behind a gateway", async () => {
     const calls = daemon([]);
+    await show();
+    await asked(calls);
+    await settle();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it("says nothing while the machine's login could not be checked", async () => {
+    const calls = daemon([{ ...loggedOut, unchecked: true }]);
     await show();
     await asked(calls);
     await settle();

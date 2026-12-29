@@ -139,7 +139,7 @@ export function Composer({
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
   const refusal = antigravityBlocked ?? grokBlocked;
-  const loggedOut = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && item.machine === runsOn);
+  const loggedOut = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && !item.unchecked && item.machine === runsOn);
   const noClaude = provider === "claude" && runsOn !== undefined && loggedOut && noClaudeOn(view?.state.accounts, view?.state.settings.accounts, runsOn);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here });

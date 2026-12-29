@@ -685,6 +685,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         terminals.clone(),
         coordinator.clone(),
     )
+    .with_default_dir(sessions.login().default_dir())
     .with_codex(codex.clone())
     .with_agy(agy.clone())
     .with_grok(
@@ -2667,6 +2668,21 @@ chmod 755 "$bin/grok"
                 "the login check"
             );
             assert_eq!(node.sign_ins.codex(), Some(command), "a sign-in");
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_and_the_login_check_share_one_default_location() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let seams = Seams {
+                user_home: Some(dir.path().to_path_buf()),
+                ..Seams::default()
+            };
+            let node = built_with(dir.path(), binary("foundry-holder"), None, seams).await;
+
+            let there = dir.path().join(".claude");
+            assert_eq!(node.sessions.login().default_dir(), Some(there.clone()));
+            assert_eq!(node.sign_ins.default_dir(), Some(there.as_path()));
         }
 
         #[tokio::test]

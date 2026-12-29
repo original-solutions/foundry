@@ -91,6 +91,7 @@ use foundry_proto::settings::{
 use foundry_proto::state::{SessionState, TerminalState};
 use foundry_proto::units::EpochMs;
 
+use crate::claude_auth::LoggedOut;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
@@ -106,7 +107,6 @@ use crate::machine::{Over, over_limits};
 use crate::raise::{Fleet, Item, Kind, Source, occurrence, title};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
-use crate::sessions::claude::starts_without_default;
 use crate::store::factory::StoredScheduleEvent;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
@@ -116,11 +116,11 @@ impl Source for crate::sessions::claude::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
             .filter(|out| {
-                let (accounts, settings) = (&fleet.accounts, &fleet.settings);
-                !starts_without_default(accounts, settings, fleet.me, *out, &self.lapsed())
+                !self.starts_without_default(&fleet.accounts, &fleet.settings, fleet.me, *out)
             })
-            .map(|out| {
-                fleet.item(
+            .map(|out| Item {
+                unchecked: out == LoggedOut::Unchecked,
+                ..fleet.item(
                     Kind::ClaudeLoggedOut,
                     fleet.me,
                     fleet.me,
@@ -3617,6 +3617,16 @@ mod tests {
                     });
                     assert!(!listed.await, "{answering} {status:?}");
                 }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_item_marks_a_login_that_could_not_be_checked_and_not_one_that_is_out() {
+            for (answering, unchecked) in [(OUT, None), (UNREAD, Some(true))] {
+                let items = login_after(answering).await.items(&fleet(&World::new()));
+                let item = serde_json::to_value(&items[0]).unwrap();
+                let marked = item.get("unchecked").and_then(serde_json::Value::as_bool);
+                assert_eq!(marked, unchecked, "{answering}");
             }
         }
 

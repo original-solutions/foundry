@@ -302,6 +302,7 @@ struct Inner {
     agy: OnceLock<Vec<String>>,
     grok: OnceLock<Grok>,
     installers: OnceLock<Installers>,
+    default_dir: OnceLock<PathBuf>,
     agy_changed: Arc<AtomicBool>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<dyn Holds>,
@@ -505,6 +506,7 @@ impl SignIns {
                 agy: OnceLock::new(),
                 grok: OnceLock::new(),
                 installers: OnceLock::new(),
+                default_dir: OnceLock::new(),
                 agy_changed: Arc::default(),
                 store,
                 terminals,
@@ -545,6 +547,19 @@ impl SignIns {
     pub fn with_grok(self, command: Vec<String>, home: GrokHome) -> Self {
         let _ = self.inner.grok.set(Grok { command, home });
         self
+    }
+
+    #[must_use]
+    pub fn with_default_dir(self, default_dir: Option<PathBuf>) -> Self {
+        if let Some(dir) = default_dir {
+            let _ = self.inner.default_dir.set(dir);
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_dir(&self) -> Option<&Path> {
+        self.inner.default_dir.get().map(PathBuf::as_path)
     }
 
     #[must_use]
@@ -1334,7 +1349,12 @@ impl Inner {
     }
 
     async fn is_lapsed_default(&self, record: &AccountRecord) -> bool {
+        let at_default = self
+            .default_dir
+            .get()
+            .is_some_and(|dir| dir.display().to_string() == record.directory);
         record.default_login
+            && at_default
             && (record.status == AccountStatus::SignedOut
                 || matches!(
                     claude_auth::logged_in(&self.claude, None).await,
@@ -2451,7 +2471,8 @@ mod tests {
                 terminals.clone(),
                 coordinator.clone(),
             )
-            .with_installers(Installers::stand_in(&data.path().join("install.sh")));
+            .with_installers(Installers::stand_in(&data.path().join("install.sh")))
+            .with_default_dir(Some(bin.join("default")));
             Self {
                 data,
                 me,
@@ -2863,6 +2884,24 @@ mod tests {
 
             assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
             assert_eq!(rig.records()[0].status, AccountStatus::Ready);
+        }
+
+        #[tokio::test]
+        async fn recorded_in_a_folder_that_is_no_longer_the_default_location_keeps_its_record() {
+            for status in [AccountStatus::Ready, AccountStatus::SignedOut] {
+                let rig = Rig::new();
+                let held = AccountRecord {
+                    default_login: true,
+                    status,
+                    ..rig.kept(AccountId::random(), "a@example.com", false)
+                };
+                rig.write(held.clone());
+
+                let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+                assert!(matches!(outcome, Outcome::Duplicate { .. }), "{outcome:?}");
+                assert_eq!(rig.records(), vec![held], "{status:?}");
+            }
         }
 
         #[tokio::test]
