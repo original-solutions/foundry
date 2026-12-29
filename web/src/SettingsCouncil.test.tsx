@@ -678,9 +678,9 @@ describe("a council seat on any open agent", () => {
     });
 
     it.each([
-      ["another seat is saved", "Correctness", "Grok effort", "low", { correctness: { agent: { ...grok, effort: "low" } } }],
-      ["its model is changed", "Shipping risk", "Antigravity model", "gemini-3.6-pro", { shipping_risk: { agent: { ...antigravity, model: "gemini-3.6-pro", effort: "medium" } } }],
-    ] as const)("keeps the effort an Antigravity seat was stored with when %s", async (_, lens, label, value, sent) => {
+      ["keeps", "another seat is saved", "Correctness", "Grok effort", "low", { correctness: { agent: { ...grok, effort: "low" } } }],
+      ["drops", "its model is changed", "Shipping risk", "Antigravity model", "gemini-3.6-pro", { shipping_risk: { agent: { ...antigravity, model: "gemini-3.6-pro" } } }],
+    ] as const)("%s the effort an Antigravity seat was stored with when %s", async (_verb, _when, lens, label, value, sent) => {
       const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: { ...antigravity, effort: "medium" } }, intent: {} };
       const calls = await showSeats(held, json(200, { settings: { ...held, ...sent } }));
       expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
