@@ -1895,7 +1895,8 @@ pub fn go_stuck_after(
 
 fn record_left_by_stop(ctx: &RunContext<'_>, run: &RunId, step: CauseStep) -> Result<(), RunError> {
     let seen = ctx.seen(run)?;
-    let asked = seen.state == Some(State::NeedsInfo) || seen.questions_posted;
+    let by_a_person = recorded_code(&seen) == Some(StuckCode::StopRequested);
+    let asked = seen.state == Some(State::NeedsInfo) || (seen.questions_posted && !by_a_person);
     let said_stuck = readable_decision(&seen).is_some_and(|decision| {
         decision.code == StuckCode::SessionWrongAccount
             || decision.code == StuckCode::SessionStuck
