@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 import type { Briefs, IssueSearch } from "./api";
@@ -123,6 +123,14 @@ export function fakeDaemon(routes: Routes, ...answers: (Response | Promise<Respo
 
 export function mockFetch(...answers: Response[]): Call[] {
   return fakeDaemon({}, ...answers).calls;
+}
+
+export async function endTest() {
+  vi.useFakeTimers();
+  cleanup();
+  await vi.advanceTimersByTimeAsync(60_000);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 }
 
 export const json = (status: number, body: unknown) =>

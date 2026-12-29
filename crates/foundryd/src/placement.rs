@@ -1614,6 +1614,7 @@ mod tests {
     fn fleet(me: MachineId) -> Fleet {
         Fleet {
             me,
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: SharedSettings::default(),
             online: BTreeSet::from([me]),
@@ -2141,6 +2142,7 @@ mod title_and_detail {
     fn items(queue: &Queue, me: MachineId) -> Vec<Item> {
         queue.items(&Fleet {
             me,
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: SharedSettings::default(),
             online: BTreeSet::from([me]),

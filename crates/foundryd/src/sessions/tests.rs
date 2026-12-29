@@ -9393,6 +9393,18 @@ mod codex_failed_turn {
         failed
     }
 
+    fn lost(attempt: u64) -> Value {
+        let mut lost = failed(LOST);
+        lost["attempt_number"] = json!(attempt);
+        lost
+    }
+
+    fn compaction_failed(error: &str) -> Value {
+        let mut failed = failed(error);
+        failed["kind"] = json!("foreground_compaction");
+        failed
+    }
+
     fn turns(f: &Fixture, id: SessionId) -> Option<(u64, u64)> {
         let turn = f.store.lock().unwrap().session_turn(id).unwrap();
         turn.map(|held| (held.turn, held.prompts))
@@ -9424,7 +9436,7 @@ mod codex_failed_turn {
             assert_eq!(turn(&f, id, 1).await, written);
             assert_eq!(held(&f, &key).status, AccountStatus::Failed);
 
-            for late in [payload(STOP), payload(INTERRUPT), failed(LOST)] {
+            for late in [payload(STOP), payload(INTERRUPT), lost(8)] {
                 assert_eq!(post(&f, id, &late).await, SessionState::Idle);
                 assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {late}");
                 assert_eq!(turn(&f, id, 1).await, written);
@@ -9460,7 +9472,7 @@ mod codex_failed_turn {
         assert_eq!(held(&f, &key).status, AccountStatus::Ready);
 
         post(&f, id, &payload(PROMPT)).await;
-        post(&f, id, &failed(LOST)).await;
+        post(&f, id, &lost(7)).await;
         let mut refused = failed(BAD_KEY);
         refused["turn_id"] = json!(LATER);
         for _ in 0..2 {
@@ -9488,7 +9500,7 @@ mod codex_failed_turn {
             assert_eq!(kinds(), [StepKind::Prompt, StepKind::Done], "{runs:?}");
 
             let late = with(STOP, "last_assistant_message", json!("Too late."));
-            for end in [late, failed(LOST), payload(INTERRUPT)] {
+            for end in [late, lost(8), payload(INTERRUPT)] {
                 post(&f, id, &end).await;
                 assert_eq!(noted(), at_its_failure, "{runs:?} {end}");
             }
@@ -9733,7 +9745,7 @@ mod codex_failed_turn {
         for runs in [Runs::Seat, Runs::Build] {
             let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
             post(&f, id, &payload(PROMPT)).await;
-            post(&f, id, &failed(LOST)).await;
+            post(&f, id, &lost(7)).await;
 
             assert_eq!(post(&f, id, &payload(INTERRUPT)).await, SessionState::Idle);
 
@@ -9787,7 +9799,12 @@ mod codex_failed_turn {
                 let before = held(&f, &key);
                 post(&f, id, &payload(PROMPT)).await;
 
-                assert_eq!(post(&f, id, &failed(error)).await, SessionState::Idle);
+                let ended = if error == LOST {
+                    lost(7)
+                } else {
+                    failed(error)
+                };
+                assert_eq!(post(&f, id, &ended).await, SessionState::Idle);
 
                 let (newest, _) = turns(&f, id).unwrap();
                 assert_eq!(turn(&f, id, newest).await, failed_turn(api_error), "{n}");
@@ -9847,6 +9864,90 @@ mod codex_failed_turn {
             assert!(!text.is_empty() && !text.contains(MARKER), "{text}");
         }
         assert_eq!(files_holding(f.data.path(), MARKER), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn six_attempts_on_a_dead_connection_change_nothing_and_the_retry_completes_the_turn() {
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+            post(&f, id, &payload(PROMPT)).await;
+            let before = f.record(id).unwrap().body;
+            let account = held(&f, &key);
+
+            for attempt in 1..=6 {
+                let state = post(&f, id, &lost(attempt)).await;
+                assert_eq!(state, SessionState::Working, "{runs:?} {attempt}");
+                assert_eq!(f.record(id).unwrap().body, before, "{runs:?} {attempt}");
+                assert_eq!(turns(&f, id), Some((0, 1)), "{runs:?} {attempt}");
+                assert_eq!(held(&f, &key), account, "{runs:?} {attempt}");
+            }
+
+            let retried = with(MODEL_REQUEST_ENDED, "attempt_number", json!(7));
+            assert_eq!(post(&f, id, &retried).await, SessionState::Working);
+            let done = with(STOP, "last_assistant_message", json!("All done."));
+            assert_eq!(post(&f, id, &done).await, SessionState::Idle);
+            assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?}");
+            let completed = turn(&f, id, 1).await;
+            assert_eq!(completed.message, "All done.");
+            assert_eq!(completed.api_error, None);
+            assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_seventh_attempt_on_a_dead_connection_is_the_failed_turn_and_the_eighth_adds_none()
+    {
+        for runs in [Runs::Seat, Runs::Build] {
+            for first in [1, 7] {
+                let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+                let account = held(&f, &key);
+                post(&f, id, &payload(PROMPT)).await;
+                for attempt in first..7 {
+                    let state = post(&f, id, &lost(attempt)).await;
+                    assert_eq!(state, SessionState::Working, "{runs:?} {attempt}");
+                }
+
+                for attempt in [7, 8] {
+                    let state = post(&f, id, &lost(attempt)).await;
+                    assert_eq!(state, SessionState::Idle, "{runs:?} {first} {attempt}");
+                    assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {first} {attempt}");
+                    assert_eq!(turn(&f, id, 1).await, failed_turn("server_error"));
+                    assert_eq!(held(&f, &key), account, "{runs:?} {first} {attempt}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_compaction_in_the_foreground_is_the_failed_turn_with_no_stop() {
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+            post(&f, id, &payload(PROMPT)).await;
+
+            let refused = compaction_failed(BAD_KEY);
+            assert_eq!(post(&f, id, &refused).await, SessionState::Idle, "{runs:?}");
+
+            assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?}");
+            let written = failed_turn("authentication_failed");
+            assert_eq!(turn(&f, id, 1).await, written, "{runs:?}");
+            assert_eq!(held(&f, &key).status, AccountStatus::Failed, "{runs:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_session_does_not_change_on_a_dead_connection_or_a_failed_compaction() {
+        let (f, id, key) = on_a_key(Runs::Manual, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        let before = f.record(id).unwrap().body;
+        let account = held(&f, &key);
+
+        for failure in (1..=8).map(lost).chain([compaction_failed(BAD_KEY)]) {
+            let state = post(&f, id, &failure).await;
+            assert_eq!(state, SessionState::Working, "{failure}");
+            assert_eq!(f.record(id).unwrap().body, before, "{failure}");
+            assert_eq!(turns(&f, id), None, "{failure}");
+            assert_eq!(held(&f, &key), account, "{failure}");
+        }
     }
 }
 
@@ -14290,6 +14391,7 @@ pub(super) mod issued_keys {
             SessionKeyItems::new(keyed.keys.clone(), reader)
                 .items(&Fleet {
                     me: f.me,
+                    accounts: Vec::new(),
                     records: Vec::new(),
                     settings: SharedSettings::default(),
                     online: BTreeSet::from([f.me]),

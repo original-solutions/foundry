@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use foundry_proto::factory::AccountRecord;
 use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::SharedSettings;
@@ -98,6 +99,9 @@ pub struct Item {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub card: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub no_account: bool,
     #[serde(skip)]
     pub approved_at: Option<String>,
     #[serde(skip)]
@@ -122,6 +126,7 @@ impl Item {
 
 pub struct Fleet {
     pub me: MachineId,
+    pub accounts: Vec<AccountRecord>,
     pub records: Vec<AnyRecord>,
     pub settings: SharedSettings,
     pub online: BTreeSet<MachineId>,
@@ -155,6 +160,7 @@ impl Fleet {
             pr_url: None,
             retryable: false,
             card: None,
+            no_account: false,
             approved_at: None,
             raised_at: None,
             sentence: None,
@@ -213,6 +219,7 @@ mod limit {
     fn an_item_keeps_its_raise_time_and_sentence_off_the_wire() {
         let fleet = Fleet {
             me: MachineId::random(),
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: SharedSettings::default(),
             online: BTreeSet::new(),
@@ -271,6 +278,7 @@ mod notify_webhook {
         let me = MachineId::random();
         Fleet {
             me,
+            accounts: Vec::new(),
             records: Vec::new(),
             settings: SharedSettings::default(),
             online: BTreeSet::from([me]),

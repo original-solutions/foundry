@@ -10,7 +10,7 @@ interface Need {
   tone: Tone;
 }
 
-export type Goes = "factory" | "machine" | "storage" | "fleet" | "machines" | "settings_machines";
+export type Goes = "factory" | "machine" | "storage" | "fleet" | "machines" | "settings_machines" | "settings_accounts";
 
 interface Row {
   tone: Tone;
@@ -37,7 +37,7 @@ const NEED: Record<AttentionKind, Row> = {
   disk_low: { tone: "warn", word: "machine", goes: "machine" },
   cleanup_failed: { tone: "warn", word: "machine", goes: "storage" },
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
-  claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
+  claude_logged_out: { tone: "err", word: "machine", goes: "settings_accounts" },
   gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
   gateway_refuses_keys: { tone: "err", word: "machine", goes: "machine" },
   static_key_in_use: { tone: "err", word: "machine", goes: "machine" },
