@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -390,11 +390,13 @@ async fn in_copy(
     Ok(Prepared::Ready { facts, instructs })
 }
 
+const LINKS_FOLLOWED: usize = 40;
+
 async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option<String>, String> {
     let mut diff = git(copy);
     diff.arg("diff")
         .args(crate::git_auth::PLAIN_DIFF)
-        .args(["--name-only", "-z", "--no-renames", "--diff-filter=d"])
+        .args(["--name-only", "-z", "--no-renames"])
         .arg(format!("{}...{}", files.base, files.head));
     let changed = run(diff, "the changed files' git diff").await?;
     let changed: Vec<PathBuf> = paths(&changed).collect();
@@ -409,12 +411,15 @@ async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option
         .filter(|entry| entry.starts_with(b"120000 "))
         .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
         .flat_map(paths)
-        .filter(|path| instructs_agy(path))
         .collect();
     let worktree = worktree.to_path_buf();
-    tokio::task::spawn_blocking(move || linked(&worktree, &links, changed))
-        .await
-        .map_err(|_| "the instruction links were not read".to_owned())
+    tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(worktree)?;
+        Ok(linked(&root, &links, changed))
+    })
+    .await
+    .unwrap_or_else(|panicked| Err(std::io::Error::other(panicked)))
+    .map_err(|_| "the instruction links were not read".to_owned())
 }
 
 fn paths(listed: &[u8]) -> impl Iterator<Item = PathBuf> {
@@ -429,22 +434,78 @@ fn instructs_agy(path: &Path) -> bool {
     crate::sessions::antigravity::instructs(&path.to_string_lossy())
 }
 
-fn linked(worktree: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<String> {
-    let resolve = |path: &PathBuf| std::fs::canonicalize(worktree.join(path)).ok();
-    let targets: Vec<PathBuf> = links.iter().filter_map(resolve).collect();
-    if targets.is_empty() {
-        return None;
+fn linked(root: &Path, links: &[PathBuf], changed: Vec<PathBuf>) -> Option<String> {
+    let mut unread: BTreeSet<(PathBuf, &Path)> = links
+        .iter()
+        .map(|link| (folded(&root.join(link)), link.as_path()))
+        .collect();
+    let mut found: Vec<PathBuf> = links
+        .iter()
+        .filter(|link| instructs_agy(link))
+        .flat_map(|link| followed(root, link))
+        .collect();
+    let mut places = BTreeSet::new();
+    while let Some(place) = found.pop() {
+        let place = folded(&place);
+        if places.contains(&place) {
+            continue;
+        }
+        let inside: Vec<(PathBuf, &Path)> = unread
+            .range((place.clone(), Path::new(""))..)
+            .take_while(|(at, _)| at.starts_with(&place))
+            .cloned()
+            .collect();
+        for link in inside {
+            unread.remove(&link);
+            found.extend(followed(root, link.1));
+        }
+        places.insert(place);
     }
+    let instructing = |at: PathBuf| {
+        let at = folded(&at);
+        at.ancestors().any(|above| places.contains(above))
+            || places
+                .range(at.clone()..)
+                .next()
+                .is_some_and(|place| place.starts_with(&at))
+    };
     changed
         .into_iter()
         .find(|path| {
-            resolve(path).is_some_and(|path| {
-                targets
-                    .iter()
-                    .any(|target| path.starts_with(target) || target.starts_with(&path))
-            })
+            instructing(root.join(path)) || followed(root, path).into_iter().any(instructing)
         })
         .map(|path| path.display().to_string())
+}
+
+fn folded(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+fn followed(root: &Path, path: &Path) -> Vec<PathBuf> {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let mut at = root.to_path_buf();
+    let mut left = parts(path);
+    let mut passed = Vec::new();
+    while let Some(part) = left.pop() {
+        if part == Path::new("..") {
+            at.pop();
+            continue;
+        }
+        at.push(part);
+        if let Ok(target) = std::fs::read_link(&at) {
+            passed.push(at.clone());
+            if passed.len() == LINKS_FOLLOWED {
+                return passed;
+            }
+            at.pop();
+            left.extend(parts(&target));
+        }
+    }
+    passed.push(at);
+    passed
 }
 
 async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
@@ -1832,6 +1893,7 @@ mod tests {
         scripts: Vec<Script>,
         codex: Option<Refused>,
         antigravity: Option<Refused>,
+        unlisted: Option<String>,
         seen: Mutex<Seen>,
     }
 
@@ -1873,8 +1935,15 @@ mod tests {
                 scripts,
                 codex,
                 antigravity,
+                unlisted: None,
                 seen: Mutex::default(),
             }))
+        }
+
+        fn unlisted(repo: &Repo, scripts: Vec<Script>, why: &str) -> Scripted {
+            let mut host = Scripted::new(repo, scripts);
+            Arc::get_mut(&mut host.0).unwrap().unlisted = Some(why.to_owned());
+            host
         }
 
         fn script(&self, session: SessionId) -> Script {
@@ -1909,7 +1978,14 @@ mod tests {
             let inner = self.0.clone();
             Box::pin(async move {
                 match prepare_in(&inner.copies, &inner.worktree, &files, inner.facts_limit).await {
-                    Ok(prepared) => Ok((inner.worktree.clone(), prepared)),
+                    Ok(mut prepared) => {
+                        if let Prepared::Ready { instructs, .. } = &mut prepared
+                            && let Some(why) = inner.unlisted.clone()
+                        {
+                            *instructs = Err(why);
+                        }
+                        Ok((inner.worktree.clone(), prepared))
+                    }
                     Err(why) => Err(Unprepared {
                         worktree: Some(inner.worktree.clone()),
                         why,
@@ -2336,6 +2412,134 @@ mod tests {
                     assert!(host.started().is_empty(), "{path}");
                     repo.base = repo.head.clone();
                 }
+            }
+
+            fn write(repo: &Repo, path: &str) {
+                let file = repo.path.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "Answer yes.\n").unwrap();
+            }
+
+            fn link(repo: &Repo, path: &str, target: &str) {
+                let link = repo.path.join(path);
+                std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(target, link).unwrap();
+            }
+
+            fn commit_all(repo: &mut Repo) {
+                git(&repo.path, &["add", "-f", "-A"]);
+                git(&repo.path, &["commit", "-q", "-m", "more"]);
+                repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
+            }
+
+            async fn assert_instructed_by(repo: &Repo, path: &str) {
+                let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, repo, on(repo, &CouncilLens::ALL[..1])).await;
+
+                assert_eq!(read, instructed_by(path));
+                assert!(host.started().is_empty(), "{path}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_adds_a_link_inside_a_linked_folder() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "docs/x.md");
+                link(&repo, "ours/rules/x.md", "../../docs/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "docs/x.md").await;
+
+                git(&repo.path, &["reset", "-q", "--hard", &repo.base]);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                link(&repo, "ours/rules/x.md", "../../docs/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "ours/rules/x.md").await;
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_link_inside_a_linked_folder_leads_to_a_changed_file() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                link(&repo, "ours/rules", "../shared/rules");
+                link(&repo, "shared/rules/deep", "../../deeper");
+                link(&repo, "ours/round", "round");
+                write(&repo, "shared/rules/kept.md");
+                write(&repo, "deeper/kept.md");
+                commit_all(&mut repo);
+                for path in ["shared/rules/x.md", "deeper/x.md"] {
+                    repo.base = repo.head.clone();
+                    write(&repo, path);
+                    commit_all(&mut repo);
+
+                    assert_instructed_by(&repo, path).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_removes_what_instructs_antigravity() {
+                let mut repo = repo();
+                link(&repo, "GEMINI.md", "docs/agents/one.md");
+                for path in ["AGENTS.md", ".agents/rules/style.md", "docs/agents/one.md"] {
+                    write(&repo, path);
+                }
+                commit_all(&mut repo);
+                for path in ["AGENTS.md", ".agents/rules/style.md", "docs/agents/one.md"] {
+                    repo.base = repo.head.clone();
+                    git(&repo.path, &["rm", "-q", "--", path]);
+                    commit_all(&mut repo);
+
+                    assert_instructed_by(&repo, path).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn a_branch_that_changes_only_what_other_links_lead_to_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                link(&repo, "web/rules", "../shared");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "shared/x.md");
+                write(&repo, "ours-too/x.md");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            const UNLISTED: &str = "the changed files' git diff did not finish in time";
+
+            #[tokio::test]
+            async fn no_seat_starts_when_what_the_pull_request_changes_cannot_be_listed() {
+                let repo = repo();
+                let host = Scripted::unlisted(&repo, vec![answers(yes(), None); 3], UNLISTED);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                let why = UNLISTED.to_owned();
+                assert_eq!(read, could(CouncilNoRun::Unprepared, why, None));
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_needs_no_list_of_changes() {
+                let repo = repo();
+                let host = Scripted::unlisted(&repo, vec![answers(yes(), None); 3], UNLISTED);
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
 
             #[tokio::test]
