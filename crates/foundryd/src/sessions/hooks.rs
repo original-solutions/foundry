@@ -4681,4 +4681,76 @@ mod codex_failed_turn {
         }
         assert_eq!(codex_failed_turn(&payload), None);
     }
+
+    fn failure(kind: &str, error: &str, attempt: Value) -> Value {
+        let mut payload = failed_request();
+        payload["kind"] = json!(kind);
+        payload["error"] = json!(error);
+        payload["attempt_number"] = attempt;
+        payload
+    }
+
+    fn api_error(payload: &Value) -> Option<Value> {
+        codex_failed_turn(payload).map(|turn| turn["error"].clone())
+    }
+
+    const LOST: &str = "Connection failed: error sending request";
+
+    const KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
+
+    #[test]
+    fn a_failed_compaction_in_the_foreground_is_a_failed_turn_at_its_first_attempt() {
+        let refused = "unexpected status 401 Unauthorized: No.";
+        let payload = failure("foreground_compaction", refused, json!(1));
+        assert_eq!(api_error(&payload), Some(json!("authentication_failed")));
+    }
+
+    #[test]
+    fn a_dead_connection_is_a_failed_turn_only_from_the_seventh_attempt() {
+        let server_error = Some(json!("server_error"));
+        for kind in KINDS {
+            for attempt in 0..7 {
+                let payload = failure(kind, LOST, json!(attempt));
+                assert_eq!(api_error(&payload), None, "{kind} {attempt}");
+            }
+            for attempt in [7, 8, 70] {
+                let payload = failure(kind, LOST, json!(attempt));
+                assert_eq!(api_error(&payload), server_error, "{kind} {attempt}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_connection_with_no_attempt_number_is_not_a_failed_turn() {
+        for attempt in [Value::Null, json!("7"), json!([7]), json!(-7)] {
+            let payload = failure("sampling", LOST, attempt.clone());
+            assert_eq!(api_error(&payload), None, "{attempt}");
+        }
+        let mut payload = failure("sampling", LOST, json!(7));
+        payload.as_object_mut().unwrap().remove("attempt_number");
+        assert_eq!(api_error(&payload), None);
+    }
+
+    #[test]
+    fn any_other_error_is_a_failed_turn_at_the_first_attempt() {
+        for (error, read_as) in [
+            (CODEX_PASSING_TEXTS[1], "server_error"),
+            (CODEX_PASSING_TEXTS[2], "server_error"),
+            ("Connection failed: error sending request.", "unknown"),
+            (
+                "Retrying: Connection failed: error sending request",
+                "unknown",
+            ),
+            ("connection failed: error sending request", "unknown"),
+            ("", "unknown"),
+        ] {
+            for kind in KINDS {
+                let payload = failure(kind, error, json!(1));
+                assert_eq!(api_error(&payload), Some(json!(read_as)), "{kind} {error}");
+            }
+        }
+        let mut payload = failure("sampling", LOST, json!(1));
+        payload["error"] = Value::Null;
+        assert_eq!(api_error(&payload), Some(json!("unknown")));
+    }
 }
