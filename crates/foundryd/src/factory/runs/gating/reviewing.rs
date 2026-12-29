@@ -156,13 +156,25 @@ struct MaySettle {
 
 impl MaySettle {
     fn since(&self, log: &Log, named: Option<&SavedRound>) -> u64 {
-        let counted = named
-            .and_then(|round| log.settles_sent.get(&round.k))
+        let Some(round) = named else {
+            return self.ruled + self.kept.len() as u64;
+        };
+        let sent = log
+            .settles_sent
+            .get(&round.k)
             .map(|ids| finding_ids(ids))
             .unwrap_or_default();
-        let new = self.kept.iter().filter(|id| !counted.holds(id)).count();
-        self.ruled + new as u64
+        let new: Vec<&String> = self.kept.iter().filter(|id| !sent.holds(id)).collect();
+        self.ruled + (new.len() as u64).saturating_sub(already_settled(&round.saved, &new))
     }
+}
+
+fn already_settled(saved: &Saved, ids: &[&String]) -> u64 {
+    let open = finding_ids(&saved.open.ids);
+    let unlisted =
+        (saved.open.blockers + saved.open.actions).saturating_sub(saved.open.ids.len() as u64);
+    let closed = ids.iter().filter(|id| !open.holds(id)).count() as u64;
+    closed.saturating_sub(unlisted).min(saved.settled)
 }
 
 fn ids_of(settles: Vec<ReviewSettle>) -> Vec<String> {

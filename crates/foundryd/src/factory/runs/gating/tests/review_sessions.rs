@@ -6516,11 +6516,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn saving(
                         head: &str,
                         round: u64,
-                        open: &[&str],
+                        (count, open): (u64, &[&str]),
                         settled: u64,
                         state: &str,
                     ) -> String {
-                        let count = u64::try_from(open.len()).unwrap();
                         let findings: String = open
                             .iter()
                             .map(|id| format!("finding: {}\n", FINDING.replacen("F1", id, 1)))
@@ -6537,18 +6536,20 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_ruling_sent_again_is_allowed_only_when_the_round_not_sent_it_left_it_open()
                     {
                         let reads = REVIEW_SETTLES_SINCE;
-                        for (open, before, settled, changed) in [
-                            (["F2"], 1, 1, false),
-                            (["F2"], 1, 2, true),
-                            (["f1"], 1, 2, false),
-                            (["f1"], 1, 3, true),
+                        for (count, open, settled, changed) in [
+                            (1, ["F2"], 1, false),
+                            (1, ["F2"], 2, true),
+                            (1, ["f1"], 2, false),
+                            (1, ["f1"], 3, true),
+                            (2, ["F2"], 2, false),
+                            (2, ["F2"], 3, true),
                         ] {
-                            let case = format!("{open:?} {before} {settled}");
+                            let case = format!("{count} {open:?} {settled}");
                             let mut flow = ruled_wrong();
                             assert_eq!(sent(&mut flow, Some(reads - 1)), []);
                             let posted = flow.head.clone();
                             flow.show(SessionState::Finished);
-                            let second = saving(&posted, 2, &open, before, &round_1(HEAD, before));
+                            let second = saving(&posted, 2, (count, &open), 1, &round_1(HEAD, 1));
                             let step = flow.ends(ReviewState::Done, Some(second));
                             assert_eq!(step, sent_back_at(2), "{case}");
                             flow.again();
@@ -6558,7 +6559,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             let state = format!(
                                 "review-gate-state: round 2 head {posted} settled {settled}\n"
                             );
-                            let third = saving(&flow.head, 3, &["F3"], settled, &state);
+                            let third = saving(&flow.head, 3, (1, &["F3"]), settled, &state);
                             flow.show(SessionState::Finished);
                             let step = flow.ends(ReviewState::Done, Some(third));
                             if changed {
