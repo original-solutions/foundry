@@ -1003,8 +1003,8 @@ impl Repo {
         let from = self.known(base).ok_or_else(not_found)?.tree;
         let to = self.known(head).ok_or_else(not_found)?.tree;
         let (from, to) = (self.contents(&from)?, self.contents(&to)?);
-        let mut complete =
-            self.holds(head, base) && from.root == to.root && from.heads.is_subset(&to.heads);
+        let holds_base = self.holds(head, base);
+        let mut complete = holds_base && from.root == to.root && from.heads.is_subset(&to.heads);
         let mut files: BTreeMap<String, ComparedFile> = BTreeMap::new();
         for added in to.heads.difference(&from.heads) {
             let Some(fake) = self
@@ -1032,6 +1032,7 @@ impl Repo {
         }
         Ok(Comparison {
             complete: complete && files.len() < MAX_COMPARED_FILES,
+            holds_base,
             files: files.into_values().take(MAX_COMPARED_FILES).collect(),
         })
     }
@@ -1492,6 +1493,24 @@ impl FakeGitHub {
         hub.fails.clear();
         hub.loses.clear();
         hub.hooks.clear();
+    }
+
+    pub fn put_head_on(&self, repo: &str, head: &str, onto: &str) {
+        self.edit(repo, |at| {
+            let tree = at.joined_tree(onto, head, None);
+            let parents = vec![onto.to_owned()];
+            at.commits
+                .insert(head.to_owned(), CommitShape { tree, parents });
+        });
+    }
+
+    pub fn put_empty_head_on(&self, repo: &str, head: &str, onto: &str) {
+        self.edit(repo, |at| {
+            let tree = at.learn(onto).tree;
+            let parents = vec![onto.to_owned()];
+            at.commits
+                .insert(head.to_owned(), CommitShape { tree, parents });
+        });
     }
 
     pub fn stack_reverting_part(&self, repo: &str, above: &str, below: &str) {
@@ -5223,15 +5242,20 @@ mod merge_queue {
                     status: "renamed".into(),
                 }],
                 complete: true,
+                holds_base: true,
             }
         );
         let both = hub.compare_commits(REPO, TIP, &second).unwrap();
         assert_eq!(both.files.len(), 2);
         assert!(both.complete);
-        assert!(!hub.compare_commits(REPO, &second, TIP).unwrap().complete);
+        assert!(both.holds_base);
+        let back = hub.compare_commits(REPO, &second, TIP).unwrap();
+        assert!(!back.complete);
+        assert!(!back.holds_base);
         let part = Comparison {
             files: Vec::new(),
             complete: false,
+            holds_base: false,
         };
         hub.put_comparison(REPO, &first, &second, part.clone());
         assert_eq!(hub.compare_commits(REPO, &first, &second).unwrap(), part);

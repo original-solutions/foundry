@@ -562,6 +562,7 @@ mod candidate_files {
                 status: "modified".into(),
             }],
             complete,
+            holds_base: true,
         }
     }
 
