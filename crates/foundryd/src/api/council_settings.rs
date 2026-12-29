@@ -136,6 +136,10 @@ fn read_agent(
             ));
         }
     };
+    let shut = || match open.shut(provider) {
+        Some(why) => Err(unprocessable_field(why.to_owned(), &agent_field)),
+        None => Ok(()),
+    };
     let text = |key: &str| match &sent[key] {
         Value::Null => Ok(None),
         Value::String(text) if text.trim().is_empty() => Ok(None),
@@ -169,10 +173,8 @@ fn read_agent(
         }
         _ => {}
     }
-    match open.shut(provider) {
-        Some(why) => Err(unprocessable_field(why.to_owned(), &agent_field)),
-        None => Ok(agent),
-    }
+    shut()?;
+    Ok(agent)
 }
 
 fn on_one_agent(
@@ -874,6 +876,33 @@ mod tests {
                     "{sent}: {message}"
                 );
                 assert_eq!(field, "intent_agent");
+            }
+        }
+
+        #[test]
+        fn a_shut_agent_is_refused_as_shut_before_its_model_or_effort_is_asked_for() {
+            for (agent, why) in [
+                (
+                    serde_json::json!({ "provider": "grok", "model": "grok-4.5" }),
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    serde_json::json!({ "provider": "grok" }),
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    serde_json::json!({ "provider": "antigravity", "model": "two words" }),
+                    "This build cannot run Antigravity seats yet.",
+                ),
+            ] {
+                assert_eq!(
+                    refusal(
+                        &serde_json::json!({ "agent": agent }),
+                        &CouncilSeat::default(),
+                        SHUT
+                    ),
+                    (why.to_owned(), "intent_agent".to_owned())
+                );
             }
         }
 
