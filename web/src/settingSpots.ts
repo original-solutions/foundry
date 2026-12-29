@@ -8,7 +8,7 @@ import { factoryKey } from "./factory";
 import { factoryFields, factorySpots, factoryTexts } from "./factoryFields";
 import { ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, GROK_SEATS_OPEN } from "./generated/limits";
 import type { MachineView } from "./fleet";
-import type { AccountSettings, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import type { AccountSettings, CouncilSeat, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
@@ -106,11 +106,13 @@ export const everyCouncilField = councilLenses.flatMap((l) =>
 
 export type CouncilTexts = Record<CouncilKey, string | undefined>;
 
+export const seatNamed = (seat: CouncilSeat | undefined) => seat?.agent ?? (seat?.codex && ({ provider: "codex", ...seat.codex } as const));
+
 export const councilTexts = (council: CouncilSettings | undefined): CouncilTexts =>
   Object.fromEntries(
     councilLenses.flatMap(({ lens }) => {
       const seat = council?.[lens];
-      const named = seat?.agent ?? (seat?.codex && { provider: "codex", ...seat.codex });
+      const named = seatNamed(seat);
       const on = (agent: SessionProvider) => (named?.provider === agent ? named : undefined);
       const parts: Record<CouncilPart, string | undefined> = {
         model: seat?.model,

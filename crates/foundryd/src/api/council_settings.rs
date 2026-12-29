@@ -86,7 +86,7 @@ fn read_seat(
         .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex" | "agent"))
     {
         return Err(unprocessable(format!(
-            "a council seat takes model, effort and codex only; {name} sends \"{key}\""
+            "a council seat takes model, effort, codex and agent only; {name} sends \"{key}\""
         )));
     }
     let model_field = format!("{name}_model");

@@ -1207,16 +1207,23 @@ fn council_line(council: &CouncilSettings) -> String {
         .iter()
         .map(|lens| {
             let seat = council.seat(*lens);
+            let claude = format!(
+                "{} at {}",
+                seat.model.as_deref().unwrap_or("Factory's model"),
+                seat.effort.as_deref().unwrap_or("Factory's effort")
+            );
             let runs = match seat.resolved_agent() {
                 Some((provider, model, effort)) => {
-                    let named = format!("{} {model}", coordinator::agent_name(provider));
-                    effort.map_or_else(|| named.clone(), |effort| format!("{named} at {effort}"))
+                    let mut named = format!("{} {model}", coordinator::agent_name(provider));
+                    if let Some(effort) = effort {
+                        named = format!("{named} at {effort}");
+                    }
+                    if seat.model.is_some() || seat.effort.is_some() {
+                        named = format!("{named} (Claude: {claude})");
+                    }
+                    named
                 }
-                None => format!(
-                    "{} at {}",
-                    seat.model.as_deref().unwrap_or("Factory's model"),
-                    seat.effort.as_deref().unwrap_or("Factory's effort")
-                ),
+                None => claude,
             };
             format!("{}: {runs}", lens.as_str().replace('_', " "))
         })

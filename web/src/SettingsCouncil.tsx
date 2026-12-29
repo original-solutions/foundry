@@ -5,7 +5,7 @@ import { providerLabel } from "./accounts";
 import { factoryOverview, post, refused, refusedField } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { factoryKey } from "./factory";
-import { codexMissing, codexModels, codexSent, type CodexTexts } from "./factoryFields";
+import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
 import type { CouncilSaved } from "./generated/rest";
 import { CODEX_OPEN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
@@ -15,7 +15,7 @@ import { ModelPicker } from "./ModelPicker";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { CodexControl, DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
+import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
 import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, onSeat, seatAgent, seatAgents, seatsChooseAgent, spotOn, type CouncilKey, type CouncilPart, type CouncilTexts } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 
@@ -108,13 +108,13 @@ export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   return (
     <Page title="Council" intro="Three read-only sessions review each pull request on their own, one per lens, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.">
       <div ref={root}>
-        <Form saved={saved} access={access} models={codexModels(state.held, machines)} factoryModel={overview?.settings.model || undefined} factoryEffort={overview?.settings.effort || undefined} onSaved={(settings) => setAnswered({ seq, settings })} />
+        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={overview?.settings.model || undefined} factoryEffort={overview?.settings.effort || undefined} onSaved={(settings) => setAnswered({ seq, settings })} />
       </div>
     </Page>
   );
 };
 
-function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
+function Form({ saved, access, models, antigravityModels, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; antigravityModels: string[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = councilTexts(saved);
@@ -191,10 +191,13 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
   const codexRow = (lens: Lens, part: "codex_model" | "codex_effort", label: string, help: ReactNode) =>
     agentRow(lens, part, label, help, (control) => <CodexControl part={part} id={control} values={seatCodex(values, lens)} models={models} onChange={(patch) => setAgent(lens, patch)} />);
 
-  const modelRow = (lens: Lens, part: "grok_model" | "antigravity_model", label: string, help: ReactNode) =>
-    agentRow(lens, part, label, help, (control) => (
-      <input id={control} autoComplete="off" spellCheck={false} value={values[`${lens}_${part}`] ?? ""} onChange={(e) => setAgent(lens, { [part]: e.target.value })} className={`${field} font-mono`} />
-    ));
+  const modelRow = (lens: Lens, part: "grok_model" | "antigravity_model", label: string, help: ReactNode, offered: string[] = []) =>
+    agentRow(lens, part, label, help, (control) => {
+      const value = values[`${lens}_${part}`] ?? "";
+      const pick = (model: string) => setAgent(lens, { [part]: model });
+      if (offered.length > 0) return <OfferedSelect id={control} value={value} offered={offered} unset={CHOOSE_MODEL} onPick={pick} />;
+      return <input id={control} autoComplete="off" spellCheck={false} value={value} onChange={(e) => pick(e.target.value)} className={`${field} font-mono`} />;
+    });
 
   return (
     <>
@@ -242,7 +245,7 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
                 ))}
               </>
             )}
-            {agent === "antigravity" && modelRow(lens.lens, "antigravity_model", "Antigravity model", "The model this seat reviews with on Antigravity.")}
+            {agent === "antigravity" && modelRow(lens.lens, "antigravity_model", "Antigravity model", "The model this seat reviews with on Antigravity.", antigravityModels)}
             {agent === "claude" && (
               <>
                 <Row
