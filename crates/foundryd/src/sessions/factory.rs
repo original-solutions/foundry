@@ -522,12 +522,8 @@ pub(super) struct BuildListed {
 impl BuildSources {
     pub(super) fn list(&self, at: BuildAt<'_>) -> Result<BuildListed, SessionError> {
         let refused = |why: &str| SessionError::Refused(why.into());
-        let home = self.user_home.as_deref().ok_or_else(|| {
-            refused(
-                "this user has no home folder, so the credentials a factory session must not read cannot be told.",
-            )
-        })?;
-        let credentials = claude::credential_paths(home, &self.accounts);
+        let home = claude::known_home(self.user_home.clone())?;
+        let credentials = claude::credential_paths(&home, &self.accounts);
         let listed = at.listed.or_else(|| hub::find(Some(home.into())));
         let seen = claude::hub_seen(at.data, listed)?;
         let bounds = claude::Bounds {
@@ -667,7 +663,8 @@ pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
 }
 
 pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
-    if let Some(short) = claude::short_tmp(folder) {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    if let Some(short) = [folder, &real].into_iter().find_map(claude::short_tmp) {
         claude::remove_short_tmp(&short, &folder.join(claude::TMP))?;
     }
     crate::removal::gone(std::fs::remove_dir_all(folder))
@@ -10994,6 +10991,41 @@ exec "$agent" "$@""#;
             }
         }
 
+        #[tokio::test]
+        async fn a_hub_skill_kept_in_codexs_folder_is_not_denied_to_a_session_that_sees_the_hub() {
+            let f = Fx::new(HELD).await;
+            let home = PathBuf::from(real(f.git_home.path()));
+            let codex = home.join(".codex");
+            let skill = codex.join("skills/kept");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(codex.join("auth.json"), "made-up").unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: kept\ndescription: d\n---\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&skill, home.join(".claude/skills/kept")).unwrap();
+            let rule = |path: &Path, end: &str| format!("Read(/{}{end})", path.display());
+            for kind in [Start::Build, Start::Resumed, Start::Gate, Start::Review] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let denied = denies(&settings);
+                let is_denied = |path: &Path, end: &str| denied.contains(&rule(path, end).as_str());
+                let sees_hub = kind != Start::Review;
+                assert_eq!(
+                    is_denied(&codex.join("auth.json"), ""),
+                    sees_hub,
+                    "{kind:?}"
+                );
+                for shut in [&codex, &skill] {
+                    let whole = !sees_hub && shut == &codex;
+                    for end in ["", "/**"] {
+                        assert_eq!(is_denied(shut, end), whole, "{kind:?} {shut:?} {denied:?}");
+                    }
+                }
+            }
+        }
+
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn a_long_temporary_folder_is_the_sessions_own_under_a_short_name() {
@@ -14171,7 +14203,13 @@ exec "$agent" "$@""#;
             let tmp = ready.env.iter().find(|(name, _)| name == "TMPDIR");
             let short = PathBuf::from(&tmp.unwrap().1);
             let real = short.canonicalize();
-            claude::remove_short_tmp(&short, &build.own(id).join("tmp")).unwrap();
+            let link = tempfile::tempdir().unwrap();
+            let data = link.path().join("data");
+            symlink(build.at("data"), &data).unwrap();
+            let named = folder(&data.join("sessions"), id);
+            assert_eq!(claude::short_tmp(&named), None);
+            remove_folder(&named).unwrap();
+            assert!(std::fs::symlink_metadata(&short).is_err());
 
             assert_eq!(short, Path::new(&format!("/tmp/foundry-{id}")));
             assert_eq!(real.unwrap(), build.own(id).join("tmp"));

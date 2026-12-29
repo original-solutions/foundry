@@ -7705,6 +7705,10 @@ mod codex_sessions {
                     )
                     .await
                     .unwrap();
+            until("the first turn to end", || {
+                c.f.sessions.briefs()[&first].said.as_deref() == Some("done")
+            })
+            .await;
             c.f.until_state(first, SessionState::Idle).await;
             let body = c.f.record(first).unwrap().body;
             assert_eq!(body.provider, Provider::Codex);

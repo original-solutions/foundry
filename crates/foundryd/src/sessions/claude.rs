@@ -1147,6 +1147,14 @@ const MAC_CREDENTIALS: [&str; 10] = [
 
 const ACCOUNT_CREDENTIALS: [&str; 3] = [".credentials.json", ".claude.json", "projects"];
 
+pub(super) fn known_home(home: Option<PathBuf>) -> Result<PathBuf, SessionError> {
+    home.ok_or_else(|| {
+        SessionError::Refused(
+            "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
+        )
+    })
+}
+
 pub(super) fn searched_credentials() -> impl Iterator<Item = &'static str> {
     HOME_CREDENTIALS
         .into_iter()

@@ -1094,11 +1094,8 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let credentials = match &marked {
                     Some(_) => {
-                        let home = crate::skills::hub::service_home(hub_home.clone()).ok_or_else(|| {
-                            SessionError::Refused(
-                                "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
-                            )
-                        })?;
+                        let home = crate::skills::hub::service_home(hub_home.clone());
+                        let home = claude::known_home(home)?;
                         claude::credential_paths(&home, &accounts)
                     }
                     None => Vec::new(),

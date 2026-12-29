@@ -17,8 +17,6 @@ const MODELS_OUTPUT: usize = 8 * 1024 * 1024;
 const REASON_OUTPUT: usize = 64 * 1024;
 const LINE_SHOWN: usize = 100;
 const REASON_SHOWN: usize = 200;
-const NO_HOME: &str =
-    "this user has no home folder, so the files a build must not read cannot be told";
 pub(crate) const NO_BUILD_ON_A_MAC: &str =
     "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there.";
 
@@ -91,7 +89,6 @@ fn build(
     match sources {
         _ if cfg!(target_os = "macos") => no(NO_BUILD_ON_A_MAC),
         Err(why) => no(&cut(why, REASON_SHOWN)),
-        Ok(sources) if sources.user_home.is_none() => no(NO_HOME),
         Ok(sources) => {
             let (codex, home, walk) = (codex.to_vec(), home.to_owned(), sources.walk.clone());
             let sources = sources.clone();
@@ -535,6 +532,16 @@ pub(crate) mod tests {
             assert_eq!(sandboxed_profiles(), ["foundry-seat"]);
         }
 
+        #[cfg(not(target_os = "linux"))]
+        #[test]
+        fn a_macs_standing_no_to_builds_is_no_failed_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let models = printing(dir.path(), PRINTED);
+            let read = read_in(dir.path(), VERSION, &models).unwrap();
+            assert!(!read.build.can);
+            assert!(!read.partly_failed());
+        }
+
         #[cfg(target_os = "linux")]
         #[test]
         fn a_sandbox_that_runs_the_command_reports_the_build() {
@@ -752,7 +759,7 @@ pub(crate) mod tests {
             assert_eq!(
                 read.build,
                 no(
-                    "this user has no home folder, so the files a build must not read cannot be told"
+                    "codex sandbox did not start: this user has no home folder, so the credentials a factory session must not read cannot be told."
                 )
             );
         }
