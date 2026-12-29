@@ -1496,6 +1496,38 @@ impl Inner {
         })
     }
 
+    async fn ready_grok(&self, id: SessionId, machine: &str) -> Result<(), SessionError> {
+        let command = self.config.grok.clone();
+        let missing = blocking(move || {
+            crate::accounts::lacks_program(&command, std::env::var_os("PATH").as_deref())
+        })
+        .await?;
+        if missing {
+            return Err(SessionError::Refused(format!(
+                "Grok is not installed on {machine}."
+            )));
+        }
+        match self.grok_version(id).await? {
+            Some(version) if !crate::grok_auth::new_enough(&version) => {
+                Err(SessionError::Refused(format!(
+                    "Grok on {machine} is {version}. Foundry needs {} or later. \
+                     Run `grok update` there.",
+                    crate::grok_auth::OLDEST_VERSION
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn grok_version(&self, id: SessionId) -> Result<Option<String>, SessionError> {
+        let home = self.data.join(format!("grok-version-{id}"));
+        let command = self.config.grok.clone();
+        let what = format!("{}: read the version of grok", home.display());
+        tokio::spawn(grok_version_in(command, home))
+            .await?
+            .map_err(|source| SessionError::Io { what, source })
+    }
+
     async fn prepare_grok(
         &self,
         id: SessionId,
@@ -1504,6 +1536,7 @@ impl Inner {
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
         let choice = parts.choice;
+        let shared = self.on_store(|store| store.settings_shared()).await?;
         let account = match parts.resume.map(|resume| &resume.account) {
             Some(Some(bound)) => {
                 self.login.resume_grok(bound).await?;
@@ -1515,12 +1548,12 @@ impl Inner {
                 ));
             }
             None => {
+                self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
                     .choose_grok(choice.account.as_ref(), choice.try_again)
                     .await?
             }
         };
-        let shared = self.on_store(|store| store.settings_shared()).await?;
         let home = PathBuf::from(&account.directory);
         let token = new_token();
         let (_, curl, given) = self.files(id);
@@ -3530,6 +3563,18 @@ fn is_busy(error: &StoreError) -> bool {
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+async fn grok_version_in(command: Vec<String>, home: PathBuf) -> io::Result<Option<String>> {
+    let made = home.clone();
+    tokio::task::spawn_blocking(move || crate::accounts::private_folder(&made)).await??;
+    let set = grok::env(&home);
+    let version = crate::grok_auth::grok_version(&grok::wrapped(command, &set), &set).await;
+    crate::accounts::remove(home).await;
+    if let Err(error) = &version {
+        tracing::warn!(%error, "the version of grok was not read for a start");
+    }
+    Ok(version.ok())
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
