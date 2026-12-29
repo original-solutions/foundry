@@ -1,0 +1,158 @@
+use super::*;
+
+const NO_CALLS: [(Op, String); 0] = [];
+
+fn holding(pulls: &[u64]) -> Queue {
+    let queue = Queue::with(pulls);
+    for pull in pulls {
+        queue.rig.fake.put_head_on(REPO, &head(*pull), TIP);
+    }
+    queue
+}
+
+fn made_on_github(queue: &Queue) -> Vec<(Op, String)> {
+    let made = [
+        Op::CreateQueueRef,
+        Op::MergeIntoQueueRef,
+        Op::CommitTree,
+        Op::DeleteQueueRef,
+    ];
+    let mut calls = queue.rig.fake.calls();
+    calls.retain(|(op, _)| made.contains(op));
+    calls
+}
+
+fn push_checks_read(queue: &Queue) -> Vec<String> {
+    let mut calls = queue.calls(Op::RefChecks);
+    calls.retain(|line| line.contains(&head(12)) || line.contains("foundry-queue"));
+    calls
+}
+
+fn shape(queue: &Queue, commit: &str) -> CommitShape {
+    let ctx = queue.rig.ctx();
+    ctx.tracker().unwrap().commit_shape(REPO, commit).unwrap()
+}
+
+#[test]
+fn a_front_head_that_holds_the_tip_is_its_own_candidate() {
+    let queue = holding(&[12]);
+    queue.pass();
+    let gated = head(12);
+    let tree = shape(&queue, &gated).tree;
+    assert_eq!(
+        queue.steps(12),
+        [
+            format!("queue-joined {gated} itself"),
+            format!("queue-window {gated} 1 1 {TIP} 0"),
+            format!("queue-building {gated} 1"),
+            format!("queue-built {gated} 1 {gated} {tree} {TIP}"),
+        ]
+    );
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+    assert_eq!(queue.refs(), Vec::<String>::new());
+}
+
+#[test]
+fn it_merges_on_its_own_green_checks_with_no_push_run() {
+    let queue = holding(&[12]);
+    queue.pass();
+    assert_eq!(queue.landed_as(12), None);
+    queue.pass();
+    let landed = queue.landed_as(12).expect("it merges on the next pass");
+    assert_eq!(push_checks_read(&queue), Vec::<String>::new());
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+    let landed = shape(&queue, &landed);
+    assert_eq!(landed.parents, [TIP]);
+    assert_eq!(landed.tree, shape(&queue, &head(12)).tree);
+    let words = queue.words(12);
+    assert!(words.contains(&"queue-result".to_owned()), "{words:?}");
+    let board = queue.passes(2);
+    assert_eq!(board.line.and_then(|line| line.line), None);
+}
+
+#[test]
+fn a_front_head_behind_the_tip_is_built_on_a_branch() {
+    let queue = Queue::with(&[12]);
+    queue.pass();
+    let (k, commit, _, on) = queue.built(12).unwrap();
+    assert_eq!((k, on.as_str()), (1, TIP));
+    assert_ne!(commit, head(12));
+    assert_eq!(queue.refs(), [candidate::branch(12, 1)]);
+    queue.passes(2);
+    assert_eq!(queue.landed_as(12), None);
+    queue.candidate_says(12, "success");
+    queue.pass();
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+}
+
+#[test]
+fn the_one_behind_it_is_built_on_the_front_head_and_waits_for_its_push_run() {
+    let queue = holding(&[12, 13]);
+    queue.passes(2);
+    let (k, commit, _, on) = queue.built(13).unwrap();
+    assert_eq!((k, on), (1, head(12)));
+    assert_ne!(commit, head(13));
+    assert_eq!(queue.refs(), [candidate::branch(13, 1)]);
+    assert_eq!(shape(&queue, &commit).parents, [head(12)]);
+    queue.passes(2);
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+    assert_eq!(queue.landed_as(13), None);
+    queue.candidate_says(13, "success");
+    queue.passes(2);
+    assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
+    assert_eq!(queue.built(13).unwrap().0, 1, "{:?}", queue.steps(13));
+}
+
+#[test]
+fn one_whose_head_holds_the_front_head_is_still_built_on_a_branch() {
+    let queue = holding(&[12]);
+    queue.ready(13);
+    queue.rig.fake.put_head_on(REPO, &head(13), &head(12));
+    queue.passes(2);
+    let (k, commit, _, on) = queue.built(13).unwrap();
+    assert_eq!((k, on), (1, head(12)));
+    assert_ne!(commit, head(13));
+}
+
+#[test]
+fn a_tip_that_moves_before_the_merge_has_it_built_again_on_a_branch() {
+    let queue = holding(&[12]);
+    queue.pass();
+    assert_eq!(queue.built(12).unwrap().1, head(12));
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    queue.passes(3);
+    assert_eq!(queue.landed_as(12), None);
+    let (k, commit, _, on) = queue.built(12).unwrap();
+    assert_eq!((k, on.as_str()), (2, MOVED));
+    assert_ne!(commit, head(12));
+    assert_eq!(queue.refs(), [candidate::branch(12, 2)]);
+    queue.candidate_says(12, "success");
+    queue.pass();
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+}
+
+#[test]
+fn a_head_whose_checks_are_no_longer_green_does_not_merge() {
+    for state in [CheckState::Failed, CheckState::Pending, CheckState::Missing] {
+        let queue = holding(&[12]);
+        queue.pass();
+        queue.head_says(12, state);
+        queue.passes(3);
+        assert_eq!(queue.landed_as(12), None, "{state:?}");
+        assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_comparison_github_does_not_answer_builds_nothing_and_is_asked_again() {
+    let queue = holding(&[12]);
+    queue.rig.fake.fail(Op::CompareCommits, 1);
+    queue.try_pass().unwrap();
+    assert_eq!(queue.built(12), None);
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+    queue.passes(2);
+    let (k, commit, ..) = queue.built(12).unwrap();
+    assert_eq!((k, commit), (2, head(12)));
+    assert_eq!(made_on_github(&queue), NO_CALLS);
+}
