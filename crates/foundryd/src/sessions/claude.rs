@@ -458,7 +458,7 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
-fn event_name(hook: Hook) -> &'static str {
+pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
 
@@ -1203,9 +1203,28 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
-    let allow = tool_allow(event).to_string();
-    let empty_deny = tool_deny(event, "").to_string();
-    let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    let answers = Answers {
+        allow: tool_allow(event),
+        deny: &|reason| tool_deny(event, reason),
+    };
+    check_command_by(curl_config, &answers, unanswered, refusals)
+}
+
+pub(super) struct Answers<'a> {
+    pub allow: Value,
+    pub deny: &'a dyn Fn(&str) -> Value,
+}
+
+pub(super) fn check_command_by(
+    curl_config: &Path,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&Path>,
+) -> String {
+    let allow = answers.allow.to_string();
+    let empty_deny = (answers.deny)("").to_string();
+    let (deny_prefix, deny_end) =
+        empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
             "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
@@ -1223,8 +1242,8 @@ fn check_command(
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
-        deny_end = shell_quote("\"}}200"),
-        unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
+        deny_end = shell_quote(&format!("{deny_end}200")),
+        unanswered = shell_quote(&(answers.deny)(unanswered).to_string()),
     )
 }
 

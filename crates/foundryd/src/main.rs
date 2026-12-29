@@ -78,6 +78,8 @@ enum Command {
         curl: PathBuf,
         source: antigravity_events::Source,
     },
+    #[command(hide = true)]
+    AgyStarted { pid: u32 },
 }
 
 #[derive(Subcommand)]
@@ -303,5 +305,6 @@ fn main() -> ExitCode {
             curl,
             source,
         } => antigravity_events::command(&session_dir, &curl, source),
+        Command::AgyStarted { pid } => antigravity_events::started_command(pid),
     }
 }

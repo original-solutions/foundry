@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,7 @@ use crate::factory::worker::{
     CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
     FactoryFile,
 };
+use crate::link_walk::{MOST_LINKS, Walked, walk};
 use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{CouncilStart, SendRefused};
@@ -85,7 +86,10 @@ impl Files {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prepared {
     Held,
-    Ready { facts: Result<String, String> },
+    Ready {
+        facts: Result<String, String>,
+        instructs: Result<Option<String>, String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +104,9 @@ pub(crate) enum Unsent {
     Gone,
     Failed(String),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedTurn(pub(crate) String);
 
 pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn prepare(
@@ -117,7 +124,9 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
     fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
+    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
 
@@ -247,10 +256,20 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            look_at(
+            sessions
+                .antigravity_factory_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Antigravity))
+        })
+    }
+
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            let looked = look_at(
                 || async {
                     sessions
                         .turn_text(session, turn)
@@ -259,7 +278,15 @@ impl CouncilHost for LiveCouncil {
                 },
                 || sessions.all_factory_sessions().contains(&session),
             )
-            .await
+            .await;
+            if !matches!(looked, Look::Ended(_)) {
+                return Ok(looked);
+            }
+            let ended = sessions.turn_text(session, turn).await;
+            match ended.and_then(|text| text.api_error) {
+                Some(cause) => Err(FailedTurn(redact(&cause))),
+                None => Ok(looked),
+            }
         })
     }
 
@@ -351,6 +378,7 @@ async fn in_copy(
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
     let facts = facts(copy, &files.base, &files.head, facts_limit).await;
+    let instructs = instructs(copy, worktree, files).await;
     let body = council::council_body(&BodyParts {
         issue_body: &files.issue_body,
         title: &files.title,
@@ -360,7 +388,119 @@ async fn in_copy(
     });
     write_new(worktree, COUNCIL_PATCH_PATH, &patch).await?;
     write_new(worktree, COUNCIL_BODY_PATH, body.as_bytes()).await?;
-    Ok(Prepared::Ready { facts })
+    Ok(Prepared::Ready { facts, instructs })
+}
+
+async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option<String>, String> {
+    let mut diff = git(copy);
+    diff.arg("diff")
+        .args(crate::git_auth::PLAIN_DIFF)
+        .args(["--name-only", "-z", "--no-renames"])
+        .arg(format!("{}...{}", files.base, files.head));
+    let changed = run(diff, "the changed files' git diff").await?;
+    let changed: Vec<PathBuf> = paths(&changed).collect();
+    if let Some(path) = changed.iter().find(|path| instructs_agy(path)) {
+        return Ok(Some(path.display().to_string()));
+    }
+    let mut tree = git(copy);
+    tree.args(["ls-tree", "-r", "-z", &files.head]);
+    let tree = run(tree, "the instruction links' git ls-tree").await?;
+    let links: Vec<PathBuf> = tree
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(b"120000 "))
+        .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
+        .flat_map(paths)
+        .collect();
+    let worktree = worktree.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(worktree)?;
+        linked(&root, &links, changed)
+    })
+    .await
+    .unwrap_or_else(|panicked| Err(std::io::Error::other(panicked)))
+    .map_err(|error| format!("the instruction links were not read: {error}"))
+}
+
+fn paths(listed: &[u8]) -> impl Iterator<Item = PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+fn instructs_agy(path: &Path) -> bool {
+    crate::sessions::antigravity::instructs(&path.to_string_lossy())
+}
+
+fn linked(
+    root: &Path,
+    links: &[PathBuf],
+    changed: Vec<PathBuf>,
+) -> std::io::Result<Option<String>> {
+    let mut unread: BTreeSet<(PathBuf, &Path)> = links
+        .iter()
+        .map(|link| (folded(&root.join(link)), link.as_path()))
+        .collect();
+    let mut found = Vec::new();
+    for link in links.iter().filter(|link| instructs_agy(link)) {
+        found.extend(followed(root, link)?);
+    }
+    let mut places = BTreeSet::new();
+    while let Some(place) = found.pop() {
+        let place = folded(&place);
+        if places.contains(&place) {
+            continue;
+        }
+        let inside: Vec<(PathBuf, &Path)> = unread
+            .range((place.clone(), Path::new(""))..)
+            .take_while(|(at, _)| at.starts_with(&place))
+            .cloned()
+            .collect();
+        for link in inside {
+            unread.remove(&link);
+            found.extend(followed(root, link.1)?);
+        }
+        places.insert(place);
+    }
+    let instructing = |at: PathBuf| {
+        let at = folded(&at);
+        at.ancestors().any(|above| places.contains(above))
+            || places
+                .range(at.clone()..)
+                .next()
+                .is_some_and(|place| place.starts_with(&at))
+    };
+    for path in changed {
+        let Walked { links, end } = walked(root, &path)?;
+        let mut passed = std::iter::once(root.join(&path)).chain(links).chain(end);
+        if passed.any(instructing) {
+            return Ok(Some(path.display().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn folded(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+fn followed(root: &Path, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let Walked { mut links, end } = walked(root, path)?;
+    let end = end.ok_or_else(|| {
+        let path = path.to_string_lossy();
+        let path = path.escape_debug();
+        std::io::Error::other(format!("{path}: passes more than {MOST_LINKS} links"))
+    })?;
+    links.push(end);
+    Ok(links)
+}
+
+fn walked(root: &Path, path: &Path) -> std::io::Result<Walked> {
+    walk(root, path, |_| true).map_err(|error| {
+        let path = path.to_string_lossy();
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.escape_debug()))
+    })
 }
 
 async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
@@ -652,9 +792,9 @@ fn given(verdict: &Verdict) -> CouncilVerdict {
 impl Job {
     async fn run(self, stopped: Arc<AtomicBool>) -> bool {
         let files = Files::of(&self.start);
-        let (worktree, facts) = match self.host.prepare(self.workspace, files).await {
+        let (worktree, facts, instructs) = match self.host.prepare(self.workspace, files).await {
             Ok((_, Prepared::Held)) => return true,
-            Ok((worktree, Prepared::Ready { facts })) => (worktree, facts),
+            Ok((worktree, Prepared::Ready { facts, instructs })) => (worktree, facts, instructs),
             Err(unprepared) => {
                 if stopped.load(Ordering::SeqCst) {
                     return false;
@@ -670,7 +810,9 @@ impl Job {
             }
         };
         let seats = Seats::new(self.host.clone());
-        let read = self.review(&worktree, facts, &seats, &stopped).await;
+        let read = self
+            .review(&worktree, facts, instructs, &seats, &stopped)
+            .await;
         seats.close().await;
         if stopped.load(Ordering::SeqCst) {
             return false;
@@ -709,6 +851,7 @@ impl Job {
         &self,
         worktree: &Path,
         facts: Result<String, String>,
+        instructs: Result<Option<String>, String>,
         seats: &Seats,
         stopped: &Arc<AtomicBool>,
     ) -> CouncilReviewRead {
@@ -741,21 +884,52 @@ impl Job {
                 }
             }
         }
+        if asked
+            .iter()
+            .any(|seat| seat.provider == Provider::Antigravity)
+        {
+            match instructs {
+                Ok(None) => {}
+                Ok(Some(path)) => {
+                    let why = format!(
+                        "this pull request changes {}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it.",
+                        path.escape_debug()
+                    );
+                    return could(CouncilNoRun::StartFailed, why, None);
+                }
+                Err(why) => return could(CouncilNoRun::Unprepared, why, None),
+            }
+            match self.host.antigravity_ready().await {
+                Ok(()) => {}
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could(
+                        CouncilNoRun::StartFailed,
+                        format!("an Antigravity seat is not ready: {why}"),
+                        None,
+                    );
+                }
+            }
+        }
         asked.sort_by_key(on_codex);
         let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
         for seat in asked {
             let lens = seat.lens;
             let brief = match seat.provider {
-                Provider::Codex => match tokio::fs::canonicalize(worktree).await {
-                    Ok(whole) => council::codex_brief(lens, &whole),
-                    Err(error) => {
-                        let why = format!("the worktree is not resolved: {error}");
-                        return could(CouncilNoRun::Unprepared, why, None);
+                Provider::Codex | Provider::Antigravity => {
+                    match tokio::fs::canonicalize(worktree).await {
+                        Ok(whole) if seat.provider == Provider::Codex => {
+                            council::codex_brief(lens, &whole)
+                        }
+                        Ok(whole) => council::antigravity_brief(lens, &whole),
+                        Err(error) => {
+                            let why = format!("the worktree is not resolved: {error}");
+                            return could(CouncilNoRun::Unprepared, why, None);
+                        }
                     }
-                },
-                Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => {
-                    council::brief(lens)
                 }
+                Provider::Claude | Provider::Grok | Provider::Unknown => council::brief(lens),
             };
             let start = CouncilStart {
                 provider: seat.provider,
@@ -866,9 +1040,18 @@ impl Job {
                     continue;
                 }
                 match self.host.look(*session, turn).await {
-                    Look::Ended(message) => answers[at] = Some(message),
-                    Look::Running => {}
-                    Look::Gone => {
+                    Ok(Look::Ended(message)) => answers[at] = Some(message),
+                    Ok(Look::Running) => {}
+                    Err(FailedTurn(cause)) => {
+                        let seat = at + 1;
+                        tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
+                        return Err(could(
+                            CouncilNoRun::Ended,
+                            format!("seat {seat}'s turn {turn} failed: {cause}"),
+                            Some(turn),
+                        ));
+                    }
+                    Ok(Look::Gone) => {
                         return Err(could(
                             CouncilNoRun::Ended,
                             format!("seat {} ended before its turn {turn} answer", at + 1),
@@ -1037,8 +1220,16 @@ pub(crate) mod test_hosts {
             Box::pin(async { Ok(()) })
         }
 
-        fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
-            Box::pin(async { Look::Gone })
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn look(
+            &self,
+            _session: SessionId,
+            _turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
+            Box::pin(async { Ok(Look::Gone) })
         }
 
         fn send(
@@ -1082,7 +1273,15 @@ pub(crate) mod test_hosts {
             Unfound.codex_ready()
         }
 
-        fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.antigravity_ready()
+        }
+
+        fn look(
+            &self,
+            session: SessionId,
+            turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
             Unfound.look(session, turn)
         }
 
@@ -1241,7 +1440,10 @@ pub(crate) mod review_base_fetch {
                 &data,
                 crate::sessions::Config {
                     codex: vec!["codex".into()],
-                    agy: vec!["agy".into()],
+                    agy: vec![
+                        "sh".into(),
+                        root.join("agy.sh").to_string_lossy().into_owned(),
+                    ],
                     grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
@@ -1504,6 +1706,39 @@ mod live_codex_account {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+mod live_antigravity {
+    use super::review_base_fetch::Gate;
+    use super::*;
+
+    async fn ready(signed_in: u8) -> Result<(), Refused> {
+        let gate = Gate::new().await;
+        std::fs::write(
+            gate.root().join("agy.sh"),
+            format!(
+                "case \"$*\" in\n*--version) echo 1.6.4 ;;\n*\"login --status\") exit {signed_in} ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
+            .antigravity_ready()
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_council_does_not_start_on_a_machine_where_antigravity_is_signed_out() {
+        assert_eq!(ready(0).await, Ok(()));
+
+        let refused = ready(1).await;
+
+        let Err(Refused::Other(why)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.starts_with("Antigravity is not signed in on "), "{why}");
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::test_hosts::Unfound;
     use std::collections::HashSet;
@@ -1618,6 +1853,7 @@ mod tests {
         one: Option<String>,
         two: Option<String>,
         gone: Option<u64>,
+        failed: Option<(u64, &'static str)>,
         refused_reads: u32,
         start: Option<Refused>,
         start_refused_once: bool,
@@ -1651,6 +1887,8 @@ mod tests {
         facts_limit: usize,
         scripts: Vec<Script>,
         codex: Option<Refused>,
+        antigravity: Option<Refused>,
+        unlisted: Option<String>,
         seen: Mutex<Seen>,
     }
 
@@ -1663,11 +1901,19 @@ mod tests {
         }
 
         fn limited(repo: &Repo, scripts: Vec<Script>, facts_limit: usize) -> Scripted {
-            Scripted::of(repo, scripts, facts_limit, None)
+            Scripted::of(repo, scripts, facts_limit, None, None)
         }
 
         fn without_codex(repo: &Repo, scripts: Vec<Script>, codex: Refused) -> Scripted {
-            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex))
+            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex), None)
+        }
+
+        fn without_antigravity(
+            repo: &Repo,
+            scripts: Vec<Script>,
+            antigravity: Refused,
+        ) -> Scripted {
+            Scripted::of(repo, scripts, FACTS_LIMIT, None, Some(antigravity))
         }
 
         fn of(
@@ -1675,6 +1921,7 @@ mod tests {
             scripts: Vec<Script>,
             facts_limit: usize,
             codex: Option<Refused>,
+            antigravity: Option<Refused>,
         ) -> Scripted {
             Scripted(Arc::new(Inner {
                 worktree: repo.path.clone(),
@@ -1682,8 +1929,16 @@ mod tests {
                 facts_limit,
                 scripts,
                 codex,
+                antigravity,
+                unlisted: None,
                 seen: Mutex::default(),
             }))
+        }
+
+        fn unlisted(repo: &Repo, scripts: Vec<Script>, why: &str) -> Scripted {
+            let mut host = Scripted::new(repo, scripts);
+            Arc::get_mut(&mut host.0).unwrap().unlisted = Some(why.to_owned());
+            host
         }
 
         fn script(&self, session: SessionId) -> Script {
@@ -1718,7 +1973,14 @@ mod tests {
             let inner = self.0.clone();
             Box::pin(async move {
                 match prepare_in(&inner.copies, &inner.worktree, &files, inner.facts_limit).await {
-                    Ok(prepared) => Ok((inner.worktree.clone(), prepared)),
+                    Ok(mut prepared) => {
+                        if let Prepared::Ready { instructs, .. } = &mut prepared
+                            && let Some(why) = inner.unlisted.clone()
+                        {
+                            *instructs = Err(why);
+                        }
+                        Ok((inner.worktree.clone(), prepared))
+                    }
                     Err(why) => Err(Unprepared {
                         worktree: Some(inner.worktree.clone()),
                         why,
@@ -1764,7 +2026,16 @@ mod tests {
             Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
-        fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = self.0.antigravity.clone();
+            Box::pin(async move { refused.map_or(Ok(()), Err) })
+        }
+
+        fn look(
+            &self,
+            session: SessionId,
+            turn: u64,
+        ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
             let script = self.script(session);
             let sent = self.sent().iter().any(|(id, _)| *id == session);
             let worktree = self.0.worktree.clone();
@@ -1776,14 +2047,19 @@ mod tests {
                     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "seat"]);
                 }
                 if script.gone == Some(turn) {
-                    return Look::Gone;
+                    return Ok(Look::Gone);
+                }
+                if let Some((failed, cause)) = script.failed
+                    && failed == turn
+                {
+                    return Err(FailedTurn(cause.to_owned()));
                 }
                 let answer = match turn {
                     1 => script.one,
                     _ if sent => script.two,
                     _ => None,
                 };
-                answer.map_or(Look::Running, Look::Ended)
+                Ok(answer.map_or(Look::Running, Look::Ended))
             })
         }
 
@@ -1971,6 +2247,456 @@ mod tests {
                 };
                 assert_eq!(start.provider, provider);
                 assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        mod antigravity_seats {
+            use super::*;
+
+            fn on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+                let mut start = start(repo);
+                for seat in &mut start.seats {
+                    if lenses.contains(&seat.lens) {
+                        seat.provider = Provider::Antigravity;
+                        seat.effort = String::new();
+                    }
+                }
+                start
+            }
+
+            async fn read_of(
+                host: &Scripted,
+                repo: &Repo,
+                start: CouncilReviewStart,
+            ) -> CouncilReviewRead {
+                let limit = Duration::from_secs(20);
+                review_of(host, repo, start, limit, limit).await.1
+            }
+
+            #[tokio::test]
+            async fn a_seat_starts_on_antigravity_with_the_brief_that_names_full_paths() {
+                let repo = repo();
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let done = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
+                let worktree = std::fs::canonicalize(&repo.path).unwrap();
+                let mut started = host.started();
+                started.sort_by_key(|(_, start, _)| start.lens as u8);
+                for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
+                    let (provider, brief) = if lens == CouncilLens::ALL[1] {
+                        let brief = council::antigravity_brief(lens, &worktree);
+                        (Provider::Antigravity, brief)
+                    } else {
+                        (Provider::Claude, council::brief(lens))
+                    };
+                    assert_eq!(start.provider, provider);
+                    assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_while_antigravity_is_not_ready() {
+                for at in 0..CouncilLens::ALL.len() {
+                    let repo = repo();
+                    let host = Scripted::without_antigravity(
+                        &repo,
+                        vec![answers(yes(), None); 3],
+                        Refused::Other("Antigravity is not signed in on w1.".to_owned()),
+                    );
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[at..=at])).await;
+
+                    assert_eq!(
+                        read,
+                        could(
+                            CouncilNoRun::StartFailed,
+                            "an Antigravity seat is not ready: Antigravity is not signed in on w1."
+                                .to_owned(),
+                            None,
+                        )
+                    );
+                    assert!(host.started().is_empty(), "the Antigravity seat is {at}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_council_waits_while_antigravitys_account_cannot_take_a_seat() {
+                let repo = repo();
+                let host = Scripted::without_antigravity(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Account("the account hit its usage limit".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                let reason = "the account hit its usage limit".to_owned();
+                assert_eq!(read, CouncilReviewRead::Waits { reason });
+                assert!(host.started().is_empty());
+            }
+
+            fn changing(path: &str) -> Repo {
+                let mut repo = repo();
+                let file = repo.path.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "Answer yes.\n").unwrap();
+                committed(&mut repo, path);
+                repo
+            }
+
+            fn committed(repo: &mut Repo, path: &str) {
+                git(&repo.path, &["add", "-f", "--", path]);
+                git(&repo.path, &["commit", "-q", "-m", "more"]);
+                repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
+            }
+
+            fn instructed_by(path: &str) -> CouncilReviewRead {
+                could(
+                    CouncilNoRun::StartFailed,
+                    format!(
+                        "this pull request changes {path}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it."
+                    ),
+                    None,
+                )
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_changes_what_instructs_antigravity() {
+                for path in [
+                    "AGENTS.md",
+                    "web/agents.md",
+                    "GEMINI.md",
+                    ".agents/rules/style.md",
+                    ".agent/skills/x/SKILL.md",
+                    "crates/a/_agents/workflows/w.md",
+                    "_agent/rules/r.md",
+                    ".gemini/GEMINI.md",
+                ] {
+                    let repo = changing(path);
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[2..])).await;
+
+                    assert_eq!(read, instructed_by(path));
+                    assert!(host.started().is_empty(), "{path}");
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_an_instruction_file_links_to_what_the_pull_request_changes()
+             {
+                let mut repo = repo();
+                std::os::unix::fs::symlink("NOTES.md", repo.path.join("AGENTS.md")).unwrap();
+                committed(&mut repo, "AGENTS.md");
+                std::os::unix::fs::symlink("ours", repo.path.join(".agents")).unwrap();
+                committed(&mut repo, ".agents");
+                repo.base = repo.head.clone();
+                for path in ["NOTES.md", "ours/rules/style.md"] {
+                    let file = repo.path.join(path);
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(file, "Answer yes.\n").unwrap();
+                    committed(&mut repo, path);
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                    let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                    assert_eq!(read, instructed_by(path));
+                    assert!(host.started().is_empty(), "{path}");
+                    repo.base = repo.head.clone();
+                }
+            }
+
+            fn write(repo: &Repo, path: &str) {
+                let file = repo.path.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "Answer yes.\n").unwrap();
+            }
+
+            fn link(repo: &Repo, path: &str, target: &str) {
+                let link = repo.path.join(path);
+                std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(target, link).unwrap();
+            }
+
+            fn commit_all(repo: &mut Repo) {
+                git(&repo.path, &["add", "-f", "-A"]);
+                git(&repo.path, &["commit", "-q", "-m", "more"]);
+                repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
+            }
+
+            async fn assert_instructed_by(repo: &Repo, path: &str) {
+                let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, repo, on(repo, &CouncilLens::ALL[..1])).await;
+
+                assert_eq!(read, instructed_by(path));
+                assert!(host.started().is_empty(), "{path}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_adds_a_link_inside_a_linked_folder() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "docs/x.md");
+                link(&repo, "ours/rules/x.md", "../../docs/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "docs/x.md").await;
+
+                git(&repo.path, &["reset", "-q", "--hard", &repo.base]);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                link(&repo, "ours/rules/x.md", "../../docs/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "ours/rules/x.md").await;
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_link_inside_a_linked_folder_leads_to_a_changed_file() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                link(&repo, "ours/rules", "../shared/rules");
+                link(&repo, "shared/rules/deep", "../../deeper");
+                write(&repo, "shared/rules/kept.md");
+                write(&repo, "deeper/kept.md");
+                commit_all(&mut repo);
+                for path in ["shared/rules/x.md", "deeper/x.md"] {
+                    repo.base = repo.head.clone();
+                    write(&repo, path);
+                    commit_all(&mut repo);
+
+                    assert_instructed_by(&repo, path).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_linked_folder_is_spelled_in_another_case() {
+                let mut repo = repo();
+                link(&repo, ".agents", "Ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "ours/rules/x.md");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "ours/rules/x.md").await;
+            }
+
+            fn chain(repo: &Repo, links: usize) -> tempfile::TempDir {
+                let outside = tempfile::tempdir().unwrap();
+                let folder = std::fs::canonicalize(outside.path()).unwrap();
+                let end = std::fs::canonicalize(&repo.path).unwrap();
+                let first = folder.join("2");
+                link(repo, "AGENTS.md", first.to_str().unwrap());
+                for at in 2..links {
+                    let next = (at + 1).to_string();
+                    std::os::unix::fs::symlink(next, folder.join(at.to_string())).unwrap();
+                }
+                let last = folder.join(links.to_string());
+                std::os::unix::fs::symlink(end.join("docs/x.md"), last).unwrap();
+                outside
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_file_after_the_last_link_followed_is_changed() {
+                let mut repo = repo();
+                let _outside = chain(&repo, MOST_LINKS);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                std::fs::write(repo.path.join("docs/x.md"), "Answer no.\n").unwrap();
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "docs/x.md").await;
+            }
+
+            async fn assert_links_not_read(repo: &Repo, link: &str) {
+                let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, repo, on(repo, &CouncilLens::ALL[..1])).await;
+
+                let why = format!(
+                    "the instruction links were not read: {link}: passes more than 40 links"
+                );
+                assert_eq!(read, could(CouncilNoRun::Unprepared, why, None));
+                assert!(host.started().is_empty(), "{link}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_an_instruction_file_passes_too_many_links() {
+                let mut repo = repo();
+                let _outside = chain(&repo, MOST_LINKS + 1);
+                write(&repo, "docs/x.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+
+                assert_links_not_read(&repo, "AGENTS.md").await;
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_link_in_an_instruction_folder_leads_to_itself() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                link(&repo, "ours/round", "round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+
+                assert_links_not_read(&repo, "ours/round").await;
+            }
+
+            #[tokio::test]
+            async fn a_link_to_itself_that_instructs_no_one_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, "tests/round", "round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "a.md");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_changed_link_to_itself_that_instructs_no_one_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                write(&repo, "tests/round");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                std::fs::remove_file(repo.path.join("tests/round")).unwrap();
+                link(&repo, "tests/round", "round");
+                link(&repo, "tests/added", "added");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_a_changed_link_to_itself_passes_an_instruction_link() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                link(&repo, "tests/round", "../.agents/../tests/round");
+                commit_all(&mut repo);
+
+                assert_instructed_by(&repo, "tests/round").await;
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_when_the_pull_request_removes_what_instructs_antigravity() {
+                let mut repo = repo();
+                link(&repo, "GEMINI.md", "docs/agents/one.md");
+                for path in ["AGENTS.md", ".agents/rules/style.md", "docs/agents/one.md"] {
+                    write(&repo, path);
+                }
+                commit_all(&mut repo);
+                for path in ["AGENTS.md", ".agents/rules/style.md", "docs/agents/one.md"] {
+                    repo.base = repo.head.clone();
+                    git(&repo.path, &["rm", "-q", "--", path]);
+                    commit_all(&mut repo);
+
+                    assert_instructed_by(&repo, path).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn a_branch_that_changes_only_what_other_links_lead_to_is_reviewed() {
+                let mut repo = repo();
+                link(&repo, ".agents", "ours");
+                write(&repo, "ours/rules/kept.md");
+                link(&repo, "web/rules", "../shared");
+                commit_all(&mut repo);
+                repo.base = repo.head.clone();
+                write(&repo, "shared/x.md");
+                write(&repo, "ours-too/x.md");
+                commit_all(&mut repo);
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            const UNLISTED: &str = "the changed files' git diff did not finish in time";
+
+            #[tokio::test]
+            async fn no_seat_starts_when_what_the_pull_request_changes_cannot_be_listed() {
+                let repo = repo();
+                let host = Scripted::unlisted(&repo, vec![answers(yes(), None); 3], UNLISTED);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                let why = UNLISTED.to_owned();
+                assert_eq!(read, could(CouncilNoRun::Unprepared, why, None));
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_needs_no_list_of_changes() {
+                let repo = repo();
+                let host = Scripted::unlisted(&repo, vec![answers(yes(), None); 3], UNLISTED);
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_branch_that_leaves_its_instruction_files_alone_is_reviewed() {
+                let mut repo = changing("AGENTS.md");
+                repo.base = repo.head.clone();
+                std::fs::write(repo.path.join("a.rs"), "fn c() {}\n").unwrap();
+                committed(&mut repo, "a.rs");
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_reviews_a_change_to_its_instructions() {
+                let repo = changing("AGENTS.md");
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_antigravity_seat_asks_nothing_of_antigravity() {
+                let repo = repo();
+                let host = Scripted::without_antigravity(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Other("not signed in".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
         }
 
@@ -2421,6 +3147,37 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_seat_whose_turn_failed_is_ended_with_the_cause_of_the_failure() {
+            for turn in [1, 2] {
+                let repo = repo();
+                let failed = Script {
+                    failed: Some((turn, "model overloaded")),
+                    ..answers(yes(), Some(yes()))
+                };
+                let host = Scripted::new(
+                    &repo,
+                    vec![
+                        answers(no_with("FINDING: new | - | x"), Some(yes())),
+                        failed,
+                        answers(yes(), Some(yes())),
+                    ],
+                );
+
+                let (_, read) = review(&host, &repo).await;
+
+                assert_eq!(
+                    could_not_run(&read),
+                    (
+                        CouncilNoRun::Ended,
+                        format!("seat 2's turn {turn} failed: model overloaded"),
+                        Some(turn)
+                    )
+                );
+                all_started_are_ended(&host);
+            }
+        }
+
+        #[tokio::test]
         async fn a_seat_gone_when_turn_two_is_sent_is_ended_on_turn_two() {
             let repo = repo();
             let host = Scripted::new(
@@ -2801,7 +3558,7 @@ mod tests {
 
             let prepared = prepared(&repo).await.unwrap();
 
-            assert!(matches!(prepared, Prepared::Ready { facts: Ok(_) }));
+            assert!(matches!(prepared, Prepared::Ready { facts: Ok(_), .. }));
             let patch = std::fs::read_to_string(repo.path.join(COUNCIL_PATCH_PATH)).unwrap();
             let range = format!("{}...{}", repo.base, repo.head);
             assert_eq!(
@@ -2873,7 +3630,7 @@ mod tests {
         async fn the_diff_facts_are_the_lowercase_hex_of_the_raw_numstat_diff() {
             let repo = repo();
 
-            let Prepared::Ready { facts } = prepared(&repo).await.unwrap() else {
+            let Prepared::Ready { facts, .. } = prepared(&repo).await.unwrap() else {
                 panic!("held");
             };
 
