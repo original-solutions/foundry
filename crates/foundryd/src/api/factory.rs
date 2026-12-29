@@ -154,7 +154,7 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use super::accounts::can_run;
+use super::accounts::{can_run, can_start};
 use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
 use super::council_settings::SeatsOpen;
@@ -1137,8 +1137,14 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
 }
 
 fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
-    can_run(seat.provider, open.codex)?;
+    if let Some(why) = open.shut(seat.provider) {
+        return Err(unprocessable(why.to_owned()));
+    }
+    can_start(seat.provider, open.codex, open.antigravity, open.grok)?;
     one_word("a model", &seat.model)?;
+    if seat.provider == Provider::Antigravity && seat.effort.is_empty() {
+        return Ok(());
+    }
     one_word("an effort", &seat.effort)
 }
 

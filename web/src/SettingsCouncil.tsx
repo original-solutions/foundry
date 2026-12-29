@@ -63,26 +63,29 @@ const halfOf = (values: CouncilTexts, lens: Lens): { key: CouncilKey; message: s
   return missing && { key: `${lens}_${missing}`, message: HALF[agent] };
 };
 
-const agentOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, now: CouncilTexts, lens: Lens): Pick<SeatSent, "codex" | "agent"> => {
+const agentOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings, lens: Lens): Pick<SeatSent, "codex" | "agent"> => {
   const agent = seatAgent(values, lens);
   const chosen = `${lens}_agent` in edits;
   if (agent === "grok") return { agent: { provider: agent, model: (values[`${lens}_grok_model`] ?? "").trim(), effort: values[`${lens}_grok_effort`] } };
-  if (agent === "antigravity") return { agent: { provider: agent, model: (values[`${lens}_antigravity_model`] ?? "").trim() } };
-  const held = now[`${lens}_agent`];
-  if (agent === "claude" && chosen && held !== "claude" && held !== "codex") return { agent: null };
+  const held = saved[lens]?.agent;
+  if (agent === "antigravity") {
+    const effort = held?.provider === agent ? held.effort : undefined;
+    return { agent: { provider: agent, model: (values[`${lens}_antigravity_model`] ?? "").trim(), ...(effort && { effort }) } };
+  }
+  if (agent === "claude" && chosen && held && held.provider !== "codex") return { agent: null };
   return codexSent(CODEX_OPEN.seats, seatCodex(values, lens), chosen);
 };
 
-const seatOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, now: CouncilTexts, lens: Lens): SeatSent => {
+const seatOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings, lens: Lens): SeatSent => {
   const model = values[`${lens}_model`];
   const effort = values[`${lens}_effort`];
-  return { ...(model && { model }), ...(effort && { effort }), ...agentOf(values, edits, now, lens) };
+  return { ...(model && { model }), ...(effort && { effort }), ...agentOf(values, edits, saved, lens) };
 };
 
-const wholeValue = (values: CouncilTexts, edits: Partial<CouncilTexts>, now: CouncilTexts): Record<Lens, SeatSent> => ({
-  correctness: seatOf(values, edits, now, "correctness"),
-  shipping_risk: seatOf(values, edits, now, "shipping_risk"),
-  intent: seatOf(values, edits, now, "intent"),
+const wholeValue = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: CouncilSettings): Record<Lens, SeatSent> => ({
+  correctness: seatOf(values, edits, saved, "correctness"),
+  shipping_risk: seatOf(values, edits, saved, "shipping_risk"),
+  intent: seatOf(values, edits, saved, "intent"),
 });
 
 const fallback = (value: string | undefined) => (value ? `${FACTORYS} (${value})` : FACTORYS);
@@ -147,7 +150,7 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
     const sent = Object.keys(draft.edits) as CouncilKey[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveCouncil(wholeValue(values, draft.edits, now));
+      const answer = await saveCouncil(wholeValue(values, draft.edits, saved));
       const landed = councilTexts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<CouncilTexts>);
       onSaved(answer);
