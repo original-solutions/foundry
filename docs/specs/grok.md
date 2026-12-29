@@ -22,7 +22,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 - A person adds a Grok plan in Settings, through xAI's own sign-in.
 - A person starts, watches and resumes a Grok session from the web on an account they pick.
 - Foundry says when that session works, waits for the person and is done, as it does for Claude and Codex.
-- Nothing changes for Claude, Codex or the person's own `~/.grok`.
+- Nothing changes for Claude, Codex or the person's own `~/.grok`, with one exception: installing a missing `grok` runs xAI's installer, which writes there ([ADR 172](../adr/0172-signing-in-to-grok-installs-a-missing-grok.md)).
 
 ## Out
 
@@ -106,7 +106,7 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 
 This is for a start. A resume follows GK6.
 
-**Settings, AI accounts** has a Grok section with one row for each account: its label, machine and status, with "Sign in again" and "Remove". There are no arrows and no Disable. Add account shows a machine without `grok` as `online, installs Grok`, or as `Grok not installed`, which cannot be picked, when it is below `INSTALL_GROK_SINCE`. The form's help reads: "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared."
+**Settings, AI accounts** has a Grok section with one row for each account: its label, machine and status, with "Sign in again" and "Remove". There are no arrows and no Disable. Add account shows a machine without `grok` as `online, installs Grok`, or as `Grok not installed` when it is at least `GROK_SINCE` and below `INSTALL_GROK_SINCE`. A machine below `GROK_SINCE` is shown as `older Foundry`. Neither of the last two can be picked. The form's help reads: "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared."
 
 ## xAI's terms
 
