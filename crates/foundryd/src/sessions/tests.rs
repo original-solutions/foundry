@@ -18073,6 +18073,7 @@ mod grok_sessions {
         }
 
         fn holds(f: &Fixture) {
+            let _ = f.sessions.inner.git_home.set(f.home.path().to_path_buf());
             f.sessions.login().hold(
                 f.me,
                 f.store.clone(),
@@ -18459,12 +18460,6 @@ mod grok_sessions {
         let skill = grok.f.home.path().join(".claude/skills/triage");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
-        let _ = grok
-            .f
-            .sessions
-            .inner
-            .git_home
-            .set(grok.f.home.path().to_path_buf());
 
         let id = grok.start(&record, None).await;
 
