@@ -677,6 +677,26 @@ describe("a council seat on any open agent", () => {
       expect(body(calls)).toEqual({ ...held, correctness: { agent: { ...grok, effort: "low" } } });
     });
 
+    it.each([
+      ["another seat is saved", "Correctness", "Grok effort", "low", { correctness: { agent: { ...grok, effort: "low" } } }],
+      ["its model is changed", "Shipping risk", "Antigravity model", "gemini-3.6-pro", { shipping_risk: { agent: { ...antigravity, model: "gemini-3.6-pro", effort: "medium" } } }],
+    ] as const)("keeps the effort an Antigravity seat was stored with when %s", async (_, lens, label, value, sent) => {
+      const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: { ...antigravity, effort: "medium" } }, intent: {} };
+      const calls = await showSeats(held, json(200, { settings: { ...held, ...sent } }));
+      expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
+      pick(lens, label, value);
+      await save();
+      expect(body(calls)).toEqual({ ...held, ...sent });
+    });
+
+    it("gives a seat that moves to Antigravity no effort from the agent it left", async () => {
+      const calls = await showSeats({ intent: { effort: "max", agent: grok } }, json(200, { settings: {} }));
+      pick("Intent", "Agent", "antigravity");
+      pick("Intent", "Antigravity model", antigravity.model);
+      await save();
+      expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: { effort: "max", agent: antigravity } });
+    });
+
     it("posts a null agent when a person puts a seat back on Claude, and shows the Claude model it kept", async () => {
       const calls = await showSeats({ intent: { model: "opus", agent: grok } }, json(200, { settings: { intent: { model: "opus" } } }));
       pick("Intent", "Agent", "claude");

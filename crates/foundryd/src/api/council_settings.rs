@@ -36,20 +36,20 @@ pub(crate) struct CouncilSaved {
 }
 
 #[derive(Clone, Copy)]
-struct SeatsOpen {
-    codex: bool,
-    grok: bool,
-    antigravity: bool,
+pub(super) struct SeatsOpen {
+    pub(super) codex: bool,
+    pub(super) grok: bool,
+    pub(super) antigravity: bool,
 }
 
 impl SeatsOpen {
-    const BUILT: Self = Self {
+    pub(super) const BUILT: Self = Self {
         codex: CODEX_OPEN.seats,
         grok: GROK_SEATS_OPEN,
         antigravity: ANTIGRAVITY_SEATS_OPEN,
     };
 
-    fn shut(self, provider: Provider) -> Option<&'static str> {
+    pub(super) fn shut(self, provider: Provider) -> Option<&'static str> {
         match provider {
             Provider::Codex if !self.codex => Some("This build cannot run Codex yet."),
             Provider::Grok if !self.grok => Some("This build cannot run Grok seats yet."),
@@ -906,6 +906,33 @@ mod tests {
                     ),
                     (why.to_owned(), "intent_agent".to_owned())
                 );
+            }
+        }
+
+        #[test]
+        fn a_seat_already_on_a_shut_agent_keeps_it_unchanged_and_is_refused_any_change_to_it() {
+            for (stored, agent, why) in [
+                (on_grok(), grok(), "This build cannot run Grok seats yet."),
+                (
+                    on_antigravity(),
+                    antigravity(),
+                    "This build cannot run Antigravity seats yet.",
+                ),
+                (on_codex(), codex(), "This build cannot run Codex yet."),
+            ] {
+                assert_eq!(
+                    read(&serde_json::json!({ "agent": agent }), &stored, SHUT),
+                    stored
+                );
+                for (key, value) in [("model", "another-model"), ("effort", "low")] {
+                    let mut changed = agent.clone();
+                    changed[key] = value.into();
+                    assert_eq!(
+                        refusal(&serde_json::json!({ "agent": changed }), &stored, SHUT),
+                        (why.to_owned(), "intent_agent".to_owned()),
+                        "{changed}"
+                    );
+                }
             }
         }
 
