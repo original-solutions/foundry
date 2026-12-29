@@ -1049,22 +1049,66 @@ mod posted_findings {
     #[test]
     fn a_dropped_review_with_nothing_to_send_leaves_the_message_as_it_was() {
         let other = open_round().replace(HEAD, &"9".repeat(40));
+        let listed =
+            result(0, "done", 1, (0, 0)).replace("last: ", &format!("finding: {F1}\nlast: "));
+        let unlisted = open_round().replace(&format!("finding: {F1}\n"), "");
         for fail in [red as fn(&Hub), conflicting] {
             let today = without_findings(fail);
-            for (why, posted, text) in [
-                ("not posted", false, open_round()),
-                ("done", true, result(0, "done", 1, (0, 0))),
-                ("another commit", true, other.clone()),
+            for (why, posted, text, saved) in [
+                ("not posted", false, open_round(), false),
+                ("done", true, result(0, "done", 1, (0, 0)), true),
+                ("done with a finding line", true, listed.clone(), true),
+                ("open with no finding line", true, unlisted.clone(), true),
+                ("another commit", true, other.clone(), false),
             ] {
                 let (flow, body) = sent_after(posted, text, fail);
                 assert_eq!(body, today, "{why}");
                 assert_eq!(
                     has_step(&flow.rig, &flow.run, "review-saved 2 "),
-                    why == "done",
+                    saved,
                     "{why}"
                 );
             }
         }
+    }
+
+    fn conflict_message(flow: &Flow, attempt: u32) -> String {
+        let ctx = flow.rig.ctx();
+        let seen = read_progress(&flow.rig.events(&flow.run));
+        let gate = Gate::of_the_ledger(&ctx, &flow.run, &seen)
+            .unwrap()
+            .expect("the run has a gate");
+        let (seen, log) = gate.fresh().unwrap();
+        let pull = ctx
+            .tracker()
+            .unwrap()
+            .pull_request(ctx.repo(), 12)
+            .unwrap()
+            .expect("the pull request is there");
+        gate.failure_message(&seen, &log, attempt, Kind::Conflict, &pull, None)
+            .unwrap()
+            .body
+            .unwrap()
+    }
+
+    #[test]
+    fn only_a_round_dropped_on_this_attempt_and_commit_goes_back() {
+        let today = without_findings(conflicting);
+        let flow = interrupted_after_the_drop(open_round(), conflicting);
+        assert!(conflict_message(&flow, 1).ends_with(&format!("\n\n{F1}")));
+        assert_eq!(conflict_message(&flow, 2), today, "another attempt");
+
+        flow.hub.set_head(MOVED);
+        assert_eq!(
+            conflict_message(&flow, 1),
+            format!("{today}\n\n{CONFIG_DIFFERS}"),
+            "another commit"
+        );
+
+        flow.hub.set_head(HEAD);
+        assert!(conflict_message(&flow, 1).ends_with(&format!("\n\n{F1}")));
+        flow.rig.step(&flow.run, "gate-ended 2 10");
+        assert_eq!(conflict_message(&flow, 1), today, "a review that ended");
     }
 
     #[test]
