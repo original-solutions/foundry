@@ -970,9 +970,10 @@ pub fn interrupted(
         return stuck_path_end(gate.stuck(verdict.into(), Stop::new(verdict.text()))?);
     }
     if let Some(cnr) = fifth {
-        return stuck_path_end(
-            gate.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))?,
-        );
+        return stuck_path_end(gate.stuck(
+            StuckCode::GateCouldNotRun,
+            gate.could_not_run_stop(&log, cnr.attempt, &cnr.reason)?,
+        )?);
     }
     if req.cut_short(&log) {
         return match gate.could_not_run(&log, req.attempt, req.k, GATE_CUT_OFF)? {
@@ -2415,16 +2416,6 @@ fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     }
 }
 
-/// The stop of a gate that could not run: the factory's words in the comment, what the worker
-/// or the placement said in the ledger's detail only.
-fn could_not_run_stop(reason: &str) -> Stop {
-    Stop {
-        reason: "the gate could not run".into(),
-        detail: Some(format!("the gate could not run: {reason}")),
-        ..Stop::default()
-    }
-}
-
 /// Whether the session can take a message now: only an idle one.
 fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
@@ -3744,7 +3735,10 @@ impl Gate<'_, '_> {
                 }
                 None => {
                     return self
-                        .stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))
+                        .stuck(
+                            StuckCode::GateCouldNotRun,
+                            self.could_not_run_stop(log, attempt, &cnr.reason)?,
+                        )
                         .map(Some);
                 }
                 Some(wait) if waited < wait => {
@@ -3857,7 +3851,10 @@ impl Gate<'_, '_> {
             None if kind == ReqKind::Review => {
                 self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None)
             }
-            None => self.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&reason)),
+            None => self.stuck(
+                StuckCode::GateCouldNotRun,
+                self.could_not_run_stop(log, attempt, &reason)?,
+            ),
         }
     }
 

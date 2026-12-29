@@ -231,9 +231,6 @@ fn failure_line<'a>(tail: &str, code: i32, commands: &'a [String]) -> Option<(us
 }
 
 pub fn out_of_memory(code: i32, tail: &str, commands: &[String]) -> Option<String> {
-    if code == 0 || code == TIMED_OUT {
-        return None;
-    }
     let (at, command) = failure_line(tail, code, commands)?;
     let line =
         format!("setup: the machine killed a process for lack of memory while {command} ran\n");

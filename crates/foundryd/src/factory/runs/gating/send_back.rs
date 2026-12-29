@@ -216,7 +216,38 @@ impl Gate<'_, '_> {
         }
     }
 
+    pub(super) fn could_not_run_stop(
+        &self,
+        log: &Log,
+        attempt: u32,
+        reason: &str,
+    ) -> Result<Stop, RunError> {
+        let mut detail = format!("the gate could not run: {reason}");
+        let ended = log
+            .gates
+            .reqs
+            .iter()
+            .rev()
+            .filter(|req| req.attempt == attempt)
+            .find_map(|req| req.ended.as_ref());
+        if let Some((code, tail)) = ended
+            && self.out_of_memory(*code, tail)?.is_some()
+        {
+            let (failure, _) = self.command_failure(log, attempt)?;
+            detail.push_str("\n\nThe output of the last command that failed:\n\n");
+            detail.push_str(&prepare_output_tail(&failure.output));
+        }
+        Ok(Stop {
+            reason: "the gate could not run".into(),
+            detail: Some(detail),
+            ..Stop::default()
+        })
+    }
+
     pub(super) fn out_of_memory(&self, code: i32, tail: &str) -> Result<Option<String>, RunError> {
+        if code == 0 || code == gate::TIMED_OUT {
+            return Ok(None);
+        }
         let (tail, commands) = self.hidden_tail(tail)?;
         Ok(gate::out_of_memory(code, &tail, &commands))
     }
