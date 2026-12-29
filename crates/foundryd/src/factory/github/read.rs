@@ -1962,7 +1962,7 @@ pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead
     })
 }
 
-const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }";
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename } } } } } } } }";
 
 const LATEST_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { state author { login } } } } } }";
 
@@ -2067,6 +2067,90 @@ where
 #[serde(rename_all = "camelCase")]
 struct RawThread {
     is_resolved: bool,
+    #[serde(default)]
+    comments: serde_json::Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThreadComments {
+    #[serde(default)]
+    total_count: u64,
+    #[serde(default)]
+    nodes: Vec<RawThreadComment>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawThreadComment {
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    author: Option<RawTypename>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawTypename {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+}
+
+impl RawThread {
+    fn counts_as_resolved(self) -> bool {
+        self.is_resolved
+            || serde_json::from_value::<RawThreadComments>(self.comments)
+                .is_ok_and(|comments| comments.is_closed_finding())
+    }
+}
+
+impl RawThreadComments {
+    fn is_closed_finding(&self) -> bool {
+        let Some(first) = self.nodes.first() else {
+            return false;
+        };
+        let by_a_bot = first
+            .author
+            .as_ref()
+            .is_some_and(|author| author.typename == "Bot");
+        self.total_count == 1 && by_a_bot && is_closed_finding(&first.body)
+    }
+}
+
+fn is_lower_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_finding_marker(line: &str) -> bool {
+    line.strip_prefix("<!-- review-gate-v2:finding ")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(epoch, id)| {
+            epoch.len() == 40
+                && is_lower_hex(epoch)
+                && !id.is_empty()
+                && !id.contains(|c: char| c.is_ascii_whitespace() || c == '>')
+        })
+}
+
+fn is_closed_finding(body: &str) -> bool {
+    let body = body.replace("\r\n", "\n");
+    let Some((marker, rest)) = body.trim_start().split_once('\n') else {
+        return false;
+    };
+    let mut paragraphs = rest
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty());
+    let Some(title) = paragraphs.next() else {
+        return false;
+    };
+    let closes = |paragraph: &str| {
+        paragraph.starts_with("settled:")
+            || paragraph
+                .strip_prefix("fixed in ")
+                .is_some_and(|sha| (7..=40).contains(&sha.len()) && is_lower_hex(sha))
+    };
+    is_finding_marker(marker.trim()) && (title.ends_with(" · nit") || paragraphs.any(closes))
 }
 
 #[derive(serde::Deserialize)]
@@ -2085,7 +2169,7 @@ pub fn review_state<G: Gh + ?Sized>(
     Ok(ReviewState {
         threads: threads
             .into_iter()
-            .map(|thread| thread.is_resolved)
+            .map(RawThread::counts_as_resolved)
             .collect(),
         reviews: reviews
             .into_iter()

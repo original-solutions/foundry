@@ -104,7 +104,7 @@ What Foundry needs is small: a branch for each pull request being tested, and a 
 | The run is at `factory:pr-open`, its issue is open, and no feedback or conflict round is waiting | yes | yes |
 | The head is the one the gate and the configured review passed on | yes | yes |
 | Every required check (CN8, 3's set) is green on the head, from a run bound to this pull request as CN8, 3 binds it | yes | yes |
-| No unresolved review thread and no review requesting changes (CN8, 10) | yes | yes |
+| No unresolved review thread and no review requesting changes (CN8, 10). As there, a `review-gate-v2` finding thread whose one comment is a bot's does not count when the finding is a `nit` or is marked `fixed in <sha>` or `settled:`. Any reply counts, and so does an open `action` or `blocker` | yes | yes |
 | Under `press`, a press on this head. Under `auto`, a press only when Q3 holds it. No instructor's words that the press did not name | yes | yes |
 | The candidate touches no protected path that the reviewed diff did not. Git can carry an edit into a file another pull request has renamed. Read once the candidate is built, from GitHub's comparison with its parent; one that cannot be read whole counts as touching one. It is a hold as in Q3, under `press` too. A press that names it waives those paths, or the unreadable comparison, for every later candidate of that head | yes, once it has a candidate | yes |
 | The proof (Q8) | | yes |
