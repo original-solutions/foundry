@@ -129,6 +129,7 @@ pub struct For<'a> {
     heard: Option<ProjectId>,
     claude_seats: bool,
     codex_seats: Option<&'a SharedSettings>,
+    grok_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
 }
 
@@ -140,6 +141,7 @@ impl<'a> For<'a> {
             heard: None,
             claude_seats: true,
             codex_seats: None,
+            grok_seats: None,
             codex_build: None,
         }
     }
@@ -153,14 +155,31 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        let on_codex = |lens: &CouncilLens| settings.council.seat(*lens).codex.is_some();
+        let seats =
+            CouncilLens::ALL.map(|lens| match settings.council.seat(lens).codex.is_some() {
+                true => Provider::Codex,
+                false => Provider::Claude,
+            });
         For {
-            login,
             allowed,
-            heard: None,
-            claude_seats: !CouncilLens::ALL.iter().all(on_codex),
-            codex_seats: CouncilLens::ALL.iter().any(on_codex).then_some(settings),
-            codex_build: None,
+            ..For::any(login)
+        }
+        .seats_on(settings, seats)
+    }
+
+    pub fn seats_on(
+        self,
+        settings: &'a SharedSettings,
+        seats: [Provider; CouncilLens::ALL.len()],
+    ) -> Self {
+        let on = |provider| seats.contains(&provider).then_some(settings);
+        For {
+            claude_seats: seats
+                .iter()
+                .any(|seat| !matches!(seat, Provider::Codex | Provider::Grok)),
+            codex_seats: on(Provider::Codex),
+            grok_seats: on(Provider::Grok),
+            ..self
         }
     }
 
@@ -191,17 +210,31 @@ impl<'a> For<'a> {
             .filter(|_| need.keeps_to_allowed_machines())
     }
 
-    fn codex_seat_reason(
+    fn seat_reasons(
         &self,
         view: &dyn FleetView,
         machine: MachineId,
         held: &MachineHeld,
         need: Need,
-    ) -> Option<String> {
-        let settings = self
-            .codex_seats
-            .filter(|_| matches!(need, Need::Council | Need::Shadow))?;
-        codex_reason(view, settings, machine, held, |codex| &codex.seat, "seat")
+    ) -> Vec<String> {
+        if !matches!(need, Need::Council | Need::Shadow) {
+            return Vec::new();
+        }
+        let codex = self.codex_seats.and_then(|settings| {
+            codex_reason(view, settings, machine, held, |codex| &codex.seat, "seat")
+        });
+        let grok = self.grok_seats.and_then(|settings| {
+            let name = settings.machine_name(machine);
+            agent_reason(
+                held,
+                Provider::Grok,
+                "Grok",
+                &name,
+                |grok| &grok.seat,
+                "seat",
+            )
+        });
+        codex.into_iter().chain(grok).collect()
     }
 
     fn codex_build_reason(
@@ -231,20 +264,27 @@ fn codex_reason(
     work: &str,
 ) -> Option<String> {
     let name = settings.machine_name(machine);
-    let Some(codex) = held
-        .agents
-        .iter()
-        .find(|agent| agent.provider == Provider::Codex)
-    else {
-        return Some(format!("Codex is not installed on {name}."));
+    agent_reason(held, Provider::Codex, "Codex", &name, can, work)
+        .or_else(|| no_factory_account(view, settings, machine))
+}
+
+fn agent_reason(
+    held: &MachineHeld,
+    provider: Provider,
+    agent: &str,
+    machine: &str,
+    can: impl Fn(&AgentHeld) -> &AgentCan,
+    work: &str,
+) -> Option<String> {
+    let Some(found) = held.agents.iter().find(|held| held.provider == provider) else {
+        return Some(format!("{agent} is not installed on {machine}."));
     };
-    let can = can(codex);
-    if !can.can {
-        return Some(can.why.clone().unwrap_or_else(|| {
-            format!("{name} has not reported that it can run a Codex {work}.")
-        }));
-    }
-    no_factory_account(view, settings, machine)
+    let can = can(found);
+    (!can.can).then(|| {
+        can.why.clone().unwrap_or_else(|| {
+            format!("{machine} has not reported that it can run a {agent} {work}.")
+        })
+    })
 }
 
 #[cfg(test)]
@@ -994,7 +1034,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     if runs_claude {
         why.extend(claude_code_reason(held));
     }
-    why.extend(who.codex_seat_reason(view, machine, held, need));
+    why.extend(who.seat_reasons(view, machine, held, need));
     why.extend(who.codex_build_reason(view, machine, held, need));
     if matches!(
         need,
@@ -1024,9 +1064,10 @@ pub fn cannot_run_claude_code(
     Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
-pub fn codex_seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
+pub fn seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
     let held = view.held(Target::Machine(machine))?;
-    who.codex_seat_reason(view, machine, held, Need::Council)
+    let reasons = who.seat_reasons(view, machine, held, Need::Council);
+    (!reasons.is_empty()).then(|| reasons.join(", "))
 }
 
 fn no_factory_account(

@@ -117,6 +117,8 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
     fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
+    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
@@ -128,7 +130,9 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
 fn refused(failed: Failed, provider: Provider) -> Refused {
     match failed {
-        Failed::Session(SessionError::Account { said, .. }) if provider == Provider::Codex => {
+        Failed::Session(SessionError::Account { said, .. })
+            if matches!(provider, Provider::Codex | Provider::Grok) =>
+        {
             Refused::Account(redact(&said))
         }
         Failed::Session(SessionError::Account { reason, .. }) => {
@@ -244,6 +248,16 @@ impl CouncilHost for LiveCouncil {
                 .codex_factory_ready()
                 .await
                 .map_err(|error| refused(Failed::Session(error), Provider::Codex))
+        })
+    }
+
+    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .grok_seat_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Grok))
         })
     }
 
@@ -727,33 +741,42 @@ impl Job {
             };
             asked.push(seat);
         }
-        let on_codex = |seat: &&CouncilSeatStart| seat.provider == Provider::Codex;
-        if asked.iter().any(on_codex) {
-            match self.host.codex_ready().await {
+        for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
+            if !asked.iter().any(|seat| seat.provider == provider) {
+                continue;
+            }
+            let ready = match provider {
+                Provider::Grok => self.host.grok_ready(),
+                _ => self.host.codex_ready(),
+            };
+            match ready.await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
                     return could(
                         CouncilNoRun::StartFailed,
-                        format!("a Codex seat's account was not read: {why}"),
+                        format!("a {agent} seat's account was not read: {why}"),
                         None,
                     );
                 }
             }
         }
-        asked.sort_by_key(on_codex);
+        asked.sort_by_key(|seat| matches!(seat.provider, Provider::Codex | Provider::Grok));
         let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
         for seat in asked {
             let lens = seat.lens;
             let brief = match seat.provider {
-                Provider::Codex => match tokio::fs::canonicalize(worktree).await {
+                Provider::Codex | Provider::Grok => match tokio::fs::canonicalize(worktree).await {
+                    Ok(whole) if seat.provider == Provider::Grok => {
+                        council::grok_brief(lens, &whole)
+                    }
                     Ok(whole) => council::codex_brief(lens, &whole),
                     Err(error) => {
                         let why = format!("the worktree is not resolved: {error}");
                         return could(CouncilNoRun::Unprepared, why, None);
                     }
                 },
-                Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => {
+                Provider::Claude | Provider::Antigravity | Provider::Unknown => {
                     council::brief(lens)
                 }
             };

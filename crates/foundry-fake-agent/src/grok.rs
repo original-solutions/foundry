@@ -105,6 +105,7 @@ enum Step {
     Print(String),
     PrintEnv(String),
     PrintArgs,
+    PrintCwd,
     Exit(u8),
 }
 
@@ -458,6 +459,10 @@ impl Session {
                 Ok(value) => say(&format!("{name}={value}")),
                 Err(_) => say(&format!("{name} unset")),
             },
+            Step::PrintCwd => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                say(&format!("CWD={}", cwd.display()));
+            }
             Step::PrintArgs => {
                 for arg in std::env::args().skip(1) {
                     say(&format!("ARG={arg}"));

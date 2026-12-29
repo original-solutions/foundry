@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use super::antigravity_events::{Followed, Reader};
 use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
+use super::grok;
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
@@ -53,6 +54,9 @@ pub(super) async fn hook(
         let Some(payload) = payload else {
             return StatusCode::BAD_REQUEST.into_response();
         };
+        if asks_the_seat_check(&headers) {
+            return seat_checked(&inner, &live, payload, started).await;
+        }
         let translated = lock(&live.grok).translate(payload);
         return match translated {
             Some((hook, payload)) => answered(inner, live, hook, payload, started).await,
@@ -484,17 +488,51 @@ pub(super) async fn answered(
         Ok(Ok(StatusCode::NO_CONTENT)) => {}
         _ => tracing::warn!(session = %session, "tool call answered, hook not recorded"),
     }
-    let answer = match decided {
+    let answer = tool_answer(&inner, &live, hook, decided, started);
+    (StatusCode::OK, axum::Json(answer)).into_response()
+}
+
+fn asks_the_seat_check(headers: &HeaderMap) -> bool {
+    headers
+        .get(grok::SEAT_CHECK)
+        .is_some_and(|asked| asked == grok::SEAT_CHECKED)
+}
+
+async fn seat_checked(
+    inner: &Inner,
+    live: &Live,
+    payload: serde_json::Value,
+    started: std::time::Instant,
+) -> Response {
+    let Some((worktree, folder)) = inner.seat_roots(live.id) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let answer_by = started + SEAT_ANSWER_WITHIN;
+    let decided = super::blocking(move || {
+        grok_seat_decision(&payload, &worktree, &folder.join("messages"), answer_by)
+    })
+    .await
+    .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned())));
+    axum::Json(tool_answer(inner, live, Hook::PreToolUse, decided, started)).into_response()
+}
+
+fn tool_answer(
+    inner: &Inner,
+    live: &Live,
+    hook: Hook,
+    decided: Result<(), Refusal>,
+    started: std::time::Instant,
+) -> serde_json::Value {
+    match decided {
         Ok(()) => claude::tool_allow(hook),
         Err(refusal) => {
             if refusal.counted && counts_refusal(started.elapsed()) {
                 inner.seat_read_refused(live.id);
             }
-            tracing::warn!(session = %session, counted = refusal.counted, "tool call refused");
+            tracing::warn!(session = %live.id, counted = refusal.counted, "tool call refused");
             claude::tool_deny(hook, &refusal.reason)
         }
-    };
-    (StatusCode::OK, axum::Json(answer)).into_response()
+    }
 }
 
 async fn decided(
@@ -610,6 +648,72 @@ pub(super) fn seat_decision(
             "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
+}
+
+pub(super) fn grok_seat_decision(
+    payload: &serde_json::Value,
+    worktree: &FsPath,
+    messages: &FsPath,
+    answer_by: std::time::Instant,
+) -> Result<(), Refusal> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let tool = text(payload, "tool_name").unwrap_or_default();
+    let input = payload
+        .get("tool_input")
+        .unwrap_or(&serde_json::Value::Null);
+    let names = match tool.as_str() {
+        "read_file" => "target_file",
+        "list_dir" => "target_directory",
+        "grep" => "path",
+        _ => {
+            return Err(Refusal::counted(format!(
+                "This session reads with read_file, grep and list_dir only, so the tool {tool:?} was refused."
+            )));
+        }
+    };
+    if payload.get("toolInputTruncated") == Some(&serde_json::Value::Bool(true)) {
+        return Err(Refusal::counted(format!(
+            "This {tool} call was cut short before Foundry could check it, so it was refused."
+        )));
+    }
+    let base = text(payload, "cwd")
+        .map(PathBuf::from)
+        .filter(|cwd| cwd.is_absolute())
+        .unwrap_or_else(|| messages.to_owned());
+    let within = Within::from_folder(&base, worktree, messages);
+    let path = match input.get(names) {
+        None | Some(serde_json::Value::Null) if tool == "grep" => ".",
+        Some(serde_json::Value::String(path)) if path.is_empty() => ".",
+        Some(serde_json::Value::String(path)) => path,
+        _ => {
+            return Err(Refusal::counted(format!(
+                "A {tool} whose {names} is not text was refused."
+            )));
+        }
+    };
+    if !is_read_as_written(path) {
+        return Err(Refusal::counted(format!(
+            "{path} is not a plain path, so this read was refused. Give the path with no quotes or spaces around it and no ~."
+        )));
+    }
+    if tool != "grep" {
+        return within.check(path).map_err(Refusal::counted);
+    }
+    let glob = input.get("glob");
+    within.check_search(path).map_err(Refusal::counted)?;
+    stays_inside("glob", glob, false).map_err(Refusal::counted)?;
+    let path = serde_json::Value::from(path);
+    heads_inside(&within, "glob", Some(&path), glob, BUDGET, answer_by)
+}
+
+fn is_read_as_written(path: &str) -> bool {
+    let dropped = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '\u{feff}');
+    path.trim_matches(dropped) == path && !path.starts_with('~') && !path.contains('\0')
 }
 
 const PATH_FREE: [&str; 13] = [
@@ -981,6 +1085,7 @@ fn is_own_address(at: IpAddr) -> bool {
 }
 
 struct Within {
+    base: Option<PathBuf>,
     worktree: Option<PathBuf>,
     roots: Vec<PathBuf>,
     projects: Option<PathBuf>,
@@ -1001,6 +1106,7 @@ impl Within {
             .chain(std::fs::canonicalize(folder).ok())
             .collect();
         Self {
+            base: worktree.clone(),
             worktree,
             roots,
             projects: projects.and_then(|at| std::fs::canonicalize(at).ok()),
@@ -1008,6 +1114,22 @@ impl Within {
                 .get("session_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+        }
+    }
+
+    fn from_folder(base: &FsPath, worktree: &FsPath, messages: &FsPath) -> Self {
+        let worktree = std::fs::canonicalize(worktree).ok();
+        let roots = worktree
+            .iter()
+            .cloned()
+            .chain(std::fs::canonicalize(messages).ok())
+            .collect();
+        Self {
+            base: std::fs::canonicalize(base).ok(),
+            worktree,
+            roots,
+            projects: None,
+            conversation: None,
         }
     }
 
@@ -1035,13 +1157,13 @@ impl Within {
 
     fn checked(&self, given: &str, allowed: fn(&Self, &FsPath) -> bool) -> Result<(), String> {
         let unresolved = || format!("{given} could not be resolved, so this read was refused.");
-        let Some(worktree) = &self.worktree else {
+        let Some(base) = &self.base else {
             return Err(unresolved());
         };
         if given.starts_with('~') {
             return Err(unresolved());
         }
-        let real = resolve(&worktree.join(given)).ok_or_else(unresolved)?;
+        let real = resolve(&base.join(given)).ok_or_else(unresolved)?;
         if allowed(self, &real) {
             Ok(())
         } else {
@@ -1236,9 +1358,9 @@ fn heads_inside(
             continue;
         }
         let root = within
-            .worktree
+            .base
             .as_ref()
-            .and_then(|worktree| resolve(&worktree.join(&joined)))
+            .and_then(|base| resolve(&base.join(&joined)))
             .ok_or_else(outside)?;
         walk.from(root, &parts).map_err(|stray| {
             let gave_up = |reason: String| Refusal {

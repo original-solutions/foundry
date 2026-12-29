@@ -1643,6 +1643,34 @@ pub(crate) fn rule<'a>(
     Ok(record)
 }
 
+pub(crate) fn grok_seat_account<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+) -> Result<&'a AccountRecord, (Refusal, String)> {
+    let usable = startable(me, Provider::Grok);
+    let record = records
+        .iter()
+        .filter(|record| usable(record))
+        .filter(|record| barred(settings, Provider::Grok, &record.identity).is_none())
+        .min_by_key(|record| {
+            (
+                record.status != AccountStatus::Ready,
+                record.identity.clone(),
+            )
+        })
+        .ok_or((Refusal::NoAccount(Provider::Grok), String::new()))?;
+    grok_judged(record, false).map_err(|refusal| (refusal, record.email.clone()))?;
+    Ok(record)
+}
+
+fn grok_judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
+    judged(record, try_again).map_err(|refusal| match refusal {
+        Refusal::SignedOut => Refusal::GrokSignedOut,
+        other => other,
+    })
+}
+
 struct Held {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -2179,16 +2207,26 @@ impl Login {
         let candidate = pick
             .and_then(|pick| chosen(&records, &settings, held.me, Provider::Grok, Some(pick)))
             .ok_or_else(|| none.refused("", &machine))?;
-        judged(candidate, try_again).map_err(|refusal| {
-            let refusal = match refusal {
-                Refusal::SignedOut => Refusal::GrokSignedOut,
-                other => other,
-            };
-            refusal.refused(&candidate.email, &machine)
-        })?;
+        grok_judged(candidate, try_again)
+            .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
         Ok(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+        })
+    }
+
+    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let account =
+            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
+                refusal.refused(&email, &machine_name(&settings, held.me))
+            })?;
+        Ok(SessionAccount {
+            identity: account.identity.clone(),
+            directory: account.directory.clone(),
         })
     }
 

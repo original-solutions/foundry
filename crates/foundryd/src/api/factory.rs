@@ -140,9 +140,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
-    ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
+    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, GROK_SEATS_OPEN,
+    HostKind, HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode,
+    Priority, ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -1135,8 +1135,16 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_seat(seat: &CouncilSeatStart, codex_open: bool) -> Result<(), ApiError> {
-    can_run(seat.provider, codex_open)?;
+fn check_seat(seat: &CouncilSeatStart, codex_open: bool, grok_open: bool) -> Result<(), ApiError> {
+    match seat.provider {
+        Provider::Grok if grok_open => {}
+        Provider::Grok => {
+            return Err(unprocessable(
+                "This build cannot run Grok seats yet.".to_owned(),
+            ));
+        }
+        other => can_run(other, codex_open)?,
+    }
     one_word("a model", &seat.model)?;
     one_word("an effort", &seat.effort)
 }
@@ -1165,7 +1173,7 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     }
     let codex_open = CODEX_OPEN.seats;
     for seat in &ask.seats {
-        check_seat(seat, codex_open)?;
+        check_seat(seat, codex_open, GROK_SEATS_OPEN)?;
     }
     if ask.next_free == 0 {
         return Err(unprocessable("next_free is not above 0".to_owned()));

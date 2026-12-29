@@ -437,13 +437,25 @@ pub fn brief(lens: CouncilLens) -> String {
 }
 
 pub fn codex_brief(lens: CouncilLens, worktree: &Path) -> String {
+    whole_brief(lens, worktree, "with commands that only read")
+}
+
+pub fn grok_brief(lens: CouncilLens, worktree: &Path) -> String {
+    whole_brief(
+        lens,
+        worktree,
+        "with `read_file`, `grep` and `list_dir` and with full paths",
+    )
+}
+
+fn whole_brief(lens: CouncilLens, worktree: &Path, how: &str) -> String {
     let whole = |path: &str| worktree.join(path).display().to_string();
     brief_with(
         lens,
         &whole(COUNCIL_PATCH_PATH),
         &whole(COUNCIL_BODY_PATH),
         &format!(
-            "The repository is in `{}`. You may read its files for context, with commands that only read, and you never write or edit anything.",
+            "The repository is in `{}`. You may read its files for context, {how}, and you never write or edit anything.",
             worktree.display()
         ),
     )

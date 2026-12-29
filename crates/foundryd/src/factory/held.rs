@@ -21,10 +21,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource,
-    HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, FactoryBody, GatewayKeys,
+    GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::SharedSettings;
 
 use crate::antigravity::{AgyEnv, AgyRead, agy_env, agy_read};
 use crate::clock::Clock;
@@ -38,7 +39,7 @@ use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
-use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::claude::{self, ClaudeVersion};
 use crate::sessions::grok;
 use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
@@ -697,9 +698,10 @@ pub(crate) async fn run_with(
                         })
                 })
             });
+            let agents = with_grok_seat(&store, me, agents, path.as_deref());
             let [_, codex_command, agy_command, grok_command] = &commands;
             let unread = unread_agents(
-                &agents,
+                agents.as_deref().unwrap_or_default(),
                 [
                     (Provider::Codex, codex_command),
                     (Provider::Antigravity, agy_command),
@@ -707,23 +709,25 @@ pub(crate) async fn run_with(
                 ],
                 path.as_deref(),
             );
-            let held = check(
-                &store,
-                me,
-                &*secrets,
-                &watch,
-                review_ok(&review),
-                able,
-                install.as_deref(),
-                keys.mode(),
-                |gateway| keys.refused(gateway),
-                epoch,
-                last,
-                Some(claude_code),
-                agents,
-                unread,
-                freshness.as_deref(),
-            );
+            let held = agents.map_err(HeldError::from).and_then(|agents| {
+                check(
+                    &store,
+                    me,
+                    &*secrets,
+                    &watch,
+                    review_ok(&review),
+                    able,
+                    install.as_deref(),
+                    keys.mode(),
+                    |gateway| keys.refused(gateway),
+                    epoch,
+                    last,
+                    Some(claude_code),
+                    agents,
+                    unread,
+                    freshness.as_deref(),
+                )
+            });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
             (review, held, found)
         })
@@ -1054,6 +1058,52 @@ fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, St
 struct Binary {
     path: PathBuf,
     stamp: FileStamp,
+}
+
+fn with_grok_seat(
+    store: &Mutex<Store>,
+    me: MachineId,
+    mut agents: Vec<AgentHeld>,
+    search: Option<&OsStr>,
+) -> Result<Vec<AgentHeld>, StoreError> {
+    if let Some(grok) = agents
+        .iter_mut()
+        .find(|agent| agent.provider == Provider::Grok)
+    {
+        let (accounts, settings) = {
+            let store = lock(store);
+            (store.accounts()?, store.settings()?)
+        };
+        let version = grok.version.as_deref().unwrap_or_default();
+        let bwrap = !cfg!(target_os = "linux")
+            || !crate::accounts::lacks_program(&["bwrap".to_owned()], search);
+        let why = no_grok_seat(&accounts, &settings, me, version, bwrap);
+        grok.seat = AgentCan {
+            can: why.is_none(),
+            why,
+        };
+    }
+    Ok(agents)
+}
+
+fn no_grok_seat(
+    accounts: &[AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+    version: &str,
+    bwrap: bool,
+) -> Option<String> {
+    let machine = claude::machine_name(settings, me);
+    if !crate::grok_auth::new_enough(version) {
+        return Some(format!(
+            "Grok on {machine} is {version}. Foundry needs {} or later. Run `grok update` there.",
+            crate::grok_auth::OLDEST_VERSION
+        ));
+    }
+    if let Err((refusal, email)) = claude::grok_seat_account(accounts, settings, me) {
+        return Some(refusal.sentence(&email, &machine));
+    }
+    (!bwrap).then(|| format!("A Grok seat needs `bwrap` on {machine}, and it is not installed."))
 }
 
 fn binary_of(command: &[String], search: Option<&OsStr>) -> Option<Binary> {

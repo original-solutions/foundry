@@ -44,6 +44,7 @@ const SEAT_ENTRY_SECONDS: u32 = 30;
 const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
+const GITHUB_TOKENS: [&str; 2] = [crate::git_auth::GH_TOKEN_VAR, "GITHUB_TOKEN"];
 const SEAT_ONLY: [&str; 8] = [
     "--tools",
     "read_file,grep,list_dir",
@@ -125,8 +126,10 @@ pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
                 || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         })
         .collect();
+    let of_a_seat = set.iter().any(|(set, _)| set == SEAT);
     let removed: BTreeSet<&str> = codex::REMOVED
         .into_iter()
+        .chain(GITHUB_TOKENS.into_iter().filter(|_| of_a_seat))
         .chain(inherited.iter().map(String::as_str))
         .filter(|name| set.iter().all(|(set, _)| set != name))
         .collect();

@@ -30,7 +30,8 @@ use foundry_proto::state::SessionState;
 
 use super::message::Message;
 use super::{
-    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, has_ended, lock, turns,
+    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, grok, has_ended, lock,
+    turns,
 };
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
@@ -54,6 +55,7 @@ pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
+const HOOK_CONFIG: &str = "hook.curl";
 
 /// What a caller of [`Sessions::send_factory`] or [`Sessions::start_factory`] gives as the
 /// `body_path` of a `messages` builder. The worker replaces every one in the line with the
@@ -470,8 +472,85 @@ impl SeatFiles {
     }
 }
 
+pub(super) struct GrokSeat {
+    pub files: SeatFiles,
+    pub id: SessionId,
+    pub resumed: Option<SessionId>,
+    pub dir: PathBuf,
+    pub home: PathBuf,
+    pub worktree: PathBuf,
+    pub effort: String,
+    pub hook_url: String,
+    pub token: String,
+}
+
+pub(super) struct GrokPlace {
+    pub messages: PathBuf,
+    pub first: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl GrokSeat {
+    pub(super) fn write(&self, prompt: Option<String>) -> Result<GrokPlace, SessionError> {
+        let resolve = |path: &Path, what: &str| {
+            std::fs::canonicalize(path).map_err(|source| SessionError::Io {
+                what: format!("{}: resolve {what}", path.display()),
+                source,
+            })
+        };
+        let home = resolve(&self.home, "the account's folder")?;
+        let worktree = resolve(&self.worktree, "the worktree")?;
+        let SeatPlace { messages, body } = self.files.write(&worktree)?;
+        let first = prompt
+            .map(|line| match &body {
+                Some(body) => with_body_path(&line, body),
+                None => line,
+            })
+            .map(|line| grok::first_message(&line, &messages.join("first.md")))
+            .transpose()?;
+        let own = messages.parent().unwrap_or(&messages);
+        let config = hook_config(own);
+        claude::write_curl_config(&config, &self.hook_url, &self.token)?;
+        grok::write_hooks(&home)?;
+        grok::write_seat_hooks(&home)?;
+        let begun = match self.resumed {
+            Some(from) => grok::Seat::kept(&home, from).map(|seat| seat.first),
+            None => Some(self.id),
+        };
+        let begun = begun.ok_or_else(|| seat_record_gone("Grok record"))?;
+        let begun_in = (begun != self.id)
+            .then(|| claude::private_dir(&folder(&self.dir, begun).join(MESSAGES)))
+            .transpose()?;
+        grok::write_seat_profile(&home, &worktree, &messages, begun_in.as_deref())?;
+        grok::Seat {
+            effort: self.effort.clone(),
+            first: begun,
+        }
+        .keep(&home, self.id)?;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let mut env = grok::env(&home);
+        env.push((grok::HOOK_CONFIG.to_owned(), text(&config)));
+        env.push((grok::SEAT.to_owned(), text(&seat_refusals(own))));
+        Ok(GrokPlace {
+            first,
+            env,
+            messages,
+        })
+    }
+}
+
+fn seat_record_gone(record: &str) -> SessionError {
+    SessionError::Refused(format!(
+        "this council seat's {record} is gone, so it cannot be resumed."
+    ))
+}
+
+pub(super) fn hook_config(folder: &Path) -> PathBuf {
+    folder.join(HOOK_CONFIG)
+}
+
 fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
-    if provider != Provider::Codex {
+    if !matches!(provider, Provider::Codex | Provider::Grok) {
         return Ok(folder);
     }
     std::fs::canonicalize(&folder).map_err(|source| SessionError::Io {
@@ -1256,27 +1335,38 @@ pub(super) async fn resumed_seat(
     worktree: &Path,
     resume: &Resume,
 ) -> Result<Option<FactoryLaunch>, SessionError> {
-    let (Provider::Codex, Some(account)) = (resume.provider, &resume.account) else {
+    let Some(account) = &resume.account else {
         return Ok(None);
+    };
+    let (provider, from, home) = (
+        resume.provider,
+        resume.from,
+        PathBuf::from(&account.directory),
+    );
+    let record = match provider {
+        Provider::Codex => "Codex profile",
+        Provider::Grok => "Grok record",
+        _ => return Ok(None),
     };
     let workspace = resume.workspace;
     let generation = inner.ends_so_far(workspace);
-    let profile = codex::profile_path(Path::new(&account.directory), resume.from);
-    let mark = folder(&inner.dir, resume.from).join(MARK);
+    let mark = folder(&inner.dir, from).join(MARK);
     let (seat, effort) = blocking(move || {
-        let seat = codex::is_a_seats(&profile) || mark.try_exists().unwrap_or(true);
-        (seat, codex::effort_of(&profile))
+        let (seat, effort) = if provider == Provider::Grok {
+            let kept = grok::Seat::kept(&home, from);
+            (grok::is_a_seats(&home, from), kept.map(|seat| seat.effort))
+        } else {
+            let profile = codex::profile_path(&home, from);
+            (codex::is_a_seats(&profile), codex::effort_of(&profile))
+        };
+        (seat || mark.try_exists().unwrap_or(true), effort)
     })
     .await?;
     if !seat {
         return Ok(None);
     }
     may_start(inner, worktree, false).await?;
-    let effort = effort.ok_or_else(|| {
-        SessionError::Refused(
-            "this council seat's Codex profile is gone, so it cannot be resumed.".into(),
-        )
-    })?;
+    let effort = effort.ok_or_else(|| seat_record_gone(record))?;
     let project = inner
         .on_store(move |store| store.workspace(workspace))
         .await?
@@ -1574,6 +1664,10 @@ impl Sessions {
             .choose_codex_for_factory_work(false)
             .await
             .map(drop)
+    }
+
+    pub async fn grok_seat_ready(&self) -> Result<(), SessionError> {
+        self.inner.login.choose_grok_for_a_seat().await.map(drop)
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
