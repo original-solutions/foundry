@@ -1544,6 +1544,7 @@ impl Inner {
             let (url, token) = (self.hook_url(id), token.clone());
             let dir = self.dir.clone();
             let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
+            let foundryd = self.config.foundryd.clone();
             let prompt = prompt.map(str::to_owned);
             blocking(move || {
                 claude::private_dir(&dir)?;
@@ -1577,6 +1578,7 @@ impl Inner {
                     folder: &folder,
                     messages: &messages,
                     worktree: &worktree,
+                    foundryd: &foundryd,
                     curl_config: &curl,
                     refusals: &factory::seat_refusals(&folder),
                 }

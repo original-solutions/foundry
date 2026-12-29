@@ -195,6 +195,7 @@ pub struct SeatParts<'a> {
     pub folder: &'a Path,
     pub messages: &'a Path,
     pub worktree: &'a Path,
+    pub foundryd: &'a Path,
     pub curl_config: &'a Path,
     pub refusals: &'a Path,
 }
@@ -204,6 +205,7 @@ impl SeatParts<'_> {
         runs_nothing_of_its_own(self.worktree)?;
         let [folder, messages, worktree] = [self.folder, self.messages, self.worktree].map(text);
         let (folder, messages, worktree) = (folder?, messages?, worktree?);
+        let stamped = self.stamped_post()?;
         let settings = json!({
             "trustedWorkspaces": [worktree, folder, messages],
             "allowNonWorkspaceAccess": false,
@@ -215,19 +217,29 @@ impl SeatParts<'_> {
             },
             "statusLine": {
                 "type": "command",
-                "command": claude::post_command(self.curl_config),
+                "command": stamped,
                 "enabled": true,
                 "stack_with_default": true,
             },
         });
         claude::write_new_private(&self.folder.join(SETTINGS), settings.to_string().as_bytes())?;
-        let named = json!({"foundry": self.hooks()});
+        let named = json!({"foundry": self.hooks(&stamped)});
         claude::write_new_private(&self.folder.join(HOOKS), named.to_string().as_bytes())
     }
 
-    fn hooks(&self) -> Value {
-        let post = format!("{}; printf '{{}}'", claude::post_command(self.curl_config));
-        let told = json!([{"type": "command", "command": post}]);
+    fn stamped_post(&self) -> Result<String, SessionError> {
+        Ok(format!(
+            "p=$(cat); s=$(printf '%s' \"$p\" | {} agy-started $$ 2>/dev/null); \
+             printf '%s' \"${{s:-$p}}\" | {{ {}; }}",
+            claude::shell_quote(text(self.foundryd)?),
+            claude::post_command(self.curl_config),
+        ))
+    }
+
+    fn hooks(&self, stamped: &str) -> Value {
+        let told =
+            |post: &str| json!([{"type": "command", "command": format!("{post}; printf '{{}}'")}]);
+        let post = claude::post_command(self.curl_config);
         let answers = claude::Answers {
             allow: tool_allow(),
             deny: &tool_deny,
@@ -239,9 +251,9 @@ impl SeatParts<'_> {
             Some(self.refusals),
         );
         json!({
-            claude::event_name(Hook::SessionStart): told,
-            PRE_INVOCATION: told,
-            claude::event_name(Hook::Stop): told,
+            claude::event_name(Hook::SessionStart): told(&post),
+            PRE_INVOCATION: told(stamped),
+            claude::event_name(Hook::Stop): told(&post),
             claude::event_name(Hook::PreToolUse): [{
                 "matcher": "*",
                 "hooks": [{"type": "command", "command": check, "timeout": SEAT_HOOK_SECONDS}],
@@ -590,6 +602,7 @@ mod tests {
                     folder: &self.seat_folder(),
                     messages: &self.seat_folder().join("messages"),
                     worktree: &self.worktree(),
+                    foundryd: &self.foundryd(),
                     curl_config: &self.curl(),
                     refusals: &self.refusals(),
                 }
@@ -733,9 +746,8 @@ mod tests {
             let hooks = &fx.seat_json(HOOKS)["foundry"];
 
             let post = claude::post_command(&fx.curl());
-            assert_eq!(settings["statusLine"]["command"], json!(post));
             assert_eq!(settings["statusLine"]["enabled"], json!(true));
-            for event in ["SessionStart", PRE_INVOCATION, "Stop"] {
+            for event in ["SessionStart", "Stop"] {
                 let command = hooks[event][0]["command"].as_str().unwrap();
                 assert!(command.starts_with(&post), "{event}: {command}");
             }
@@ -743,6 +755,58 @@ mod tests {
             assert_eq!(check.as_array().unwrap().len(), 1);
             assert_eq!(check[0]["matcher"], json!("*"));
             assert_eq!(check[0]["hooks"][0]["timeout"], json!(SEAT_HOOK_SECONDS));
+        }
+
+        #[test]
+        fn a_model_call_and_a_status_are_posted_with_the_start_time_of_their_shell() {
+            let fx = Fx::new();
+            fx.seat().unwrap();
+            let status = fx.seat_json(SETTINGS)["statusLine"]["command"].clone();
+            let call = fx.seat_json(HOOKS)["foundry"][PRE_INVOCATION][0]["command"].clone();
+            let stamps = r#"#!/bin/sh
+[ "$1" = agy-started ] || exit 1
+printf '{"pid":%s,"was":%s}' "$2" "$(cat)"
+"#;
+            let posts = "#!/bin/sh\ncat > \"$POSTED\"\n";
+            let bin = fx.base().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let posted = fx.base().join("posted");
+            let run = |command: &Value| {
+                let mut shell = Command::new("/bin/sh")
+                    .args(["-c", command.as_str().unwrap()])
+                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                    .env("POSTED", &posted)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut input = shell.stdin.take().unwrap();
+                std::io::Write::write_all(&mut input, br#"{"a":"b c"}"#).unwrap();
+                drop(input);
+                let pid = shell.id();
+                let output = shell.wait_with_output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let sent = std::fs::read(&posted).unwrap();
+                let sent: Value = serde_json::from_slice(&sent).unwrap();
+                (pid, sent, String::from_utf8(output.stdout).unwrap())
+            };
+            let program = |path: PathBuf, text: &str| {
+                std::fs::write(&path, text).unwrap();
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(&path, mode).unwrap();
+            };
+            program(bin.join("curl"), posts);
+
+            for (command, printed) in [(&status, ""), (&call, "{}")] {
+                std::fs::remove_file(fx.foundryd()).ok();
+                let (_, sent, _) = run(command);
+                assert_eq!(sent, json!({"a": "b c"}), "with no stamp it still posts");
+
+                program(fx.foundryd(), stamps);
+                let (pid, sent, output) = run(command);
+                assert_eq!(sent, json!({"pid": pid, "was": {"a": "b c"}}));
+                assert_eq!(output, printed);
+            }
         }
 
         #[test]

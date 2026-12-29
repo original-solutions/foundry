@@ -28,6 +28,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 const QUESTION: &str = "ask_question";
 const PRE_INVOCATION: &str = "PreInvocation";
+const STARTED: &str = "started";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Source {
@@ -40,10 +41,24 @@ pub fn command(session_dir: &Path, curl: &Path, source: Source) -> ExitCode {
         session_dir,
         curl,
         source,
-        started: start_time(),
+        started: start_time(std::process::id()),
     }
     .run(io::stdin().lock(), io::stdout().lock());
     ExitCode::SUCCESS
+}
+
+pub fn started_command(pid: u32) -> ExitCode {
+    let Some(payload) = stamped(io::stdin().lock(), pid) else {
+        return ExitCode::FAILURE;
+    };
+    let printed = io::stdout().write_all(payload.to_string().as_bytes());
+    ExitCode::from(u8::from(printed.is_err()))
+}
+
+fn stamped(input: impl Read, pid: u32) -> Option<Value> {
+    let mut payload = payload_in(input)?;
+    payload.insert(STARTED.to_owned(), start_time(pid)?.into());
+    Some(payload.into())
 }
 
 struct Reporter<'a> {
@@ -193,30 +208,41 @@ fn status_line(payload: &Map<String, Value>, started: Option<u64>) -> Option<Map
 #[derive(Default)]
 pub struct SeatEvents {
     turn_runs: bool,
+    set_at: Option<u64>,
     stopped: Option<Map<String, Value>>,
 }
 
 impl SeatEvents {
     pub fn translate(&mut self, payload: Value) -> Option<(Hook, Value)> {
-        let Value::Object(payload) = payload else {
+        let Value::Object(mut payload) = payload else {
             return None;
         };
+        let started = payload.remove(STARTED).and_then(|started| started.as_u64());
         let Some(event) = text(payload.get("hookEventName")) else {
-            return self.rested(&payload);
+            return self.rested(&payload, started);
         };
         match Hook::from_name(event) {
             Hook::SessionStart => Some(given(Hook::SessionStart, &payload, [])),
-            Hook::Other if event == PRE_INVOCATION => self.prompted(&payload),
+            Hook::Other if event == PRE_INVOCATION => self.prompted(&payload, started),
             Hook::PreToolUse => Some(called(&payload)),
             Hook::Stop => self.ended(payload),
             _ => None,
         }
     }
 
-    fn prompted(&mut self, payload: &Map<String, Value>) -> Option<(Hook, Value)> {
-        if of_a_subagent(payload) || std::mem::replace(&mut self.turn_runs, true) {
+    fn prompted(
+        &mut self,
+        payload: &Map<String, Value>,
+        started: Option<u64>,
+    ) -> Option<(Hook, Value)> {
+        if of_a_subagent(payload) {
             return None;
         }
+        if std::mem::replace(&mut self.turn_runs, true) {
+            self.set_at = self.set_at.max(started);
+            return None;
+        }
+        self.set_at = started;
         self.stopped = None;
         let prompt = payload.get("lastUserInput").cloned();
         Some(given(Hook::UserPromptSubmit, payload, [("prompt", prompt)]))
@@ -244,9 +270,17 @@ impl SeatEvents {
         Some(answer)
     }
 
-    fn rested(&mut self, status: &Map<String, Value>) -> Option<(Hook, Value)> {
+    fn rested(
+        &mut self,
+        status: &Map<String, Value>,
+        started: Option<u64>,
+    ) -> Option<(Hook, Value)> {
         let idle = text(status.get("agent_state")) == Some("idle");
-        if !idle || !std::mem::take(&mut self.turn_runs) {
+        let of_this_turn = self
+            .set_at
+            .zip(started)
+            .is_some_and(|(set_at, started)| started > set_at);
+        if !idle || !of_this_turn || !std::mem::take(&mut self.turn_runs) {
             return None;
         }
         let mut line = Map::new();
@@ -379,8 +413,8 @@ fn last_message(transcript: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn start_time() -> Option<u64> {
-    start_in_stat(&std::fs::read_to_string("/proc/self/stat").ok()?)
+fn start_time(pid: u32) -> Option<u64> {
+    start_in_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -390,9 +424,9 @@ fn start_in_stat(stat: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn start_time() -> Option<u64> {
+fn start_time(pid: u32) -> Option<u64> {
     use nix::libc;
-    let pid = libc::c_int::try_from(std::process::id()).ok()?;
+    let pid = libc::c_int::try_from(pid).ok()?;
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
     let filled = usage.as_mut_ptr().cast();
     // SAFETY: `filled` is a live, writable `rusage_info_v0`, which is what `RUSAGE_INFO_V0` fills.
@@ -866,11 +900,12 @@ mod tests {
 
         #[test]
         fn a_turn_a_person_cancels_is_over_when_the_status_line_says_idle() {
-            let idle = json!({"agent_state": "idle", "session_id": "c1", "email": "p@e.com"});
+            let idle = idle_at(Some(8));
             let mut events = SeatEvents::default();
             assert_eq!(events.translate(idle.clone()), None, "no turn runs yet");
-            events.translate(payload(PRE_INVOCATION)).unwrap();
-            assert_eq!(events.translate(json!({"agent_state": "working"})), None);
+            events.translate(model_call_at(Some(7))).unwrap();
+            let working = json!({"agent_state": "working", "started": 8});
+            assert_eq!(events.translate(working), None);
             assert_eq!(
                 events.translate(idle.clone()),
                 Some((
@@ -879,6 +914,75 @@ mod tests {
                 ))
             );
             assert_eq!(events.translate(idle), None);
+        }
+
+        fn idle_at(started: Option<u64>) -> Value {
+            at(
+                json!({"agent_state": "idle", "session_id": "c1", "email": "p@e.com"}),
+                started,
+            )
+        }
+
+        fn model_call_at(started: Option<u64>) -> Value {
+            at(payload(PRE_INVOCATION), started)
+        }
+
+        fn at(mut payload: Value, started: Option<u64>) -> Value {
+            if let Some(started) = started {
+                payload["started"] = json!(started);
+            }
+            payload
+        }
+
+        #[test]
+        fn an_idle_status_from_before_the_turn_that_arrives_late_does_not_end_it() {
+            let folder = Folder::new();
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            events.translate(stop(&folder, "turn one")).unwrap();
+            events.translate(model_call_at(Some(7))).unwrap();
+
+            for late in [Some(5), Some(7), None] {
+                assert_eq!(events.translate(idle_at(late)), None, "{late:?}");
+            }
+
+            let (hook, given) = events.translate(stop(&folder, "turn two")).unwrap();
+            assert_eq!(hook, Hook::Stop);
+            assert_eq!(given["last_assistant_message"], "turn two");
+        }
+
+        #[test]
+        fn an_idle_status_from_before_the_turns_latest_model_call_does_not_end_it() {
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            assert_eq!(events.translate(model_call_at(Some(9))), None);
+            assert_eq!(events.translate(model_call_at(Some(6))), None);
+            assert_eq!(events.translate(idle_at(Some(8))), None);
+            assert_eq!(
+                events.translate(idle_at(Some(10))).unwrap().0,
+                Hook::Interrupt
+            );
+        }
+
+        #[test]
+        fn a_status_cannot_end_a_turn_whose_start_time_is_unknown() {
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            events.translate(payload("Stop")).unwrap();
+            events.translate(model_call_at(None)).unwrap();
+            assert_eq!(events.translate(idle_at(Some(9))), None);
+        }
+
+        #[test]
+        fn the_start_time_of_the_shell_goes_into_its_payload_in_place_of_any_there() {
+            let pid = std::process::id();
+            let given = stamped(br#"{"agent_state":"idle","started":1}"#.as_slice(), pid);
+            assert_eq!(
+                given,
+                Some(json!({"agent_state": "idle", "started": start_time(pid).unwrap()}))
+            );
+            assert_eq!(stamped(b"not json".as_slice(), pid), None);
+            assert_eq!(stamped(b"{}".as_slice(), u32::MAX), None);
         }
 
         #[test]
@@ -1214,9 +1318,9 @@ mod tests {
 
         #[test]
         fn a_process_reads_the_same_start_time_each_time() {
-            let first = start_time().unwrap();
+            let first = start_time(std::process::id()).unwrap();
             std::thread::sleep(Duration::from_millis(50));
-            assert_eq!(start_time(), Some(first));
+            assert_eq!(start_time(std::process::id()), Some(first));
             assert!(first > 0);
         }
 

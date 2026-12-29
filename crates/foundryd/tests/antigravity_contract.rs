@@ -2449,6 +2449,7 @@ mod g14 {
             folder: &folder,
             messages: &messages,
             worktree: &rig.worktree,
+            foundryd: Path::new(env!("CARGO_BIN_EXE_foundryd")),
             curl_config: &folder.join("curl.conf"),
             refusals: &folder.join("refusals"),
         }

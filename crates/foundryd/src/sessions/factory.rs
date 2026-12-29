@@ -11487,6 +11487,7 @@ exec cat
                 std::fs::write(&stand_in, STAND_IN).unwrap();
                 std::fs::write(f.data.path().join("agy.sh.signed-in"), signed_in).unwrap();
                 f.config.agy = vec!["sh".into(), stand_in.to_string_lossy().into_owned()];
+                f.config.foundryd = built("foundryd");
                 f.restart().await;
                 f
             }
