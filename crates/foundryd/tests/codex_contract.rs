@@ -1778,6 +1778,8 @@ mod c4 {
 mod c4_one_attempt {
     use super::*;
 
+    const LOST: &str = "Connection failed: error sending request";
+
     fn one_attempt(profile: String) -> String {
         profile.replace("_max_retries = 1\n", "_max_retries = 0\n")
     }
@@ -1831,17 +1833,49 @@ mod c4_one_attempt {
         attempt_fails(kind, Pays::StandIn(answer), cause);
     }
 
+    fn is_tried_seven_times(kind: Kind, url: String, cause: &str) {
+        let rig = Rig::edited(kind, Pays::At(url), None, &one_attempt);
+        let _session = rig.start("Answer with the word done.");
+        let seventh = |hook: &Value| is(hook, "PostModelRequest") && hook["attempt_number"] == 7;
+        let last = rig.posted.first(seventh, TURN);
+        let last = last.unwrap_or_else(|| {
+            panic!(
+                "no seventh attempt after {cause}: {:?}",
+                rig.posted.named("PostModelRequest")
+            )
+        });
+        show(&format!(
+            "C4, one attempt, {kind:?}, {cause}: the exact error of the seventh attempt is {}",
+            last["error"]
+        ));
+        std::thread::sleep(WATCH);
+        for name in ["PreModelRequest", "PostModelRequest"] {
+            let calls = rig.posted.named(name);
+            let attempts: Vec<_> = calls.iter().map(|call| &call["attempt_number"]).collect();
+            assert_eq!(attempts, [1, 2, 3, 4, 5, 6, 7], "{name} after {cause}");
+            for call in &calls {
+                assert!(call["request_id"].is_string(), "{call}");
+                assert_eq!(call["request_id"], last["request_id"], "{call}");
+            }
+        }
+        for call in rig.posted.named("PostModelRequest") {
+            assert_eq!(call["status"], "failed", "{call}");
+            assert_eq!(call["error"], LOST, "{call}");
+            assert!(of_the_turn(&call), "not told as the turn's own: {call}");
+        }
+    }
+
     fn connection_refused(kind: Kind) {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
         let url = format!("http://127.0.0.1:{port}/v1");
-        attempt_fails(kind, Pays::At(url), "a refused connection");
+        is_tried_seven_times(kind, url, "a refused connection");
     }
 
     fn name_lookup_fails(kind: Kind) {
         let url = "http://codex-contract.invalid/v1".to_string();
-        attempt_fails(kind, Pays::At(url), "a failed name lookup");
+        is_tried_seven_times(kind, url, "a failed name lookup");
     }
 
     fn a_sub_agents_call_fails(kind: Kind) {
@@ -1890,12 +1924,14 @@ mod c4_one_attempt {
             call["kind"], "sampling",
             "not produced: Codex did not compact"
         );
+        assert_eq!(call["kind"], "foreground_compaction", "{call}");
+        assert_eq!(call["thread_id"], call["session_id"], "{call}");
         assert_eq!(call["status"], "failed", "{call}");
         let went_on = |hook: &Value| is(hook, "Stop") && hook["turn_id"] != turn;
+        let stop = rig.posted.first(went_on, TURN);
         assert!(
-            rig.posted.first(went_on, TURN).is_some(),
-            "the turn sent no Stop: the rule for a failed turn must take in kind {}",
-            call["kind"]
+            stop.is_none(),
+            "the turn went on to a Stop: the rule for a failed turn must not take in this kind: {stop:?}"
         );
     }
 
