@@ -1962,7 +1962,7 @@ pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead
     })
 }
 
-const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }";
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename login } } } } } } } }";
 
 const LATEST_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { state author { login } } } } } }";
 
@@ -2067,6 +2067,94 @@ where
 #[serde(rename_all = "camelCase")]
 struct RawThread {
     is_resolved: bool,
+    #[serde(default)]
+    comments: serde_json::Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThreadComments {
+    #[serde(default)]
+    total_count: u64,
+    #[serde(default)]
+    nodes: Vec<RawThreadComment>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawThreadComment {
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    author: Option<RawThreadAuthor>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawThreadAuthor {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+    #[serde(default)]
+    login: String,
+}
+
+impl RawThread {
+    fn counts_as_resolved(self, bots: &[String]) -> bool {
+        self.is_resolved
+            || serde_json::from_value::<RawThreadComments>(self.comments)
+                .is_ok_and(|comments| comments.is_closed_finding(bots))
+    }
+}
+
+impl RawThreadComments {
+    fn is_closed_finding(&self, bots: &[String]) -> bool {
+        let Some(first) = self.nodes.first() else {
+            return false;
+        };
+        let by_own_app = first.author.as_ref().is_some_and(|author| {
+            author.typename == "Bot"
+                && bots
+                    .iter()
+                    .any(|bot| is_app_bot(&author.login, Some("Bot"), bot))
+        });
+        self.total_count == 1 && by_own_app && is_closed_finding(&first.body)
+    }
+}
+
+fn is_lower_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_finding_marker(line: &str) -> bool {
+    line.strip_prefix("<!-- review-gate-v2:finding ")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(epoch, id)| {
+            epoch.len() == 40
+                && is_lower_hex(epoch)
+                && !id.is_empty()
+                && !id.contains(|c: char| c.is_ascii_whitespace() || c == '>')
+        })
+}
+
+fn is_closed_finding(body: &str) -> bool {
+    let body = body.replace("\r\n", "\n");
+    let Some((marker, rest)) = body.trim_start().split_once('\n') else {
+        return false;
+    };
+    let mut paragraphs = rest
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty());
+    let Some(title) = paragraphs.next() else {
+        return false;
+    };
+    let closes = |paragraph: &str| {
+        paragraph.starts_with("settled:")
+            || paragraph
+                .strip_prefix("fixed in ")
+                .is_some_and(|sha| (7..=40).contains(&sha.len()) && is_lower_hex(sha))
+    };
+    is_finding_marker(marker.trim()) && (title.ends_with(" · nit") || paragraphs.any(closes))
 }
 
 #[derive(serde::Deserialize)]
@@ -2079,13 +2167,14 @@ pub fn review_state<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     pr: u64,
+    bots: &[String],
 ) -> Result<ReviewState, TrackerError> {
     let threads: Vec<RawThread> = every_page(gh, repo, pr, THREADS_QUERY)?;
     let reviews: Vec<RawReview> = every_page(gh, repo, pr, LATEST_REVIEWS_QUERY)?;
     Ok(ReviewState {
         threads: threads
             .into_iter()
-            .map(|thread| thread.is_resolved)
+            .map(|thread| thread.counts_as_resolved(bots))
             .collect(),
         reviews: reviews
             .into_iter()
@@ -4449,6 +4538,7 @@ pub struct ComparedFile {
 pub struct Comparison {
     pub files: Vec<ComparedFile>,
     pub complete: bool,
+    pub holds_base: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -4482,8 +4572,10 @@ pub fn compare_commits<G: Gh + ?Sized>(
     if raw.files.iter().any(unreadable) {
         return Err(parse_error(&args, "a path and a status for each file"));
     }
+    let holds_base = raw.merge_base.eq_ignore_ascii_case(base);
     Ok(Comparison {
-        complete: raw.files.len() < MAX_COMPARED_FILES && raw.merge_base.eq_ignore_ascii_case(base),
+        complete: raw.files.len() < MAX_COMPARED_FILES && holds_base,
+        holds_base,
         files: raw.files,
     })
 }
@@ -4664,7 +4756,11 @@ fn ref_check(name: &str, runs: &[(RefRun, Vec<RefJob>)]) -> RefCheck {
 
 fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String) {
     let (state, word) = actions_outcome(status, conclusion);
-    let state = match state {
+    (ref_state(state, conclusion), word)
+}
+
+fn ref_state(state: CheckState, conclusion: Option<&str>) -> RefCheckState {
+    match state {
         CheckState::Failed if matches!(conclusion, Some("cancelled" | "timed_out")) => {
             RefCheckState::Interrupted
         }
@@ -4672,8 +4768,18 @@ fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String
         CheckState::Pending => RefCheckState::Pending,
         CheckState::Passed => RefCheckState::Passed,
         CheckState::Missing => RefCheckState::Missing,
-    };
-    (state, word)
+    }
+}
+
+impl From<CheckStatus> for RefCheck {
+    fn from(check: CheckStatus) -> Self {
+        Self {
+            state: ref_state(check.state, Some(&check.conclusion)),
+            name: check.name,
+            conclusion: check.conclusion,
+            run: check.url,
+        }
+    }
 }
 
 pub fn ref_checks<G: Gh + ?Sized>(
@@ -13611,7 +13717,7 @@ mod tests {
                 state_call(LATEST_REVIEWS_QUERY, Some("r1")),
                 reviews(&[("bob", "CHANGES_REQUESTED")], None),
             );
-            let got = review_state(&fake, REPO, 7).unwrap();
+            let got = review_state(&fake, REPO, 7, &[]).unwrap();
             assert_eq!(got.threads, vec![true, false, false, true]);
             assert_eq!(got.unresolved_threads(), 2);
             assert_eq!(
@@ -13647,7 +13753,310 @@ mod tests {
                 vec![threads(&[true], None), Answer::fail(1, "boom")],
             ] {
                 let fake = FakeTracker::answering(answers);
-                review_state(&fake, REPO, 7).unwrap_err();
+                review_state(&fake, REPO, 7, &[]).unwrap_err();
+            }
+        }
+
+        mod review_gate_threads {
+            use super::*;
+
+            const EPOCH: &str = "4f305767081b242b7f0f311d77fb88ebdb3282eb";
+            const APP: &str = "foundry-by-original-solutions";
+
+            fn own_bots() -> Vec<String> {
+                vec![format!("{APP}[bot]")]
+            }
+
+            fn finding(severity: &str, more: &[&str]) -> String {
+                let mut parts = vec![
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                    format!("**The warning repeats on every pass** · {severity}"),
+                    "Scenario: GitHub keeps refusing the delete.".to_owned(),
+                    "Fix: Warn only when the text changes.".to_owned(),
+                ];
+                parts.extend(more.iter().map(|part| (*part).to_owned()));
+                parts.join("\n\n")
+            }
+
+            fn marked(marker: &str) -> String {
+                format!("{marker}\n\n**A title** · nit\n\nScenario: x")
+            }
+
+            fn comments(total: u64, typename: &str, body: &str) -> Value {
+                by(total, &json!({"__typename": typename, "login": APP}), body)
+            }
+
+            fn by(total: u64, author: &Value, body: &str) -> Value {
+                json!({"totalCount": total, "nodes": [{"body": body, "author": author}]})
+            }
+
+            fn open(comments: Value) -> Value {
+                json!({"isResolved": false, "comments": comments})
+            }
+
+            fn bot(body: &str) -> Value {
+                open(comments(1, "Bot", body))
+            }
+
+            fn read(nodes: Vec<Value>) -> ReviewState {
+                read_with(nodes, &own_bots())
+            }
+
+            fn read_with(nodes: Vec<Value>, bots: &[String]) -> ReviewState {
+                let fake = FakeTracker::new();
+                fake.on(
+                    state_call(THREADS_QUERY, None),
+                    state_page("reviewThreads", json!(nodes), None),
+                );
+                fake.on(state_call(LATEST_REVIEWS_QUERY, None), reviews(&[], None));
+                review_state(&fake, REPO, 7, bots).unwrap()
+            }
+
+            fn assert_blocks(node: Value) {
+                let got = read(vec![node.clone()]);
+                assert_eq!(got.threads, [false], "{node}");
+                assert_eq!(got.unresolved_threads(), 1, "{node}");
+            }
+
+            fn assert_does_not_block(node: Value) {
+                let got = read(vec![node.clone()]);
+                assert_eq!(got.threads, [true], "{node}");
+                assert_eq!(got.unresolved_threads(), 0, "{node}");
+            }
+
+            #[test]
+            fn the_query_asks_for_the_first_comment_its_author_and_how_many_there_are() {
+                assert!(THREADS_QUERY.contains(
+                    "nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename login } } } }"
+                ));
+            }
+
+            #[test]
+            fn nit_fixed_and_settled_findings_leave_no_unresolved_thread() {
+                let got = read(vec![
+                    bot(&finding("nit", &[])),
+                    bot(&finding("action", &["fixed in 4f30576"])),
+                    bot(&finding("blocker", &["settled: the caller checks it"])),
+                ]);
+                assert_eq!(got.threads, [true, true, true]);
+                assert_eq!(got.unresolved_threads(), 0);
+            }
+
+            #[test]
+            fn a_fix_or_a_settlement_counts_in_any_paragraph_after_the_title() {
+                for paragraph in [
+                    "fixed in 4f30576",
+                    &format!("fixed in {EPOCH}"),
+                    "  fixed in 4f30576  ",
+                    "settled:",
+                    "settled: a person said so\non the pull request",
+                ] {
+                    for severity in ["action", "blocker"] {
+                        assert_does_not_block(bot(&finding(severity, &[paragraph])));
+                        assert_does_not_block(bot(&finding(severity, &[paragraph, "Also: a"])));
+                    }
+                }
+            }
+
+            #[test]
+            fn space_around_the_marker_and_the_title_does_not_matter() {
+                let marker = format!("<!-- review-gate-v2:finding {EPOCH} f1 -->");
+                for body in [
+                    format!("\n\n  {marker}  \n\n\n\n**A title** · nit  \n\nScenario: x"),
+                    format!("{marker}\n**A title** · nit\n\nScenario: x"),
+                    finding("nit", &[]).replace('\n', "\r\n"),
+                    finding("action", &["fixed in 4f30576"]).replace('\n', "\r\n"),
+                ] {
+                    assert_does_not_block(bot(&body));
+                }
+            }
+
+            #[test]
+            fn a_thread_that_is_no_review_gate_finding_blocks() {
+                for body in [
+                    "",
+                    "Please rename this · nit",
+                    "Please rename this\n\nA title · nit\n\nfixed in 4f30576",
+                    "settled: we talked about it",
+                ] {
+                    assert_blocks(bot(body));
+                    assert_blocks(open(comments(1, "User", body)));
+                }
+            }
+
+            #[test]
+            fn an_open_action_or_blocker_blocks() {
+                for severity in ["action", "blocker"] {
+                    for more in [
+                        &[][..],
+                        &["fixed in 4f3057"],
+                        &["fixed in 4F30576"],
+                        &["fixed in main123"],
+                        &[&format!("fixed in {EPOCH}0")],
+                        &["fixed in 4f30576 or so"],
+                        &["It was fixed in 4f30576"],
+                        &["Not settled: ask again"],
+                        &["Another line · nit"],
+                    ] {
+                        assert_blocks(bot(&finding(severity, more)));
+                    }
+                    assert_blocks(bot(
+                        &finding(severity, &["Also · nit"]).replace('\n', "\r\n")
+                    ));
+                }
+            }
+
+            #[test]
+            fn a_title_that_reads_as_a_fix_or_a_settlement_blocks() {
+                for title in ["fixed in 4f30576", "settled: **A title** · action"] {
+                    let marker = format!("<!-- review-gate-v2:finding {EPOCH} f1 -->");
+                    assert_blocks(bot(&format!("{marker}\n\n{title}\n\nScenario: x")));
+                }
+            }
+
+            #[test]
+            fn a_marker_that_is_not_exact_or_not_first_blocks() {
+                for marker in [
+                    String::new(),
+                    "<!-- review-gate-v2:finding -->".to_owned(),
+                    format!("<!-- review-gate-v2:finding {EPOCH} -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH}  -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 f2 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f\t1 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f>1 -->"),
+                    format!("<!-- review-gate-v2:finding {} f1 -->", &EPOCH[1..]),
+                    format!("<!-- review-gate-v2:finding {EPOCH}0 f1 -->"),
+                    format!(
+                        "<!-- review-gate-v2:finding {} f1 -->",
+                        EPOCH.to_uppercase()
+                    ),
+                    format!("<!-- review-gate-v2:finding g{} f1 -->", &EPOCH[1..]),
+                    format!("<!-- review-gate-v2:state {EPOCH} f1 -->"),
+                    format!("<!-- review-gate-v2:finding {EPOCH} f1 --> and more"),
+                    format!("> <!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                    format!("Look:\n\n<!-- review-gate-v2:finding {EPOCH} f1 -->"),
+                ] {
+                    assert_blocks(bot(&marked(&marker)));
+                }
+                assert_blocks(bot(&format!("<!-- review-gate-v2:finding {EPOCH} f1 -->")));
+            }
+
+            fn passing_bodies() -> [String; 3] {
+                [
+                    finding("nit", &[]),
+                    finding("action", &["fixed in 4f30576"]),
+                    finding("action", &["settled: known"]),
+                ]
+            }
+
+            #[test]
+            fn a_reply_blocks() {
+                for body in passing_bodies() {
+                    for total in [0, 2, 3] {
+                        assert_blocks(open(comments(total, "Bot", &body)));
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_whose_author_is_not_a_bot_blocks() {
+                for body in passing_bodies() {
+                    for typename in ["User", "Mannequin", "Organization", "bot", ""] {
+                        assert_blocks(open(comments(1, typename, &body)));
+                    }
+                    for author in [Value::Null, json!({}), json!({"login": APP}), json!("Bot")] {
+                        assert_blocks(open(
+                            json!({"totalCount": 1, "nodes": [{"body": body, "author": author}]}),
+                        ));
+                    }
+                    assert_blocks(open(json!({"totalCount": 1, "nodes": [{"body": body}]})));
+                }
+            }
+
+            #[test]
+            fn a_finding_by_another_bot_blocks() {
+                for body in passing_bodies() {
+                    for login in [
+                        "github-actions".to_owned(),
+                        "copilot-pull-request-reviewer".to_owned(),
+                        "review-gate".to_owned(),
+                        format!("{APP}-2"),
+                        format!("not-{APP}"),
+                        APP[1..].to_owned(),
+                        "[bot]".to_owned(),
+                        String::new(),
+                    ] {
+                        let author = json!({"__typename": "Bot", "login": login});
+                        assert_blocks(open(by(1, &author, &body)));
+                    }
+                    for author in [
+                        json!({"__typename": "Bot"}),
+                        json!({"__typename": "Bot", "login": null}),
+                        json!({"__typename": "Bot", "login": 7}),
+                    ] {
+                        assert_blocks(open(by(1, &author, &body)));
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_blocks_when_the_projects_app_is_not_known() {
+                for body in passing_bodies() {
+                    for bots in [vec![], vec![String::new()], vec!["[bot]".to_owned()]] {
+                        let got = read_with(vec![bot(&body)], &bots);
+                        assert_eq!(got.threads, [false], "{bots:?}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_by_any_of_the_projects_apps_does_not_block() {
+                let bots = ["other[bot]".to_owned(), format!("{APP}[bot]")];
+                for body in passing_bodies() {
+                    for login in [APP.to_owned(), APP.to_uppercase(), format!("{APP}[bot]")] {
+                        let author = json!({"__typename": "Bot", "login": login});
+                        let got = read_with(vec![open(by(1, &author, &body))], &bots);
+                        assert_eq!(got.threads, [true], "{login}");
+                    }
+                }
+            }
+
+            #[test]
+            fn comments_that_are_missing_empty_or_malformed_block_and_the_rest_is_still_read() {
+                let author = json!({"__typename": "Bot", "login": APP});
+                let node = json!({"body": finding("nit", &[]), "author": author});
+                for broken in [
+                    Value::Null,
+                    json!({}),
+                    json!([]),
+                    json!("one"),
+                    json!({"totalCount": 1}),
+                    json!({"totalCount": 1, "nodes": []}),
+                    json!({"totalCount": 1, "nodes": null}),
+                    json!({"totalCount": 1, "nodes": [null]}),
+                    json!({"totalCount": 1, "nodes": [{"author": author}]}),
+                    json!({"totalCount": 1, "nodes": [{"body": null, "author": author}]}),
+                    json!({"nodes": [node]}),
+                    json!({"totalCount": null, "nodes": [node]}),
+                    json!({"totalCount": "1", "nodes": [node]}),
+                ] {
+                    assert_blocks(open(broken.clone()));
+                    let resolved = json!({"isResolved": true, "comments": broken});
+                    assert_eq!(read(vec![resolved]).threads, [true]);
+                }
+                assert_blocks(json!({"isResolved": false}));
+            }
+
+            #[test]
+            fn one_blocking_thread_among_passing_ones_still_counts() {
+                let got = read(vec![
+                    bot(&finding("nit", &[])),
+                    bot(&finding("action", &[])),
+                    open(comments(1, "User", "Why?")),
+                    json!({"isResolved": true, "comments": comments(4, "User", "Done")}),
+                ]);
+                assert_eq!(got.threads, [true, false, false, true]);
+                assert_eq!(got.unresolved_threads(), 2);
             }
         }
     }
@@ -14716,6 +15125,7 @@ mod merge_queue {
                     file("gone.rs", None, "removed"),
                 ],
                 complete: true,
+                holds_base: true,
             })
         );
         assert_eq!(
@@ -14741,6 +15151,50 @@ mod merge_queue {
             let gh = FakeTracker::answering([compared(merge_base, many(count))]);
             let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
             assert_eq!((read.files.len(), read.complete), (count, complete));
+        }
+    }
+
+    #[test]
+    fn a_comparison_says_whether_the_head_holds_the_base_however_many_files_it_lists() {
+        for (merge_base, count, holds_base) in [
+            (SHA, 0, true),
+            (SHA, 300, true),
+            (SHA, 301, true),
+            (TREE, 0, false),
+            (TREE, 1, false),
+        ] {
+            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
+            let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
+            assert_eq!((read.files.len(), read.holds_base), (count, holds_base));
+        }
+    }
+
+    #[test]
+    fn a_heads_own_check_reads_as_a_candidates_check() {
+        for (state, conclusion, read) in [
+            (CheckState::Passed, "success", RefCheckState::Passed),
+            (CheckState::Pending, "in_progress", RefCheckState::Pending),
+            (CheckState::Missing, "", RefCheckState::Missing),
+            (CheckState::Failed, "failure", RefCheckState::Failed),
+            (CheckState::Failed, "cancelled", RefCheckState::Interrupted),
+            (CheckState::Failed, "timed_out", RefCheckState::Interrupted),
+        ] {
+            let page = Some("https://github.com/rawphp/softfac/actions/runs/7".to_owned());
+            let check = CheckStatus {
+                name: "linux".into(),
+                state,
+                conclusion: conclusion.into(),
+                url: page.clone(),
+            };
+            assert_eq!(
+                RefCheck::from(check),
+                RefCheck {
+                    name: "linux".into(),
+                    state: read,
+                    conclusion: conclusion.into(),
+                    run: page,
+                }
+            );
         }
     }
 

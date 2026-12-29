@@ -472,6 +472,16 @@ impl CouncilLens {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SeatAgent {
+    pub provider: Provider,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub effort: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct CouncilSeat {
@@ -484,11 +494,25 @@ pub struct CouncilSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub codex: Option<AgentModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub agent: Option<SeatAgent>,
 }
 
 impl CouncilSeat {
     fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.codex.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.codex.is_none()
+            && self.agent.is_none()
+    }
+
+    pub fn resolved_agent(&self) -> Option<(Provider, &str, Option<&str>)> {
+        match (&self.agent, &self.codex) {
+            (Some(agent), _) => Some((agent.provider, &agent.model, agent.effort.as_deref())),
+            (None, Some(codex)) => Some((Provider::Codex, &codex.model, Some(&codex.effort))),
+            (None, None) => None,
+        }
     }
 }
 
@@ -1583,6 +1607,7 @@ impl PartialOrd for Stamp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum SettingValue {
     Machine(Machine),
     Priority(Vec<MachineId>),
@@ -1636,6 +1661,7 @@ impl KeptFactory {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Edit {
     SetMachine {
         machine: Machine,
@@ -8368,11 +8394,13 @@ pub(crate) mod tests {
         pub(crate) fn council_set() -> CouncilSettings {
             CouncilSettings {
                 correctness: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
                 shipping_risk: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: None,
                     effort: Some("high".into()),
@@ -8462,6 +8490,7 @@ pub(crate) mod tests {
             assert_eq!(
                 read.intent,
                 CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
@@ -8626,6 +8655,7 @@ pub(crate) mod tests {
             );
             let both = CouncilSettings {
                 intent: CouncilSeat {
+                    agent: None,
                     codex: None,
                     model: Some("haiku".into()),
                     effort: Some("low".into()),
@@ -8635,6 +8665,115 @@ pub(crate) mod tests {
             assert_eq!(
                 both.model_and_effort(CouncilLens::Intent, &base),
                 ("haiku".to_owned(), "low".to_owned())
+            );
+        }
+    }
+
+    mod seat_agent {
+        use super::*;
+
+        fn seat(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
+            CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider,
+                    model: model.into(),
+                    effort: effort.map(Into::into),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        fn codex(model: &str, effort: &str) -> CouncilSeat {
+            CouncilSeat {
+                codex: Some(AgentModel {
+                    model: model.into(),
+                    effort: effort.into(),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        #[test]
+        fn a_seat_with_an_agent_is_written_and_reads_back_as_sent() {
+            for (held, sent) in [
+                (
+                    seat(Provider::Grok, "grok-4.5", Some("high")),
+                    serde_json::json!({ "agent": {
+                        "provider": "grok", "model": "grok-4.5", "effort": "high",
+                    } }),
+                ),
+                (
+                    seat(Provider::Antigravity, "gemini-3.6-flash-high", None),
+                    serde_json::json!({ "agent": {
+                        "provider": "antigravity", "model": "gemini-3.6-flash-high",
+                    } }),
+                ),
+            ] {
+                let council = CouncilSettings {
+                    intent: held,
+                    ..CouncilSettings::default()
+                };
+                assert!(!council.is_default());
+                let json = serde_json::to_value(&council).unwrap();
+                assert_eq!(json, serde_json::json!({ "intent": sent }));
+                assert_eq!(
+                    serde_json::from_value::<CouncilSettings>(json).unwrap(),
+                    council
+                );
+            }
+        }
+
+        #[test]
+        fn a_seat_saved_before_agents_reads_with_no_agent_and_is_written_as_it_was() {
+            let sent = serde_json::json!({
+                "model": "opus",
+                "codex": { "model": "gpt-5.5-codex", "effort": "high" },
+            });
+            let read: CouncilSeat = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(read.agent, None);
+            assert_eq!(
+                read.resolved_agent(),
+                Some((Provider::Codex, "gpt-5.5-codex", Some("high")))
+            );
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+
+        #[test]
+        fn an_agent_this_build_does_not_know_reads_as_unknown() {
+            let read: CouncilSeat = serde_json::from_value(serde_json::json!({
+                "agent": { "provider": "later", "model": "later-1" },
+            }))
+            .unwrap();
+            assert_eq!(
+                read.resolved_agent(),
+                Some((Provider::Unknown, "later-1", None))
+            );
+        }
+
+        #[test]
+        fn a_seat_resolves_its_agent_first_then_its_codex_then_neither() {
+            assert_eq!(CouncilSeat::default().resolved_agent(), None);
+            let claude = CouncilSeat {
+                model: Some("opus".into()),
+                effort: Some("high".into()),
+                ..CouncilSeat::default()
+            };
+            assert_eq!(claude.resolved_agent(), None);
+            assert_eq!(
+                codex("gpt-5.5-codex", "low").resolved_agent(),
+                Some((Provider::Codex, "gpt-5.5-codex", Some("low")))
+            );
+            let both = CouncilSeat {
+                codex: codex("gpt-5.5-codex", "low").codex,
+                ..seat(Provider::Grok, "grok-4.5", Some("high"))
+            };
+            assert_eq!(
+                both.resolved_agent(),
+                Some((Provider::Grok, "grok-4.5", Some("high")))
+            );
+            assert_eq!(
+                seat(Provider::Antigravity, "gemini-3.6-flash-high", None).resolved_agent(),
+                Some((Provider::Antigravity, "gemini-3.6-flash-high", None))
             );
         }
     }

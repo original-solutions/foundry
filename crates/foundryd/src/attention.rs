@@ -1213,12 +1213,25 @@ fn council_line(council: &CouncilSettings) -> String {
         .iter()
         .map(|lens| {
             let seat = council.seat(*lens);
-            format!(
-                "{}: {} at {}",
-                lens.as_str().replace('_', " "),
+            let claude = format!(
+                "{} at {}",
                 seat.model.as_deref().unwrap_or("Factory's model"),
                 seat.effort.as_deref().unwrap_or("Factory's effort")
-            )
+            );
+            let runs = match seat.resolved_agent() {
+                Some((provider, model, effort)) => {
+                    let mut named = format!("{} {model}", coordinator::agent_name(provider));
+                    if let Some(effort) = effort {
+                        named = format!("{named} at {effort}");
+                    }
+                    if seat.model.is_some() || seat.effort.is_some() {
+                        named = format!("{named} (Claude: {claude})");
+                    }
+                    named
+                }
+                None => claude,
+            };
+            format!("{}: {runs}", lens.as_str().replace('_', " "))
         })
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
@@ -4092,6 +4105,7 @@ mod tests {
             let mut world = World::new();
             let by = world.peer;
             let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                agent: None,
                 codex: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
@@ -4126,6 +4140,93 @@ mod tests {
                 ),
                 "{what}"
             );
+        }
+
+        mod multi_provider_seats {
+            use super::*;
+            use foundry_proto::factory::{AgentModel, Provider};
+            use foundry_proto::settings::SeatAgent;
+
+            fn on(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
+                CouncilSeat {
+                    agent: Some(SeatAgent {
+                        provider,
+                        model: model.to_owned(),
+                        effort: effort.map(str::to_owned),
+                    }),
+                    codex: None,
+                    model: Some("opus".to_owned()),
+                    effort: Some("max".to_owned()),
+                }
+            }
+
+            #[test]
+            fn a_seat_is_named_by_the_agent_it_runs_on_with_its_stored_claude_model_beside_it() {
+                let codex = CouncilSeat {
+                    agent: None,
+                    codex: Some(AgentModel {
+                        model: "gpt-5.6-codex".to_owned(),
+                        effort: "xhigh".to_owned(),
+                    }),
+                    model: Some("opus".to_owned()),
+                    effort: Some("max".to_owned()),
+                };
+                assert_eq!(
+                    council_line(&CouncilSettings {
+                        correctness: on(Provider::Grok, "grok-4.5", Some("high")),
+                        shipping_risk: on(Provider::Antigravity, "gemini-3.6-pro", None),
+                        intent: codex,
+                    }),
+                    "correctness: Grok grok-4.5 at high (Claude: opus at max) \u{b7} shipping \
+                     risk: Antigravity gemini-3.6-pro (Claude: opus at max) \u{b7} intent: Codex \
+                     gpt-5.6-codex at xhigh (Claude: opus at max)"
+                );
+            }
+
+            #[test]
+            fn a_seat_with_part_of_a_claude_choice_names_factorys_for_the_rest_and_none_adds_nothing()
+             {
+                let holding = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                    ..on(Provider::Grok, "grok-4.5", Some("high"))
+                };
+                assert_eq!(
+                    council_line(&CouncilSettings {
+                        correctness: holding(Some("opus"), None),
+                        shipping_risk: holding(None, Some("max")),
+                        intent: holding(None, None),
+                    }),
+                    "correctness: Grok grok-4.5 at high (Claude: opus at Factory's effort) \u{b7} \
+                     shipping risk: Grok grok-4.5 at high (Claude: Factory's model at max) \u{b7} \
+                     intent: Grok grok-4.5 at high"
+                );
+            }
+
+            #[test]
+            fn two_values_that_differ_only_in_a_stored_claude_model_read_differently() {
+                let line = |model: &str| {
+                    council_line(&CouncilSettings {
+                        intent: CouncilSeat {
+                            model: Some(model.to_owned()),
+                            ..on(Provider::Grok, "grok-4.5", Some("high"))
+                        },
+                        ..CouncilSettings::default()
+                    })
+                };
+                assert_ne!(line("opus"), line("sonnet"));
+            }
+
+            #[test]
+            fn two_values_that_differ_only_in_a_seats_agent_read_differently() {
+                let line = |provider| {
+                    council_line(&CouncilSettings {
+                        intent: on(provider, "shared-model", Some("high")),
+                        ..CouncilSettings::default()
+                    })
+                };
+                assert_ne!(line(Provider::Grok), line(Provider::Antigravity));
+            }
         }
     }
 

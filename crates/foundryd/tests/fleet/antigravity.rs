@@ -41,7 +41,7 @@ impl Served {
         std::fs::write(self.data.path().join("agy.yaml"), script).unwrap();
     }
 
-    async fn types(&self, terminal: TerminalId, line: &str) {
+    pub(crate) async fn types(&self, terminal: TerminalId, line: &str) {
         self.terminals
             .input(terminal, bytes::Bytes::from(format!("{line}\n")))
             .await
@@ -49,7 +49,7 @@ impl Served {
     }
 }
 
-async fn shows(on: &Daemon, id: &str, want: SessionState) -> Session {
+pub(crate) async fn shows(on: &Daemon, id: &str, want: SessionState) -> Session {
     until(STEP_BOUND, &format!("the session to be {want:?}"), || {
         session(on, id).is_some_and(|held| held.body.state == want)
     })

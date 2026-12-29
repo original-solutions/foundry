@@ -109,14 +109,18 @@ async function rewritesHeld(page: Page, rewrite: (held: MachineHeld) => MachineH
 const withoutAgents = (page: Page) => rewritesHeld(page, (held) => ({ ...held, agents: [], unread_agents: [] }));
 
 const others = (held: MachineHeld) => ({
-  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity"),
-  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity"),
+  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity" && agent.provider !== "grok"),
+  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity" && provider !== "grok"),
 });
 
 const withoutAntigravity = (page: Page) => rewritesHeld(page, (held) => ({ ...held, ...others(held) }));
 
-const withAntigravity = (page: Page) =>
-  rewritesHeld(page, (held) => ({ ...held, ...others(held), agents: [...others(held).agents, { provider: "antigravity", version: "1.6.4", signed_in: true }] }));
+const withEveryProvider = (page: Page) =>
+  rewritesHeld(page, (held) => ({
+    ...held,
+    ...others(held),
+    agents: [...others(held).agents, { provider: "antigravity", version: "1.6.4", signed_in: true }, { provider: "grok", version: "1.0.0", signed_in: true }],
+  }));
 
 test.describe("the model picker's notes on a phone on its side", () => {
   test.use({ viewport: { width: 667, height: 375 } });
@@ -175,11 +179,11 @@ test.describe("the model picker's providers on a phone on its side", () => {
     const name = "model-picker-providers";
     const workspace = await addWorkspace(request, name);
     try {
-      await withAntigravity(page);
+      await withEveryProvider(page);
       const popover = await newSessionPicker(page, name);
       await insideViewport(page, popover);
       const providers = popover.getByRole("group", { name: "Provider" }).getByRole("button");
-      await expect(providers).toHaveText(["Claude", "Codex", "Antigravity"]);
+      await expect(providers).toHaveText(["Claude", "Codex", "Antigravity", "Grok"]);
       await expect(popover.getByText(/ is not installed on /)).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("picker-667x375.png") });
       await threeModelRowsUnder(popover, providers);
@@ -206,6 +210,55 @@ test.describe("the model picker's providers on a phone on its side", () => {
       await expect(popover.getByText("Antigravity is not installed on")).toBeInViewport({ ratio: 1 });
       expect(await columns(providers)).toBe(1);
       await threeModelRowsUnder(popover, providers);
+    } finally {
+      await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
+    }
+  });
+});
+
+const withoutAntigravityButGrok = (page: Page) =>
+  rewritesHeld(page, (held) => ({
+    ...held,
+    ...others(held),
+    agents: [...others(held).agents, { provider: "grok", version: "1.0.0", signed_in: true }],
+  }));
+
+test.describe("the model picker's Grok beside the notes on a phone on its side", () => {
+  test.use({ viewport: { width: 667, height: 375 } });
+
+  test("is one of three names in two columns beside the note, with three model rows, on a machine without Antigravity", async ({ page, request }) => {
+    const name = "model-picker-three-providers";
+    const workspace = await addWorkspace(request, name);
+    try {
+      await withoutAntigravityButGrok(page);
+      const popover = await newSessionPicker(page, name);
+      await insideViewport(page, popover);
+      const group = popover.getByRole("group", { name: "Provider" });
+      const providers = group.getByRole("button");
+      await expect(providers).toHaveText(["Claude", "Codex", "Grok"]);
+      expect(await columns(providers)).toBe(2);
+      const note = popover.getByText("Antigravity is not installed on");
+      await expect(note).toBeInViewport({ ratio: 1 });
+      const names = (await group.boundingBox())!;
+      expect((await note.boundingBox())!.x, "the note beside the names").toBeGreaterThanOrEqual(names.x + names.width);
+      await threeModelRowsUnder(popover, providers);
+    } finally {
+      await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
+    }
+  });
+
+  test("has its own note whole beside the provider, on a machine with only Claude", async ({ page, request }) => {
+    const name = "model-picker-grok-note";
+    const workspace = await addWorkspace(request, name);
+    try {
+      await withoutAgents(page);
+      const popover = await newSessionPicker(page, name);
+      await insideViewport(page, popover);
+      const provider = (await popover.getByTestId("provider").boundingBox())!;
+      const note = popover.getByText("Grok is not installed on");
+      await expect(note).toBeInViewport({ ratio: 1 });
+      expect((await note.boundingBox())!.x, "Grok's note beside the provider").toBeGreaterThanOrEqual(provider.x + provider.width);
+      await expect(popover.getByRole("group", { name: "Models" }).getByRole("button").nth(2)).toBeInViewport({ ratio: 1 });
     } finally {
       await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
     }

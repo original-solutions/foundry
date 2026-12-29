@@ -18911,6 +18911,59 @@ mod grok_sessions {
         }
 
         #[tokio::test]
+        async fn a_refused_sign_in_stops_the_next_start_until_try_again_completes_a_turn() {
+            const LIMITED: &str = "- wait_prompt
+- fail: {error: rate_limit, message: Slow down.}
+- wait_prompt
+- fail: {error: authentication_failed, message: Sign in again.}
+- wait_line: never
+";
+            const COMPLETES: &str = "- wait_prompt
+- stop: {last_assistant_message: All done.}
+- wait_line: never
+";
+            let grok = Grok::new(LIMITED).await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let id = grok.start(&record, Some("fix it")).await;
+            until("the limited turn to end", || {
+                grok.count(id, StepKind::Prompt) == 1
+                    && grok.f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(held(&grok.f, &record).status, AccountStatus::Ready);
+
+            type_keys(&grok.f, id, b"go on\n").await;
+            until("the refused turn to fail the account", || {
+                held(&grok.f, &record).status == AccountStatus::Failed
+            })
+            .await;
+            grok.f.until_state(id, SessionState::Idle).await;
+
+            std::fs::write(grok.f.data.path().join("script.yaml"), COMPLETES).unwrap();
+            let again = Grok::choice(&record);
+            let refused = grok.try_start(Some("fix it"), again.clone()).await;
+            let (reason, said) = account_refusal(refused);
+            assert_eq!(reason, "account_turn_failed");
+            assert!(said.contains("Try again"), "{said}");
+            assert_eq!(session_records(&grok.f.store, grok.f.me), 1);
+
+            let choice = StartChoice {
+                try_again: true,
+                ..again.clone()
+            };
+            let next = grok.try_start(Some("fix it"), choice).await.unwrap();
+            until("the completed turn to make the account ready", || {
+                held(&grok.f, &record).status == AccountStatus::Ready
+            })
+            .await;
+            until("the completed turn to be said", || {
+                grok.said(next).as_deref() == Some("All done.")
+            })
+            .await;
+            grok.try_start(Some("fix it"), again).await.unwrap();
+        }
+
+        #[tokio::test]
         async fn two_sessions_on_one_account_each_have_their_own_state() {
             let grok = Grok::new(
                 "- wait_prompt
@@ -18975,6 +19028,255 @@ mod grok_sessions {
         assert_eq!(grok.send(id, &failed).await, 204);
         assert_eq!(grok.f.state(id), Some(SessionState::Idle));
         assert_eq!(held(&grok.f, &record).status, AccountStatus::Failed);
+    }
+
+    mod what_a_start_looks_at {
+        use super::*;
+
+        const NOT_INSTALLED: &str = "Grok is not installed on vps.";
+        const TOO_OLD: &str = "Grok on vps is 1.0.115. Foundry needs 1.0.116 or later. \
+                               Run `grok update` there.";
+
+        async fn named(script: &str) -> Grok {
+            let grok = Grok::new(script).await;
+            {
+                let mut store = grok.f.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines = vec![Machine {
+                    id: grok.f.me,
+                    name: "vps".into(),
+                    address: String::new(),
+                    key: foundry_proto::hex::Hex::default(),
+                }];
+                store.apply_settings(settings).unwrap();
+            }
+            grok
+        }
+
+        fn runs(grok: &mut Grok, command: Vec<String>) {
+            let config = Config {
+                agy: vec!["agy".into()],
+                grok: command,
+                foundryd: built("foundryd"),
+                codex: Vec::new(),
+                claude: Vec::new(),
+                claude_json: grok.f.claude_json(),
+                hook_port: grok.f.port,
+                gateway_url: None,
+                sandbox: None,
+            };
+            grok.f.sessions = Sessions::new(
+                grok.f.me,
+                grok.f.store.clone(),
+                grok.f.terminals.clone(),
+                grok.f.data.path(),
+                config,
+            )
+            .with_folders(crate::workspaces::folder_in);
+            Grok::holds(&grok.f);
+        }
+
+        fn runs_script(grok: &mut Grok, script: &str) {
+            let at = grok.f.data.path().join("grok.sh");
+            std::fs::write(&at, script).unwrap();
+            let command = vec!["sh".into(), at.to_string_lossy().into_owned()];
+            runs(grok, command);
+        }
+
+        fn is_now(grok: &Grok, version: &str) {
+            let script = format!("version: {version}\nsteps:\n- wait_line: never\n");
+            std::fs::write(grok.f.data.path().join("script.yaml"), script).unwrap();
+        }
+
+        fn refused<T: std::fmt::Debug>(result: Result<T, SessionError>) -> String {
+            match result {
+                Err(SessionError::Refused(said)) => said,
+                other => panic!("not refused: {other:?}"),
+            }
+        }
+
+        fn lose(record: &AccountRecord, left: Option<&str>) {
+            let file = Path::new(&record.directory).join("auth.json");
+            match left {
+                Some(left) => std::fs::write(file, left).unwrap(),
+                None => std::fs::remove_file(file).unwrap(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_no_grok_refuses_a_start_before_anything_else() {
+            let mut grok = named(WAITS).await;
+            let out = grok.account("out", AccountStatus::SignedOut);
+            let kept = grok.account("kept", AccountStatus::Ready);
+            runs(&mut grok, vec!["grok-that-is-nowhere".into()]);
+
+            for (which, account) in [
+                ("Ready", Some(kept.identity.clone())),
+                ("signed out", Some(out.identity)),
+                ("none", None),
+            ] {
+                let choice = StartChoice {
+                    account,
+                    ..Grok::choice(&kept)
+                };
+                let said = refused(grok.try_start(Some("fix it"), choice).await);
+                assert_eq!(said, NOT_INSTALLED, "{which}");
+            }
+            grok.assert_nothing_left();
+        }
+
+        #[tokio::test]
+        async fn an_older_grok_refuses_a_start_before_its_account_is_looked_at() {
+            let grok = named(WAITS).await;
+            let kept = grok.account("kept", AccountStatus::Ready);
+            let out = grok.account("out", AccountStatus::SignedOut);
+            is_now(&grok, "1.0.115");
+
+            for account in [Some(kept.identity.clone()), Some(out.identity), None] {
+                let choice = StartChoice {
+                    account,
+                    try_again: true,
+                    ..Grok::choice(&kept)
+                };
+                assert_eq!(
+                    refused(grok.try_start(Some("fix it"), choice).await),
+                    TOO_OLD
+                );
+            }
+            grok.assert_nothing_left();
+
+            is_now(&grok, "1.0.116");
+            grok.start(&kept, None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_reads_the_version_in_an_empty_folder_of_its_own_and_leaves_none() {
+            let mut grok = named(WAITS).await;
+            let kept = grok.account("kept", AccountStatus::Ready);
+            let data = grok.f.data.path().to_path_buf();
+            let seen = data.join("seen");
+            runs_script(
+                &mut grok,
+                &format!(
+                    "[ \"$1\" = --version ] || exec sleep 600\n\
+                     echo \"$GROK_HOME|$(ls -A \"$GROK_HOME\" | wc -l | tr -d ' ')|\
+                     $GROK_DISABLE_AUTOUPDATER\" >> '{}'\n\
+                     : > \"$GROK_HOME/left-by-grok\"\n\
+                     echo 'grok 1.0.116 (abc) [stable]'\n",
+                    seen.display()
+                ),
+            );
+
+            grok.start(&kept, None).await;
+            grok.start(&kept, None).await;
+
+            let seen = std::fs::read_to_string(seen).unwrap();
+            let homes: Vec<&str> = seen
+                .lines()
+                .map(|line| {
+                    let [home, held, updater] = line.split('|').collect::<Vec<_>>()[..] else {
+                        panic!("{line}");
+                    };
+                    assert_eq!((held, updater), ("0", "1"), "{line}");
+                    home
+                })
+                .collect();
+            assert_eq!(homes.len(), 2);
+            assert_ne!(homes[0], homes[1]);
+            for home in homes {
+                assert!(Path::new(home).starts_with(&data), "{home}");
+                assert_ne!(home, kept.directory);
+                assert!(!Path::new(home).exists(), "{home}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_version_that_cannot_be_read_refuses_nothing() {
+            let mut grok = named(WAITS).await;
+            let kept = grok.account("kept", AccountStatus::Ready);
+            runs_script(
+                &mut grok,
+                "[ \"$1\" = --version ] && exit 3\nexec sleep 600\n",
+            );
+            grok.start(&kept, None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_whose_sign_in_file_is_gone_or_empty_signs_the_account_out() {
+            for status in [AccountStatus::Ready, AccountStatus::Failed] {
+                for left in [None, Some(""), Some("{}")] {
+                    let grok = named(WAITS).await;
+                    let record = grok.account("work", status);
+                    let other = grok.account("other", AccountStatus::Ready);
+                    lose(&record, left);
+
+                    for try_again in [false, true] {
+                        let choice = StartChoice {
+                            try_again,
+                            ..Grok::choice(&record)
+                        };
+                        let said = account_refusal(grok.try_start(Some("fix it"), choice).await);
+                        assert_eq!(
+                            said,
+                            (
+                                "account_signed_out",
+                                "work label is signed out on vps.".to_owned()
+                            ),
+                            "{status:?} {left:?}"
+                        );
+                    }
+                    assert_eq!(
+                        held(&grok.f, &record),
+                        AccountRecord {
+                            status: AccountStatus::SignedOut,
+                            ..record
+                        }
+                    );
+                    assert_eq!(held(&grok.f, &other), other);
+                    grok.assert_nothing_left();
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_file_that_is_there_changes_no_status() {
+            let grok = named(WAITS).await;
+            for status in [AccountStatus::SignedOut, AccountStatus::Failed] {
+                let record = grok.account("work", status);
+                assert!(grok.try_start(None, Grok::choice(&record)).await.is_err());
+                assert_eq!(held(&grok.f, &record), record);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resume_looks_at_the_sign_in_file_and_not_at_the_version() {
+            for left in [None, Some("{}")] {
+                let grok = named(WAITS).await;
+                let record = grok.account("work", AccountStatus::Failed);
+                let old = put(&grok.f, grok.f.me, false, grok.ended_on(&record));
+                let before = grok.f.record(old).unwrap();
+                lose(&record, left);
+
+                assert_eq!(
+                    account_refusal(resumed(&grok.f, old).await),
+                    (
+                        "account_signed_out",
+                        "work label is signed out on vps.".to_owned()
+                    )
+                );
+                assert_eq!(held(&grok.f, &record).status, AccountStatus::SignedOut);
+                assert_eq!(grok.f.record(old).unwrap(), before);
+                assert_eq!(session_records(&grok.f.store, grok.f.me), 1);
+            }
+
+            let grok = named(WAITS).await;
+            is_now(&grok, "1.0.115");
+            let record = grok.account("work", AccountStatus::Failed);
+            let old = put(&grok.f, grok.f.me, false, grok.ended_on(&record));
+            let outcome = resumed(&grok.f, old).await;
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        }
     }
 }
 

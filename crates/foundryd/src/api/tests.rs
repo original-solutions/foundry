@@ -10146,70 +10146,166 @@ mod machine_storage {
 
 mod grok {
     use foundry_proto::factory::{IdentityKey, Provider};
-    use serde_json::json;
+    use foundry_proto::settings::CouncilLens;
+    use serde_json::{Value, json};
 
     use super::*;
 
     const SHUT: &str = "This build cannot run Grok yet.";
 
-    #[tokio::test]
-    async fn a_start_that_names_it_is_refused_and_no_session_is_recorded() {
+    fn scheduled() -> Value {
+        json!({
+            "origin": {
+                "kind": "scheduled",
+                "schedule": foundry_proto::ids::ScheduleId::random(),
+                "slot": 1_766_400_000_000_u64,
+            },
+            "limit_minutes": 30,
+            "on_limit": "stop",
+        })
+    }
+
+    async fn refused(more: Value) -> (u16, Value) {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "fix login").await;
-        for more in [
-            json!({}),
-            json!({ "account": IdentityKey::new("grok", "work") }),
-            json!({ "effort": "high" }),
-        ] {
-            let mut body = json!({ "model": "grok-marker", "provider": "grok" });
-            for (field, value) in more.as_object().unwrap() {
-                body[field] = value.clone();
-            }
-            let reply = daemon
-                .call(
-                    "POST",
-                    &format!("/api/workspaces/{workspace}/sessions"),
-                    Some(body),
-                )
-                .await;
-            assert_eq!(reply.status, 422, "{}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT);
+        let mut body = json!({ "model": "grok-marker", "provider": "grok" });
+        for (field, value) in more.as_object().unwrap() {
+            body[field] = value.clone();
         }
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(body),
+            )
+            .await;
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(!snapshot.body.contains("grok-marker"), "{}", snapshot.body);
+        (reply.status, reply.json())
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_names_it_is_refused_and_makes_no_folder() {
+    async fn a_start_that_names_no_account_is_refused_and_no_session_is_recorded() {
+        for more in [json!({}), json!({ "effort": "high" })] {
+            assert_eq!(
+                refused(more).await,
+                (
+                    422,
+                    json!({
+                        "error": "A Grok session must name its account.",
+                        "field": "account",
+                    })
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_account_this_machine_does_not_hold_says_so() {
+        let (status, said) = refused(json!({ "account": IdentityKey::new("grok", "work") })).await;
+        assert_eq!(status, 503, "{said}");
+        assert_eq!(
+            said,
+            json!({ "error": "No Grok account on studio.", "reason": "no_account" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_from_a_schedule_is_refused() {
+        let mut more = scheduled();
+        more["account"] = json!(IdentityKey::new("grok", "work"));
+        assert_eq!(
+            refused(more).await,
+            (
+                422,
+                json!({
+                    "error": "A Grok session cannot start from a schedule.",
+                    "field": "origin",
+                })
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_build_and_a_council_seat_on_it_are_still_refused() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        let before = daemon.records();
+        let build = json!({
+            "project": project,
+            "model": "grok-marker",
+            "effort": "high",
+            "message": { "line": "Read the brief" },
+            "login": "octocat",
+            "run": "octocat__spoon-knife__9__1",
+            "provider": "grok",
+        });
+        let seats = CouncilLens::ALL.map(
+            |lens| json!({ "lens": lens, "provider": "grok", "model": "m", "effort": "high" }),
+        );
+        let council = json!({
+            "project": project,
+            "repo": "octocat/spoon-knife",
+            "pull_request": 9,
+            "run": "9-1-a1",
+            "review": 1,
+            "base": "a".repeat(40),
+            "head": "b".repeat(40),
+            "issue_body": "",
+            "title": "t",
+            "pull_request_body": "",
+            "findings": [],
+            "next_free": 1,
+            "seats": seats,
+        });
+        for (route, body, said) in [
+            ("session", build, SHUT),
+            ("council", council, "This build cannot run Grok seats yet."),
+        ] {
+            let path = format!("/api/workspaces/{workspace}/factory/{route}");
+            let reply = daemon.settings(&path, &body.to_string(), true).await;
+            assert_eq!(reply.status, 422, "{route}: {}", reply.body);
+            assert_eq!(reply.json()["error"], said, "{route}");
+        }
+        assert_eq!(daemon.records(), before);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_names_no_label_is_refused_and_makes_no_folder() {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let path = daemon.store_path("accounts/sign-in");
-        for body in [
-            r#"{"provider":"grok","label":"work"}"#,
-            r#"{"provider":"grok","label":"work","device_auth":true}"#,
-        ] {
-            let reply = daemon.settings(&path, body, false).await;
-            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT, "{body}");
-        }
+        let reply = daemon
+            .settings(&path, r#"{"provider":"grok"}"#, false)
+            .await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_ne!(reply.json()["error"], SHUT);
         assert!(!daemon.data.path().join("accounts").exists());
     }
 
     #[tokio::test]
-    async fn a_resume_of_its_session_is_refused_and_nothing_is_changed() {
+    async fn a_remove_of_an_account_this_machine_does_not_hold_says_so() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let account = foundry_proto::ids::AccountId::random();
+        let path = daemon.store_path(&format!("accounts/{account}/remove"));
+        let reply = daemon.settings(&path, "", false).await;
+        assert_eq!(reply.status, 404, "{}", reply.body);
+        assert_eq!(
+            reply.json(),
+            json!({ "error": format!("this machine holds no account {account}") })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resume_with_no_account_on_record_is_refused_and_nothing_is_changed() {
         let daemon = Daemon::new(TURN).await;
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "resumed").await;
-        let reply = daemon
-            .call(
-                "POST",
-                &format!("/api/workspaces/{workspace}/archive"),
-                None,
-            )
-            .await;
-        assert_eq!(reply.status, 204, "{}", reply.body);
         let transcript = daemon.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let id = {
@@ -10221,6 +10317,14 @@ mod grok {
             };
             session.body.provider = Provider::Grok;
             session.body.workspace = workspace;
+            session.body.since = Some(
+                std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap()
+                    .as_millis()
+                    .try_into()
+                    .unwrap(),
+            );
             session.body.conversation = Some("conv-a".into());
             session.body.transcript = Some(transcript.to_string_lossy().into_owned());
             let id = session.body.id;
@@ -10233,8 +10337,13 @@ mod grok {
             .call("POST", &format!("/api/sessions/{id}/unsettle"), None)
             .await;
 
-        assert_eq!(reply.status, 422, "{}", reply.body);
-        assert_eq!(reply.json(), json!({ "error": SHUT }));
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(
+            reply.json(),
+            json!({
+                "error": "this Grok session has no account on record, so it cannot be resumed.",
+            })
+        );
         assert_eq!(daemon.records(), before);
     }
 }

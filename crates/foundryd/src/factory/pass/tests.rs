@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(
             &self,
@@ -5720,7 +5720,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(
             &self,
@@ -5984,7 +5984,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     mod auto_resolve_conflicts {
         use super::*;
         use crate::factory::ledger::steps::Step as LedgerStep;
-        use foundry_proto::factory::MergeQueue;
+        use foundry_proto::factory::{MergeQueue, QueueHold, RunQueue, RunQueueState};
 
         const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
         const SECOND: Duration = Duration::from_secs(1);
@@ -6065,6 +6065,40 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             assert!(live(rig, run).conflict, "{why}");
         }
 
+        fn queue_card(rig: &Rig, run: &RunId) -> Option<RunQueue> {
+            lock(&rig.memo.reads).queue.shown(run).cloned()
+        }
+
+        fn queue_shows(rig: &Rig, run: &RunId, state: RunQueueState, holds: &[&str]) {
+            queue_shows_at(rig, run, SHA, state, holds);
+        }
+
+        fn queue_shows_at(
+            rig: &Rig,
+            run: &RunId,
+            head: &str,
+            state: RunQueueState,
+            holds: &[&str],
+        ) {
+            let card = RunQueue {
+                state,
+                head: head.into(),
+                place: None,
+                why: None,
+                next: false,
+                holds: holds
+                    .iter()
+                    .map(|key| QueueHold {
+                        key: (*key).into(),
+                        text: "waits for a person".into(),
+                    })
+                    .collect(),
+            };
+            lock(&rig.memo.reads)
+                .queue
+                .show(rig.ledger.generation(), run, card);
+        }
+
         #[test]
         fn a_round_started_after_a_failed_label_write_drops_the_conflict_read_again_before_it() {
             let (mut rig, run) = mergeable_run();
@@ -6122,8 +6156,20 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 let (mut rig, run) = mergeable_run();
                 rig.project_settings(|p| p.merge_queue = mode);
                 conflicting(&rig);
-                quiet_pass(&mut rig);
-                left_for_a_person(&rig, &run, &format!("{mode:?}"));
+                for card in [
+                    None,
+                    Some(RunQueueState::Testing),
+                    Some(RunQueueState::Waiting),
+                    Some(RunQueueState::Unknown),
+                ] {
+                    let why = format!("{mode:?} {card:?}");
+                    if let Some(state) = card {
+                        queue_shows(&rig, &run, state, &[]);
+                    }
+                    quiet_pass(&mut rig);
+                    assert_eq!(queue_card(&rig, &run).map(|card| card.state), card, "{why}");
+                    left_for_a_person(&rig, &run, &why);
+                }
             }
         }
 
@@ -6196,6 +6242,94 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             let report = quiet_pass(&mut rig);
             started(&rig, &run, &report);
             assert!(rig.claimed_issues().is_empty(), "{report:?}");
+        }
+
+        mod auto_resolve_outside_queue {
+            use super::*;
+
+            const MODES: [MergeQueue; 2] = [MergeQueue::Press, MergeQueue::Auto];
+
+            fn conflicting_under(mode: MergeQueue) -> (Rig, RunId) {
+                let (mut rig, run) = mergeable_run();
+                rig.project_settings(|p| p.merge_queue = mode);
+                conflicting(&rig);
+                (rig, run)
+            }
+
+            #[test]
+            fn one_out_of_the_queue_or_held_for_a_person_starts_its_round() {
+                for mode in MODES {
+                    for (state, holds) in [
+                        (RunQueueState::Out, &[][..]),
+                        (RunQueueState::Person, &[]),
+                        (RunQueueState::Person, &["press"]),
+                        (
+                            RunQueueState::Person,
+                            &["ready-not-shown", "build-refused:2"],
+                        ),
+                    ] {
+                        let (mut rig, run) = conflicting_under(mode);
+                        queue_shows(&rig, &run, state, holds);
+                        let report = quiet_pass(&mut rig);
+                        started(&rig, &run, &report);
+                    }
+                }
+            }
+
+            #[test]
+            fn one_the_queue_sent_back_twice_is_left_for_a_person() {
+                for mode in MODES {
+                    for holds in [
+                        &["sent-back-twice:4"][..],
+                        &["press", "sent-back-twice:4"],
+                        &["sent-back-twice:4", "ready-not-shown"],
+                    ] {
+                        let (mut rig, run) = conflicting_under(mode);
+                        queue_shows(&rig, &run, RunQueueState::Person, holds);
+                        for _ in 0..2 {
+                            quiet_pass(&mut rig);
+                            left_for_a_person(&rig, &run, &format!("{mode:?} {holds:?}"));
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn a_card_for_an_older_head_starts_no_round() {
+                for mode in MODES {
+                    let (mut rig, run) = conflicting_under(mode);
+                    queue_shows_at(&rig, &run, MOVED, RunQueueState::Out, &[]);
+                    for _ in 0..2 {
+                        quiet_pass(&mut rig);
+                        left_for_a_person(&rig, &run, &format!("{mode:?}"));
+                    }
+                    queue_shows(&rig, &run, RunQueueState::Out, &[]);
+                    let report = quiet_pass(&mut rig);
+                    started(&rig, &run, &report);
+                }
+            }
+
+            #[test]
+            fn a_paused_project_or_fleet_starts_no_round_for_one_out_of_the_queue() {
+                type Pause = fn(&mut Rig);
+                let project: Pause = |rig| rig.project_settings(|p| p.paused = true);
+                let fleet: Pause = |rig| rig.fleet_settings(|f| f.paused = true);
+                for (what, pause) in [("project", project), ("fleet", fleet)] {
+                    let (mut rig, run) = conflicting_under(MergeQueue::Auto);
+                    pause(&mut rig);
+                    queue_shows(&rig, &run, RunQueueState::Out, &[]);
+                    quiet_pass(&mut rig);
+                    left_for_a_person(&rig, &run, what);
+                }
+            }
+
+            #[test]
+            fn a_queue_turned_off_holds_nothing_back() {
+                let (mut rig, run) = conflicting_under(MergeQueue::Off);
+                queue_shows(&rig, &run, RunQueueState::Person, &["sent-back-twice:4"]);
+                let report = quiet_pass(&mut rig);
+                started(&rig, &run, &report);
+            }
         }
 
         mod a_waiting_round {
@@ -6277,6 +6411,28 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                     assert!(live(&rig, &run).conflict, "{why}");
                     turn(&mut rig, false);
                     let report = quiet_pass(&mut rig);
+                    started(&rig, &run, &report);
+                }
+            }
+
+            #[test]
+            fn starts_when_a_slot_frees_for_one_out_of_the_queue() {
+                for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                    let (mut rig, run) = mergeable_run();
+                    rig.project_settings(|p| p.merge_queue = mode);
+                    rig.fleet_settings(|f| f.max_runs = 0);
+                    conflicting(&rig);
+                    queue_shows(&rig, &run, RunQueueState::Out, &[]);
+                    let report = quiet_pass(&mut rig);
+                    assert_eq!(asked_by(&rig, &run), vec![CauseStep::Pass], "{report:?}");
+                    assert_eq!(rounds(&rig, &run), Vec::<serde_json::Value>::new());
+                    let status = report.status.as_ref().unwrap();
+                    let [waits] = &status.feedback_waiting[..] else {
+                        panic!("{mode:?}: {report:?}");
+                    };
+                    assert_eq!(waits.run.as_ref(), Some(&run), "{mode:?}");
+                    assert_eq!(waits.reason, NO_SLOT, "{mode:?}");
+                    let report = slot_frees(&mut rig);
                     started(&rig, &run, &report);
                 }
             }
@@ -17326,7 +17482,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())

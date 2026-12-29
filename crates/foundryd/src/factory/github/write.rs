@@ -1204,7 +1204,8 @@ pub enum TreeCommit {
     Refused { message: String },
 }
 
-const QUEUE_BRANCHES: [&str; 2] = ["foundry-queue/", "foundry-queue-build/"];
+pub(super) const CANDIDATES: &str = "foundry-queue/";
+const QUEUE_BRANCHES: [&str; 2] = [CANDIDATES, "foundry-queue-build/"];
 
 pub(super) fn queue_branch(branch: &str) -> Result<(), TrackerError> {
     let plain = |name: &str| {
@@ -1422,7 +1423,7 @@ pub fn set_pull_label<G: Gh + ?Sized>(
 }
 
 #[derive(Deserialize)]
-struct PullRun {
+struct OwnRun {
     id: u64,
     workflow_id: u64,
     status: String,
@@ -1430,27 +1431,31 @@ struct PullRun {
     same_repo: bool,
 }
 
-const PULL_RUNS: &str = "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: (.head_repository.full_name == .repository.full_name)}]";
+const OWN_RUNS: &str = "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: (.head_repository.full_name == .repository.full_name)}]";
 
 fn own_pull_runs<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     sha: &str,
-) -> Result<Vec<PullRun>, TrackerError> {
-    if plain_owner_and_name(repo).is_none() {
-        return Err(invalid_argument(repo, "a repo written as owner/name"));
-    }
+) -> Result<Vec<OwnRun>, TrackerError> {
     if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid_argument(sha, "a 40-character commit id"));
     }
-    let mut runs: Vec<PullRun> = gh_pages(
+    own_runs(gh, repo, &format!("head_sha={sha}&event=pull_request"))
+}
+
+fn own_runs<G: Gh + ?Sized>(gh: &G, repo: &str, asked: &str) -> Result<Vec<OwnRun>, TrackerError> {
+    if plain_owner_and_name(repo).is_none() {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    let mut runs: Vec<OwnRun> = gh_pages(
         gh,
         &[
             "api".into(),
-            format!("repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100"),
+            format!("repos/{repo}/actions/runs?{asked}&per_page=100"),
             "--paginate".into(),
             "--jq".into(),
-            PULL_RUNS.into(),
+            OWN_RUNS.into(),
         ],
         "JSON arrays of workflow runs",
     )?;
@@ -1478,7 +1483,27 @@ pub fn cancel_pull_runs<G: Gh + ?Sized>(
     repo: &str,
     sha: &str,
 ) -> Result<usize, TrackerError> {
-    let runs = own_pull_runs(gh, repo, sha)?;
+    cancel_unfinished(gh, repo, &own_pull_runs(gh, repo, sha)?)
+}
+
+pub fn cancel_queue_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<usize, TrackerError> {
+    if !branch.starts_with(CANDIDATES) {
+        return Ok(0);
+    }
+    queue_branch(branch)?;
+    let runs = own_runs(gh, repo, &format!("branch={branch}&event=push"))?;
+    cancel_unfinished(gh, repo, &runs)
+}
+
+fn cancel_unfinished<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    runs: &[OwnRun],
+) -> Result<usize, TrackerError> {
     let mut cancelled = 0;
     let mut failed = None;
     for run in runs.iter().filter(|run| run.status != "completed") {
@@ -1498,7 +1523,7 @@ pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
     repo: &str,
     sha: &str,
 ) -> Result<usize, TrackerError> {
-    let mut newest: BTreeMap<u64, PullRun> = BTreeMap::new();
+    let mut newest: BTreeMap<u64, OwnRun> = BTreeMap::new();
     for run in own_pull_runs(gh, repo, sha)? {
         if newest
             .get(&run.workflow_id)
@@ -5387,6 +5412,131 @@ mod pull_request_runs {
                 ],
             );
             let error = gh.cancel_pull_runs(REPO, SHA).unwrap_err();
+            assert!(error.to_string().contains("HTTP 403"), "{error}");
+            assert_eq!(posted(&gh), ["1/cancel", "2/cancel", "3/cancel"]);
+        }
+    }
+
+    mod cancel_queue_runs {
+        use super::*;
+
+        const BRANCH: &str = "foundry-queue/12-1";
+
+        #[test]
+        fn the_push_runs_of_the_branch_are_listed_and_nothing_is_posted_when_there_are_none() {
+            let gh = hub(&[], []);
+            assert_eq!(gh.cancel_queue_runs(REPO, BRANCH), Ok(0));
+            assert_eq!(
+                gh.calls(),
+                [[
+                    "api",
+                    "repos/rawphp/softfac/actions/runs?branch=foundry-queue/12-1&event=push\
+                     &per_page=100",
+                    "--paginate",
+                    "--jq",
+                    "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: \
+                     (.head_repository.full_name == .repository.full_name)}]",
+                ]]
+            );
+        }
+
+        #[test]
+        fn every_run_not_completed_is_cancelled_and_counted() {
+            let statuses = ["queued", "in_progress", "requested", "waiting", "pending"];
+            let mut runs: Vec<Run> = (1..).zip(statuses).map(|(k, s)| going(k, k, s)).collect();
+            runs.push(ended(6, 6, "success"));
+            runs.push(ended(7, 7, "failure"));
+            let gh = hub(&runs, (0..5).map(|_| Answer::ok("{}")));
+            assert_eq!(gh.cancel_queue_runs(REPO, BRANCH), Ok(5));
+            assert_eq!(
+                posted(&gh),
+                ["1/cancel", "2/cancel", "3/cancel", "4/cancel", "5/cancel"]
+            );
+        }
+
+        #[test]
+        fn the_runs_of_every_page_are_cancelled() {
+            let pages = [going(1, CHECK, "queued"), going(2, DOCS, "queued")]
+                .map(|run| page(&[run]))
+                .concat();
+            let gh =
+                FakeTracker::answering([Answer::ok(pages), Answer::ok("{}"), Answer::ok("{}")]);
+            assert_eq!(gh.cancel_queue_runs(REPO, BRANCH), Ok(2));
+            assert_eq!(posted(&gh), ["1/cancel", "2/cancel"]);
+        }
+
+        #[test]
+        fn a_branch_that_is_not_a_candidates_is_left_without_a_call() {
+            for branch in [
+                "foundry-queue-build/12-1",
+                "foundry-queue-build/12-1-tip",
+                "foundry-queue",
+                "main",
+                "refs/heads/foundry-queue/12-1",
+                "",
+            ] {
+                let gh = FakeTracker::answering([]);
+                assert_eq!(gh.cancel_queue_runs(REPO, branch), Ok(0), "{branch}");
+                assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{branch}");
+            }
+        }
+
+        #[test]
+        fn an_invalid_repo_or_candidate_name_is_refused_before_any_call() {
+            let repos = ["", "softfac", "rawphp/softfac?x=1"].map(|repo| (repo, BRANCH));
+            let branches = [
+                "foundry-queue/",
+                "foundry-queue/a/b",
+                "foundry-queue/12-1&event=pull_request",
+            ]
+            .map(|branch| (REPO, branch));
+            for (repo, branch) in repos.into_iter().chain(branches) {
+                let gh = FakeTracker::answering([]);
+                let error = gh.cancel_queue_runs(repo, branch).unwrap_err();
+                assert_eq!(
+                    failed_kind(&error),
+                    OtherKind::InvalidArgument,
+                    "{repo} {branch}"
+                );
+                assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{repo} {branch}");
+            }
+        }
+
+        #[test]
+        fn a_listing_that_fails_is_the_error_and_nothing_is_posted() {
+            let gh = FakeTracker::answering([refused("Server Error (HTTP 502)")]);
+            gh.cancel_queue_runs(REPO, BRANCH).unwrap_err();
+            assert_eq!(gh.calls().len(), 1);
+        }
+
+        #[test]
+        fn a_run_that_finished_meanwhile_is_not_an_error_and_is_not_counted() {
+            let gh = hub(
+                &[going(1, CHECK, "queued"), going(2, DOCS, "queued")],
+                [
+                    refused("Cannot cancel a workflow run that is completed. (HTTP 409)"),
+                    Answer::ok("{}"),
+                ],
+            );
+            assert_eq!(gh.cancel_queue_runs(REPO, BRANCH), Ok(1));
+            assert_eq!(posted(&gh), ["1/cancel", "2/cancel"]);
+        }
+
+        #[test]
+        fn another_error_is_returned_after_the_remaining_cancels() {
+            let gh = hub(
+                &[
+                    going(1, CHECK, "queued"),
+                    going(2, DOCS, "queued"),
+                    going(3, 72, "queued"),
+                ],
+                [
+                    refused("Resource not accessible by integration (HTTP 403)"),
+                    refused("Not Found (HTTP 404)"),
+                    Answer::ok("{}"),
+                ],
+            );
+            let error = gh.cancel_queue_runs(REPO, BRANCH).unwrap_err();
             assert!(error.to_string().contains("HTTP 403"), "{error}");
             assert_eq!(posted(&gh), ["1/cancel", "2/cancel", "3/cancel"]);
         }

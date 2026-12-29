@@ -147,7 +147,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
 8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
 9. GitHub says the pull request can be merged, with no conflict.
-10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`.
+10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`. A review-gate finding's thread does not count as unresolved when its only comment is by the project's own GitHub App and the finding is a `nit`, or is marked `fixed in <sha>` or `settled:`. A reply makes the thread count again.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 12. The gate results for this commit list no acceptance criterion under **Needs a person before merge**. When they do, the card says how many, and a person who merges the pull request is confirming them. A new commit is judged on its own gate results.
 
@@ -199,7 +199,11 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 
 A project can merge its pull requests through a queue. The queue tests each one together with what merges before it, so two pull requests that are green alone and break together do not both land. It is off for every project until you turn it on.
 
-For each pull request the queue makes a candidate: one commit that holds what the default branch will hold once the pull request is squashed onto it. It puts the candidate on a branch named `foundry-queue/<pull request>-<build>`, where the project's required checks run. Three are tested at once, the second built on the first and the third on the second. A pull request merges only when the content GitHub is about to make is the content that passed every required check. The merge is a squash, and the factory comments on the pull request with the command that undoes it.
+For each pull request the queue makes a candidate: one commit that holds what the default branch will hold once the pull request is squashed onto it. It puts the candidate on a branch named `foundry-queue/<pull request>-<build>`, where the project's required checks run. Three are tested at once, the second built on the first and the third on the second.
+
+A pull request at the front whose own branch already holds the default branch's newest commit needs no such branch: its head is the candidate. You find no `foundry-queue/` branch and no new run for it on GitHub, because the queue uses the required checks that already ran on the pull request. If the default branch moves before the merge, the queue looks again, and makes a branch when the head no longer holds the newest commit.
+
+A pull request merges only when the content GitHub is about to make is the content that passed every required check. The merge is a squash, and the factory comments on the pull request with the command that undoes it.
 
 Set the mode in the project's open row in [Settings → Projects](settings.md#projects):
 

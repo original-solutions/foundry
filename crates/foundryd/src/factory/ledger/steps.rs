@@ -489,11 +489,7 @@ fn council_found(text: &str) -> Option<CouncilFound> {
 fn council_end(text: &str) -> Option<CouncilEnd> {
     let end: CouncilEnd = serde_json::from_str(text).ok()?;
     let facts_ok = end.diff_facts.as_deref().is_none_or(is_facts);
-    let seats_ok = !end.seats.is_empty()
-        && end
-            .seats
-            .iter()
-            .all(|seat| !seat.model.is_empty() && !seat.effort.is_empty());
+    let seats_ok = !end.seats.is_empty() && end.seats.iter().all(|seat| !seat.model.is_empty());
     (facts_ok && seats_ok).then_some(end)
 }
 
@@ -4742,6 +4738,33 @@ mod tests {
                 }
             );
             assert_eq!(Step::parse(&cut.to_string()), cut);
+        }
+
+        mod multi_provider_seats {
+            use super::*;
+
+            fn seat(model: &str, effort: &str) -> Step {
+                let mut end = ended(0);
+                end.seats[0].model = model.to_owned();
+                end.seats[0].effort = effort.to_owned();
+                Step::CouncilEnded { k: 3, end }
+            }
+
+            #[test]
+            fn a_seat_whose_model_carries_its_effort_is_recorded_and_read_back() {
+                let Step::CouncilEnded { k, end } = seat("gemini-3.6-pro", "") else {
+                    unreachable!()
+                };
+                let step = Step::council_ended(k, end.clone());
+                assert_eq!(step, Step::CouncilEnded { k, end });
+                assert_eq!(Step::parse(&step.to_string()), step);
+            }
+
+            #[test]
+            fn a_seat_with_no_model_is_still_refused() {
+                let text = seat("", "high").to_string();
+                assert_eq!(Step::parse(&text), Step::Unknown(text));
+            }
         }
 
         #[test]
