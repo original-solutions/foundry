@@ -6214,6 +6214,77 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_council_project_asks_only_when_a_machine_that_seats_it_reads_settles() {
+                        use crate::factory::config::Review;
+                        let mut on_codex = shared();
+                        on_codex.council.intent.codex = Some(foundry_proto::factory::AgentModel {
+                            model: "gpt-5.5-codex".into(),
+                            effort: "high".into(),
+                        });
+                        for (review, settings, asks) in [
+                            (Review::Council, &on_codex, false),
+                            (Review::Council, &shared(), true),
+                            (Review::ReviewGate, &on_codex, true),
+                        ] {
+                            let mut flow = undirected();
+                            let (_, asked) = to_ask(&mut flow);
+                            reads_settles(&mut flow, 2, &[]);
+                            flow.rig.config.review = review;
+                            let step = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                settings,
+                                &mut open_slots(),
+                                &Alone,
+                                &Ruling::Ask(asked),
+                            )
+                            .unwrap();
+                            if asks {
+                                assert_eq!(step, GateStep::Running, "{review:?}");
+                            } else {
+                                let comment = stuck_as(&flow, &step, "session-stuck");
+                                assert!(comment.contains("REVIEW_SETTLES_SINCE"), "{comment}");
+                                assert_eq!(arbiter_calls(&flow), 0);
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn a_retry_waits_while_the_connection_can_not_be_read() {
+                        use crate::factory::github::{NoPoster, TrackerError};
+                        let mut flow = undirected();
+                        asked_as_the_connection(&mut flow);
+                        flow.rig.tracker =
+                            Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Err(NoPoster::Later(TrackerError::Timeout {
+                                        command: "gh".into(),
+                                        seconds: 30,
+                                    }))
+                                }));
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        let BuildStep::Ruling(ruled) =
+                            building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                        else {
+                            panic!("the build pass did not hand the run to the arbiter");
+                        };
+                        let waited = ruling::advance(
+                            &flow.ruled().ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut open_slots(),
+                            &Alone,
+                            &ruled,
+                        );
+                        assert!(
+                            matches!(waited, Err(RunError::Tracker(TrackerError::Timeout { .. }))),
+                            "{waited:?}"
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
                     fn a_named_director_is_asked_whatever_the_review_machines_read() {
                         let mut flow = arbitrated();
                         let (_, asked) = to_ask(&mut flow);
