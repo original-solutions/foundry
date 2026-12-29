@@ -1,6 +1,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { agentLabel, providerLabel } from "./accounts";
 import type { MachineHeld, Project, SharedSettings, When } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
@@ -178,21 +179,6 @@ function Body({
   const launch = useCreateWorkspace();
   return (
     <div className="space-y-4">
-      <div className="space-y-1.5 px-1">
-        <Dialog.Title className="flex items-center gap-1.5 text-xs font-semibold tracking-[0.2em] text-neutral-400 uppercase">
-          <SparkIcon className="size-3.5 text-emerald-400" />
-          New task
-        </Dialog.Title>
-        <h2 className="text-xl font-semibold tracking-tight text-neutral-50 sm:text-2xl">
-          <label htmlFor="new-task">What should Claude work on?</label>
-        </h2>
-        <Dialog.Description className="text-neutral-400">A branch and a folder of its own, with Claude Code at work in it.</Dialog.Description>
-        {note && (
-          <p role="status" className="text-amber-200">
-            {note}
-          </p>
-        )}
-      </div>
       <Composer
         id="new-task"
         projects={projects}
@@ -217,6 +203,23 @@ function Body({
         keep={false}
         schedulable
         attachable
+        heading={(provider) => (
+          <div className="space-y-1.5 px-1">
+            <Dialog.Title className="flex items-center gap-1.5 text-xs font-semibold tracking-[0.2em] text-neutral-400 uppercase">
+              <SparkIcon className="size-3.5 text-emerald-400" />
+              New task
+            </Dialog.Title>
+            <h2 className="text-xl font-semibold tracking-tight text-neutral-50 sm:text-2xl">
+              <label htmlFor="new-task">What should {providerLabel(provider)} work on?</label>
+            </h2>
+            <Dialog.Description className="text-neutral-400">A branch and a folder of its own, with {agentLabel(provider)} at work in it.</Dialog.Description>
+            {note && (
+              <p role="status" className="text-amber-200">
+                {note}
+              </p>
+            )}
+          </div>
+        )}
       />
     </div>
   );

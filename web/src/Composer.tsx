@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -70,6 +70,7 @@ export function Composer({
   settings,
   held,
   backRef,
+  heading,
 }: {
   id: string;
   projects: Project[];
@@ -91,6 +92,7 @@ export function Composer({
   settings?: SharedSettings;
   held?: MachineHeld;
   backRef?: MutableRefObject<() => boolean>;
+  heading?: (provider: SessionProvider) => ReactNode;
 }) {
   const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine, projectId: initialProject, name: initialName, pr: initialPr }, keep);
@@ -292,6 +294,7 @@ export function Composer({
 
   return (
     <>
+      {heading?.(provider)}
       <form
         onSubmit={(event) => {
           event.preventDefault();
