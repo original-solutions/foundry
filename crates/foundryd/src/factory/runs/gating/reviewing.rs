@@ -1420,6 +1420,9 @@ impl Gate<'_, '_> {
         else {
             return Ok(());
         };
+        if super::session_wrote(&read, req) {
+            return Ok(());
+        }
         let Some(text) = read.text else {
             return Ok(());
         };
