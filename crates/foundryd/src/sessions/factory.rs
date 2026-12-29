@@ -6805,6 +6805,7 @@ exec "$agent" "$@""#;
                 .ok()
                 .and_then(|text| turns::Counts::parse(&text))
                 .map(|counts| counts.turn);
+            assert!(!f.turn_file(id, 1).exists());
             assert_ne!(counted, Some(1));
             assert_ne!(f.turn_of(id).map(|turn| turn.turn), Some(1));
         }
@@ -11668,6 +11669,30 @@ exec cat
                 })
                 .await;
                 assert_eq!(posted(&of("Stop"), named("Stop")).await, "{}");
+                until("the seat's turn to end", || {
+                    f.state(id) != Some(SessionState::Working)
+                })
+                .await;
+                assert!(!f.state(id).unwrap().is_ended());
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn an_idle_status_that_starts_after_the_prompt_ends_the_turn() {
+                let f = machine("0").await;
+                let id = seated(&f).await.unwrap();
+                f.shown(id, |t| value(t, "READY=").is_some()).await;
+                let prompt = &hooks_of(&f, id)["PreInvocation"][0]["command"];
+                let status = &written(&f, id, "settings.json")["statusLine"]["command"];
+
+                let prompted = json!({"hookEventName": "PreInvocation", "conversationId": "one"});
+                posted(prompt, prompted).await;
+                until("the seat to work", || {
+                    f.state(id) == Some(SessionState::Working)
+                })
+                .await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                posted(status, json!({"agent_state": "idle", "session_id": "one"})).await;
+
                 until("the seat's turn to end", || {
                     f.state(id) != Some(SessionState::Working)
                 })
