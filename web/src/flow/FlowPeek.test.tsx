@@ -637,6 +637,30 @@ describe("factory build session", () => {
   });
 });
 
+async function peekLive(start: Placed) {
+  function Live() {
+    const [shown, setShown] = useState(start);
+    useEffect(() => {
+      const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+      window.addEventListener("swap-card", take);
+      return () => window.removeEventListener("swap-card", take);
+    }, []);
+    return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
+  }
+  await renderApp(
+    withFleet(
+      <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+        <Shell.Provider value={noShell}>
+          <Live />
+        </Shell.Provider>
+      </FactoryContext.Provider>,
+      { connected: true },
+    ),
+    "/",
+  );
+  return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
+}
+
 describe("settle_from_foundry", () => {
   const RUN = "o__r__42__1";
   const FINDINGS = `/api/factory/runs/${RUN}/findings`;
@@ -679,6 +703,21 @@ describe("settle_from_foundry", () => {
     expect(daemon.reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([[SETTLE, { ids: ["c1", "c3"], reason: "known, tracked in #9" }]]);
     expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("starts the next run's findings with nothing picked and no reason, though it reuses a finding's id", async () => {
+    const next = "o__r__42__2";
+    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`/api/factory/runs/${next}/findings`]: says(finding("c1", { text: "the next run's c1 text" })) });
+    const live = await peekLive(stuck());
+    await block();
+    pick(/c1/);
+    because("known in the first run");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(false);
+    live.swap({ ...stuck({ run: next }), key: next });
+    expect(within(await block()).getByRole("listitem").textContent).toContain("the next run's c1 text");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2136,30 +2175,6 @@ describe("flow peek director", () => {
     await new Promise((done) => setTimeout(done, 50));
     expect(daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url)).toEqual(["/api/attention/n1/send"]);
   });
-
-  async function peekLive(start: Placed) {
-    function Live() {
-      const [shown, setShown] = useState(start);
-      useEffect(() => {
-        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
-        window.addEventListener("swap-card", take);
-        return () => window.removeEventListener("swap-card", take);
-      }, []);
-      return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
-    }
-    await renderApp(
-      withFleet(
-        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
-          <Shell.Provider value={noShell}>
-            <Live />
-          </Shell.Provider>
-        </FactoryContext.Provider>,
-        { connected: true },
-      ),
-      "/",
-    );
-    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
-  }
 
   it("offers Send answer again in the foot, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
