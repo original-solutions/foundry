@@ -31,7 +31,8 @@ use futures::future::BoxFuture;
 
 use super::message::Message;
 use super::{
-    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, has_ended, lock, turns,
+    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, grok, has_ended, lock,
+    turns,
 };
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
@@ -52,10 +53,12 @@ pub(super) const TRANSCRIPT: &str = "transcript";
 pub(super) const DONE: &str = "done";
 pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
+pub(super) const SEAT_REFUSALS_OF_CHECK: &str = "council-refused-by-check";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
+const HOOK_CONFIG: &str = "hook.curl";
 
 /// What a caller of [`Sessions::send_factory`] or [`Sessions::start_factory`] gives as the
 /// `body_path` of a `messages` builder. The worker replaces every one in the line with the
@@ -469,9 +472,11 @@ impl SeatFiles {
         &self,
         worktree: &Path,
         prompt: Option<String>,
+        first_message: impl Fn(&str, &Path) -> Result<String, SessionError>,
     ) -> Result<SeatStart, SessionError> {
         let place = self.write(worktree)?;
-        let first = prompt.map(|line| place.first_line(&place.with_body(line)));
+        let first = prompt
+            .map(|line| first_message(&place.with_body(line), &place.messages.join("first.md")));
         Ok(SeatStart {
             first: first.transpose()?,
             messages: place.messages,
@@ -598,6 +603,69 @@ impl BuildSources {
     }
 }
 
+pub(super) struct GrokSeat {
+    pub files: SeatFiles,
+    pub id: SessionId,
+    pub resumed: Option<SessionId>,
+    pub dir: PathBuf,
+    pub home: PathBuf,
+    pub worktree: PathBuf,
+    pub effort: String,
+    pub hook_url: String,
+    pub token: String,
+}
+
+pub(super) struct GrokPlace {
+    pub messages: PathBuf,
+    pub first: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl GrokSeat {
+    pub(super) fn write(&self, prompt: Option<String>) -> Result<GrokPlace, SessionError> {
+        let home = std::fs::canonicalize(&self.home).map_err(|source| SessionError::Io {
+            what: format!("{}: resolve the account's folder", self.home.display()),
+            source,
+        })?;
+        let worktree = super::resolved_worktree(&self.worktree)?;
+        let SeatStart { messages, first } =
+            self.files.prepare(&worktree, prompt, grok::first_message)?;
+        let own = messages.parent().unwrap_or(&messages);
+        let config = hook_config(own);
+        claude::write_curl_config(&config, &self.hook_url, &self.token)?;
+        grok::write_hooks(&home)?;
+        grok::write_seat_hooks(&home)?;
+        let begun = match self.resumed {
+            Some(from) => grok::Seat::kept(&home, from).map(|seat| seat.first),
+            None => Some(self.id),
+        };
+        let begun = begun.ok_or_else(|| seat_record_gone("Grok record"))?;
+        let begun_in = (begun != self.id)
+            .then(|| claude::private_dir(&folder(&self.dir, begun).join(MESSAGES)))
+            .transpose()?;
+        grok::write_seat_profile(&home, self.id, &worktree, &messages, begun_in.as_deref())?;
+        grok::Seat {
+            effort: self.effort.clone(),
+            first: begun,
+        }
+        .keep(&home, self.id)?;
+        let refusals = grok::seat_refusals(&home, self.id);
+        claude::write_new_private(
+            &own.join(SEAT_REFUSALS_OF_CHECK),
+            refusals.as_os_str().as_bytes(),
+        )?;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let mut env = grok::env(&home);
+        env.push((grok::HOOK_CONFIG.to_owned(), text(&config)));
+        env.push((grok::SEAT.to_owned(), text(&refusals)));
+        Ok(GrokPlace {
+            first,
+            env,
+            messages,
+        })
+    }
+}
+
 impl BuildListed {
     pub(super) fn bounds<'a>(&'a self, messages: &'a str) -> codex::Bounds<'a> {
         codex::Bounds::Build {
@@ -691,8 +759,21 @@ fn canonical(folder: &Path) -> Result<PathBuf, SessionError> {
     })
 }
 
+fn seat_record_gone(record: &str) -> SessionError {
+    SessionError::Refused(format!(
+        "this council seat's {record} is gone, so it cannot be resumed."
+    ))
+}
+
+pub(super) fn hook_config(folder: &Path) -> PathBuf {
+    folder.join(HOOK_CONFIG)
+}
+
 fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
-    if !matches!(provider, Provider::Codex | Provider::Antigravity) {
+    if !matches!(
+        provider,
+        Provider::Codex | Provider::Grok | Provider::Antigravity
+    ) {
         return Ok(folder);
     }
     std::fs::canonicalize(&folder).map_err(|source| SessionError::Io {
@@ -744,6 +825,22 @@ fn refusals_in(path: &Path) -> u32 {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(_) => u32::MAX,
+    }
+}
+
+fn all_refusals_in(folder: &Path) -> u32 {
+    refusals_in(&seat_refusals(folder)).saturating_add(refusals_of_check(folder))
+}
+
+fn refusals_of_check(folder: &Path) -> u32 {
+    let noted = match std::fs::read(folder.join(SEAT_REFUSALS_OF_CHECK)) {
+        Ok(named) => PathBuf::from(OsString::from_vec(named)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(_) => return u32::MAX,
+    };
+    match std::fs::symlink_metadata(&noted) {
+        Ok(found) if found.is_file() => refusals_in(&noted),
+        _ => u32::MAX,
     }
 }
 
@@ -1486,35 +1583,58 @@ pub(super) async fn resumed_seat(
     resume: &Resume,
 ) -> Result<Option<FactoryLaunch>, SessionError> {
     if resume.provider == Provider::Antigravity {
-        let mark = folder(&inner.dir, resume.from).join(MARK);
-        if blocking(move || mark.try_exists().unwrap_or(true)).await? {
+        let (data, from) = (inner.data.clone(), resume.from);
+        let mark = folder(&inner.dir, from).join(MARK);
+        let was_a_seat = move || {
+            mark.try_exists().unwrap_or(true) || super::antigravity::is_a_seats(&data, from)
+        };
+        if blocking(was_a_seat).await? {
             return Err(SessionError::Refused(
                 "an Antigravity council seat cannot be resumed.".into(),
             ));
         }
     }
-    let (Provider::Codex, Some(account)) = (resume.provider, &resume.account) else {
+    let Some(account) = &resume.account else {
         return Ok(None);
+    };
+    let (provider, from, home) = (
+        resume.provider,
+        resume.from,
+        PathBuf::from(&account.directory),
+    );
+    let record = match provider {
+        Provider::Codex => "Codex profile",
+        Provider::Grok => "Grok record",
+        _ => return Ok(None),
     };
     let workspace = resume.workspace;
     let generation = inner.ends_so_far(workspace);
-    let profile = codex::profile_path(Path::new(&account.directory), resume.from);
-    let mark = folder(&inner.dir, resume.from).join(MARK);
+    let mark = folder(&inner.dir, from).join(MARK);
     let (seat, effort) = blocking(move || {
-        let build = codex::is_a_builds(&profile) || is_a_builds(&mark);
-        let seat = codex::is_a_seats(&profile) || (!build && mark.try_exists().unwrap_or(true));
-        (seat, codex::effort_of(&profile))
+        let (seat, build, effort) = if provider == Provider::Grok {
+            let kept = grok::Seat::kept(&home, from);
+            (
+                grok::is_a_seats(&home, from),
+                false,
+                kept.map(|seat| seat.effort),
+            )
+        } else {
+            let profile = codex::profile_path(&home, from);
+            (
+                codex::is_a_seats(&profile),
+                codex::is_a_builds(&profile) || is_a_builds(&mark),
+                codex::effort_of(&profile),
+            )
+        };
+        let seat = seat || (!build && mark.try_exists().unwrap_or(true));
+        (seat, effort)
     })
     .await?;
     if !seat {
         return Ok(None);
     }
     may_start(inner, worktree, None).await?;
-    let effort = effort.ok_or_else(|| {
-        SessionError::Refused(
-            "this council seat's Codex profile is gone, so it cannot be resumed.".into(),
-        )
-    })?;
+    let effort = effort.ok_or_else(|| seat_record_gone(record))?;
     let project = inner
         .on_store(move |store| store.workspace(workspace))
         .await?
@@ -1825,6 +1945,10 @@ impl Sessions {
             .map(drop)
     }
 
+    pub async fn grok_seat_ready(&self) -> Result<(), SessionError> {
+        self.inner.login.choose_grok_for_a_seat().await.map(drop)
+    }
+
     pub async fn antigravity_factory_ready(&self) -> Result<(), SessionError> {
         self.inner.antigravity_seat_env().await.map(drop)
     }
@@ -1833,7 +1957,7 @@ impl Sessions {
         if !lock(&self.inner.factory).seats.contains_key(&session) {
             return 0;
         }
-        refusals_in(&seat_refusals(&folder(&self.inner.dir, session)))
+        all_refusals_in(&folder(&self.inner.dir, session))
     }
 
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
@@ -11804,14 +11928,22 @@ exec cat
             }
 
             async fn seated(f: &Fx) -> Result<SessionId, SessionError> {
+                seated_in(f, WorkspaceId::random(), ProjectId::random()).await
+            }
+
+            async fn seated_in(
+                f: &Fx,
+                workspace: WorkspaceId,
+                project: ProjectId,
+            ) -> Result<SessionId, SessionError> {
                 let start = CouncilStart {
                     provider: Provider::Antigravity,
                     effort: String::new(),
-                    ..seat(ProjectId::random())
+                    ..seat(project)
                 };
                 f.sessions
                     .start_council_session(
-                        WorkspaceId::random(),
+                        workspace,
                         f.worktree.path(),
                         start,
                         Message {
@@ -12130,6 +12262,48 @@ exec cat
                 assert!(matches!(allowed, Ok(None)));
             }
 
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_whose_workspace_was_archived_is_still_never_resumed() {
+                let mut f = machine("0").await;
+                let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+                let id = seated_in(&f, workspace, project).await.unwrap();
+                let own = folder(&f.sessions_dir(), id);
+                f.sessions.end_factory(workspace).await.unwrap();
+                f.archive(workspace, project, true);
+                until("the seat's folder to go", || !own.exists()).await;
+                let resume = Resume {
+                    provider: Provider::Antigravity,
+                    ..resume_of(workspace, id)
+                };
+
+                for restarted in [false, true] {
+                    if restarted {
+                        f.restart().await;
+                        tokio::time::sleep(SWEEP_EVERY * 2).await;
+                    }
+                    let refused = resumed_seat(&f.sessions.inner, f.worktree.path(), &resume).await;
+
+                    let Err(SessionError::Refused(said)) = refused else {
+                        panic!("restarted: {restarted}, a swept Antigravity seat was resumed");
+                    };
+                    assert_eq!(said, "an Antigravity council seat cannot be resumed.");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn a_seat_that_cannot_be_marked_does_not_start() {
+                let f = machine("0").await;
+                std::fs::write(f.data.path().join("agy"), "").unwrap();
+
+                let refused = seated(&f).await;
+
+                assert!(
+                    matches!(refused, Err(SessionError::Io { .. })),
+                    "{refused:?}"
+                );
+                f.assert_nothing_left(&f.sessions, ProjectId::random());
+            }
+
             #[test]
             fn a_follow_ups_path_is_the_one_an_antigravity_seats_settings_allow() {
                 let data = tempfile::tempdir().unwrap();
@@ -12189,6 +12363,44 @@ exec cat
             })
             .await;
             f.state(id)
+        }
+
+        #[test]
+        fn a_refusal_the_check_noted_in_its_own_file_is_counted_with_the_daemons() {
+            let kept = tempfile::tempdir().unwrap();
+            let folder = kept.path().join("seat");
+            std::fs::create_dir(&folder).unwrap();
+            let by_check = kept.path().join("by-check");
+            note_refusal(&seat_refusals(&folder)).unwrap();
+            assert_eq!(all_refusals_in(&folder), 1);
+            let named = folder.join(SEAT_REFUSALS_OF_CHECK);
+            std::fs::write(named, by_check.as_os_str().as_bytes()).unwrap();
+            std::fs::write(&by_check, "").unwrap();
+            assert_eq!(all_refusals_in(&folder), 1);
+            note_refusal(&by_check).unwrap();
+            note_refusal(&by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), 3);
+        }
+
+        #[test]
+        fn a_check_whose_own_file_is_no_plain_file_counts_as_refused() {
+            let kept = tempfile::tempdir().unwrap();
+            let folder = kept.path().join("seat");
+            std::fs::create_dir(&folder).unwrap();
+            let by_check = kept.path().join("by-check");
+            let named = folder.join(SEAT_REFUSALS_OF_CHECK);
+            std::fs::write(&named, by_check.as_os_str().as_bytes()).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            let empty = kept.path().join("empty");
+            std::fs::write(&empty, "").unwrap();
+            std::os::unix::fs::symlink(&empty, &by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            std::fs::remove_file(&by_check).unwrap();
+            std::fs::create_dir(&by_check).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
+            std::fs::remove_file(&named).unwrap();
+            std::fs::create_dir(&named).unwrap();
+            assert_eq!(all_refusals_in(&folder), u32::MAX);
         }
 
         #[tokio::test]

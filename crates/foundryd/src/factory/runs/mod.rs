@@ -40,6 +40,7 @@ pub mod gating;
 pub mod merging;
 pub mod progress;
 pub mod question;
+mod redraft;
 pub mod release_managing;
 pub mod resume;
 pub mod resumed;
@@ -85,6 +86,13 @@ use crate::sessions::result_line::SAID_STUCK;
 use crate::store::StoreError;
 use crate::store::factory::StoredResumeAsk;
 use progress::{Current, Seen, SendTries};
+
+fn not_this_steps_state(run: &RunId, state: Option<State>) -> String {
+    format!(
+        "run {run} is in state {}, which another step owns",
+        state.map_or("none", State::name)
+    )
+}
 
 /// What a step of a run can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -1271,7 +1279,7 @@ pub(super) fn pending_send<'a>(seen: &'a Seen, key: &str) -> Option<&'a str> {
 
 pub(super) fn pending_forward(seen: &Seen) -> Option<String> {
     pending_send(seen, "")
-        .filter(|key| key.starts_with("forward-"))
+        .filter(|key| crate::factory::ledger::steps::is_forward(key))
         .map(str::to_owned)
 }
 

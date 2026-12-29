@@ -343,7 +343,7 @@ tester.run("one-rule-owners: the keys that send", rule, {
 const icon = [{ messageId: "icon" }];
 const drawn = "/repo/web/src/Toasts.tsx";
 
-tester.run("one-rule-owners: the close and more icons", rule, {
+tester.run("one-rule-owners: the close, more, sun and moon icons", rule, {
   valid: [
     { code: 'const x = <CloseIcon size="size-3.5" />;', filename: drawn },
     { code: 'const x = <path d="M4 4l8 8" />;', filename: drawn },
@@ -355,7 +355,37 @@ tester.run("one-rule-owners: the close and more icons", rule, {
     { code: 'const x = <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />;', filename: drawn, errors: icon },
     { code: 'const x = <path d={"M4 4l8 8 M12 4l-8 8"} />;', filename: drawn, errors: icon },
     { code: 'const x = <circle cx="12.5" cy="8" r="1.25" />;', filename: drawn, errors: icon },
+    { code: 'const x = <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3" strokeLinecap="round" />;', filename: drawn, errors: icon },
+    { code: 'const x = <path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1Z" />;', filename: drawn, errors: icon },
     { code: "const x = <circle cy={8} cx={12.5} r={1.25} />;", filename: "/repo/web/src/flow/icons.tsx", errors: icon },
+  ],
+});
+
+const offlineName = [{ messageId: "offlineName" }];
+
+tester.run("one-rule-owners: the name of a machine that is offline", rule, {
+  valid: [
+    { code: "offlineNamed(machine.name, machine.status === 'offline');", filename: drawn },
+    { code: "const said = `${name} is offline`;", filename: drawn },
+    { code: "const said = `${name} (offline)`;", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "const said = m.online ? m.name : `${m.name} (offline)`;", filename: drawn, errors: offlineName },
+    { code: 'const said = m.name + " (offline)";', filename: "/repo/web/src/flow/fleet.ts", errors: offlineName },
+    { code: "const x = <option>{m.name} (offline)</option>;", filename: drawn, errors: offlineName },
+  ],
+});
+
+const repeatOptions = [{ messageId: "repeatOptions" }];
+
+tester.run("one-rule-owners: how often a schedule repeats", rule, {
+  valid: [
+    { code: 'const x = <select><option value="">Don\'t repeat</option><RepeatOptions /></select>;', filename: drawn },
+    { code: 'const x = <option value="weekday">Weekdays</option>;', filename: "/repo/web/src/ScheduleFields.tsx" },
+  ],
+  invalid: [
+    { code: 'const x = <option value="weekday">Weekdays</option>;', filename: drawn, errors: repeatOptions },
+    { code: 'const x = <option value={"weekday"}>Mon to Fri</option>;', filename: drawn, errors: repeatOptions },
   ],
 });
 

@@ -8,7 +8,7 @@ use foundry_proto::record::Workspace;
 use super::cleanups::Cause;
 use super::{
     Inner, ONE_WORKER_PER_CORE, WorkspaceError, as_worktree, fold, holds_project, legacy_able,
-    same_folder, settle::Settled, worktrees_in,
+    same_folder, settle::Settled,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,10 +100,7 @@ impl Inner {
         if !tokio::fs::try_exists(&clone).await? || !self.has_ref(&clone, &reference).await? {
             return Ok(Restored::Refused(Refusal::BranchGone(branch)));
         }
-        let list = self
-            .git(&clone, "worktree", ["list", "--porcelain"])
-            .await?;
-        let listed = worktrees_in(&list);
+        let listed = self.worktrees(&clone).await?;
         let wanted = fold(&branch);
         if self
             .live_branches(project)

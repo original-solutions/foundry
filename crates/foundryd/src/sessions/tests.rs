@@ -19332,6 +19332,678 @@ mod grok_sessions {
         assert_eq!(held(&grok.f, &record).status, AccountStatus::Failed);
     }
 
+    mod grok_seat {
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+        use crate::factory::council::SEAT_LINE;
+        use crate::factory::messages::Message;
+        use crate::sessions::factory::{CouncilStart, MARK};
+
+        const BRIEF: &str = "the brief";
+        const TOKENS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+
+        struct Seats {
+            grok: Grok,
+            workspace: WorkspaceId,
+            project: ProjectId,
+        }
+
+        fn script(then: &str) -> String {
+            let mut script = "- print_cwd\n- print_args\n".to_owned();
+            for name in ["GROK_HOME", grok::HOOK_CONFIG, grok::SEAT]
+                .iter()
+                .chain(&TOKENS)
+                .chain(&NEVER_SET)
+            {
+                script.push_str(&format!("- print_env: {name}\n"));
+            }
+            script + "- print: script-done\n" + then
+        }
+
+        impl Seats {
+            async fn new(script: &str) -> Self {
+                let seats = Self {
+                    grok: Grok::new(script).await,
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                };
+                let owner = seats.grok.f.me;
+                let write = |version| {
+                    AnyRecord::Workspace(Record {
+                        owner,
+                        version,
+                        deleted: false,
+                        body: Workspace {
+                            id: seats.workspace,
+                            project: seats.project,
+                            name: "w".into(),
+                            branch: "feature".into(),
+                            base: "main".into(),
+                            setup: None,
+                        },
+                    })
+                };
+                seats.grok.f.store.lock().unwrap().write_own(write).unwrap();
+                seats
+            }
+
+            async fn try_start(&self) -> Result<SessionId, SessionError> {
+                let start = CouncilStart {
+                    provider: Provider::Grok,
+                    project: self.project,
+                    lens: CouncilLens::Correctness,
+                    model: MODEL.into(),
+                    effort: "high".into(),
+                };
+                let brief = Message::new(SEAT_LINE.to_owned(), BRIEF.to_owned());
+                let f = &self.grok.f;
+                f.sessions
+                    .start_council_session(self.workspace, f.worktree.path(), start, brief)
+                    .await
+            }
+
+            fn folder(&self, id: SessionId) -> PathBuf {
+                let sessions = self.grok.f.data.path().canonicalize().unwrap();
+                sessions.join("sessions").join(id.to_string())
+            }
+
+            fn messages(&self, id: SessionId) -> PathBuf {
+                self.folder(id).join("messages")
+            }
+
+            fn once(&self, record: &AccountRecord) -> SessionId {
+                self.begun_in(record, None)
+            }
+
+            fn begun_in(&self, record: &AccountRecord, first: Option<SessionId>) -> SessionId {
+                let body = Session {
+                    workspace: self.workspace,
+                    model: MODEL.into(),
+                    ..self.grok.ended_on(record)
+                };
+                let old = put(&self.grok.f, self.grok.f.me, false, body);
+                let kept = grok::Seat {
+                    effort: "high".into(),
+                    first: first.unwrap_or(old),
+                };
+                kept.keep(Path::new(&record.directory), old).unwrap();
+                old
+            }
+
+            fn profile(&self, id: SessionId, home: &Path, first: Option<SessionId>) -> toml::Value {
+                let text = |path: &Path| toml::Value::from(path.to_string_lossy().into_owned());
+                let worktree = self.grok.f.worktree.path().canonicalize().unwrap();
+                let mut read = vec![text(&worktree), text(&self.folder(id))];
+                read.extend(first.map(|first| text(&self.messages(first))));
+                let home = home.canonicalize().unwrap();
+                let write = vec![text(&home.join("vendor"))];
+                toml::toml! {
+                    [profiles.foundry-seat]
+                    extends = "strict"
+                    restrict_network = false
+                    workspace_write = false
+                    read_only = (toml::Value::Array(read))
+                    read_write = (toml::Value::Array(write))
+                }
+                .into()
+            }
+
+            fn kept(home: &Path, id: SessionId) -> PathBuf {
+                home.join("vendor/foundry-seats").join(id.to_string())
+            }
+
+            fn one_to_go_and_one_to_stay(&self, goes: Session, stays: Session) -> [SessionId; 2] {
+                let ids = [goes.id, stays.id];
+                for body in [goes, stays] {
+                    let home = PathBuf::from(&body.account.as_ref().unwrap().directory);
+                    let id = put(&self.grok.f, self.grok.f.me, false, body);
+                    let effort = "high".to_owned();
+                    grok::Seat { effort, first: id }.keep(&home, id).unwrap();
+                    std::fs::create_dir_all(Self::kept(&home, id)).unwrap();
+                }
+                ids
+            }
+
+            fn written(&self, id: SessionId) -> toml::Value {
+                let path = self.messages(id).join(".grok/sandbox.toml");
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+                let text = std::fs::read_to_string(path).unwrap();
+                toml::Value::Table(text.parse().unwrap())
+            }
+
+            async fn assert_a_seat(&self, id: SessionId, home: &Path, rest: &[&str]) -> Shown {
+                let shown = self.grok.printed(id).await;
+                let args = shown.args();
+                let from = args.iter().position(|arg| arg == "--trust").unwrap();
+                let wanted = [
+                    "--trust",
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--tools",
+                    "read_file,grep,list_dir",
+                    "--disable-web-search",
+                    "--no-memory",
+                    "--no-subagents",
+                    "--no-plan",
+                    "--sandbox",
+                    "foundry-seat",
+                    "-m",
+                    MODEL,
+                    "--effort",
+                    "high",
+                ];
+                assert_eq!(args[from..][..wanted.len()], wanted);
+                let last = &args[from + wanted.len()..];
+                assert_eq!(last.len(), rest.len(), "{args:?}");
+                for (arg, holds) in last.iter().zip(rest) {
+                    assert!(arg.contains(holds), "{args:?}");
+                }
+                let printed = |name: &str| {
+                    let lines = shown.text.lines().map(str::trim_end);
+                    let mut found = lines.filter_map(|line| line.strip_prefix(name));
+                    found
+                        .next()
+                        .unwrap_or_else(|| panic!("{name} {}", shown.text))
+                        .to_owned()
+                };
+                let folder = self.folder(id);
+                let text = |path: &Path| path.to_string_lossy().into_owned();
+                assert_eq!(printed("CWD="), text(&self.messages(id)));
+                assert_eq!(printed("GROK_HOME="), text(&home.canonicalize().unwrap()));
+                assert_eq!(
+                    printed("FOUNDRY_HOOK_CONFIG="),
+                    text(&folder.join("hook.curl"))
+                );
+                let refusals =
+                    Self::kept(&home.canonicalize().unwrap(), id).join("council-refused");
+                assert_eq!(printed("FOUNDRY_SEAT="), text(&refusals));
+                assert_eq!(std::fs::read(&refusals).unwrap(), b"");
+                for name in TOKENS.iter().chain(&NEVER_SET) {
+                    assert_eq!(printed(name), " unset", "{name}");
+                }
+                assert!(home.join("hooks/foundry-seat.json").is_file());
+                assert!(home.join("hooks/foundry-seat.sh").is_file());
+                assert!(home.join("hooks/foundry.json").is_file());
+                assert!(home.join("vendor").is_dir());
+                assert!(!crate::skills::folder(self.grok.f.data.path(), id).exists());
+                let sessions = &self.grok.f.sessions;
+                assert!(sessions.is_gate_session(id));
+                assert_eq!(sessions.is_factory(id), Some(self.project));
+                assert!(lock(&sessions.inner.factory).seats.contains_key(&id));
+                shown
+            }
+        }
+
+        #[tokio::test]
+        async fn a_seat_starts_in_its_messages_folder_with_its_command_and_no_github_token() {
+            let seats = Seats::new(&script(WAITS)).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+
+            let id = seats.try_start().await.unwrap();
+
+            let folder = seats.messages(id);
+            let folder = folder.to_string_lossy();
+            seats.assert_a_seat(id, home, &[&folder]).await;
+            assert_eq!(seats.written(id), seats.profile(id, home, None));
+            let body = seats.grok.f.record(id).unwrap().body;
+            assert_eq!(body.provider, Provider::Grok);
+            assert_eq!(body.account, bound(&record.identity, &record.directory));
+            let bodies: Vec<String> = std::fs::read_dir(&*folder)
+                .unwrap()
+                .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+                .collect();
+            assert!(bodies.iter().any(|body| body == BRIEF), "{bodies:?}");
+            let command = super::super::key_accounts::command(&seats.grok.f, id);
+            for name in TOKENS {
+                assert!(command.contains(&format!(" -u {name} ")), "{command}");
+            }
+            assert!(!command.contains(&seats.grok.f.token(id)), "{command}");
+        }
+
+        #[tokio::test]
+        async fn a_seat_takes_the_lowest_ready_account_of_this_machine() {
+            let seats = Seats::new(WAITS).await;
+            seats.grok.account("a-failed", AccountStatus::Failed);
+            seats.grok.account("c", AccountStatus::Ready);
+            let lowest = seats.grok.account("b", AccountStatus::Ready);
+
+            let id = seats.try_start().await.unwrap();
+
+            let body = seats.grok.f.record(id).unwrap().body;
+            assert_eq!(body.account, bound(&lowest.identity, &lowest.directory));
+        }
+
+        #[tokio::test]
+        async fn a_seat_passes_over_a_ready_account_whose_sign_in_file_is_gone() {
+            let seats = Seats::new(WAITS).await;
+            let gone = seats.grok.account("a", AccountStatus::Ready);
+            std::fs::remove_file(Path::new(&gone.directory).join("auth.json")).unwrap();
+
+            let refused = seats.grok.f.sessions.grok_seat_ready().await;
+
+            assert_eq!(account_refusal(refused).0, "account_signed_out");
+            let signed_in = seats.grok.account("b", AccountStatus::Ready);
+            seats.grok.f.sessions.grok_seat_ready().await.unwrap();
+            let id = seats.try_start().await.unwrap();
+            let body = seats.grok.f.record(id).unwrap().body;
+            assert_eq!(
+                body.account,
+                bound(&signed_in.identity, &signed_in.directory)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_seat_with_no_ready_account_is_refused_and_leaves_nothing() {
+            let seats = Seats::new(WAITS).await;
+            let refused = account_refusal(seats.try_start().await);
+            assert_eq!(refused.0, "no_account");
+            assert_eq!(
+                seats
+                    .grok
+                    .f
+                    .sessions
+                    .grok_seat_ready()
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                refused.1
+            );
+
+            seats.grok.account("out", AccountStatus::SignedOut);
+            let refused = account_refusal(seats.try_start().await);
+            assert_eq!(refused.0, "account_signed_out");
+            assert!(seats.grok.f.sessions.grok_seat_ready().await.is_err());
+            assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
+
+            seats.grok.account("work", AccountStatus::Ready);
+            seats.grok.f.sessions.grok_seat_ready().await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_seat_is_refused_when_the_accounts_own_profile_would_outrank_its_own() {
+            for own in ["[profiles.foundry-seat]\nextends = \"off\"\n", "not toml ["] {
+                let seats = Seats::new(WAITS).await;
+                let record = seats.grok.account("work", AccountStatus::Ready);
+                let home = Path::new(&record.directory);
+                std::fs::write(home.join("sandbox.toml"), own).unwrap();
+
+                let refused = seats.try_start().await.unwrap_err().to_string();
+
+                assert!(refused.contains("sandbox.toml"), "{refused}");
+                assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
+                assert_eq!(files_in(home.join("foundry-seats")), 0);
+                assert!(!home.join("vendor/foundry-seats").exists());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_record_cannot_be_kept_leaves_nothing_in_its_accounts_folder() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            std::fs::write(home.join("foundry-seats"), "").unwrap();
+
+            let refused = seats.try_start().await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Io { .. })),
+                "{refused:?}"
+            );
+            assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
+            assert_eq!(files_in(home.join("vendor/foundry-seats")), 0);
+        }
+
+        #[tokio::test]
+        async fn a_seat_ended_while_it_starts_leaves_nothing_in_its_accounts_folder() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            let launch = factory::FactoryLaunch {
+                provider: Provider::Grok,
+                id: SessionId::random(),
+                mark: factory::Mark {
+                    owner: factory::MarkOwner::Project(seats.project),
+                    kind: None,
+                },
+                effort: "high".into(),
+                env: Vec::new(),
+                generation: 1,
+                first_body: None,
+                comment: None,
+                args: factory::FactoryArgs::Council,
+                hub: None,
+                run: None,
+                suite_elsewhere: false,
+            };
+            let f = &seats.grok.f;
+
+            let ended = f
+                .sessions
+                .inner
+                .clone()
+                .start_kind(
+                    seats.workspace,
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    Kind::Gate(&launch),
+                )
+                .await;
+
+            assert!(matches!(ended, Err(SessionError::Ended)), "{ended:?}");
+            assert!(home.join("foundry-seats").is_dir());
+            assert_eq!(files_in(home.join("foundry-seats")), 0);
+            assert_eq!(files_in(home.join("vendor/foundry-seats")), 0);
+        }
+
+        #[tokio::test]
+        async fn a_seat_that_ended_is_resumed_as_a_seat_with_the_same_profile_name() {
+            let seats = Seats::new(&script("- wait_prompt\n- wait_line: \"\"\n- exit: 0\n")).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            let old = seats.try_start().await.unwrap();
+            let f = &seats.grok.f;
+            f.until_state(old, SessionState::Working).await;
+            let conversation = seats.grok.conversation(old).expect("a conversation");
+            f.enter(old).await;
+            f.until_state(old, SessionState::Finished).await;
+            until("the seat's files to go", || f.files_gone(old)).await;
+
+            let outcome = resumed(f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(f, old).unwrap().body.id;
+            seats
+                .assert_a_seat(new, home, &["--resume", &conversation])
+                .await;
+            assert_eq!(seats.written(new), seats.profile(new, home, Some(old)));
+        }
+
+        #[tokio::test]
+        async fn a_seat_resumed_twice_still_reads_the_folder_its_conversation_began_in() {
+            let seats = Seats::new(&script(WAITS)).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            let began = SessionId::random();
+            let old = seats.begun_in(&record, Some(began));
+            assert!(!seats.messages(began).exists());
+
+            let outcome = resumed(&seats.grok.f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(&seats.grok.f, old).unwrap().body.id;
+            seats
+                .assert_a_seat(new, home, &["--resume", "conv-a"])
+                .await;
+            assert!(seats.messages(began).is_dir());
+            assert_eq!(seats.written(new), seats.profile(new, home, Some(began)));
+            assert_eq!(grok::Seat::kept(home, new).unwrap().first, began);
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_record_is_gone_is_never_resumed_as_a_persons_session() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let old = seats.once(&record);
+            let home = Path::new(&record.directory);
+            std::fs::remove_dir_all(home.join("foundry-seats")).unwrap();
+            assert!(!grok::is_a_seats(home, old));
+            std::fs::create_dir_all(seats.folder(old)).unwrap();
+            let mark = seats.folder(old).join(MARK);
+            std::fs::write(mark, seats.project.to_string()).unwrap();
+
+            let refused = resumed(&seats.grok.f, old).await;
+
+            let Err(SessionError::Refused(said)) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                said,
+                "this council seat's Grok record is gone, so it cannot be resumed."
+            );
+            assert!(replacement(&seats.grok.f, old).is_none());
+        }
+
+        #[tokio::test]
+        async fn a_seats_record_goes_when_its_settled_session_expires() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let expired = Session {
+                since: Some(1),
+                ..seats.grok.ended_on(&record)
+            };
+            let [gone, stays] =
+                seats.one_to_go_and_one_to_stay(expired, seats.grok.ended_on(&record));
+            let home = Path::new(&record.directory);
+            assert!(grok::is_a_seats(home, gone));
+
+            seats.grok.f.sessions.expire_settled().await;
+
+            assert!(!grok::is_a_seats(home, gone));
+            assert!(grok::is_a_seats(home, stays));
+        }
+
+        #[tokio::test]
+        async fn a_seats_record_goes_when_its_settled_session_is_forgotten() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let [forgotten, stays] = [(), ()].map(|()| seats.grok.ended_on(&record));
+            let [gone, stays] = seats.one_to_go_and_one_to_stay(forgotten, stays);
+            let home = Path::new(&record.directory);
+
+            seats.grok.f.sessions.forget_settled(gone).await.unwrap();
+
+            assert!(!grok::is_a_seats(home, gone));
+            assert!(grok::is_a_seats(home, stays));
+        }
+
+        #[tokio::test]
+        async fn a_starting_daemon_removes_a_seats_record_that_no_session_has() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let stays = seats.once(&record);
+            let home = Path::new(&record.directory);
+            let gone = SessionId::random();
+            let effort = "high".to_owned();
+            grok::Seat {
+                effort,
+                first: gone,
+            }
+            .keep(home, gone)
+            .unwrap();
+            std::fs::create_dir_all(Seats::kept(home, gone)).unwrap();
+
+            seats.grok.f.sessions.adopt().await;
+
+            assert!(!grok::is_a_seats(home, gone));
+            assert!(grok::is_a_seats(home, stays));
+        }
+
+        #[tokio::test]
+        async fn a_manual_session_beside_a_seat_keeps_its_own_command() {
+            let seats = Seats::new(&script(WAITS)).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            seats.try_start().await.unwrap();
+
+            let id = seats.grok.start(&record, Some("fix it")).await;
+
+            let shown = seats.grok.printed(id).await;
+            assert!(
+                !shown
+                    .args()
+                    .iter()
+                    .any(|arg| arg == "--sandbox" || arg == "--tools")
+            );
+            assert!(shown.text.contains("FOUNDRY_SEAT unset"), "{}", shown.text);
+        }
+
+        #[tokio::test]
+        async fn a_seat_taken_up_after_a_restart_is_checked_and_has_its_curl_settings_again() {
+            let mut seats = Seats::new(PROMPTED).await;
+            seats.grok.account("work", AccountStatus::Ready);
+            let id = seats.try_start().await.unwrap();
+            seats.grok.f.until_state(id, SessionState::Working).await;
+            let own = seats.folder(id).join("hook.curl");
+            std::fs::write(&own, "stale").unwrap();
+            let f = &mut seats.grok.f;
+            let next = Sessions::new(
+                f.me,
+                f.store.clone(),
+                f.terminals.clone(),
+                f.data.path(),
+                f.sessions.inner.config.clone(),
+            )
+            .with_secrets(f.secrets.clone())
+            .with_folders(crate::workspaces::folder_in);
+            drop(std::mem::replace(&mut f.sessions, next));
+            Grok::holds(f);
+
+            served(f).await;
+            f.sessions.adopt().await;
+
+            assert_eq!(
+                std::fs::read_to_string(own).unwrap(),
+                std::fs::read_to_string(f.curl_file(id)).unwrap()
+            );
+            assert!(lock(&f.sessions.inner.factory).seats.contains_key(&id));
+        }
+
+        fn read(cwd: &Path, tool: &str, path: &Path) -> Value {
+            let input = json!({"target_file": path, "target_directory": path, "path": path});
+            event(
+                "PreToolUse",
+                "conv-a",
+                json!({"cwd": cwd, "tool_name": tool, "tool_input": input}),
+            )
+        }
+
+        async fn checked(
+            f: &Fixture,
+            id: SessionId,
+            payload: &Value,
+            asks: bool,
+        ) -> (StatusCode, Bytes) {
+            let mut headers = HeaderMap::new();
+            let token = format!("Bearer {}", f.token(id));
+            headers.insert("authorization", HeaderValue::from_str(&token).unwrap());
+            if asks {
+                headers.insert(
+                    grok::SEAT_CHECK,
+                    HeaderValue::from_static(grok::SEAT_CHECKED),
+                );
+            }
+            let answered = crate::sessions::hooks::hook(
+                State(f.sessions.inner.clone()),
+                ConnectInfo("127.0.0.1:40000".parse::<SocketAddr>().unwrap()),
+                UrlPath(id.to_string()),
+                headers,
+                Bytes::from(payload.to_string()),
+            )
+            .await;
+            let status = answered.status();
+            let body = axum::body::to_bytes(answered.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            (status, body)
+        }
+
+        fn decision(body: &[u8]) -> String {
+            let answer: Value = serde_json::from_slice(body).unwrap();
+            let decided = &answer["hookSpecificOutput"]["permissionDecision"];
+            decided
+                .as_str()
+                .unwrap_or_else(|| panic!("{answer}"))
+                .to_owned()
+        }
+
+        #[tokio::test]
+        async fn a_seats_read_is_allowed_or_denied_and_one_refusal_is_counted_once() {
+            let seats = Seats::new(PROMPTED).await;
+            seats.grok.account("work", AccountStatus::Ready);
+            let id = seats.try_start().await.unwrap();
+            let f = &seats.grok.f;
+            let inside = f.worktree.path().canonicalize().unwrap();
+            let cwd = seats.messages(id);
+
+            let payload = read(&cwd, "read_file", &inside);
+            let (status, body) = checked(f, id, &payload, true).await;
+            assert_eq!(
+                (status, decision(&body).as_str()),
+                (StatusCode::OK, "allow")
+            );
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+
+            for (at, (tool, path)) in [
+                ("read_file", Path::new("/etc/passwd")),
+                ("run_terminal_command", inside.as_path()),
+                ("server__tool", inside.as_path()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let payload = read(&cwd, tool, path);
+                let (status, body) = checked(f, id, &payload, false).await;
+                assert_eq!((status, body.len()), (StatusCode::NO_CONTENT, 0), "{tool}");
+                let (status, body) = checked(f, id, &payload, true).await;
+                assert_eq!((status, decision(&body).as_str()), (StatusCode::OK, "deny"));
+                assert_eq!(f.sessions.seat_reads_refused(id) as usize, at + 1, "{tool}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refusal_the_check_itself_noted_is_in_the_seats_count() {
+            let seats = Seats::new(PROMPTED).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let id = seats.try_start().await.unwrap();
+            let f = &seats.grok.f;
+            let cwd = seats.messages(id);
+            let payload = read(&cwd, "read_file", Path::new("/etc/passwd"));
+            checked(f, id, &payload, true).await;
+            let home = Path::new(&record.directory).canonicalize().unwrap();
+            let noted = Seats::kept(&home, id).join("council-refused");
+
+            std::fs::write(&noted, "refused\nrefused\n").unwrap();
+            assert_eq!(f.sessions.seat_reads_refused(id), 3);
+
+            std::fs::remove_file(&noted).unwrap();
+            assert_eq!(f.sessions.seat_reads_refused(id), u32::MAX);
+        }
+
+        #[tokio::test]
+        async fn a_seats_reply_is_its_turns_text() {
+            let seats = Seats::new(PROMPTED).await;
+            seats.grok.account("work", AccountStatus::Ready);
+            let id = seats.try_start().await.unwrap();
+            let f = &seats.grok.f;
+            let prompt = event("UserPromptSubmit", "conv-a", json!({"prompt": SEAT_LINE}));
+            let stop = json!({"reason": "end_turn", "last_assistant_message": "the review"});
+            let stop = event("Stop", "conv-a", stop);
+            for payload in [prompt, stop] {
+                let (status, _) = checked(f, id, &payload, false).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+
+            let said = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(said.message, "the review");
+            assert_eq!(said.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn a_manual_session_gets_no_decision_even_when_it_asks_for_one() {
+            let grok = Grok::new(PROMPTED).await;
+            let (_, id, _) = grok.at_work(AccountStatus::Ready).await;
+            let payload = read(Path::new("/"), "read_file", Path::new("/etc/passwd"));
+            for asks in [false, true] {
+                let answered = checked(&grok.f, id, &payload, asks).await;
+                assert_eq!(answered, (StatusCode::NO_CONTENT, Bytes::new()));
+            }
+        }
+    }
+
     mod what_a_start_looks_at {
         use super::*;
 

@@ -3995,3 +3995,109 @@ mod rules_still_copied_after_167 {
         }
     }
 }
+
+mod rules_still_copied_after_171 {
+    use super::*;
+
+    #[test]
+    fn a_pull_request_is_put_back_to_draft_and_judged_in_one_place() {
+        let runs: BTreeMap<String, usize> =
+            counted(|tokens| count(tokens, &["mark_pr_draft", "("]))
+                .into_iter()
+                .filter(|(path, _)| !path.starts_with("factory/github/"))
+                .collect();
+        assert_eq!(
+            runs,
+            pinned(&[("factory/runs/mod.rs", 4), ("factory/runs/redraft.rs", 1)]),
+            "ask redraft::redraft; runs/mod.rs makes the call, and applies an action that needs no answer"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["Event", "::", "PrSetDraft"]))
+                .get("factory/runs/redraft.rs"),
+            Some(&1)
+        );
+        for path in ["factory/runs/building.rs", "factory/runs/gating.rs"] {
+            assert_eq!(
+                counted(|tokens| count(tokens, &["PrSetDraft"])).get(path),
+                None,
+                "{path}: ask redraft::redraft"
+            );
+        }
+    }
+
+    fn reads_a_gates_machine(tokens: &[String]) -> usize {
+        count(tokens, &["req", ".", "machine", ".", "parse"])
+            + count(tokens, &["parse_machine", "(", "&", "req", ".", "machine"])
+    }
+
+    #[test]
+    fn a_gates_machine_is_read_in_one_place() {
+        assert_eq!(
+            counted(reads_a_gates_machine),
+            BTreeMap::new(),
+            "ask Req::target, or Req::machine_id for a machine of the fleet"
+        );
+        let as_an_id: BTreeMap<String, usize> =
+            counted(|tokens| count(tokens, &["parse_machine", "("]))
+                .into_iter()
+                .filter(|(path, _)| path.starts_with("factory/runs/gating"))
+                .collect();
+        assert_eq!(
+            as_an_id,
+            pinned(&[("factory/runs/gating.rs", 1)]),
+            "ask Req::machine_id"
+        );
+        assert_eq!(
+            files_with_string("the gate's machine {:?}"),
+            set(&["factory/runs/gating.rs"]),
+            "ask Req::target"
+        );
+    }
+
+    #[test]
+    fn each_way_to_read_a_gates_machine_is_seen() {
+        for source in [
+            "fn f() { let target: Target = req.machine.parse()?; }",
+            "fn f() { req\n.machine\n.parse::<Target>().is_ok() }",
+            "fn f() { parse_machine(&req.machine)?; }",
+        ] {
+            assert_eq!(reads_a_gates_machine(&code_tokens(source)), 1, "{source}");
+        }
+        assert_eq!(
+            reads_a_gates_machine(&code_tokens(
+                "fn f() { req.target()?; req.machine_id()?; seen.machine.parse(); parse_machine(machine); }"
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn a_state_another_step_owns_and_vimss_refusal_are_each_worded_in_one_place() {
+        assert_eq!(
+            files_with_string("which another step owns"),
+            set(&["factory/runs/mod.rs"]),
+            "ask runs::not_this_steps_state"
+        );
+        assert_eq!(
+            files_with_string("Vims refused it: "),
+            set(&["factory/vims/mod.rs"]),
+            "ask Refusal::said"
+        );
+    }
+
+    #[test]
+    fn git_lists_a_clones_worktrees_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["worktrees_in", "("])),
+            pinned(&[("workspaces/git.rs", 1), ("workspaces/mod.rs", 1)]),
+            "ask Inner::worktrees; mod.rs defines the reader"
+        );
+        assert_eq!(
+            strings_per_file(|text| text == "--porcelain")
+                .into_keys()
+                .collect::<BTreeSet<_>>(),
+            set(&["factory/lease.rs", "workspaces/git.rs"]),
+            "ask Inner::worktrees; lease.rs reads the answer of a push"
+        );
+    }
+}

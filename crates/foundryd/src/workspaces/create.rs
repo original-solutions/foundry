@@ -9,7 +9,6 @@ use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
     ReviewSettle, ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused,
     carried_logins, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
-    worktrees_in,
 };
 
 const ONLY_HERE_LISTED: usize = 10;
@@ -489,8 +488,9 @@ impl Inner {
                     .rev(clone, &format!("refs/remotes/origin/{name}^{{commit}}"))
                     .await?
                     .ok_or_else(|| WorkspaceError::UnknownBase(name.clone()))?;
-                let list = self.git(clone, "worktree", ["list", "--porcelain"]).await?;
-                let checked_out = worktrees_in(&list)
+                let checked_out = self
+                    .worktrees(clone)
+                    .await?
                     .iter()
                     .filter_map(|listed| listed.branch.as_deref())
                     .any(|b| fold(b) == fold(name))

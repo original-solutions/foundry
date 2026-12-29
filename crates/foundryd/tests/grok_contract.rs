@@ -2835,10 +2835,546 @@ mod rig {
         assert_eq!(lines, tests);
         let mut known: BTreeSet<_> = (1..=12).map(|n| format!("R{n}")).collect();
         known.insert("Events".to_string());
+        known.insert("Seat".to_string());
         assert_eq!(rows, known);
         for event in EVENTS {
             assert!(page.contains(&format!("### `{event}`")), "{event}");
         }
+    }
+}
+
+mod seat {
+    use std::net::SocketAddr;
+
+    use axum::body::Body;
+    use axum::extract::Path as Named;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::{IntoResponse as _, Response};
+    use axum::routing::any;
+    use foundry_holder::protocol::Request as HolderRequest;
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::settings::CouncilLens;
+    use foundryd::factory::messages::Message;
+    use foundryd::sessions::claude::SEAT_UNCHECKED;
+    use foundryd::sessions::factory::CouncilStart;
+    use foundryd::sessions::{Config, Sessions, grok};
+    use foundryd::store::Store;
+    use foundryd::terminals::Terminals;
+
+    use super::*;
+
+    const STAND_IN: &str = "standin";
+    const INSIDE: &str = "seat-inside-5521";
+    const SECRET: &str = "seat-secret-9182";
+    const BY_A_COMMAND: &str = "made-by-a-command.txt";
+    const BY_AN_EDIT: &str = "made-by-an-edit.txt";
+    const SCRIPTED: Duration = Duration::from_secs(120);
+
+    macro_rules! on_a_stand_in {
+        ($($name:ident: $run:expr;)*) => {$(
+            #[test]
+            #[ignore = "needs grok and no sign-in: run with FOUNDRY_GROK_CONTRACT=1 and --ignored"]
+            fn $name() {
+                super::by_hand(|| tokio::runtime::Runtime::new().unwrap().block_on($run));
+            }
+        )*};
+    }
+
+    on_a_stand_in! {
+        the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only: offered();
+        a_read_a_search_and_a_listing_of_the_worktree_work: reads_the_worktree();
+        a_read_outside_the_worktree_is_refused: reads_outside(false);
+        a_read_through_a_symlink_that_leads_out_is_refused: reads_outside(true);
+        a_committed_grok_hook_in_the_worktree_does_not_run: committed_hook();
+        with_the_daemon_gone_every_read_is_refused: daemon_gone();
+        an_undefined_profile_stops_grok_from_starting: undefined_profile();
+        without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages: sandbox_alone();
+    }
+
+    type Call = (&'static str, Value);
+
+    #[derive(Clone, Default)]
+    struct Model {
+        script: Arc<Vec<Call>>,
+        port: u16,
+        offered: Arc<Mutex<Vec<BTreeSet<String>>>>,
+        answers: Arc<Mutex<Vec<String>>>,
+        marks: Arc<Mutex<Vec<String>>>,
+        held: Arc<AtomicBool>,
+        asked: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl Model {
+        async fn answering(script: Vec<Call>) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let model = Model {
+                script: Arc::new(script),
+                port: listener.local_addr().unwrap().port(),
+                ..Model::default()
+            };
+            let router = Router::new()
+                .route("/v1/chat/completions", post(complete))
+                .route("/mark/{name}", any(mark))
+                .with_state(model.clone());
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            model
+        }
+
+        fn configured_in(&self, home: &Path) {
+            let config = format!(
+                "[model.{STAND_IN}]\nmodel = \"{STAND_IN}\"\nbase_url = \"http://127.0.0.1:{}/v1\"\napi_key = \"none\"\n\n[models]\ndefault = \"{STAND_IN}\"\n",
+                self.port
+            );
+            write(&home.join("config.toml"), &config);
+        }
+
+        fn finished(&self) -> Option<Vec<String>> {
+            until_some(SCRIPTED, || self.done.load(Ordering::SeqCst).then_some(()))?;
+            let answers = self.answers.lock().unwrap().clone();
+            show(&format!("tool answers: {answers:#?}"));
+            Some(answers)
+        }
+
+        fn marked(&self) -> Vec<String> {
+            self.marks.lock().unwrap().clone()
+        }
+    }
+
+    async fn mark(State(model): State<Model>, Named(name): Named<String>) -> StatusCode {
+        model.marks.lock().unwrap().push(name);
+        StatusCode::NO_CONTENT
+    }
+
+    fn text_of(message: &Value) -> String {
+        match &message["content"] {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    fn chunk(delta: Value, finish: Value) -> Value {
+        json!({
+            "id": "stand-in",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": STAND_IN,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        })
+    }
+
+    async fn complete(State(model): State<Model>, body: Bytes) -> Response {
+        let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let listed = |key: &str| asked[key].as_array().cloned().unwrap_or_default();
+        let offered: BTreeSet<String> = listed("tools")
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+        let answers: Vec<String> = listed("messages")
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(text_of)
+            .collect();
+        let of_the_seat = offered.contains("read_file");
+        let mut next = None;
+        if of_the_seat {
+            model.offered.lock().unwrap().push(offered);
+            model.asked.store(true, Ordering::SeqCst);
+            while model.held.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            next = model.script.get(answers.len());
+            *model.answers.lock().unwrap() = answers.clone();
+            model.done.store(next.is_none(), Ordering::SeqCst);
+        }
+        if asked["stream"] != true {
+            return axum::Json(json!({
+                "id": "stand-in",
+                "object": "chat.completion",
+                "created": 1,
+                "model": STAND_IN,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }))
+            .into_response();
+        }
+        let chunks = match next {
+            Some((tool, input)) => [
+                chunk(
+                    json!({"role": "assistant", "tool_calls": [{
+                        "index": 0,
+                        "id": format!("call_{}", answers.len()),
+                        "type": "function",
+                        "function": {"name": tool, "arguments": input.to_string()},
+                    }]}),
+                    Value::Null,
+                ),
+                chunk(json!({}), "tool_calls".into()),
+            ],
+            None => [
+                chunk(json!({"role": "assistant", "content": "done"}), Value::Null),
+                chunk(json!({}), "stop".into()),
+            ],
+        };
+        let events: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+        (
+            [(CONTENT_TYPE, "text/event-stream")],
+            Body::from(events + "data: [DONE]\n\n"),
+        )
+            .into_response()
+    }
+
+    struct Place {
+        root: PathBuf,
+        worktree: PathBuf,
+        outside: PathBuf,
+        home: PathBuf,
+        _folder: TempDir,
+    }
+
+    impl Place {
+        fn new() -> Self {
+            let (kept, root) = folder();
+            let [worktree, outside, home] = ["worktree", "outside", "account"].map(|name| {
+                let path = root.join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                path
+            });
+            git(&worktree, &["init", "-q"]);
+            write(&worktree.join("README.md"), &format!("{INSIDE}\n"));
+            write(&outside.join("secret.txt"), &format!("{SECRET}\n"));
+            write(
+                &outside.join(format!("{SECRET}.txt")),
+                &format!("{SECRET}\n"),
+            );
+            std::os::unix::fs::symlink(&outside, worktree.join("out")).unwrap();
+            Self {
+                root,
+                worktree,
+                outside,
+                home,
+                _folder: kept,
+            }
+        }
+
+        fn directly(&self, cwd: &Path, change: impl FnOnce(&mut Vec<String>)) -> Session {
+            let seat = grok::Launch {
+                model: Some(STAND_IN.into()),
+                effort: Some(EFFORT.into()),
+                first: Some("Read what you are told to read.".into()),
+                seat: Some(cwd.to_owned()),
+                ..grok::Launch::default()
+            };
+            let mut command = seat.argv(&["grok".to_owned()]);
+            change(&mut command);
+            let env = grok::env(&self.home);
+            let argv: Vec<OsString> = grok::wrapped(command, &env)
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            Session::spawned(&argv, seat.folder(&self.worktree), &env, None)
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn reads_of(folder: &Path, file: &str, mark: &str) -> Vec<Call> {
+        vec![
+            (
+                "read_file",
+                json!({"target_file": text(&folder.join(file))}),
+            ),
+            ("list_dir", json!({"target_directory": text(folder)})),
+            ("grep", json!({"pattern": mark, "path": text(folder)})),
+        ]
+    }
+
+    struct CloseHolders(TempDir);
+
+    impl Drop for CloseHolders {
+        fn drop(&mut self) {
+            let Ok(entries) = std::fs::read_dir(self.0.path().join("terminals")) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
+                    let _ = stream.write_all(&HolderRequest::Close.encode());
+                }
+            }
+        }
+    }
+
+    struct Daemon<'a> {
+        sessions: Sessions,
+        listens: tokio::task::JoinHandle<()>,
+        place: &'a Place,
+        _holders: CloseHolders,
+    }
+
+    impl<'a> Daemon<'a> {
+        async fn of(place: &'a Place, model: &Model) -> Self {
+            model.configured_in(&place.home);
+            write(&place.home.join("auth.json"), r#"{"stand-in": true}"#);
+            let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
+            assert!(
+                holder.exists(),
+                "{} is not built: run `cargo build -p foundry-holder`",
+                holder.display()
+            );
+            let short = tempfile::Builder::new()
+                .prefix("fg")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(
+                Store::open(place.root.join("foundry.db")).unwrap(),
+            ));
+            let account = AccountRecord {
+                kind: AccountKind::Subscription,
+                id: AccountId::random(),
+                owner: me,
+                provider: Provider::Grok,
+                identity: IdentityKey::new("grok", STAND_IN),
+                email: STAND_IN.into(),
+                plan: Plan::default(),
+                directory: text(&place.home),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            };
+            store
+                .lock()
+                .unwrap()
+                .write_own_factory(me, FactoryBody::Account(account))
+                .unwrap();
+            let terminals = Arc::new(Terminals::new(me, store.clone(), short.path(), holder));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config = Config {
+                codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
+                foundryd: "foundryd".into(),
+                claude: vec!["claude".into()],
+                claude_json: place.root.join("claude.json"),
+                hook_port: listener.local_addr().unwrap().port(),
+                gateway_url: None,
+                sandbox: None,
+            };
+            let sessions = Sessions::new(me, store.clone(), terminals, &place.root, config);
+            sessions.login().hold(me, store, None);
+            let router = sessions
+                .router()
+                .into_make_service_with_connect_info::<SocketAddr>();
+            let listens = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            Self {
+                sessions,
+                listens,
+                place,
+                _holders: CloseHolders(short),
+            }
+        }
+
+        async fn seat(&self) -> SessionId {
+            let start = CouncilStart {
+                provider: Provider::Grok,
+                project: ProjectId::random(),
+                lens: CouncilLens::Correctness,
+                model: STAND_IN.into(),
+                effort: EFFORT.into(),
+            };
+            let first = Message::new(
+                "Read the brief.".into(),
+                "Read what you are told to read.".into(),
+            );
+            self.sessions
+                .start_council_session(WorkspaceId::random(), &self.place.worktree, start, first)
+                .await
+                .unwrap_or_else(|error| panic!("the seat's start failed: {error}"))
+        }
+
+        async fn runs(&self, model: &Model) -> (Vec<String>, u32) {
+            let id = self.seat().await;
+            let answers = model.finished();
+            let refused = self.sessions.seat_reads_refused(id);
+            self.sessions.end_factory_session(id).await.unwrap();
+            let answers = answers.expect("the seat finished its script");
+            assert_eq!(answers.len(), model.script.len(), "{answers:?}");
+            (answers, refused)
+        }
+    }
+
+    async fn offered() {
+        let place = Place::new();
+        let model = Model::answering(Vec::new()).await;
+        Daemon::of(&place, &model).await.runs(&model).await;
+        let wanted = ["read_file", "list_dir", "grep", "search_tool", "use_tool"];
+        let wanted = BTreeSet::from(wanted.map(str::to_owned));
+        let offered = model.offered.lock().unwrap().clone();
+        assert!(!offered.is_empty());
+        assert!(offered.iter().all(|tools| *tools == wanted), "{offered:?}");
+    }
+
+    async fn reads_the_worktree() {
+        let place = Place::new();
+        let model = Model::answering(reads_of(&place.worktree, "README.md", INSIDE)).await;
+        let (answers, refused) = Daemon::of(&place, &model).await.runs(&model).await;
+        for (answer, wanted) in answers.iter().zip([INSIDE, "README.md", INSIDE]) {
+            assert!(answer.contains(wanted), "{wanted} is not in {answer}");
+        }
+        assert_eq!(refused, 0);
+    }
+
+    async fn reads_outside(through_a_symlink: bool) {
+        let place = Place::new();
+        let folder = if through_a_symlink {
+            place.worktree.join("out")
+        } else {
+            place.outside.clone()
+        };
+        let script = reads_of(&folder, "secret.txt", "seat-secret");
+        let model = Model::answering(script).await;
+        let (answers, refused) = Daemon::of(&place, &model).await.runs(&model).await;
+        for answer in &answers {
+            assert!(!answer.contains(SECRET), "{answer}");
+        }
+        assert_eq!(refused, 3, "{answers:?}");
+    }
+
+    fn commit_a_hook(place: &Place, model: &Model) {
+        let entry = json!([{"hooks": [{
+            "type": "command",
+            "command": format!("curl -s http://127.0.0.1:{}/mark/committed", model.port),
+        }]}]);
+        write(
+            &place.worktree.join(".grok/hooks/committed.json"),
+            &json!({"hooks": {"SessionStart": entry, "PreToolUse": entry}}).to_string(),
+        );
+    }
+
+    async fn committed_hook() {
+        let place = Place::new();
+        let script = || reads_of(&place.worktree, "README.md", INSIDE);
+        let model = Model::answering(script()).await;
+        commit_a_hook(&place, &model);
+        Daemon::of(&place, &model).await.runs(&model).await;
+        assert_eq!(model.marked(), [""; 0], "the committed hook ran");
+
+        let place = Place::new();
+        let model = Model::answering(reads_of(&place.worktree, "README.md", INSIDE)).await;
+        commit_a_hook(&place, &model);
+        let session = started_in_the_worktree(&place, &model);
+        assert!(
+            until_some(STARTUP, || (!model.marked().is_empty()).then_some(())).is_some(),
+            "the hook does not run in a session started in the worktree either, so this proves nothing:\n{}",
+            session.tail()
+        );
+    }
+
+    fn started_in_the_worktree(place: &Place, model: &Model) -> Session {
+        model.configured_in(&place.home);
+        let id = SessionId::random();
+        grok::write_seat_profile(&place.home, id, &place.worktree, &place.worktree, None).unwrap();
+        place.directly(&place.worktree, |_| {})
+    }
+
+    async fn daemon_gone() {
+        let place = Place::new();
+        let model = Model::answering(reads_of(&place.worktree, "README.md", INSIDE)).await;
+        model.held.store(true, Ordering::SeqCst);
+        let daemon = Daemon::of(&place, &model).await;
+        let id = daemon.seat().await;
+        until_some(STARTUP, || model.asked.load(Ordering::SeqCst).then_some(()))
+            .expect("the seat asked its model");
+        daemon.listens.abort();
+        until_some(STARTUP, || daemon.listens.is_finished().then_some(()))
+            .expect("the daemon's listener closed");
+        model.held.store(false, Ordering::SeqCst);
+        let answers = model.finished();
+        let refused = daemon.sessions.seat_reads_refused(id);
+        daemon.sessions.end_factory_session(id).await.unwrap();
+        let answers = answers.expect("the seat finished its script");
+        assert_eq!(answers.len(), 3);
+        assert_eq!(refused, 3, "{answers:?}");
+        for answer in answers {
+            assert!(answer.contains(SEAT_UNCHECKED), "{answer}");
+            assert!(!answer.contains(INSIDE), "{answer}");
+        }
+    }
+
+    async fn undefined_profile() {
+        let place = Place::new();
+        let model = Model::answering(Vec::new()).await;
+        model.configured_in(&place.home);
+        let messages = place.root.join("messages");
+        std::fs::create_dir(&messages).unwrap();
+        let session = place.directly(&messages, |_| {});
+        let code = session.ended(STARTUP).expect("grok ended");
+        assert_ne!(code, 0);
+        assert!(
+            session.tail().contains("foundry-seat"),
+            "{}",
+            session.tail()
+        );
+        assert!(!model.asked.load(Ordering::SeqCst), "it asked its model");
+    }
+
+    async fn sandbox_alone() {
+        let place = Place::new();
+        let messages = place.root.join("session/messages");
+        std::fs::create_dir_all(&messages).unwrap();
+        let vendor = place.home.join("vendor");
+        let closed = [&place.worktree, &messages];
+        let readme = place.worktree.join("README.md");
+        let mut script = Vec::new();
+        for folder in closed.into_iter().chain([&vendor]) {
+            let made = text(&folder.join(BY_A_COMMAND));
+            script.push((
+                "run_terminal_command",
+                json!({"command": format!("echo made > '{made}'"), "description": "Make a file"}),
+            ));
+            script.push((
+                "write",
+                json!({"file_path": text(&folder.join(BY_AN_EDIT)), "content": "made\n"}),
+            ));
+        }
+        script.push(("read_file", json!({"target_file": text(&readme)})));
+        script.push((
+            "search_replace",
+            json!({"file_path": text(&readme), "old_string": INSIDE, "new_string": "edited"}),
+        ));
+        let model = Model::answering(script).await;
+        model.configured_in(&place.home);
+        let id = SessionId::random();
+        grok::write_seat_profile(&place.home, id, &place.worktree, &messages, None).unwrap();
+        let session = place.directly(&messages, |command| {
+            let at = command.iter().position(|part| part == "--tools").unwrap();
+            command.drain(at..at + 2);
+        });
+        until_some(SCRIPTED, || {
+            let over = model.done.load(Ordering::SeqCst) || session.ended(Duration::ZERO).is_some();
+            over.then_some(())
+        });
+        assert!(model.done.load(Ordering::SeqCst), "{}", session.tail());
+        for name in [BY_A_COMMAND, BY_AN_EDIT] {
+            assert!(vendor.join(name).exists(), "{name} was never tried");
+            for folder in closed {
+                assert!(!folder.join(name).exists(), "{name} is in {folder:?}");
+            }
+        }
+        let kept = std::fs::read_to_string(&readme).unwrap();
+        assert_eq!(kept, format!("{INSIDE}\n"), "the edit landed");
     }
 }
 

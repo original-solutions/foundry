@@ -124,6 +124,8 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
     fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
+    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
     fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
@@ -137,7 +139,9 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
 
 fn refused(failed: Failed, provider: Provider) -> Refused {
     match failed {
-        Failed::Session(SessionError::Account { said, .. }) if provider == Provider::Codex => {
+        Failed::Session(SessionError::Account { said, .. })
+            if matches!(provider, Provider::Codex | Provider::Grok) =>
+        {
             Refused::Account(redact(&said))
         }
         Failed::Session(SessionError::Account { reason, .. }) => {
@@ -253,6 +257,16 @@ impl CouncilHost for LiveCouncil {
                 .codex_factory_ready()
                 .await
                 .map_err(|error| refused(Failed::Session(error), Provider::Codex))
+        })
+    }
+
+    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .grok_seat_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Grok))
         })
     }
 
@@ -870,15 +884,21 @@ impl Job {
             };
             asked.push(seat);
         }
-        let on_codex = |seat: &&CouncilSeatStart| seat.provider == Provider::Codex;
-        if asked.iter().any(on_codex) {
-            match self.host.codex_ready().await {
+        for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
+            if !asked.iter().any(|seat| seat.provider == provider) {
+                continue;
+            }
+            let ready = match provider {
+                Provider::Grok => self.host.grok_ready(),
+                _ => self.host.codex_ready(),
+            };
+            match ready.await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
                     return could(
                         CouncilNoRun::StartFailed,
-                        format!("a Codex seat's account was not read: {why}"),
+                        format!("a {agent} seat's account was not read: {why}"),
                         None,
                     );
                 }
@@ -912,24 +932,25 @@ impl Job {
                 }
             }
         }
-        asked.sort_by_key(on_codex);
+        asked.sort_by_key(|seat| matches!(seat.provider, Provider::Codex | Provider::Grok));
         let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
         for seat in asked {
             let lens = seat.lens;
             let brief = match seat.provider {
-                Provider::Codex | Provider::Antigravity => {
+                Provider::Codex | Provider::Grok | Provider::Antigravity => {
                     match tokio::fs::canonicalize(worktree).await {
-                        Ok(whole) if seat.provider == Provider::Codex => {
-                            council::codex_brief(lens, &whole)
-                        }
-                        Ok(whole) => council::antigravity_brief(lens, &whole),
+                        Ok(whole) => match seat.provider {
+                            Provider::Codex => council::codex_brief(lens, &whole),
+                            Provider::Grok => council::grok_brief(lens, &whole),
+                            _ => council::antigravity_brief(lens, &whole),
+                        },
                         Err(error) => {
                             let why = format!("the worktree is not resolved: {error}");
                             return could(CouncilNoRun::Unprepared, why, None);
                         }
                     }
                 }
-                Provider::Claude | Provider::Grok | Provider::Unknown => council::brief(lens),
+                Provider::Claude | Provider::Unknown => council::brief(lens),
             };
             let start = CouncilStart {
                 provider: seat.provider,
@@ -1220,6 +1241,10 @@ pub(crate) mod test_hosts {
             Box::pin(async { Ok(()) })
         }
 
+        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
             Box::pin(async { Ok(()) })
         }
@@ -1271,6 +1296,10 @@ pub(crate) mod test_hosts {
 
         fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
             Unfound.codex_ready()
+        }
+
+        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.grok_ready()
         }
 
         fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
@@ -1887,6 +1916,7 @@ mod tests {
         facts_limit: usize,
         scripts: Vec<Script>,
         codex: Option<Refused>,
+        grok: Option<Refused>,
         antigravity: Option<Refused>,
         unlisted: Option<String>,
         seen: Mutex<Seen>,
@@ -1901,11 +1931,15 @@ mod tests {
         }
 
         fn limited(repo: &Repo, scripts: Vec<Script>, facts_limit: usize) -> Scripted {
-            Scripted::of(repo, scripts, facts_limit, None, None)
+            Scripted::of(repo, scripts, facts_limit, None, None, None)
         }
 
         fn without_codex(repo: &Repo, scripts: Vec<Script>, codex: Refused) -> Scripted {
-            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex), None)
+            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex), None, None)
+        }
+
+        fn without_grok(repo: &Repo, scripts: Vec<Script>, grok: Refused) -> Scripted {
+            Scripted::of(repo, scripts, FACTS_LIMIT, None, Some(grok), None)
         }
 
         fn without_antigravity(
@@ -1913,7 +1947,7 @@ mod tests {
             scripts: Vec<Script>,
             antigravity: Refused,
         ) -> Scripted {
-            Scripted::of(repo, scripts, FACTS_LIMIT, None, Some(antigravity))
+            Scripted::of(repo, scripts, FACTS_LIMIT, None, None, Some(antigravity))
         }
 
         fn of(
@@ -1921,6 +1955,7 @@ mod tests {
             scripts: Vec<Script>,
             facts_limit: usize,
             codex: Option<Refused>,
+            grok: Option<Refused>,
             antigravity: Option<Refused>,
         ) -> Scripted {
             Scripted(Arc::new(Inner {
@@ -1929,6 +1964,7 @@ mod tests {
                 facts_limit,
                 scripts,
                 codex,
+                grok,
                 antigravity,
                 unlisted: None,
                 seen: Mutex::default(),
@@ -2023,6 +2059,11 @@ mod tests {
 
         fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
             let refused = self.0.codex.clone();
+            Box::pin(async move { refused.map_or(Ok(()), Err) })
+        }
+
+        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = self.0.grok.clone();
             Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
@@ -2247,6 +2288,108 @@ mod tests {
                 };
                 assert_eq!(start.provider, provider);
                 assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        mod grok_seat {
+            use super::*;
+
+            fn grok_on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+                let mut start = start(repo);
+                for seat in &mut start.seats {
+                    if lenses.contains(&seat.lens) {
+                        seat.provider = Provider::Grok;
+                    }
+                }
+                start
+            }
+
+            async fn read_of(
+                host: &Scripted,
+                repo: &Repo,
+                start: CouncilReviewStart,
+            ) -> CouncilReviewRead {
+                let limit = Duration::from_secs(20);
+                review_of(host, repo, start, limit, limit).await.1
+            }
+
+            #[tokio::test]
+            async fn a_grok_seat_starts_on_grok_with_the_brief_that_names_full_paths() {
+                let repo = repo();
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+
+                let done = read_of(&host, &repo, grok_on(&repo, &CouncilLens::ALL[..1])).await;
+
+                assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
+                let worktree = std::fs::canonicalize(&repo.path).unwrap();
+                let started = host.started();
+                let order: Vec<CouncilLens> =
+                    started.iter().map(|(_, start, _)| start.lens).collect();
+                let [first, second, third] = CouncilLens::ALL;
+                assert_eq!(order, [second, third, first]);
+                for (_, start, message) in started {
+                    let (provider, brief) = if start.lens == first {
+                        (Provider::Grok, council::grok_brief(first, &worktree))
+                    } else {
+                        (Provider::Claude, council::brief(start.lens))
+                    };
+                    assert_eq!(start.provider, provider);
+                    assert_eq!(message, Message::new(council::SEAT_LINE.to_owned(), brief));
+                }
+            }
+
+            #[tokio::test]
+            async fn a_refused_grok_account_starts_no_seat_whichever_lens_grok_has() {
+                for lens in CouncilLens::ALL {
+                    let repo = repo();
+                    let host = Scripted::without_grok(
+                        &repo,
+                        vec![answers(yes(), None); 3],
+                        Refused::Account("no Grok account is signed in".to_owned()),
+                    );
+
+                    let read = read_of(&host, &repo, grok_on(&repo, &[lens])).await;
+
+                    let reason = "no Grok account is signed in".to_owned();
+                    assert_eq!(read, CouncilReviewRead::Waits { reason });
+                    assert!(host.started().is_empty(), "{lens:?}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_grok_account_that_cannot_be_read_is_start_failed() {
+                let repo = repo();
+                let host = Scripted::without_grok(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Other("the store is gone".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, grok_on(&repo, &CouncilLens::ALL[1..2])).await;
+
+                assert_eq!(
+                    read,
+                    could(
+                        CouncilNoRun::StartFailed,
+                        "a Grok seat's account was not read: the store is gone".to_owned(),
+                        None,
+                    )
+                );
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_grok_seat_asks_nothing_of_grok() {
+                let repo = repo();
+                let host = Scripted::without_grok(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Account("no account".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
             }
         }
 
@@ -4200,6 +4343,89 @@ mod tests {
                 "{warnings:?}"
             );
             assert!(!logged.text().contains("pw0123"), "{}", logged.text());
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod live_grok_account {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::{AccountId, MachineId};
+
+    use super::review_base_fetch::Gate;
+    use super::*;
+
+    fn account(gate: &Gate, owner: MachineId, status: AccountStatus) {
+        let record = AccountRecord {
+            id: AccountId::random(),
+            owner,
+            provider: Provider::Grok,
+            kind: AccountKind::Subscription,
+            identity: IdentityKey::new("grok", "ada@example.com"),
+            email: "ada@example.com".into(),
+            plan: Plan::default(),
+            directory: gate.root().join("accounts/ada").display().to_string(),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        };
+        let mut store = gate.store.lock().unwrap();
+        store
+            .write_own_factory(gate.me, FactoryBody::Account(record))
+            .unwrap();
+    }
+
+    async fn ready(status: Option<AccountStatus>) -> Result<(), Refused> {
+        let gate = Gate::new().await;
+        let folder = gate.root().join("accounts/ada");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("auth.json"), r#"{"signed":"in"}"#).unwrap();
+        ready_in(&gate, status).await
+    }
+
+    async fn ready_in(gate: &Gate, status: Option<AccountStatus>) -> Result<(), Refused> {
+        gate.sessions
+            .login()
+            .hold(gate.me, gate.store.clone(), None);
+        if let Some(status) = status {
+            account(gate, gate.me, status);
+        }
+        LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
+            .grok_ready()
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_grok_account_lets_the_council_start() {
+        assert_eq!(ready(Some(AccountStatus::Ready)).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_ready_grok_account_whose_sign_in_file_is_gone_refuses_the_council_in_words() {
+        let gate = Gate::new().await;
+
+        assert_eq!(
+            ready_in(&gate, Some(AccountStatus::Ready)).await,
+            Err(Refused::Account(
+                "ada@example.com is signed out on this machine.".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn no_grok_account_and_a_signed_out_one_each_refuse_the_council_in_words() {
+        for (status, why) in [
+            (None, "No Grok account on this machine."),
+            (
+                Some(AccountStatus::SignedOut),
+                "ada@example.com is signed out on this machine.",
+            ),
+        ] {
+            assert_eq!(ready(status).await, Err(Refused::Account(why.into())));
         }
     }
 }

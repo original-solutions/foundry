@@ -11,6 +11,7 @@ import { EffortPicker } from "./EffortPicker";
 import { sendKey } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { inlineField, primaryButton } from "./Modal";
+import { MachineOptions } from "./MachineOptions";
 import { effortTaken, makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
 import { ModelPicker } from "./ModelPicker";
 import { Projects } from "./Projects";
@@ -472,11 +473,7 @@ export function Composer({
                 <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                   <option value="">this machine</option>
                   {others.length > 0 && !onPr && <option value="choose">let Foundry choose</option>}
-                  {others.map((m) => (
-                    <option key={m.id} value={m.id} disabled={!m.online}>
-                      {m.online ? m.name : `${m.name} (offline)`}
-                    </option>
-                  ))}
+                  <MachineOptions machines={others} />
                   {vims && <option value="vims">Vims</option>}
                 </select>
               </label>

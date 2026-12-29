@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useContext } from "react";
 import { clearFlowFilter, filterOn, toggleMachine, toggleProject, useFlowFilter } from "./flow/filter";
 import { FleetViewContext } from "./FleetView";
-import { BoardIcon, MachinesIcon } from "./icons";
+import { BoardIcon, MachinesIcon, ThemeIcon } from "./icons";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
 import { jumpKey } from "./JumpPalette";
@@ -151,7 +151,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
       group: "Do",
       about: `Show every screen in the ${nextTheme} theme.`,
       also: "appearance dark light colour",
-      icon: <ThemeIcon theme={theme} />,
+      icon: <ThemeIcon theme={theme} size="size-3.5" />,
       run: () => setTheme(nextTheme),
     },
     {
@@ -177,19 +177,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     run: () => void navigate({ to: "/settings/$category", params: { category } }),
   }));
   return [...views, ...actions, ...pages];
-}
-
-function ThemeIcon({ theme }: { theme: Theme }) {
-  return theme === "dark" ? (
-    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <circle cx="8" cy="8" r="3" />
-      <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06" strokeLinecap="round" />
-    </svg>
-  ) : (
-    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1Z" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 function KeyIcon() {

@@ -18,7 +18,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 - Rules, skills, `AGENTS.md` and `GEMINI.md` instruct the model and run nothing. A repository may hold them, as this one does. A council with an Antigravity seat does not start when the pull request adds, changes or removes one, or changes a file that one of them links to, since the author would then be instructing their own reviewer. A link inside a linked folder is followed as well, and one whose target is gone still counts by where it points. A council with no Antigravity seat is not affected.
 - One walk follows links, for the check of a seat's read and for this look for changed instruction files. If each had its own, a file could be readable to the seat and unseen by the look. The walk stops at 40 links. A read past that is refused. An instruction link past that, or one that leads to itself, means the links were not read, and no Antigravity seat starts, whether or not the pull request changed the link. A changed link that is not an instruction one does not stop the council for passing 40 links: `agy` cannot follow it either, so it counts only when the path, or a link it passed, is where an instruction is read from. The look compares paths in any letter case, as a macOS disk does.
 - The protected paths of the council stay as they are. They say what a council may not merge by itself, for every provider. This rule says which reviewer may read a change.
-- A seat is not resumed on Antigravity. A seat whose process ended has lost its turn, and the council says so.
+- A seat is not resumed on Antigravity. A seat whose process ended has lost its turn, and the council says so. A file in the session's own Antigravity folder (`agy/<session id>`) marks it as a seat and lasts as long as the session's record: the seat's session folder goes when its workspace is archived, and a resume after that would open an ordinary session with no sandbox.
 - A seat does not start when `agy`'s version cannot be read, since what holds the seat was tested for a version. A person's session still starts.
 - A failed turn ends the council with its cause. `agy` gives the cause in `Stop`, and a person needs it to tell a network fault from a used-up account. It is untrusted text, so it is redacted, put on one line and cut to 200 bytes before anything keeps it. It is written before the turn's own file, so a reader that sees the turn sees the cause.
 - `ANTIGRAVITY_SEATS_OPEN` is `false` until every G13 and G14 line has passed on macOS and on Linux.
@@ -33,7 +33,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 ## Code
 
 - `crates/foundry-proto/src/factory.rs`: `ANTIGRAVITY_SEATS_OPEN`
-- `crates/foundryd/src/sessions/antigravity.rs`: `SeatParts`, `WORKSPACE_FOLDERS`, `RUN_BY_AGY`, `INSTRUCTION_FILES`, `GEMINI_FOLDER`, `instructs`, `runs_nothing_of_its_own`, `stamped_post`
+- `crates/foundryd/src/sessions/antigravity.rs`: `SeatParts`, `mark_seat`, `is_a_seats`, `WORKSPACE_FOLDERS`, `RUN_BY_AGY`, `INSTRUCTION_FILES`, `GEMINI_FOLDER`, `instructs`, `runs_nothing_of_its_own`, `stamped_post`
 - `crates/foundryd/src/sessions/antigravity_events.rs`: `SeatEvents`, `started_command`, `error_of`, `ERROR_AT_MOST`
 - `crates/foundryd/src/sessions/factory.rs`: `SeatFiles`, `resumed_seat`
 - `crates/foundryd/src/sessions/mod.rs`: `antigravity_seat_env`, `seat_files`

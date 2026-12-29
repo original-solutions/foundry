@@ -37,8 +37,8 @@ use crate::sync::on_store;
 use crate::terminals::HELD;
 
 use super::factory::{
-    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT,
-    WORKSPACE,
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS,
+    SEAT_REFUSALS_OF_CHECK, TRANSCRIPT, WORKSPACE,
 };
 use super::state::Hook;
 use super::{Credential, GIVEN, KEYCURL, SessionError, codex};
@@ -374,6 +374,7 @@ fn foundry_machinery() -> Vec<String> {
         GATE,
         COUNCIL,
         SEAT_REFUSALS,
+        SEAT_REFUSALS_OF_CHECK,
         REACH,
         ASKED_BY,
         TRANSCRIPT,
@@ -1278,6 +1279,20 @@ pub(super) fn codex_check_command(curl_config: &Path) -> String {
     check_command_by(curl_config, &answers, UNANSWERED, None)
 }
 
+pub(super) fn check_script(
+    config: &str,
+    event: Hook,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
+    let answers = Answers {
+        allow: tool_allow(event),
+        says_allow: true,
+        deny: &|reason| tool_deny(event, reason),
+    };
+    script_by(config, &answers, unanswered, refusals)
+}
+
 pub(super) struct Answers<'a> {
     pub allow: Value,
     pub says_allow: bool,
@@ -1290,6 +1305,21 @@ pub(super) fn check_command_by(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
+    let refusals = refusals.map(|refusals| shell_quote(&refusals.to_string_lossy()));
+    script_by(
+        &shell_quote(&curl_config.to_string_lossy()),
+        answers,
+        unanswered,
+        refusals.as_deref(),
+    )
+}
+
+fn script_by(
+    config: &str,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
     let allow = answers.allow.to_string();
     let allowed = match answers.says_allow {
         true => format!("printf '%s' {}", shell_quote(&allow)),
@@ -1300,9 +1330,8 @@ pub(super) fn check_command_by(
         empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
-            "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
+            "{{ printf '%s' {} >> {refusals}; }} 2>/dev/null; ",
             shell_quote(super::factory::SEAT_REFUSAL),
-            shell_quote(&refusals.to_string_lossy()),
         )
     });
     format!(
@@ -1311,7 +1340,6 @@ pub(super) fn check_command_by(
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) {allowed};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
          *) {noted}printf '%s' {unanswered};; esac",
-        config = shell_quote(&curl_config.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
         deny_prefix = shell_quote(deny_prefix),
         deny_end = shell_quote(&format!("{deny_end}200")),
@@ -1736,6 +1764,34 @@ pub(crate) fn rule<'a>(
         .ok_or((Refusal::NoAccount(provider), String::new()))?;
     judged(record, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
     Ok(record)
+}
+
+pub(crate) fn grok_seat_account<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+) -> Result<&'a AccountRecord, (Refusal, String)> {
+    let usable = startable(me, Provider::Grok);
+    let record = records
+        .iter()
+        .filter(|record| usable(record))
+        .filter(|record| barred(settings, Provider::Grok, &record.identity).is_none())
+        .min_by_key(|record| {
+            (
+                record.status != AccountStatus::Ready,
+                record.identity.clone(),
+            )
+        })
+        .ok_or((Refusal::NoAccount(Provider::Grok), String::new()))?;
+    grok_judged(record, false).map_err(|refusal| (refusal, record.email.clone()))?;
+    Ok(record)
+}
+
+fn grok_judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
+    judged(record, try_again).map_err(|refusal| match refusal {
+        Refusal::SignedOut => Refusal::GrokSignedOut,
+        other => other,
+    })
 }
 
 struct Held {
@@ -2338,16 +2394,27 @@ impl Login {
         let candidate = pick
             .and_then(|pick| chosen(&records, &settings, held.me, Provider::Grok, Some(pick)))
             .ok_or_else(|| none.refused("", &machine))?;
-        judged(candidate, try_again).map_err(|refusal| {
-            let refusal = match refusal {
-                Refusal::SignedOut => Refusal::GrokSignedOut,
-                other => other,
-            };
-            refusal.refused(&candidate.email, &machine)
-        })?;
+        grok_judged(candidate, try_again)
+            .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
         Ok(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+        })
+    }
+
+    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
+        };
+        held.look_at_grok(None).await?;
+        let (records, settings) = held.read().await?;
+        let account =
+            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
+                refusal.refused(&email, &machine_name(&settings, held.me))
+            })?;
+        Ok(SessionAccount {
+            identity: account.identity.clone(),
+            directory: account.directory.clone(),
         })
     }
 
@@ -5169,6 +5236,7 @@ mod tests {
                 "sessions/*/gate",
                 "sessions/*/council",
                 "sessions/*/council-refused",
+                "sessions/*/council-refused-by-check",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
                 "sessions/*/transcript",
@@ -9540,6 +9608,59 @@ mod grok_accounts {
 
         assert_eq!(rig.record(removed.id), removed);
         assert_eq!(rig.record(antigravity.id), antigravity);
+    }
+
+    mod grok_seat {
+        use super::*;
+
+        fn picks(rig: &Rig) -> Result<AccountId, String> {
+            let store = rig.store.lock().unwrap();
+            let (records, settings) = (store.accounts().unwrap(), store.settings().unwrap());
+            grok_seat_account(&records, &settings, rig.me)
+                .map(|record| record.id)
+                .map_err(|(refusal, email)| refusal.sentence(&email, "this machine"))
+        }
+
+        #[test]
+        fn the_lowest_ready_identity_is_taken_and_every_other_status_is_passed_over() {
+            let rig = Rig::new();
+            let ready: Vec<_> = (0..4)
+                .map(|_| rig.account(AccountStatus::Ready, Some(SIGNED_IN)))
+                .collect();
+            for status in EVERY_STATUS {
+                for _ in 0..4 {
+                    if status != AccountStatus::Ready {
+                        rig.account(status, Some(SIGNED_IN));
+                    }
+                }
+            }
+            let lowest = ready.iter().min_by_key(|record| &record.identity).unwrap();
+            assert_eq!(picks(&rig), Ok(lowest.id));
+        }
+
+        #[test]
+        fn an_account_that_is_removed_or_another_providers_is_not_taken() {
+            let rig = Rig::new();
+            for change in [
+                (|record: &mut AccountRecord| record.removed = true) as fn(&mut AccountRecord),
+                |record| record.provider = Provider::Codex,
+            ] {
+                let mut record = rig.account(AccountStatus::Ready, Some(SIGNED_IN));
+                change(&mut record);
+                rig.write(&record);
+            }
+            assert_eq!(picks(&rig).unwrap_err(), "No Grok account on this machine.");
+        }
+
+        #[test]
+        fn a_signed_out_account_is_not_taken_and_the_refusal_names_it() {
+            let rig = Rig::new();
+            rig.account(AccountStatus::SignedOut, Some(SIGNED_IN));
+            assert_eq!(
+                picks(&rig).unwrap_err(),
+                "Work is signed out on this machine."
+            );
+        }
     }
 }
 

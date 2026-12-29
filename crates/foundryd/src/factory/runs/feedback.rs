@@ -19,9 +19,9 @@
 //!    with a re-gate under way (`gate_regate`, or a `regate_relaunching` decision of the runner's) is left alone:
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
-//! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earlier of the
-//!    newest pull request report and the gate's pass, and `Seen::pr_open_reached_ms`, that pass) is
-//!    read, and only when a read is due. Every read writes one ledger step,
+//! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earliest of
+//!    the newest report, its `comments-unread-from` and the gate's pass, `Seen::pr_open_reached_ms`)
+//!    is read, and only when a read is due. Every read writes one ledger step,
 //!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
 //!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
@@ -29,9 +29,9 @@
 //!    writes and reads nothing. A read that fails writes its step too. GitHub is asked
 //!    from one second before each start: the issue's comments from `pr_open_since`, the pull
 //!    request's from the gate's pass (review-gate posts its round between the two). Reviews are
-//!    paged back only to the newest clean read's event time less a minute. An item the ledger names
-//!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an issue
-//!    comment whose forward may have typed, is never read as new, and an edit keeps its id.
+//!    paged back only to the newest clean read's event time less a minute. What the ledger names
+//!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
+//!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
 //!    (`slots.runs_free > 0`, which the round takes: two runs in one pass do not both take the
 //!    last) and a machine from `placing::place_claim` (reserved in
@@ -122,7 +122,8 @@
 //!   or refused branch, cut before its move to `stuck`): this step finishes those.
 //! - Call [`forward`] for a run in `building` every pass, before or after `building::advance`
 //!   (it holds back while the session's newest turn is unread). It sends at most one message
-//!   per run per pass.
+//!   per run per pass. When `building::advance` says the run is ready for its gate, call it
+//!   before the gate is asked for, and ask for none while [`ForwardStep::holds_the_gate`].
 //!
 //! [`forward`] ports the runner's `forward` (`src/runner/building.ts`) with `forward.test.ts`:
 //! each new instructor comment on the issue and each edit of its body goes into the building
@@ -135,15 +136,19 @@
 //! `forward-comment <id>` or `forward-body-edit <step>`, the prompt count the session's turn
 //! shows, then `comment_forwarded` or `body-edit-forwarded <edited_at>`. A run is skipped (no
 //! read, no write) when it is finished, has a relaunch, an interruption or a rate limit decided,
-//! has no session or no events, is not `building` (a gate pass, a stop asked for, a stuck path
-//! or questions posted, begun or done), or has a gate failure being sent into its session. A
-//! closed issue abandons the run, unless the run's own merge closed it. The activity is asked
-//! for from the run's first line cut to whole seconds, never a moving cursor. With the pass's
-//! snapshot holding the issue, the issue is open by it, and a read of the activity that found
-//! nothing new is kept: the activity is read again only once the issue's `updatedAt` in the
-//! snapshot has moved, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
-//! then the forward finds nothing new. A read that found something to send is not kept, so
-//! what one pass leaves goes in the next.
+//! has no session or no events, is not `building` (a gate asked for or passed, a stop asked for,
+//! a stuck path or questions posted, begun or done), or has a gate failure being sent into its
+//! session. A closed issue abandons the run, unless the run's own merge closed it.
+//! What is written while the session works goes in before the pull request it reports is gated:
+//! the send or the gate, never both. The send takes the report back from its `send-intent` on, so
+//! the run waits for the next result line; one refused for good leaves the report, and a cut one
+//! is settled in a pass of its own. What cannot be sent holds no gate back, nor does a session that
+//! has ended or been away for [`UNREACHABLE_FOR`](super::progress::UNREACHABLE_FOR). Once the gate
+//! is asked for nothing is sent: what comes then goes in after a failure is sent back, or else is
+//! read in `pr-open`, from the report or an earlier `comments-unread-from <ms>`. The activity is
+//! asked for from the run's first line in whole seconds, not a cursor. A read that found nothing
+//! new is kept until the issue's `updatedAt` in the snapshot moves or [`super::RUN_READS_BACKSTOP`]
+//! passes. A reported pull request whose issue has not moved since that first line is not read for.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -290,6 +295,7 @@ use super::progress::{
     read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
+use super::resumed::lost_for_long;
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, agent_of, archive_old, decision_detail,
     note_step, stuck_step,
@@ -527,6 +533,15 @@ pub struct ForwardStep {
     pub held_back: bool,
 }
 
+impl ForwardStep {
+    pub fn holds_the_gate(&self) -> bool {
+        self.comments > 0
+            || self.body_edit
+            || self.held_back
+            || matches!(self.skipped, Some(Skip::Abandoned | Skip::SendSettled))
+    }
+}
+
 /// Why [`forward`] left a run alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -541,6 +556,7 @@ pub enum Skip {
     NotBuilding,
     /// A gate failure was being sent into the session.
     GateSendPending,
+    SendSettled,
     /// A person closed the issue: the run is ended.
     Abandoned,
     /// The run's own merged pull request closed the issue.
@@ -607,6 +623,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let mut seen = seen;
     let mut pending = pending_forward(&seen);
+    let mut settled = false;
     if let Some(key) = &pending
         && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
     {
@@ -619,11 +636,15 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             key,
         )?;
         pending = None;
+        settled = true;
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
     if seen.owed_send().is_some() {
         return skip(Skip::GateSendPending);
+    }
+    if seen.pr_reported && seen.gate_asked {
+        return skip(Skip::NotBuilding);
     }
     // Only a run that would read the issue's activity asks whether the issue is closed. A run
     // whose own merge closed the issue gets nothing more sent.
@@ -635,12 +656,13 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
-    if seen.pr_reported || super::gating::gate_running(&events) {
+    if super::gating::gate_running(&events) {
         return skip(Skip::NotBuilding);
     }
+    if settled {
+        return skip(Skip::SendSettled);
+    }
     let issue = run.issue();
-    // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
-    // nothing new saw it, nothing new has come.
     let watched = ctx.snapped(issue).map(|snapped| snapped.updated_at.clone());
     let now = ctx.clock.now();
     let done = |comments, body_edit, held_back| ForwardStep {
@@ -649,14 +671,26 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         skipped: None,
         held_back,
     };
+    let since = comment_floor(&events)
+        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
+    let last_seen = watched
+        .as_deref()
+        .filter(|at| is_utc_second(at) && *at > since.as_str())
+        .unwrap_or(&since);
     if pending.is_none()
         && let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
+        leave_unseen(ctx, run, &seen, last_seen)?;
         return Ok(done(0, false, false));
     }
-    let since = comment_floor(&events)
-        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
+    let unmoved_since_the_floor = watched
+        .as_deref()
+        .is_some_and(|at| is_utc_second(at) && at < since.as_str());
+    if seen.pr_reported && pending.is_none() && unmoved_since_the_floor {
+        leave_unseen(ctx, run, &seen, last_seen)?;
+        return Ok(done(0, false, false));
+    }
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
@@ -709,21 +743,22 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         return Ok(done(0, false, false));
     }
-    // Something is to be sent: to a session the fleet shows, and only when it can take a
-    // message now.
     let session = session_id(&thread)?;
-    if ctx.view.session_state(session).is_none() {
+    let Some(state) = ctx.view.session_state(session) else {
+        leave_unread(ctx, run, &seen, &since)?;
         return skip(Skip::SessionGone);
-    }
+    };
     if cannot_take_a_message(ctx, &seen, session) {
         tell_issue(ctx, run, &notices(Vec::new()))?;
+        if seen.pr_reported && (state.is_ended() || lost_for_long(ctx, &seen)) {
+            leave_unread(ctx, run, &seen, &since)?;
+            return skip(Skip::SessionGone);
+        }
         return Ok(done(0, false, true));
     }
     let mut at = progress_from(run, CauseStep::Forward, &seen, State::Building);
     let mut refused: Vec<Notice> = Vec::new();
     let (mut sent, mut edit_sent, mut held_back) = (0, false, false);
-    // One message goes in per pass: the count of prompts the next send is guarded by is read
-    // from the fleet, which shows it a pass later.
     for item in queue {
         let (actions, payload, cause) = match item {
             Outgoing::Comment(comment) => (
@@ -820,6 +855,47 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     Ok(done(sent, edit_sent, held_back))
 }
 
+fn leave_unseen(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    last_seen: &str,
+) -> Result<(), RunError> {
+    let looked_ms = ctx.snapshot.as_deref().map(|snapshot| {
+        let age = snapshot.age(ctx.clock.now()).as_millis();
+        ctx.ledger
+            .now_ms()
+            .saturating_sub(u64::try_from(age).unwrap_or(u64::MAX))
+    });
+    if looked_ms >= seen.pr_reported_ms {
+        return Ok(());
+    }
+    leave_unread(ctx, run, seen, last_seen)
+}
+
+fn leave_unread(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    from: &str,
+) -> Result<(), RunError> {
+    let (Some(reported), Some(from)) =
+        (seen.pr_reported_ms, crate::factory::ledger::parse_ts(from))
+    else {
+        return Ok(());
+    };
+    if from < seen.comments_unread_from.unwrap_or(reported) {
+        ctx.record(
+            run,
+            Event::StepChanged {
+                step: Step::CommentsUnreadFrom { ms: from }.to_string(),
+            },
+            &Cause::new(CauseStep::Forward, "comments-unread"),
+        )?;
+    }
+    Ok(())
+}
+
 /// A message that is to go into the session.
 #[derive(Clone, Copy)]
 enum Outgoing<'a> {
@@ -900,7 +976,7 @@ fn is_utc_second(text: &str) -> bool {
 
 /// What `forward` still has to send from one read of the instructors' activity: comments with
 /// no `comment_forwarded` in the ledger, oldest first and each id once, and the body edit whose
-/// time has no `body-edit-forwarded` step. A comment already dropped or sent as feedback is
+/// time has no `body-edit-forwarded` step. What was already dropped or sent as feedback is
 /// never sent later.
 fn unsent(seen: &Seen, activity: &Activity) -> (Vec<Comment>, Option<BodyEdit>) {
     let mut told: std::collections::BTreeSet<&str> = seen
@@ -929,7 +1005,12 @@ fn unsent(seen: &Seen, activity: &Activity) -> (Vec<Comment>, Option<BodyEdit>) 
     let body_edit = activity
         .body_edit
         .clone()
-        .filter(|edit| !seen.body_edits.contains(&edit.edited_at));
+        .filter(|edit| !seen.body_edits.contains(&edit.edited_at))
+        .filter(|edit| {
+            !seen
+                .feedback_sent
+                .contains(&issue_body_feedback_id(&edit.edited_at))
+        });
     (comments, body_edit)
 }
 
@@ -1015,6 +1096,10 @@ fn second_before(ms: u64) -> String {
 /// request comment's.
 fn issue_comment_feedback_id(id: &str) -> String {
     format!("issue-comment:{id}")
+}
+
+fn issue_body_feedback_id(edited_at: &str) -> String {
+    format!("issue-body:{edited_at}")
 }
 
 // ----- what the ledger says of the reads -----
@@ -1616,7 +1701,7 @@ fn is_review_gate_item(item: &Item) -> bool {
                     .iter()
                     .all(|inline| inline.body.starts_with(REVIEW_GATE_FINDING_MARKER))
         }
-        ItemKind::Review { .. } | ItemKind::IssueComment => false,
+        ItemKind::Review { .. } | ItemKind::IssueComment | ItemKind::IssueBody => false,
     }
 }
 
@@ -1646,7 +1731,7 @@ fn new_feedback(
         .filter(|comment| {
             !seen.forwarded.contains(&comment.id)
                 && !seen.dropped.contains(&comment.id)
-                && !forward_may_have_typed(seen, &comment.id)
+                && !forward_may_have_typed(seen, &Outgoing::Comment(comment))
         })
         .map(|comment| Item {
             id: issue_comment_feedback_id(&comment.id),
@@ -1657,8 +1742,24 @@ fn new_feedback(
             inline: vec![],
             inline_unread: 0,
         });
+    let from_body = activity
+        .body_edit
+        .into_iter()
+        .filter(|edit| {
+            !seen.body_edits.contains(&edit.edited_at)
+                && !forward_may_have_typed(seen, &Outgoing::Edit(edit))
+        })
+        .map(|edit| Item {
+            id: issue_body_feedback_id(&edit.edited_at),
+            author: edit.editor,
+            kind: ItemKind::IssueBody,
+            created_at: edit.edited_at,
+            body: edit.body,
+            inline: vec![],
+            inline_unread: 0,
+        });
     let mut items: Vec<Item> = Vec::new();
-    for item in from_pr.chain(from_issue) {
+    for item in from_pr.chain(from_issue).chain(from_body) {
         if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
@@ -1668,9 +1769,9 @@ fn new_feedback(
     Ok(items)
 }
 
-fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
+fn forward_may_have_typed(seen: &Seen, outgoing: &Outgoing<'_>) -> bool {
     seen.sends
-        .get(&format!("forward-comment {comment_id}"))
+        .get(&outgoing.key())
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
@@ -1683,6 +1784,7 @@ fn to_message(item: &Item) -> messages::Feedback {
             },
             ItemKind::PrComment => messages::FeedbackKind::PrComment,
             ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+            ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
         },
         body: item.body.clone(),
         inline: item
@@ -2650,6 +2752,7 @@ mod tests {
                     },
                     ItemKind::PrComment => messages::FeedbackKind::PrComment,
                     ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+                    ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
                 },
                 body: item.body.clone(),
                 inline: item
@@ -2965,6 +3068,118 @@ mod tests {
                     format!("activity {ISSUE} {report} tom"),
                 ]
             );
+        }
+
+        mod a_body_edit_not_sent {
+            use super::*;
+
+            const LATER: &str = "2026-10-04T10:20:00Z";
+
+            fn edited(at: &str, body: &str) -> Activity {
+                Activity {
+                    comments: vec![],
+                    body_edit: Some(edit(at, "tom", body)),
+                    dropped: vec![],
+                }
+            }
+
+            fn key(at: &str) -> String {
+                format!("forward-body-edit body-edit-forwarded {at}")
+            }
+
+            #[test]
+            fn starts_one_round_with_its_editor_and_the_new_body() {
+                let world = World::new();
+                world.set_activity(edited(EDITED, "the new brief"));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                let decisions = world.decisions();
+                assert!(decisions.iter().all(|decision| decision["n"] == 1));
+                assert_eq!(
+                    decisions[0]["items"],
+                    json!([format!("issue-body:{EDITED}")])
+                );
+                let message = decisions[0]["message"].as_str().unwrap();
+                for words in ["Author: tom", "Kind: edited issue body", "the new brief"] {
+                    assert!(message.contains(words), "{words}: {message}");
+                }
+            }
+
+            #[test]
+            fn is_read_with_the_comments_in_the_order_they_were_made() {
+                let world = World::new();
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", "2026-10-04T10:14:00Z", "before"),
+                        issue_comment("42", "2026-10-04T10:16:00Z", "after"),
+                    ],
+                    ..edited(EDITED, "the new brief")
+                });
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 3, .. }));
+                assert_eq!(
+                    world.decisions()[0]["items"],
+                    json!([
+                        "issue-comment:41",
+                        format!("issue-body:{EDITED}"),
+                        "issue-comment:42"
+                    ])
+                );
+            }
+
+            #[test]
+            fn that_an_earlier_round_took_starts_no_other_and_a_later_edit_does() {
+                let world = world_between_report_and_pass(vec![Event::FeedbackForwarding {
+                    n: 1,
+                    run_ordinal: Some(1),
+                    items: vec![format!("issue-body:{EDITED}")],
+                    message: "the block".into(),
+                }]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                nothing_starts(&world);
+
+                world.set_activity(edited(LATER, "a newer brief"));
+                world.wait(TEN_MINUTES);
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(
+                    world.decisions()[0]["items"],
+                    json!([format!("issue-body:{LATER}")])
+                );
+            }
+
+            #[test]
+            fn is_not_sent_again_into_the_session_of_its_round_and_a_later_edit_is() {
+                let mut world = World::new();
+                world.set_activity(edited(EDITED, "the new brief"));
+                world.round();
+                world.rig.view = session_view(SessionState::Idle, Some((1, 1)));
+                world.rig.step(&world.run, "turn-read 1");
+                assert_eq!(forward_in(&world), outcome(0, false));
+                assert!(world.sends().is_empty());
+
+                world.set_activity(edited(LATER, "a newer brief"));
+                world.rig.worker.on_send(Ok(1));
+                assert_eq!(forward_in(&world), outcome(0, true));
+                assert_eq!(world.sends().len(), 1);
+            }
+
+            #[test]
+            fn whose_send_may_have_typed_starts_no_round() {
+                let world = world_between_report_and_pass(vec![step_event(&format!(
+                    "send-intent {} 1",
+                    key(EDITED)
+                ))]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                nothing_starts(&world);
+            }
+
+            #[test]
+            fn whose_send_was_refused_on_every_try_starts_a_round() {
+                let world = world_between_report_and_pass(vec![
+                    step_event(&format!("send-intent {} 1", key(EDITED))),
+                    step_event(&format!("send-refused {}", key(EDITED))),
+                ]);
+                world.set_activity(edited(EDITED, "the new brief"));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            }
         }
     }
 
@@ -6458,7 +6673,15 @@ mod tests {
 
     /// The build session idle in the build workspace, its newest turn (turn 1, one prompt) read.
     fn building_view(state: SessionState, turn: Option<(u64, u64)>) -> StoreView {
-        let mut builder = fleet()
+        building_over(fleet(), state, turn)
+    }
+
+    fn building_over(
+        fleet: FleetViewBuilder,
+        state: SessionState,
+        turn: Option<(u64, u64)>,
+    ) -> StoreView {
+        let mut builder = fleet
             .workspace(workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()))
             .session(session_record(m1(), the_session(), old(), state));
         if let Some((turn, prompts)) = turn {
@@ -6631,6 +6854,181 @@ mod tests {
 
     fn activity_reads(world: &World) -> Vec<String> {
         world.reads()
+    }
+
+    fn reported(world: &World) {
+        world.rig.write(
+            &world.run,
+            Event::PrOpened {
+                pr: 12,
+                url: "https://github.com/rawphp/softfac/pull/12".into(),
+            },
+        );
+    }
+
+    mod a_send_that_overtakes_a_reported_pull_request {
+        use super::*;
+
+        fn sends(world: &World) -> usize {
+            world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, Call::Send { .. }))
+                .count()
+        }
+
+        #[test]
+        fn is_not_made_once_the_run_waits_in_the_gate_queue_or_for_the_checks() {
+            for asked in [
+                "gate-queued 1 gate 1000".to_string(),
+                format!("ci-waiting 1 {HEAD} 1 1000 {HEAD}"),
+            ] {
+                let world = forwarding();
+                instructor_activity(&world);
+                reported(&world);
+                world.rig.step(&world.run, &asked);
+                allow(&world, 2);
+                assert_eq!(forward_in(&world), skipped(Skip::NotBuilding), "{asked}");
+                assert_eq!(sends(&world), 0, "{asked}");
+                assert_eq!(activity_reads(&world), Vec::<String>::new(), "{asked}");
+                assert!(world.seen().pr_reported, "{asked}");
+            }
+        }
+
+        #[test]
+        fn is_not_made_after_the_workspace_of_a_requested_gate_was_archived() {
+            let world = forwarding();
+            instructor_activity(&world);
+            reported(&world);
+            for step in [
+                format!("gate-requested 1 1 {HEAD} {HEAD} 00000000-0000-0000-0000-000000000002"),
+                "gate-archived 1".to_string(),
+            ] {
+                world.rig.step(&world.run, &step);
+            }
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
+            assert_eq!(sends(&world), 0);
+            assert_eq!(activity_reads(&world), Vec::<String>::new());
+        }
+
+        fn unreachable_for(away: Duration) -> World {
+            let mut world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.view = building_over(
+                StoreView::builder().unreachable(m1(), away),
+                SessionState::Unreachable,
+                Some((1, 1)),
+            );
+            world
+        }
+
+        #[test]
+        fn is_waited_for_while_the_machine_of_the_session_is_away_for_a_short_time() {
+            let world = unreachable_for(UNREACHABLE_FOR - Duration::from_millis(1));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, true));
+            assert!(step.holds_the_gate());
+        }
+
+        #[test]
+        fn is_not_waited_for_once_the_machine_of_the_session_is_away_for_long() {
+            let world = unreachable_for(UNREACHABLE_FOR);
+            let step = forward_in(&world);
+            assert_eq!(step, skipped(Skip::SessionGone));
+            assert!(!step.holds_the_gate());
+            assert_eq!(sends(&world), 0);
+        }
+
+        #[test]
+        fn refused_for_good_leaves_the_pull_request_reported() {
+            let world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, false));
+            assert!(!step.holds_the_gate());
+            assert!(world.seen().pr_reported);
+        }
+
+        #[test]
+        fn is_held_back_while_the_session_cannot_take_it() {
+            let mut world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.view = building_view(SessionState::Working, Some((1, 1)));
+            let step = forward_in(&world);
+            assert_eq!((step.comments, step.held_back), (0, true));
+            assert!(step.holds_the_gate());
+            assert_eq!(sends(&world), 0);
+            assert!(world.seen().pr_reported);
+        }
+
+        #[test]
+        fn is_not_waited_for_when_the_session_has_ended() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let mut world = forwarding();
+                script(&world, vec![bare_comment("101", "tom", "one")], None);
+                reported(&world);
+                world.rig.view = building_view(state, Some((1, 1)));
+                assert_eq!(forward_in(&world), skipped(Skip::SessionGone), "{state:?}");
+                assert_eq!(sends(&world), 0);
+            }
+        }
+
+        #[test]
+        fn is_left_unread_once_for_a_session_that_has_ended_or_is_not_shown() {
+            for view in [
+                building_view(SessionState::Finished, Some((1, 1))),
+                fleet().build(),
+            ] {
+                let mut world = forwarding();
+                script(&world, vec![bare_comment("101", "tom", "one")], None);
+                reported(&world);
+                world.rig.view = view;
+                for _ in 0..2 {
+                    assert_eq!(forward_in(&world), skipped(Skip::SessionGone));
+                }
+                assert_eq!(world.steps_of("comments-unread-from").len(), 1);
+            }
+        }
+
+        #[test]
+        fn is_not_looked_for_on_an_unmoved_issue_whose_snapshot_is_older_than_the_report() {
+            for (age, left) in [(Duration::from_secs(59), 1), (Duration::ZERO, 0)] {
+                let mut world = forwarding();
+                reported(&world);
+                world.rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN],
+                    "2026-01-01T00:00:00Z",
+                ));
+                world.rig.clock.advance(age);
+                assert_eq!(forward_in(&world), outcome(0, false));
+                assert_eq!(activity_reads(&world), Vec::<String>::new());
+                assert_eq!(world.steps_of("comments-unread-from").len(), left);
+            }
+        }
+
+        #[test]
+        fn whose_comment_is_gone_before_it_landed_gives_the_report_back() {
+            let world = forwarding();
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            reported(&world);
+            world.rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: None,
+            }));
+            assert!(forward(&world.ctx(), &world.run).is_err());
+            assert!(!world.seen().pr_reported);
+            script(&world, vec![], None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(world.seen().pr_reported);
+        }
     }
 
     /// A building run's and a `pr-open` run's reads of their issue, from the pass's snapshot,
@@ -8640,19 +9038,15 @@ mod tests {
         }
 
         #[test]
-        fn a_reported_pull_request_holds_instructor_comments_back() {
+        fn a_reported_pull_request_is_sent_instructor_comments_until_its_gate_is_asked_for() {
             let world = forwarding();
             instructor_activity(&world);
-            world.rig.write(
-                &world.run,
-                Event::PrOpened {
-                    pr: 12,
-                    url: URL12.into(),
-                },
-            );
+            reported(&world);
             allow(&world, 2);
-            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
-            assert_eq!(sends(&world), 0);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(sends(&world), 1);
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(!world.seen().pr_reported);
         }
 
         #[test]
@@ -8759,6 +9153,29 @@ mod tests {
             assert_eq!(forwarded_ids(&world), ["101"]);
             assert!(world.seen().forwarded.contains("101"));
             assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        #[test]
+        fn a_reported_pull_request_waits_a_pass_for_the_cut_send_it_settled() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+
+            let settled = forward_in(&world);
+
+            assert!(settled.holds_the_gate(), "{settled:?}");
+            assert!(world.seen().pr_reported);
+            assert_eq!(sends(&world), 1);
+            allow(&world, 1);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(!world.seen().pr_reported);
         }
 
         #[test]
