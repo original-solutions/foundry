@@ -9,6 +9,7 @@ import type { MachineView } from "./fleet";
 import { useFleetView, useHeardSince } from "./FleetView";
 import { PEERS_BACK_SECONDS } from "./generated/limits";
 import type { Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, SlotWedged } from "./generated/rest";
+import { CloseIcon } from "./icons";
 import { githubRepo } from "./integrations";
 import { addsSteps, plural } from "./labels";
 import { localTimes } from "./localTimes";
@@ -105,9 +106,7 @@ export function Away({
           {list.length > 0 && <p className="mt-0.5 text-xs text-neutral-400">{sum}</p>}
         </div>
         <button type="button" aria-label="Dismiss" title="Dismiss (Esc)" onClick={left.close} className="-mr-1 rounded p-1 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200">
-          <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-          </svg>
+          <CloseIcon />
         </button>
       </header>
       <div className="overflow-y-auto">

@@ -47,12 +47,23 @@ pub(super) async fn hook(
         Ok(live) => live,
         Err(refused) => return refused.into_response(),
     };
+    let started = std::time::Instant::now();
     let payload = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    if live.provider == Provider::Grok {
+        let Some(payload) = payload else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let translated = lock(&live.grok).translate(payload);
+        return match translated {
+            Some((hook, payload)) => answered(inner, live, hook, payload, started).await,
+            None => StatusCode::NO_CONTENT.into_response(),
+        };
+    }
     let Some((payload, hook)) = payload.and_then(|p| Hook::from_payload(&p).map(|hook| (p, hook)))
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    answered(inner, live, hook, payload, std::time::Instant::now()).await
+    answered(inner, live, hook, payload, started).await
 }
 
 pub(super) async fn received(
@@ -405,8 +416,8 @@ pub(super) async fn answered(
         let hook = match live.provider {
             Provider::Codex if turn_failed => Hook::StopFailure,
             Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
-            Provider::Antigravity | Provider::Grok => Hook::Other,
-            Provider::Claude | Provider::Unknown => hook,
+            Provider::Antigravity => Hook::Other,
+            Provider::Claude | Provider::Grok | Provider::Unknown => hook,
         };
         let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
         let late = if on_codex_for_the_factory && ends_the_turn {
@@ -427,7 +438,9 @@ pub(super) async fn answered(
             note(&inner, &live, &payload);
         }
         let ending = Ending::of(hook, &payload);
-        let ended = ending.as_ref().and_then(Ending::turn);
+        let ended = ending
+            .as_ref()
+            .and_then(|ending| ending.turn_on(live.provider));
         let at_rest = at_rest_after(hook, &payload);
         let said = Said {
             text: text_of(hook, &payload),
@@ -492,6 +505,9 @@ async fn decided(
     answer_by: std::time::Instant,
 ) -> Option<Result<(), Refusal>> {
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
+        return None;
+    }
+    if live.provider == Provider::Grok {
         return None;
     }
     let payload = payload.clone();
@@ -1674,6 +1690,15 @@ impl Ending {
         }
     }
 
+    fn turn_on(&self, provider: Provider) -> Option<TurnEnd> {
+        match self {
+            Self::Failed { error, .. } if provider == Provider::Grok => {
+                (error == SIGN_IN_REFUSED).then_some(TurnEnd::Refused)
+            }
+            _ => self.turn(),
+        }
+    }
+
     fn turn(&self) -> Option<TurnEnd> {
         match self {
             Self::Completed => Some(TurnEnd::Completed),
@@ -1852,7 +1877,9 @@ async fn again(
 
 const RATE_LIMIT: &str = "rate_limit";
 
-const REFUSED: [&str; 2] = ["authentication_failed", "billing_error"];
+const SIGN_IN_REFUSED: &str = "authentication_failed";
+
+const REFUSED: [&str; 2] = [SIGN_IN_REFUSED, "billing_error"];
 
 const SERVER_ERROR: &str = "server_error";
 

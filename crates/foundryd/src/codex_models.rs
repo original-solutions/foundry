@@ -6,7 +6,7 @@ use foundry_proto::settings::is_effort;
 use serde::Deserialize;
 
 use crate::clock::Clock;
-use crate::process::{PROBE_LIMIT, Ran, ran, run_bounded};
+use crate::process::{probed, ran};
 use crate::sessions::claude::ClaudeVersion;
 use crate::sessions::codex::{Check, build_check, seat_check};
 
@@ -93,7 +93,7 @@ fn can(check: Result<Check, String>, clock: &dyn Clock) -> AgentCan {
     const WHAT: &str = "codex sandbox";
     let checked = check
         .map_err(|error| format!("{WHAT} did not start: {error}"))
-        .and_then(|mut check| answered(WHAT, &mut check.command, REASON_OUTPUT, clock));
+        .and_then(|mut check| probed(WHAT, &mut check.command, REASON_OUTPUT, clock));
     AgentCan {
         can: checked.is_ok(),
         why: checked.err().map(|why| cut(&why, REASON_SHOWN)),
@@ -127,43 +127,11 @@ fn is_version(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
 }
 
-fn answered(
-    what: &str,
-    command: &mut Command,
-    output: usize,
-    clock: &dyn Clock,
-) -> Result<(Vec<u8>, bool), String> {
-    match run_bounded(command, PROBE_LIMIT, output, clock, None) {
-        Ran::Exit {
-            code: Some(0),
-            stdout,
-            truncated,
-            ..
-        } => Ok((stdout, truncated)),
-        Ran::Exit { code, stderr, .. } => {
-            let code = code.map_or_else(
-                || "was killed by a signal".to_owned(),
-                |code| format!("exited with code {code}"),
-            );
-            let stderr = String::from_utf8_lossy(&stderr);
-            Err(match stderr.lines().rfind(|line| !line.trim().is_empty()) {
-                Some(line) => format!("{what} {code}: {}", line.trim()),
-                None => format!("{what} {code}"),
-            })
-        }
-        Ran::TimedOut => Err(format!(
-            "{what} did not finish in {} s",
-            PROBE_LIMIT.as_secs()
-        )),
-        Ran::NotStarted(error) => Err(format!("{what} did not start: {error}")),
-    }
-}
-
 fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel>, String> {
     const WHAT: &str = "codex debug models";
-    let (stdout, truncated) = answered(WHAT, command, MODELS_OUTPUT, clock)?;
-    let printed: Printed = serde_json::from_slice(&stdout).map_err(|error| {
-        if truncated {
+    let found = probed(WHAT, command, MODELS_OUTPUT, clock)?;
+    let printed: Printed = serde_json::from_slice(&found.stdout).map_err(|error| {
+        if found.truncated {
             format!("{WHAT} printed more than {} MiB", MODELS_OUTPUT >> 20)
         } else {
             format!("{WHAT} printed no list of models: {error}")

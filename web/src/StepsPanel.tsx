@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
+import { CloseIcon } from "./icons";
 import { addsSteps, busy, type Glyph } from "./labels";
 import { refocusTerminal } from "./panes";
 import { pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
@@ -66,9 +67,7 @@ export function StepsPanel({ of, onClose, stale, onFile, focusClose = false, onF
           }}
           className="-mr-1 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
         >
-          <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-          </svg>
+          <CloseIcon />
         </button>
       </header>
       {of.kind === "session" && (

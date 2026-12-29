@@ -4,7 +4,7 @@ import { cardKey, heldCard, itemCard, waitCard } from "../cards";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
-import type { IssueRef, RunQueueState } from "../generated/wire";
+import type { IssueRef, Provider, RunQueueState } from "../generated/wire";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
 
@@ -33,7 +33,7 @@ export interface FlowInput {
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
 
 export type FlowTerminal =
-  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string }
+  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; provider?: Provider; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string }
   | { kind: "shell"; terminal: string; state: TerminalState; exitCode: number | null; machine?: MachineView; workspace: string };
 
 export interface FlowWorkspace {
@@ -161,6 +161,7 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
           session: s.id,
           state: s.state,
           ...(s.since !== undefined && { since: s.since }),
+          ...(s.provider && { provider: s.provider }),
           model: s.model,
           machine,
           workspace: workspace.id,
@@ -190,7 +191,7 @@ function settledRows(machines: MachineView[], run: string): FlowTerminal[] {
   return machines.flatMap((machine) =>
     (machine.settled ?? [])
       .filter((s) => s.run === run)
-      .map((s): FlowTerminal => ({ kind: "session", terminal: s.terminal, session: s.id, state: s.state, ...(s.since !== undefined && { since: s.since }), model: s.model, machine, workspace: s.workspaceId, settled: true })),
+      .map((s): FlowTerminal => ({ kind: "session", terminal: s.terminal, session: s.id, state: s.state, ...(s.since !== undefined && { since: s.since }), ...(s.provider && { provider: s.provider }), model: s.model, machine, workspace: s.workspaceId, settled: true })),
   );
 }
 

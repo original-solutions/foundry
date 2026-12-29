@@ -57,7 +57,7 @@
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::uri::PathAndQuery;
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
@@ -68,8 +68,11 @@ use foundry_proto::messages::{
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
+use crate::attention::{Acting, acting_for};
+use crate::coordinator::Coordinator;
 use crate::store::StoreError;
 use crate::store::factory::relay_read;
+use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
 
 /// The most bytes of a body carried, as axum's own default body limit.
@@ -279,6 +282,7 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "accounts", "sign-in", _]
         | ["machines", id, "accounts", "sign-in", _, "cancel"]
         | ["machines", id, "accounts", "key"]
+        | ["machines", id, "accounts", _, "remove"]
         | ["machines", id, "github", "sign-in"]
         | ["machines", id, "github", "sign-in", _]
         | ["machines", id, "github", "sign-in", _, "cancel"] => {
@@ -461,7 +465,10 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
             Ok(Some(Provider::Grok)) => {
                 return older_for_agent(&machine_name(&api, owner).await, "Grok");
             }
-            Ok(_) if names(parts.uri.path(), &body, Provider::Grok) => {
+            Ok(_)
+                if removes_an_account(parts.uri.path())
+                    || names(parts.uri.path(), &body, Provider::Grok) =>
+            {
                 return older_for_agent(&machine_name(&api, owner).await, "Grok");
             }
             Ok(_) => {}
@@ -520,6 +527,26 @@ fn is_github_sign_in(path: &str) -> bool {
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
 }
 
+pub(super) async fn acting_elsewhere(
+    coordinator: &Coordinator,
+    peers: &Peers,
+    headers: &HeaderMap,
+    not_done: &str,
+) -> Result<Option<MachineId>, ApiError> {
+    match acting_for(
+        coordinator.acting().await?,
+        peers.me(),
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => Ok(None),
+        Acting::Carry(acting) => Ok(Some(acting)),
+        Acting::NoLonger => Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            not_done.to_owned(),
+        )),
+    }
+}
+
 pub(crate) fn untaken(answer: &Answer) -> bool {
     answer.status == 400
         && serde_json::from_slice::<serde_json::Value>(&answer.body).is_ok_and(|body| {
@@ -550,6 +577,15 @@ fn signs_in(path: &str) -> bool {
             .map(|rest| rest.split('/').collect::<Vec<_>>())
             .as_deref(),
         Some([_, "accounts", "sign-in"])
+    )
+}
+
+fn removes_an_account(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/machines/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "accounts", _, "remove"])
     )
 }
 
@@ -1886,6 +1922,7 @@ mod tests {
                 sessions::Config {
                     codex: vec!["codex".into()],
                     agy: vec!["agy".into()],
+                    grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: dir.path().join(".claude.json"),
@@ -2523,6 +2560,41 @@ mod tests {
                     let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
                     assert!(answers.iter().all(|(status, _)| *status == 202));
                     assert_eq!(heard.len(), 2);
+                }
+            }
+
+            mod grok_accounts {
+                use foundry_proto::messages::{ANTIGRAVITY_SINCE, GROK_SINCE};
+
+                use super::*;
+
+                async fn remove_at(protocol: u16) -> ((u16, serde_json::Value), usize) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let account = uuid::Uuid::new_v4();
+                    let path = format!("/api/machines/{owner}/accounts/{account}/remove");
+                    let answer = start_on(&calling, &path, "").await;
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().len();
+                    (answer, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_remove_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ACCOUNTS_SINCE - 1, ANTIGRAVITY_SINCE, GROK_SINCE - 1] {
+                        let sentence =
+                            "vps runs an older Foundry, which cannot run Grok. Update it first.";
+                        assert_eq!(
+                            remove_at(protocol).await,
+                            ((503, serde_json::json!({ "error": sentence })), 0),
+                            "protocol {protocol}"
+                        );
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_remove_is_sent_to_an_owner_at_the_constant() {
+                    let ((status, _), heard) = remove_at(GROK_SINCE).await;
+                    assert_eq!((status, heard), (202, 1));
                 }
             }
 

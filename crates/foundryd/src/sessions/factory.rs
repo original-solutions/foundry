@@ -2741,6 +2741,7 @@ exec "$agent" "$@""#;
                     script_path.to_string_lossy().into_owned(),
                 ],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: [
                     "sh",
@@ -13484,6 +13485,7 @@ exec "$agent" "$@""#;
             let config = Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: at("home/.claude.json"),
@@ -13639,6 +13641,7 @@ exec "$agent" "$@""#;
                 let config = Config {
                     codex: vec![program.display().to_string()],
                     agy: vec!["agy".into()],
+                    grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: home.join(".claude.json"),

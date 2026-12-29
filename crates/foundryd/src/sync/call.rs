@@ -43,10 +43,10 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
     DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
-    FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
-    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
-    UPDATES_SINCE,
+    FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage,
+    QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE,
+    SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -124,6 +124,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "machines", _, "accounts", "sign-in", _, "cancel"]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         ["", "api", "machines", _, "accounts", "key"] => AGENT_PROVIDERS_SINCE,
+        ["", "api", "machines", _, "accounts", _, "remove"] => GROK_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
@@ -341,7 +342,7 @@ impl Peers {
         let settings = on_store(&self.inner.store, |store| store.settings())
             .await
             .map_err(|e| CallError::Refused(format!("cannot read the machine list: {e}")))?;
-        let Some(peer) = settings.machines.into_iter().find(|m| m.id == owner) else {
+        let Some(peer) = settings.machine(owner).cloned() else {
             return Err(CallError::NotListed(owner));
         };
         if !self.online().contains(&owner) {
@@ -1857,6 +1858,25 @@ mod tests {
                     AGENT_PROVIDERS_SINCE
                 );
             }
+        }
+    }
+
+    mod grok_accounts {
+        use foundry_proto::messages::GROK_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_remove_on_a_machine_needs_grok_since() {
+            let (id, account) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            assert_eq!(
+                needs(
+                    &format!("/api/machines/{id}/accounts/{account}/remove"),
+                    b""
+                ),
+                GROK_SINCE
+            );
+            assert_eq!(needs("/api/accounts/remove", b""), MIN_PROTOCOL);
         }
     }
 

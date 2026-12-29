@@ -17,6 +17,15 @@ pub enum Restored {
     Refused(Refusal),
 }
 
+impl Restored {
+    pub fn ready(self) -> Result<(), String> {
+        match self {
+            Self::Ready => Ok(()),
+            Self::Refused(refusal) => Err(refusal.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     NoBranch,

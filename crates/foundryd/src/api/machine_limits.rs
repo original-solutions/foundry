@@ -26,7 +26,9 @@ use foundry_proto::settings::{Edit, Limits};
 use foundry_proto::units::Bytes;
 use serde::Deserialize;
 
-use super::{ApiError, Body, on_store, parse_id, unprocessable, unprocessable_field};
+use super::{
+    ApiError, Body, listed_machine, on_store, parse_id, unprocessable, unprocessable_field,
+};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -142,11 +144,7 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
 async fn listed(held: &Held, id: &str) -> Result<MachineId, ApiError> {
     let id = parse_id(id, "machine", MachineId)?;
     let settings = on_store(&held.store, |store| store.settings()).await?;
-    if !settings.machines.iter().any(|m| m.id == id) {
-        return Err(ApiError::NotFound(format!(
-            "no machine {id} in the machine list"
-        )));
-    }
+    listed_machine(&settings, id)?;
     Ok(id)
 }
 
@@ -281,6 +279,7 @@ mod tests {
                 let config = crate::sessions::Config {
                     codex: vec!["codex".into()],
                     agy: vec!["agy".into()],
+                    grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: data.path().join(".claude.json"),

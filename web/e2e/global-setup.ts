@@ -62,6 +62,8 @@ const firstRunLogin = { loggedIn: true, authMethod: "claude.ai", email: "first-r
 const agentScript = () =>
   (fresh ? [`login: ${JSON.stringify(firstRunLogin)}`, "steps:", ...sessionSteps.map((step) => `  ${step}`)] : sessionSteps).join("\n") + "\n";
 
+const agyScript = ["- sign_in", '- print: "fake agy ready"', ...Array(50).fill('- wait_prompt\n- stop: {last_assistant_message: "fake agy done"}')].join("\n") + "\n";
+
 export const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
 function exited(child: ChildProcess): Promise<void> {
@@ -113,6 +115,10 @@ export default async function globalSetup() {
     chmodSync(path.join(binDir, "claude"), 0o755);
     writeFileSync(path.join(binDir, "codex"), `#!/bin/sh\ncase "$*" in\n--version) echo "codex-cli 0.179.0" ;;\n*) exit 1 ;;\nesac\n`);
     chmodSync(path.join(binDir, "codex"), 0o755);
+    const agySteps = path.join(home, "agy.yaml");
+    writeFileSync(agySteps, agyScript);
+    writeFileSync(path.join(binDir, "agy"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} agy --script ${agySteps} "$@"\n`);
+    chmodSync(path.join(binDir, "agy"), 0o755);
     const tailscale = path.join(home, "tailscale");
     writeFileSync(
       tailscale,

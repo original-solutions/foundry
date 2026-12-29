@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
+import { providerLabel } from "./accounts";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
@@ -45,7 +46,7 @@ function TerminalPreview({ terminal, machines, read }: { terminal: string; machi
           )}
           {away ? null : <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.named ? undefined : session.title} read={read} />}
           {row.said && (
-            <Part heading="Claude said">
+            <Part heading={`${providerLabel(session.provider ?? "claude")} said`}>
               <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
             </Part>
           )}

@@ -210,10 +210,7 @@ impl Poster {
             .await
             .map_err(plain)?;
         let me = self.parts.me;
-        let (Some(away), Some(machine)) = (
-            settings.away.clone(),
-            settings.machines.iter().find(|machine| machine.id == me),
-        ) else {
+        let (Some(away), Some(machine)) = (settings.away.clone(), settings.machine(me)) else {
             return Ok(None);
         };
         let secrets = self.parts.secrets.clone();

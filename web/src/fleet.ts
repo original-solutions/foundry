@@ -1,5 +1,5 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
-import type { AccountRecord } from "./generated/wire";
+import type { AccountRecord, Provider } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
@@ -156,6 +156,7 @@ function newestHostSession(sessions: HostSession[] | undefined, id: string): Hos
 
 export interface SessionView {
   id: string;
+  provider?: Provider;
   model: string;
   ranModel?: string;
   name: string;
@@ -179,6 +180,8 @@ export interface EndedSession {
   since?: number;
 }
 
+const providerOf = (s: { provider?: Provider }): { provider?: Provider } => (s.provider ? { provider: s.provider } : {});
+
 const ranOf = (s: { ran_model?: string }): { ranModel?: string } => (s.ran_model ? { ranModel: s.ran_model } : {});
 
 function endedOf(s: { model: string; ran_model?: string; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
@@ -190,6 +193,7 @@ export const SETTLED_FOR = 7 * 24 * 60 * 60 * 1000;
 export interface SettledSession {
   id: string;
   terminal: string;
+  provider?: Provider;
   model: string;
   ranModel?: string;
   name: string;
@@ -270,6 +274,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
       id: r.body.id,
       terminal: r.body.terminal,
       model: modelName(r.body),
+      ...providerOf(r.body),
       ...ranOf(r.body),
       name: r.body.name || workspace,
       workspace,
@@ -293,7 +298,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, ranModel, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, model, ...(ranModel ? { ranModel } : {}), name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
+const settledView = ({ id, terminal, provider, model, ranModel, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, ...providerOf({ provider }), model, ...(ranModel ? { ranModel } : {}), name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
 
 export interface WorkspaceView {
   id: string;
@@ -408,7 +413,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; provider?: Provider; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
@@ -530,6 +535,7 @@ export function fleet(
         sessions: mine.map((s, i) => ({
           id: s.id,
           model: modelName(s),
+          ...providerOf(s),
           ...ranOf(s),
           name: sessionNames[i],
           state: s.state,

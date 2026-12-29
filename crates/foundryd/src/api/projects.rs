@@ -40,8 +40,11 @@ use foundry_proto::settings::{Edit, Project};
 use serde::{Deserialize, Serialize};
 
 use super::actions::conflict;
-use super::{ApiError, Body, answered, created, not_carried, on_store, parse_id, unprocessable};
-use crate::attention::{Acting, Retrier, acting_for, no_answer};
+use super::{
+    ApiError, Body, acting_elsewhere, answered, created, not_carried, on_store, parse_id,
+    unprocessable,
+};
+use crate::attention::{Retrier, no_answer};
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
@@ -50,7 +53,7 @@ use crate::factory::github_repo;
 use crate::secrets::redact;
 use crate::store::Store;
 use crate::sync::Peers;
-use crate::sync::call::{CARRIED, CallError};
+use crate::sync::call::CallError;
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -409,41 +412,30 @@ async fn reach(
     body: Option<&[u8]>,
 ) -> Result<Reached, ApiError> {
     let me = configs.peers.me();
-    match acting_for(
-        configs.coordinator.acting().await?,
-        me,
-        headers.contains_key(CARRIED),
-    ) {
-        Acting::Here => {}
-        Acting::NoLonger => {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so nothing was read or changed; \
-                 send it again"
-                    .to_owned(),
-            ));
-        }
-        Acting::Carry(acting) => {
-            let content_type = body.map(|_| "application/json");
-            let answer = match configs
-                .peers
-                .call(acting, path, content_type, body.unwrap_or_default())
-                .await
-            {
-                Ok(answer) => answered(answer),
-                Err(CallError::Lost(name)) if body.is_some() => ApiError::MayHaveRun(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    format!(
-                        "the link to {name} went down before it answered, so the proposal may have \
-                     run there: a foundry/config-* branch and a pull request from it may be open; \
-                     look for both on GitHub before proposing again"
-                    ),
-                )
-                .into_response(),
-                Err(refused) => not_carried(&refused),
-            };
-            return Ok(Reached::Carried(answer));
-        }
+    let not_done = "this machine no longer acts as coordinator, so nothing was read or \
+                    changed; send it again";
+    if let Some(acting) =
+        acting_elsewhere(&configs.coordinator, &configs.peers, headers, not_done).await?
+    {
+        let content_type = body.map(|_| "application/json");
+        let answer = match configs
+            .peers
+            .call(acting, path, content_type, body.unwrap_or_default())
+            .await
+        {
+            Ok(answer) => answered(answer),
+            Err(CallError::Lost(name)) if body.is_some() => ApiError::MayHaveRun(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!(
+                    "the link to {name} went down before it answered, so the proposal may have \
+                 run there: a foundry/config-* branch and a pull request from it may be open; \
+                 look for both on GitHub before proposing again"
+                ),
+            )
+            .into_response(),
+            Err(refused) => not_carried(&refused),
+        };
+        return Ok(Reached::Carried(answer));
     }
     match configs.retrier.tracker(&target.login) {
         Some(tracker) => Ok(Reached::Here(tracker)),

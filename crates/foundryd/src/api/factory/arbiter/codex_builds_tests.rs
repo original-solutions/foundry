@@ -287,6 +287,7 @@ mod the_coordinators_own_request {
                     script.display().to_string(),
                 ],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: dir.join(".claude.json"),

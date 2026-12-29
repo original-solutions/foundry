@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -255,6 +255,7 @@ struct Wire {
     /// The connection input and resize are sent on, so they reach the holder in order.
     control: tokio::sync::Mutex<Option<UnixStream>>,
     hub: Mutex<HubSlot>,
+    exit: OnceLock<i32>,
 }
 
 #[derive(Clone)]
@@ -477,7 +478,12 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
                 }
             }
             Ok(Some(Reply::Status(ChildStatus::Running) | Reply::Snapshot { .. })) => {}
-            Ok(Some(Reply::Status(ChildStatus::Exited(_)))) => {
+            Ok(Some(Reply::Status(ChildStatus::Exited(code)))) => {
+                if code != UNKNOWN_EXIT
+                    && let Some(wire) = wire_weak.upgrade()
+                {
+                    let _ = wire.exit.set(code);
+                }
                 finish_hub(&hub_weak, &wire_weak, HubEnd::Exited);
                 return;
             }
@@ -714,6 +720,10 @@ impl Terminals {
             Ok(write(inner.files(id)).await)
         })
         .await?
+    }
+
+    pub fn exit_code(&self, id: TerminalId) -> Option<i32> {
+        self.inner.wire(id).ok()?.exit.get().copied()
     }
 
     pub async fn close(&self, id: TerminalId) -> Result<(), TerminalError> {
@@ -1091,6 +1101,7 @@ impl Wire {
             socket,
             control: tokio::sync::Mutex::new(None),
             hub: Mutex::default(),
+            exit: OnceLock::new(),
         }
     }
 
@@ -3962,6 +3973,86 @@ mod tests {
                 second.attach(id).await,
                 Err(TerminalError::Unknown(_))
             ));
+        }
+    }
+
+    mod exit_code {
+        use super::*;
+
+        async fn drained(terminals: &Terminals, id: TerminalId) {
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+            while let Some(read) = tokio::time::timeout(WAIT, output.next()).await.unwrap() {
+                read.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_held_terminal_followed_to_its_end_has_its_childs_exit_code_until_it_is_closed() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            for code in [0, 3] {
+                let id = terminals
+                    .hold(&argv(&format!("read line; exit {code}")), &[])
+                    .await
+                    .unwrap();
+                assert_eq!(terminals.exit_code(id), None);
+
+                terminals
+                    .input(id, Bytes::from_static(b"go\n"))
+                    .await
+                    .unwrap();
+                drained(&terminals, id).await;
+
+                assert_eq!(terminals.exit_code(id), Some(code));
+                terminals.close(id).await.unwrap();
+                assert_eq!(terminals.exit_code(id), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_wire_keeps_the_code_its_holder_reports_and_none_the_holder_could_not_learn() {
+            use tokio::io::AsyncWriteExt as _;
+            for (reported, kept) in [(0, Some(0)), (3, Some(3)), (UNKNOWN_EXIT, None)] {
+                let id = TerminalId::random();
+                let wire = Arc::new(Wire::new(id, PathBuf::new()));
+                let hub = Arc::new(Hub::new(id, 0, Bytes::new(), Weak::new()));
+                let (mut holder, stream) = UnixStream::pair().unwrap();
+                let status = Reply::Status(ChildStatus::Exited(reported)).encode();
+                holder.write_all(&status).await.unwrap();
+
+                drive_hub(
+                    Arc::downgrade(&hub),
+                    Arc::downgrade(&wire),
+                    BufReader::with_capacity(STREAM_BUF_BYTES, stream),
+                )
+                .await;
+
+                assert_eq!(wire.exit.get().copied(), kept, "{reported}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_code_the_holder_could_not_learn_is_no_code() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt as _;
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = protocol::read_request(&mut stream).await;
+                let mut replies = Reply::Snapshot {
+                    start: 0,
+                    bytes: Bytes::new(),
+                }
+                .encode()
+                .to_vec();
+                replies.extend(Reply::Status(ChildStatus::Exited(UNKNOWN_EXIT)).encode());
+                stream.write_all(&replies).await.unwrap();
+            });
+
+            drained(&terminals, id).await;
+
+            assert_eq!(terminals.exit_code(id), None);
         }
     }
 

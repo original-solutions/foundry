@@ -253,6 +253,7 @@ impl Daemon {
             seams: crate::daemon::Seams {
                 codex: Some(vec!["false".into()]),
                 agy: Some(vec!["false".into()]),
+                grok: Some(vec!["false".into()]),
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),

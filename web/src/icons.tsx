@@ -16,3 +16,21 @@ export function BoardIcon() {
     </svg>
   );
 }
+
+export function CloseIcon({ size = "size-4" }: { size?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={size} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function MoreIcon({ size = "size-4" }: { size?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={size} fill="currentColor" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.5" cy="8" r="1.25" />
+    </svg>
+  );
+}

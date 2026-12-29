@@ -340,6 +340,25 @@ tester.run("one-rule-owners: the keys that send", rule, {
   ],
 });
 
+const icon = [{ messageId: "icon" }];
+const drawn = "/repo/web/src/Toasts.tsx";
+
+tester.run("one-rule-owners: the close and more icons", rule, {
+  valid: [
+    { code: 'const x = <CloseIcon size="size-3.5" />;', filename: drawn },
+    { code: 'const x = <path d="M4 4l8 8" />;', filename: drawn },
+    { code: 'const x = <circle cx="4" cy="12.5" r="1.25" />;', filename: drawn },
+    { code: 'const x = <circle cx={at} cy="8" {...rest} />;', filename: drawn },
+    { code: 'const x = <path d="M4 4l8 8M12 4l-8 8" />;', filename: "/repo/web/src/icons.tsx" },
+  ],
+  invalid: [
+    { code: 'const x = <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />;', filename: drawn, errors: icon },
+    { code: 'const x = <path d={"M4 4l8 8 M12 4l-8 8"} />;', filename: drawn, errors: icon },
+    { code: 'const x = <circle cx="12.5" cy="8" r="1.25" />;', filename: drawn, errors: icon },
+    { code: "const x = <circle cy={8} cx={12.5} r={1.25} />;", filename: "/repo/web/src/flow/icons.tsx", errors: icon },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));
