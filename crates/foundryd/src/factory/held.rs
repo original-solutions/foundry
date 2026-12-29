@@ -4171,10 +4171,7 @@ pub(crate) mod tests {
                 provider: Provider::Grok,
                 version: Some(version.to_owned()),
                 models: Vec::new(),
-                seat: AgentCan {
-                    can: false,
-                    why: Some("No Grok account on this machine.".into()),
-                },
+                seat: AgentCan::default(),
                 build: AgentCan::default(),
                 signed_in: None,
             }
@@ -4302,9 +4299,16 @@ pub(crate) mod tests {
                 };
                 machine.holds(&[old]).await;
                 stand_in(machine.dir.path(), PRINTED);
+                let updated = AgentHeld {
+                    seat: AgentCan {
+                        can: false,
+                        why: Some("No Grok account on this machine.".into()),
+                    },
+                    ..entry("1.0.116")
+                };
                 until("the update is read", || {
                     machine.clock.advance(CHECK_EVERY);
-                    machine.agents().as_deref() == Some(&[entry("1.0.116")])
+                    machine.agents().as_deref() == Some(std::slice::from_ref(&updated))
                 })
                 .await;
                 let signed_out = account(machine.me, AccountStatus::SignedOut);
