@@ -16778,8 +16778,57 @@ mod council_review_routes {
                 "provider": "codex",
             }))
             .unwrap();
-        assert!(check_seat(&seat, false).is_err());
-        assert!(check_seat(&seat, true).is_ok());
+        assert!(check_seat(&seat, false, true).is_err());
+        assert!(check_seat(&seat, true, false).is_ok());
+    }
+
+    mod grok_seat {
+        use super::*;
+
+        fn seat(model: &str, effort: &str) -> CouncilSeatStart {
+            serde_json::from_value(serde_json::json!({
+                "lens": "intent",
+                "model": model,
+                "effort": effort,
+                "provider": "grok",
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn a_seat_on_grok_is_taken_once_grok_seats_are_open_and_refused_in_words_before() {
+            let taken = check_seat(&seat("grok-build", "high"), false, true);
+            assert!(taken.is_ok());
+
+            let refused = check_seat(&seat("grok-build", "high"), true, false);
+            let Err(ApiError::Rejected(status, said)) = refused else {
+                panic!("a Grok seat was taken, or refused in another way");
+            };
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(said, "This build cannot run Grok seats yet.");
+        }
+
+        #[test]
+        fn an_open_grok_seat_still_needs_a_model_and_an_effort_of_one_word() {
+            assert!(check_seat(&seat("two words", "high"), false, true).is_err());
+            assert!(check_seat(&seat("grok-build", ""), false, true).is_err());
+        }
+
+        #[tokio::test]
+        async fn this_build_begins_no_council_that_has_a_grok_seat() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+
+            let on_grok = council(|body| body["seats"][1]["provider"] = "grok".into());
+            let (status, said) = answer(&api, Worker::Council(id), on_grok).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                said.contains("This build cannot run Grok seats yet."),
+                "{said}"
+            );
+            assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        }
     }
 
     #[tokio::test]

@@ -9058,6 +9058,59 @@ mod grok_accounts {
         assert_eq!(rig.record(removed.id), removed);
         assert_eq!(rig.record(antigravity.id), antigravity);
     }
+
+    mod grok_seat {
+        use super::*;
+
+        fn picks(rig: &Rig) -> Result<AccountId, String> {
+            let store = rig.store.lock().unwrap();
+            let (records, settings) = (store.accounts().unwrap(), store.settings().unwrap());
+            grok_seat_account(&records, &settings, rig.me)
+                .map(|record| record.id)
+                .map_err(|(refusal, email)| refusal.sentence(&email, "this machine"))
+        }
+
+        #[test]
+        fn the_lowest_ready_identity_is_taken_and_every_other_status_is_passed_over() {
+            let rig = Rig::new();
+            let ready: Vec<_> = (0..4)
+                .map(|_| rig.account(AccountStatus::Ready, Some(SIGNED_IN)))
+                .collect();
+            for status in EVERY_STATUS {
+                for _ in 0..4 {
+                    if status != AccountStatus::Ready {
+                        rig.account(status, Some(SIGNED_IN));
+                    }
+                }
+            }
+            let lowest = ready.iter().min_by_key(|record| &record.identity).unwrap();
+            assert_eq!(picks(&rig), Ok(lowest.id));
+        }
+
+        #[test]
+        fn an_account_that_is_removed_or_another_providers_is_not_taken() {
+            let rig = Rig::new();
+            for change in [
+                (|record: &mut AccountRecord| record.removed = true) as fn(&mut AccountRecord),
+                |record| record.provider = Provider::Codex,
+            ] {
+                let mut record = rig.account(AccountStatus::Ready, Some(SIGNED_IN));
+                change(&mut record);
+                rig.write(&record);
+            }
+            assert_eq!(picks(&rig).unwrap_err(), "No Grok account on this machine.");
+        }
+
+        #[test]
+        fn a_signed_out_account_is_not_taken_and_the_refusal_names_it() {
+            let rig = Rig::new();
+            rig.account(AccountStatus::SignedOut, Some(SIGNED_IN));
+            assert_eq!(
+                picks(&rig).unwrap_err(),
+                "Work is signed out on this machine."
+            );
+        }
+    }
 }
 
 #[cfg(test)]

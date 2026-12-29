@@ -5175,6 +5175,29 @@ mod tests {
         }
 
         #[test]
+        fn a_grok_seats_brief_names_its_read_tools_and_both_files_by_their_full_paths() {
+            let worktree = std::path::Path::new("/data/worktrees/two");
+            for lens in CouncilLens::ALL {
+                let brief = grok_brief(lens, worktree);
+
+                assert!(brief.contains("`/data/worktrees/two`"), "{lens:?}");
+                for file in ["council-patch.diff", "council-body.md"] {
+                    let whole = format!("`/data/worktrees/two/.factory/{file}`");
+                    assert!(brief.contains(&whole), "{lens:?} {file}");
+                    assert_eq!(brief.matches(file).count(), 1, "{lens:?} {file}");
+                }
+                for tool in ["`read_file`", "`grep`", "`list_dir`"] {
+                    assert!(brief.contains(tool), "{lens:?} {tool}");
+                }
+                assert!(!brief.contains("commands that only read"), "{lens:?}");
+                assert!(brief.contains(lens_line(lens)), "{lens:?}");
+                assert!(brief.contains(RUBRIC_TEXT), "{lens:?}");
+                assert!(brief.contains(BLOCK_TEXT), "{lens:?}");
+                assert!(brief.contains(DATA), "{lens:?}");
+            }
+        }
+
+        #[test]
         fn each_brief_names_its_own_lens_and_no_other() {
             let correctness = brief(CouncilLens::Correctness);
             let risk = brief(CouncilLens::ShippingRisk);

@@ -4682,3 +4682,288 @@ mod codex_failed_turn {
         assert_eq!(codex_failed_turn(&payload), None);
     }
 }
+
+#[cfg(test)]
+mod grok_seat {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct Seat {
+        _root: tempfile::TempDir,
+        root: PathBuf,
+        worktree: PathBuf,
+        folder: PathBuf,
+        messages: PathBuf,
+    }
+
+    fn seat() -> Seat {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let worktree = base.join("worktree");
+        let folder = base.join("sessions/a-seat");
+        let messages = folder.join("messages");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        std::fs::create_dir_all(&messages).unwrap();
+        std::fs::create_dir(base.join("outside")).unwrap();
+        std::fs::write(worktree.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(messages.join("first.md"), "review this").unwrap();
+        std::fs::write(folder.join("hook.curl"), "a token").unwrap();
+        std::fs::write(base.join("secret"), "not for a seat").unwrap();
+        std::fs::write(base.join("outside/secret"), "not for a seat").unwrap();
+        Seat {
+            _root: root,
+            root: base,
+            worktree,
+            folder,
+            messages,
+        }
+    }
+
+    impl Seat {
+        fn call(&self, tool: &str, input: Value) -> Value {
+            json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": tool,
+                "tool_input": input,
+                "cwd": self.messages,
+            })
+        }
+
+        fn refused(&self, payload: &Value) -> Result<(), Refusal> {
+            grok_seat_decision(
+                payload,
+                &self.worktree,
+                &self.messages,
+                std::time::Instant::now() + Duration::from_secs(30),
+            )
+        }
+
+        fn asked(&self, tool: &str, input: Value) -> Result<(), String> {
+            self.refused(&self.call(tool, input))
+                .map_err(|refusal| refusal.reason)
+        }
+
+        fn everywhere(&self, path: &str) -> [(&'static str, Result<(), String>); 3] {
+            [
+                (
+                    "read_file",
+                    self.asked("read_file", json!({"target_file": path})),
+                ),
+                (
+                    "list_dir",
+                    self.asked("list_dir", json!({"target_directory": path})),
+                ),
+                (
+                    "grep",
+                    self.asked("grep", json!({"pattern": "x", "path": path})),
+                ),
+            ]
+        }
+    }
+
+    fn at(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_worktree_and_the_message_files_are_open_to_each_read_tool() {
+        let s = seat();
+        for path in [
+            at(&s.worktree),
+            at(&s.worktree.join("src/main.rs")),
+            at(&s.messages.join("first.md")),
+            "first.md".to_owned(),
+            ".".to_owned(),
+            String::new(),
+            "../../../worktree/src".to_owned(),
+        ] {
+            for (tool, answer) in s.everywhere(&path) {
+                assert_eq!(answer, Ok(()), "{tool} {path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_outside_is_refused_to_each_read_tool_and_counted() {
+        let s = seat();
+        for path in [
+            at(&s.root.join("secret")),
+            at(&s.root),
+            at(&s.folder),
+            at(&s.folder.join("hook.curl")),
+            "../hook.curl".to_owned(),
+            "..".to_owned(),
+            "/etc/passwd".to_owned(),
+            "/proc/self/environ".to_owned(),
+        ] {
+            for (tool, answer) in s.everywhere(&path) {
+                let reason = answer.expect_err(&format!("{tool} {path}"));
+                assert!(reason.contains(&path), "{reason}");
+            }
+        }
+        let refusal = s
+            .refused(&s.call("read_file", json!({"target_file": "/etc/passwd"})))
+            .unwrap_err();
+        assert!(refusal.counted);
+    }
+
+    #[test]
+    fn a_symlink_out_of_the_worktree_or_the_message_files_is_refused() {
+        let s = seat();
+        symlink(s.root.join("secret"), s.worktree.join("file")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("dir")).unwrap();
+        symlink(s.root.join("outside"), s.messages.join("dir")).unwrap();
+        for path in [
+            at(&s.worktree.join("file")),
+            at(&s.worktree.join("dir")),
+            at(&s.worktree.join("dir/secret")),
+            at(&s.worktree.join("dir/../secret")),
+            at(&s.worktree.join("dir/missing")),
+            "dir/secret".to_owned(),
+        ] {
+            for (tool, answer) in s.everywhere(&path) {
+                assert!(answer.is_err(), "{tool} {path}");
+            }
+        }
+        symlink(s.worktree.join("src"), s.worktree.join("within")).unwrap();
+        for (tool, answer) in s.everywhere(&at(&s.worktree.join("within/main.rs"))) {
+            assert_eq!(answer, Ok(()), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_path_grok_would_read_otherwise_than_written_is_refused() {
+        let s = seat();
+        let secret = at(&s.root.join("secret"));
+        for path in [
+            format!(" {secret}"),
+            format!("{secret}\n"),
+            format!("\u{85}{secret}"),
+            format!("\"{secret}\""),
+            format!("'{secret}'"),
+            format!("\"'{secret}'\""),
+            format!("{secret}\""),
+            "~/.netrc".to_owned(),
+            "~".to_owned(),
+            " ".to_owned(),
+            format!("{}\0", at(&s.worktree)),
+        ] {
+            for (tool, answer) in s.everywhere(&path) {
+                assert!(answer.is_err(), "{tool} {path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_with_no_path_searches_the_folder_the_seat_runs_in() {
+        let s = seat();
+        for input in [
+            json!({"pattern": "x"}),
+            json!({"pattern": "x", "path": null}),
+            json!({"pattern": "x", "path": ""}),
+        ] {
+            assert_eq!(s.asked("grep", input.clone()), Ok(()), "{input}");
+            let mut elsewhere = s.call("grep", input.clone());
+            elsewhere["cwd"] = json!(s.root);
+            assert!(s.refused(&elsewhere).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_relative_path_is_read_from_the_folder_the_payload_names() {
+        let s = seat();
+        let mut payload = s.call("read_file", json!({"target_file": "first.md"}));
+        payload["cwd"] = json!(s.root.join("outside"));
+        assert!(s.refused(&payload).is_err());
+        for unknown in [json!(null), json!("messages"), json!("")] {
+            payload["cwd"] = unknown.clone();
+            assert!(s.refused(&payload).is_ok(), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_glob_that_reaches_outside_is_refused() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("dir")).unwrap();
+        let searched = |glob: Value| {
+            s.asked(
+                "grep",
+                json!({"pattern": "x", "path": s.worktree, "glob": glob}),
+            )
+        };
+        for glob in [json!("*.rs"), json!("src/**/*.rs"), json!(null)] {
+            assert_eq!(searched(glob.clone()), Ok(()), "{glob}");
+        }
+        for glob in [
+            json!("../secret"),
+            json!("/etc/*"),
+            json!("~/*"),
+            json!("dir/*"),
+            json!("{src,dir}/*"),
+            json!("d*/secret"),
+            json!(["*.rs"]),
+        ] {
+            assert!(searched(glob.clone()).is_err(), "{glob}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_names_nothing_readable_is_refused() {
+        let s = seat();
+        for (tool, input) in [
+            ("read_file", json!({})),
+            ("read_file", json!({"file_path": s.worktree})),
+            ("read_file", json!({"target_file": 1})),
+            ("list_dir", json!({})),
+            ("list_dir", json!({"target_directory": [s.worktree]})),
+            ("grep", json!({"pattern": "x", "path": [s.worktree]})),
+        ] {
+            assert!(s.asked(tool, input.clone()).is_err(), "{tool} {input}");
+        }
+    }
+
+    #[test]
+    fn a_call_whose_input_was_cut_short_is_refused() {
+        let s = seat();
+        let mut payload = s.call("read_file", json!({"target_file": s.worktree}));
+        payload["toolInputTruncated"] = json!(false);
+        assert!(s.refused(&payload).is_ok());
+        payload["toolInputTruncated"] = json!(true);
+        assert!(s.refused(&payload).is_err());
+    }
+
+    #[test]
+    fn every_other_tool_is_refused_an_mcp_call_included() {
+        let s = seat();
+        let inside = at(&s.worktree.join("src/main.rs"));
+        for tool in [
+            "run_terminal_command",
+            "search_replace",
+            "web_fetch",
+            "search_tool",
+            "use_tool",
+            "server__read_file",
+            "Read",
+            "read_file ",
+            "",
+        ] {
+            let refusal = s
+                .refused(&s.call(
+                    tool,
+                    json!({"target_file": inside, "path": inside, "target_directory": inside}),
+                ))
+                .expect_err(tool);
+            assert!(refusal.counted, "{tool}");
+            assert!(
+                refusal.reason.contains("read_file, grep and list_dir only"),
+                "{}",
+                refusal.reason
+            );
+        }
+        assert!(s.refused(&json!({})).is_err());
+    }
+}

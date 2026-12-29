@@ -4129,9 +4129,154 @@ pub(crate) mod tests {
                 provider: Provider::Grok,
                 version: Some(version.to_owned()),
                 models: Vec::new(),
-                seat: AgentCan::default(),
+                seat: AgentCan {
+                    can: false,
+                    why: Some("No Grok account on this machine.".into()),
+                },
                 build: AgentCan::default(),
                 signed_in: None,
+            }
+        }
+
+        mod grok_seat {
+            use foundry_proto::factory::{AccountKind, AccountStatus, IdentityKey, Plan};
+            use foundry_proto::ids::AccountId;
+            use foundry_proto::settings::Machine as Listed;
+
+            use super::*;
+
+            fn account(owner: MachineId, status: AccountStatus) -> AccountRecord {
+                AccountRecord {
+                    id: AccountId::random(),
+                    owner,
+                    provider: Provider::Grok,
+                    kind: AccountKind::Subscription,
+                    identity: IdentityKey::new("grok", "ada@example.com"),
+                    email: "ada@example.com".into(),
+                    plan: Plan::default(),
+                    directory: "/accounts/ada".into(),
+                    default_login: false,
+                    status,
+                    at_limit: None,
+                    removed: false,
+                }
+            }
+
+            fn on_w1(me: MachineId) -> SharedSettings {
+                SharedSettings {
+                    machines: vec![Listed {
+                        id: me,
+                        name: "w1".into(),
+                        address: "w1".into(),
+                        key: Default::default(),
+                    }],
+                    ..SharedSettings::default()
+                }
+            }
+
+            #[test]
+            fn a_seat_needs_the_version_a_ready_account_of_this_machine_and_bwrap() {
+                let me = MachineId::random();
+                let settings = on_w1(me);
+                let ready = [account(me, AccountStatus::Ready)];
+                let seat = |accounts: &[AccountRecord], version, bwrap| {
+                    no_grok_seat(accounts, &settings, me, version, bwrap)
+                };
+
+                assert_eq!(seat(&ready, "1.0.116", true), None);
+                assert_eq!(seat(&ready, "1.0.121", true), None);
+                assert_eq!(
+                    seat(&ready, "1.0.115", true).as_deref(),
+                    Some(
+                        "Grok on w1 is 1.0.115. Foundry needs 1.0.116 or later. Run `grok update` there."
+                    )
+                );
+                for none in [
+                    Vec::new(),
+                    vec![account(MachineId::random(), AccountStatus::Ready)],
+                ] {
+                    assert_eq!(
+                        seat(&none, "1.0.116", true).as_deref(),
+                        Some("No Grok account on w1.")
+                    );
+                }
+                assert_eq!(
+                    seat(&[account(me, AccountStatus::SignedOut)], "1.0.116", true).as_deref(),
+                    Some("ada@example.com is signed out on w1.")
+                );
+                assert_eq!(
+                    seat(&ready, "1.0.116", false).as_deref(),
+                    Some("A Grok seat needs `bwrap` on w1, and it is not installed.")
+                );
+            }
+
+            fn grok_of(agents: &[AgentHeld]) -> AgentCan {
+                agents
+                    .iter()
+                    .find(|agent| agent.provider == Provider::Grok)
+                    .unwrap()
+                    .seat
+                    .clone()
+            }
+
+            #[test]
+            fn bwrap_is_looked_for_on_path_on_linux_and_not_asked_for_elsewhere() {
+                let dir = tempfile::tempdir().unwrap();
+                let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+                let me = MachineId::random();
+                let body = FactoryBody::Account(account(me, AccountStatus::Ready));
+                store.write_own_factory(me, body).unwrap();
+                let store = Mutex::new(store);
+                let read = || {
+                    let agents = vec![entry("1.0.116")];
+                    let path = dir.path().as_os_str();
+                    grok_of(&with_grok_seat(&store, me, agents, Some(path)).unwrap())
+                };
+
+                let without = read();
+                std::fs::write(dir.path().join("bwrap"), "").unwrap();
+                let with = read();
+
+                assert_eq!(without.can, !cfg!(target_os = "linux"), "{without:?}");
+                let able = AgentCan {
+                    can: true,
+                    why: None,
+                };
+                assert_eq!(with, able);
+            }
+
+            #[tokio::test]
+            async fn the_record_follows_the_account_as_it_signs_in_and_out() {
+                let machine = Machine::new(|dir| stand_in(dir, "grok 1.0.115 (d45bc0d81417)"));
+                let old = AgentHeld {
+                    seat: AgentCan {
+                        can: false,
+                        why: Some(
+                            "Grok on this machine is 1.0.115. Foundry needs 1.0.116 or later. Run `grok update` there."
+                                .into(),
+                        ),
+                    },
+                    ..entry("1.0.115")
+                };
+                machine.holds(&[old]).await;
+                stand_in(machine.dir.path(), PRINTED);
+                until("the update is read", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    machine.agents().as_deref() == Some(&[entry("1.0.116")])
+                })
+                .await;
+                let signed_out = account(machine.me, AccountStatus::SignedOut);
+                lock(&machine.store)
+                    .write_own_factory(machine.me, FactoryBody::Account(signed_out))
+                    .unwrap();
+
+                until("the account is read", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    let said = machine.agents().map(|agents| grok_of(&agents));
+                    said.and_then(|seat| seat.why).as_deref()
+                        == Some("ada@example.com is signed out on this machine.")
+                })
+                .await;
             }
         }
 

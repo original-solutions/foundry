@@ -1095,6 +1095,17 @@ mod steps {
             "LINE=\"no\"\nLINE=\"go on\"\nGROK_SHARED_DAEMON=0\nUNSET_HERE unset\n"
         );
     }
+
+    #[test]
+    fn print_cwd_says_the_folder_it_runs_in() {
+        let grok = Grok::new("cwd").sign_in();
+        let folder = grok.root.clone();
+        let script = grok.script("[print_cwd]");
+        let mut command = grok.command(&["--script", &script]);
+        let output = run(command.current_dir(&folder), "");
+        assert_ok(&output);
+        assert_eq!(stdout(&output), format!("CWD={}\n", folder.display()));
+    }
 }
 
 mod hooks {

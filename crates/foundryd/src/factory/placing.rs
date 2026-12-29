@@ -3758,6 +3758,179 @@ mod tests {
 
     mod codex_builds;
 
+    mod grok_seat {
+        use foundry_proto::factory::{AccountStatus, AgentCan, AgentHeld, ClaudeCode, Provider};
+
+        use super::codex_seats::{able, key, named, view};
+        use super::*;
+
+        const NEEDS: [Need; 2] = [Need::Council, Need::Shadow];
+        const ONE_GROK: [Provider; 3] = [Provider::Claude, Provider::Grok, Provider::Claude];
+
+        fn agent(provider: Provider, seat: AgentCan) -> AgentHeld {
+            AgentHeld {
+                provider,
+                version: Some("1.0.121".into()),
+                models: Vec::new(),
+                seat,
+                build: AgentCan::default(),
+                signed_in: None,
+            }
+        }
+
+        fn unable(why: &str) -> AgentCan {
+            AgentCan {
+                can: false,
+                why: Some(why.into()),
+            }
+        }
+
+        fn held(agents: Vec<AgentHeld>) -> MachineHeld {
+            MachineHeld {
+                claude: Some(ClaudeCode {
+                    version: Some("9.0.0".into()),
+                }),
+                agents,
+                ..holds(&[LOGIN], false)
+            }
+        }
+
+        fn placed(
+            view: &StoreView,
+            settings: &SharedSettings,
+            seats: [Provider; 3],
+            need: Need,
+        ) -> Result<MachineId, Vec<String>> {
+            let who = For::project(LOGIN, settings, ProjectId::random()).seats_on(settings, seats);
+            place_check(view, settings, who, need, &|_| 0, &ForGates::default())
+                .map_err(|refused| refused.reasons)
+        }
+
+        #[test]
+        fn a_council_with_a_grok_seat_goes_only_to_a_machine_that_can_run_one() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let settings = named(two().2, &[(b, "b"), (c, "c")]);
+            for (first, second) in [(b, c), (c, b)] {
+                let view = view(
+                    &[
+                        (first, held(vec![agent(Provider::Grok, unable("no"))])),
+                        (second, held(vec![agent(Provider::Grok, able())])),
+                    ],
+                    [],
+                );
+                for need in NEEDS {
+                    assert_eq!(placed(&view, &settings, ONE_GROK, need), Ok(second));
+                }
+            }
+        }
+
+        #[test]
+        fn a_machine_that_cannot_run_a_grok_seat_is_passed_over_with_its_own_reason() {
+            let build_only = AgentHeld {
+                build: able(),
+                ..agent(Provider::Grok, AgentCan::default())
+            };
+            for (agents, why) in [
+                (Vec::new(), "Grok is not installed on mac."),
+                (
+                    vec![agent(Provider::Codex, able())],
+                    "Grok is not installed on mac.",
+                ),
+                (
+                    vec![build_only],
+                    "mac has not reported that it can run a Grok seat.",
+                ),
+                (
+                    vec![agent(Provider::Grok, unable("No Grok account on mac."))],
+                    "No Grok account on mac.",
+                ),
+            ] {
+                let mac = MachineId::random();
+                let settings = named(two().2, &[(mac, "mac")]);
+                let view = view(&[(mac, held(agents))], []);
+                for need in NEEDS {
+                    assert_eq!(
+                        placed(&view, &settings, ONE_GROK, need),
+                        Err(vec![format!("mac: {why}")])
+                    );
+                }
+                let who = For::project(LOGIN, &settings, ProjectId::random());
+                assert_eq!(seats_wait(&view, &who, mac), None);
+                assert_eq!(
+                    seats_wait(&view, &who.seats_on(&settings, ONE_GROK), mac).as_deref(),
+                    Some(why)
+                );
+            }
+        }
+
+        #[test]
+        fn a_council_on_codex_and_grok_needs_a_machine_that_can_run_both() {
+            let mac = MachineId::random();
+            let settings = named(two().2, &[(mac, "mac")]);
+            let seats = [Provider::Codex, Provider::Grok, Provider::Claude];
+            let both = |codex, grok| {
+                let agents = vec![agent(Provider::Codex, codex), agent(Provider::Grok, grok)];
+                view(
+                    &[(mac, held(agents))],
+                    [key(mac, "ours", AccountStatus::Ready)],
+                )
+            };
+            for need in NEEDS {
+                assert_eq!(
+                    placed(&both(able(), able()), &settings, seats, need),
+                    Ok(mac)
+                );
+                assert_eq!(
+                    placed(
+                        &both(unable("no codex"), unable("no grok")),
+                        &settings,
+                        seats,
+                        need
+                    ),
+                    Err(vec!["mac: no codex, no grok".to_owned()])
+                );
+            }
+        }
+
+        #[test]
+        fn a_shadow_council_with_every_seat_on_grok_does_not_ask_about_claude_code() {
+            let mac = MachineId::random();
+            let settings = named(two().2, &[(mac, "mac")]);
+            let old = MachineHeld {
+                claude: Some(ClaudeCode {
+                    version: Some("1.0.0".into()),
+                }),
+                ..held(vec![agent(Provider::Grok, able())])
+            };
+            let view = view(&[(mac, old)], []);
+
+            assert_eq!(
+                placed(&view, &settings, [Provider::Grok; 3], Need::Shadow),
+                Ok(mac)
+            );
+            assert!(placed(&view, &settings, ONE_GROK, Need::Shadow).is_err());
+        }
+
+        #[test]
+        fn a_need_that_no_seat_runs_for_is_not_asked_about_grok() {
+            let mac = MachineId::random();
+            let settings = named(two().2, &[(mac, "mac")]);
+            let able = MachineHeld {
+                review: true,
+                skill: true,
+                ..held(Vec::new())
+            };
+            let view = view(&[(mac, able)], []);
+            for need in [Need::Run, Need::Gate, Need::GateSession] {
+                assert_eq!(
+                    placed(&view, &settings, ONE_GROK, need),
+                    Ok(mac),
+                    "{need:?}"
+                );
+            }
+        }
+    }
+
     mod council_seat {
         use super::*;
         use crate::sessions::claude::OLDEST_PASSING;
