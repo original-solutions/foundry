@@ -1637,6 +1637,19 @@ mod told {
     }
 
     #[test]
+    fn the_review_threads_are_read_with_the_projects_own_app() {
+        for bot in [None, Some(BOT.to_owned())] {
+            let mut side = Side::running();
+            side.flow.rig.project.bot.clone_from(&bot);
+            side.reads(passed());
+            let read = side.flow.rig.fake.review_bots();
+            let own: Vec<String> = bot.into_iter().collect();
+            assert!(!read.is_empty());
+            assert!(read.iter().all(|bots| *bots == own), "{read:?}");
+        }
+    }
+
+    #[test]
     fn the_rules_the_runs_and_the_reviews_are_told_with_their_result() {
         let line = |text: &str, start: &str| {
             text.lines()

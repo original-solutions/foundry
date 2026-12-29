@@ -564,7 +564,7 @@ impl<'a> Merging<'a> {
             &ctx.config.required_checks,
             self.within(),
         );
-        let review = tracker.review_state(repo, self.pr).ok();
+        let review = tracker.review_state(repo, self.pr, &[]).ok();
         let settled = self.settled()?;
         let machine = read_progress(self.events).machine;
         let pull = ctx.tracker()?.pull_to_merge(repo, self.pr).ok();
@@ -1152,6 +1152,19 @@ mod merging {
             assert_eq!(flow.merges().len(), 1);
             assert_eq!(flow.undo_comments().len(), 1);
         });
+    }
+
+    #[test]
+    fn the_review_threads_are_read_with_the_projects_own_app() {
+        for bot in [None, Some(BOT.to_owned())] {
+            let mut flow = ready();
+            flow.rig.project.bot.clone_from(&bot);
+            assert_eq!(flow.step(), LATER);
+            let read = flow.rig.fake.review_bots();
+            let own: Vec<String> = bot.into_iter().collect();
+            assert!(!read.is_empty());
+            assert!(read.iter().all(|bots| *bots == own), "{read:?}");
+        }
     }
 
     #[test]

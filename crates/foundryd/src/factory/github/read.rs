@@ -2163,6 +2163,7 @@ pub fn review_state<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     pr: u64,
+    _bots: &[String],
 ) -> Result<ReviewState, TrackerError> {
     let threads: Vec<RawThread> = every_page(gh, repo, pr, THREADS_QUERY)?;
     let reviews: Vec<RawReview> = every_page(gh, repo, pr, LATEST_REVIEWS_QUERY)?;
@@ -13695,7 +13696,7 @@ mod tests {
                 state_call(LATEST_REVIEWS_QUERY, Some("r1")),
                 reviews(&[("bob", "CHANGES_REQUESTED")], None),
             );
-            let got = review_state(&fake, REPO, 7).unwrap();
+            let got = review_state(&fake, REPO, 7, &[]).unwrap();
             assert_eq!(got.threads, vec![true, false, false, true]);
             assert_eq!(got.unresolved_threads(), 2);
             assert_eq!(
@@ -13731,7 +13732,7 @@ mod tests {
                 vec![threads(&[true], None), Answer::fail(1, "boom")],
             ] {
                 let fake = FakeTracker::answering(answers);
-                review_state(&fake, REPO, 7).unwrap_err();
+                review_state(&fake, REPO, 7, &[]).unwrap_err();
             }
         }
 
@@ -13739,6 +13740,11 @@ mod tests {
             use super::*;
 
             const EPOCH: &str = "4f305767081b242b7f0f311d77fb88ebdb3282eb";
+            const APP: &str = "foundry-by-original-solutions";
+
+            fn own_bots() -> Vec<String> {
+                vec![format!("{APP}[bot]")]
+            }
 
             fn finding(severity: &str, more: &[&str]) -> String {
                 let mut parts = vec![
@@ -13756,10 +13762,11 @@ mod tests {
             }
 
             fn comments(total: u64, typename: &str, body: &str) -> Value {
-                json!({
-                    "totalCount": total,
-                    "nodes": [{"body": body, "author": {"__typename": typename}}],
-                })
+                by(total, &json!({"__typename": typename, "login": APP}), body)
+            }
+
+            fn by(total: u64, author: &Value, body: &str) -> Value {
+                json!({"totalCount": total, "nodes": [{"body": body, "author": author}]})
             }
 
             fn open(comments: Value) -> Value {
@@ -13771,13 +13778,17 @@ mod tests {
             }
 
             fn read(nodes: Vec<Value>) -> ReviewState {
+                read_with(nodes, &own_bots())
+            }
+
+            fn read_with(nodes: Vec<Value>, bots: &[String]) -> ReviewState {
                 let fake = FakeTracker::new();
                 fake.on(
                     state_call(THREADS_QUERY, None),
                     state_page("reviewThreads", json!(nodes), None),
                 );
                 fake.on(state_call(LATEST_REVIEWS_QUERY, None), reviews(&[], None));
-                review_state(&fake, REPO, 7).unwrap()
+                review_state(&fake, REPO, 7, bots).unwrap()
             }
 
             fn assert_blocks(node: Value) {
@@ -13795,7 +13806,7 @@ mod tests {
             #[test]
             fn the_query_asks_for_the_first_comment_its_author_and_how_many_there_are() {
                 assert!(THREADS_QUERY.contains(
-                    "nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename } } } }"
+                    "nodes { isResolved comments(first: 1) { totalCount nodes { body author { __typename login } } } }"
                 ));
             }
 
@@ -13932,12 +13943,7 @@ mod tests {
                     for typename in ["User", "Mannequin", "Organization", "bot", ""] {
                         assert_blocks(open(comments(1, typename, &body)));
                     }
-                    for author in [
-                        Value::Null,
-                        json!({}),
-                        json!({"login": "app"}),
-                        json!("Bot"),
-                    ] {
+                    for author in [Value::Null, json!({}), json!({"login": APP}), json!("Bot")] {
                         assert_blocks(open(
                             json!({"totalCount": 1, "nodes": [{"body": body, "author": author}]}),
                         ));
@@ -13947,8 +13953,56 @@ mod tests {
             }
 
             #[test]
+            fn a_finding_by_another_bot_blocks() {
+                for body in passing_bodies() {
+                    for login in [
+                        "github-actions".to_owned(),
+                        "copilot-pull-request-reviewer".to_owned(),
+                        "review-gate".to_owned(),
+                        format!("{APP}-2"),
+                        format!("not-{APP}"),
+                        APP[1..].to_owned(),
+                        "[bot]".to_owned(),
+                        String::new(),
+                    ] {
+                        let author = json!({"__typename": "Bot", "login": login});
+                        assert_blocks(open(by(1, &author, &body)));
+                    }
+                    for author in [
+                        json!({"__typename": "Bot"}),
+                        json!({"__typename": "Bot", "login": null}),
+                        json!({"__typename": "Bot", "login": 7}),
+                    ] {
+                        assert_blocks(open(by(1, &author, &body)));
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_blocks_when_the_projects_app_is_not_known() {
+                for body in passing_bodies() {
+                    for bots in [vec![], vec![String::new()], vec!["[bot]".to_owned()]] {
+                        let got = read_with(vec![bot(&body)], &bots);
+                        assert_eq!(got.threads, [false], "{bots:?}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_finding_by_any_of_the_projects_apps_does_not_block() {
+                let bots = ["other[bot]".to_owned(), format!("{APP}[bot]")];
+                for body in passing_bodies() {
+                    for login in [APP.to_owned(), APP.to_uppercase(), format!("{APP}[bot]")] {
+                        let author = json!({"__typename": "Bot", "login": login});
+                        let got = read_with(vec![open(by(1, &author, &body))], &bots);
+                        assert_eq!(got.threads, [true], "{login}");
+                    }
+                }
+            }
+
+            #[test]
             fn comments_that_are_missing_empty_or_malformed_block_and_the_rest_is_still_read() {
-                let author = json!({"__typename": "Bot"});
+                let author = json!({"__typename": "Bot", "login": APP});
                 let node = json!({"body": finding("nit", &[]), "author": author});
                 for broken in [
                     Value::Null,
