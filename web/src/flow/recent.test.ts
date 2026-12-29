@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus } from "../api";
 import { factoryStatus } from "../test-fixtures";
-import type { Column, FlowBoard, FlowCard, FlowSession } from "./place";
+import type { Column, FlowBoard, FlowCard, FlowTerminal } from "./place";
 import { clearRecent, dismissRecent, findCardForTerminal, promoteRecent, RECENT_KEY, recordViewed, resolveRecent, useRecent } from "./recent";
 
 const card = (key: string, column: Column, extra: Partial<FlowCard> = {}): FlowCard => ({
@@ -29,7 +29,7 @@ const board = (...cards: FlowCard[]): FlowBoard => {
 
 const run = (issue: number, column: Column = "building", extra: Partial<FlowCard> = {}) => card(`o__r__${issue}__1`, column, { issue, ...extra });
 const ready = (issue: number) => card(`p1#${issue}`, "next", { kind: "ready", issue });
-const shell = (terminal: string, workspace: string): FlowSession => ({ kind: "shell", terminal, state: "running", exitCode: null, workspace });
+const shell = (terminal: string, workspace: string): FlowTerminal => ({ kind: "shell", terminal, state: "running", exitCode: null, workspace });
 
 const ids = () => renderHook(() => useRecent()).result.current.map((entry) => entry.id);
 const record = (...cards: FlowCard[]) => cards.forEach((one) => recordViewed(one, one.title));
