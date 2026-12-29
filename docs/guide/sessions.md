@@ -10,6 +10,7 @@ One bar runs along the top of the terminal. From left to right:
 
 - The project's two-letter face, the project's name, the workspace name, then the machine it runs on. Point at the name to see its branch and project. On a phone the face gives way to the name.
 - In a factory run's workspace, the issue as **#N**, which opens it on GitHub.
+- The stage of the terminal's card on the Flow board, such as **Building** or **Gate**, with a coloured dot. It changes as the card moves. Click it to open the card on Flow. When the bar is short of room only the dot shows, and a terminal with no card on the board shows none.
 - The branch's pull request, such as **PR #12**, **Draft PR #12**, **PR #12 merged** or **PR #12 closed**, coloured by its checks and review, which opens it on GitHub; point at it for its title, checks and review. With no pull request it reads **No PR**.
 - One tab for each terminal in the workspace, sessions first, then shells. Click a tab to switch. The tab you are on shows its state. When a tab in the background changes state, it shows the new state in bold until you open it.
 - A **+** that starts another terminal in this workspace. See [Start a session or a shell](#start-a-session-or-a-shell).

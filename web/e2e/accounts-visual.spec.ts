@@ -46,7 +46,8 @@ const fonts = path.resolve(import.meta.dirname, "../src/fonts");
 const renders = path.resolve(import.meta.dirname, "../test-results/accounts-visual");
 const REFERENCE = "http://reference.test";
 const WIDTH = 1492;
-const HEIGHT = 1176;
+const HEIGHT = 1260;
+const PICKER_ABOVE_HEIGHT = 1176;
 const MAX_DIFF_PIXELS = 100;
 
 const TARGETS: Target[] = [
@@ -412,11 +413,15 @@ for (const theme of ["dark", "light"] as const) {
 }
 
 for (const theme of ["dark", "light"] as const) {
-  test(`${theme}: the New session dialog matches the reference`, async ({ page, guard }) => {
-    const shot = await insideShot(page, guard, theme, "new-session", DIALOG);
-    const dialog = await openPicker(page, guard, theme);
-    await inside(dialog, `the app's ${theme} ${DIALOG.testId}`);
-    await compare(page, theme, DIALOG, shot);
+  test.describe("with the picker above its button", () => {
+    test.use({ viewport: { width: WIDTH, height: PICKER_ABOVE_HEIGHT } });
+
+    test(`${theme}: the New session dialog matches the reference`, async ({ page, guard }) => {
+      const shot = await insideShot(page, guard, theme, "new-session", DIALOG);
+      const dialog = await openPicker(page, guard, theme);
+      await inside(dialog, `the app's ${theme} ${DIALOG.testId}`);
+      await compare(page, theme, DIALOG, shot);
+    });
   });
 
   test(`${theme}: the Model picker popover matches the reference`, async ({ page, guard }) => {

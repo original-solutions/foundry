@@ -13,6 +13,7 @@ export function FlowBody({
   onBlocked,
   slots,
   filter,
+  recent,
   launchpad,
   desktop,
   column,
@@ -30,6 +31,7 @@ export function FlowBody({
   onBlocked: (open: boolean) => void;
   slots: ReactNode;
   filter: ReactNode;
+  recent: ReactNode;
   launchpad: ReactNode | undefined;
   desktop: ReactNode;
   column: (id: Column, cards: FlowCard[]) => ReactNode;
@@ -59,6 +61,7 @@ export function FlowBody({
         </>
       )}
       {filter}
+      {launchpad === undefined && !blockedOpen && recent}
       {launchpad ??
         (blockedOpen ? null : phone ? (
           <PhoneColumns

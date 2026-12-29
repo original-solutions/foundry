@@ -1070,6 +1070,26 @@ mod github_sign_in {
     }
 }
 
+mod grok_version_check {
+    use super::*;
+
+    #[test]
+    fn at_start_a_folder_a_start_cut_off_in_its_check_left_is_removed() {
+        let mut fixture = Fixture::new();
+        let folders = fixture.home.path().join("grok-version-starts");
+        let left = folders.join("6d0f7f0e-3c1c-4b5a-9d0e-3a3e5a1f7c11");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("left-by-grok"), "").unwrap();
+
+        fixture.start();
+
+        wait_for("the cut-off check's folder is gone", || {
+            (!folders.exists()).then_some(())
+        });
+        assert_eq!(fixture.stop(), Some(0));
+    }
+}
+
 #[tokio::test]
 async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
     let mut fixture = Fixture::new();

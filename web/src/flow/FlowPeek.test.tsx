@@ -14,6 +14,7 @@ import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
+import { RECENT_KEY, recordViewed } from "./recent";
 
 const panes = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -636,6 +637,30 @@ describe("factory build session", () => {
   });
 });
 
+async function peekLive(start: Placed) {
+  function Live() {
+    const [shown, setShown] = useState(start);
+    useEffect(() => {
+      const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+      window.addEventListener("swap-card", take);
+      return () => window.removeEventListener("swap-card", take);
+    }, []);
+    return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
+  }
+  await renderApp(
+    withFleet(
+      <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+        <Shell.Provider value={noShell}>
+          <Live />
+        </Shell.Provider>
+      </FactoryContext.Provider>,
+      { connected: true },
+    ),
+    "/",
+  );
+  return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
+}
+
 describe("settle_from_foundry", () => {
   const RUN = "o__r__42__1";
   const FINDINGS = `/api/factory/runs/${RUN}/findings`;
@@ -678,6 +703,21 @@ describe("settle_from_foundry", () => {
     expect(daemon.reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([[SETTLE, { ids: ["c1", "c3"], reason: "known, tracked in #9" }]]);
     expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("starts the next run's findings with nothing picked and no reason, though it reuses a finding's id", async () => {
+    const next = "o__r__42__2";
+    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`/api/factory/runs/${next}/findings`]: says(finding("c1", { text: "the next run's c1 text" })) });
+    const live = await peekLive(stuck());
+    await block();
+    pick(/c1/);
+    because("known in the first run");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(false);
+    live.swap({ ...stuck({ run: next }), key: next });
+    expect(within(await block()).getByRole("listitem").textContent).toContain("the next run's c1 text");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2136,30 +2176,6 @@ describe("flow peek director", () => {
     expect(daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url)).toEqual(["/api/attention/n1/send"]);
   });
 
-  async function peekLive(start: Placed) {
-    function Live() {
-      const [shown, setShown] = useState(start);
-      useEffect(() => {
-        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
-        window.addEventListener("swap-card", take);
-        return () => window.removeEventListener("swap-card", take);
-      }, []);
-      return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
-    }
-    await renderApp(
-      withFleet(
-        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
-          <Shell.Provider value={noShell}>
-            <Live />
-          </Shell.Provider>
-        </FactoryContext.Provider>,
-        { connected: true },
-      ),
-      "/",
-    );
-    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
-  }
-
   it("offers Send answer again in the foot, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
     const live = await peekLive(card(drafted()));
@@ -2266,6 +2282,19 @@ describe("flow peek director", () => {
     expect(partOf(drawer)).toBeNull();
   });
 
+  it.each([
+    ["Stop", { step: "building" }, "building"],
+    ["Merge", { step: "pr-open", pr_url: "https://github.com/o/r/pull/7" }, "merge"],
+  ] as [string, Partial<LiveRun>, Column][])("closes a run's %s confirm once the next run is on its card", async (name, item, column) => {
+    fakeDaemon({});
+    const live = await peekLive(runCard(item, column));
+    fireEvent.click(within(live.drawer()).getByRole("button", { name }));
+    await screen.findByRole("dialog");
+    live.swap(runCard({ ...item, run: "o__r__42__2" }, column));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(live.drawer()).getByRole("button", { name })).toBeDefined();
+  });
+
   describe("director edit", () => {
     const EDITED = "1. Keep the bill amounts.\n2. No. The Late tab seed belongs to #2390. Leave it alone here.";
     const LEARNING = "The Late tab seed belongs to its own issue";
@@ -2289,6 +2318,44 @@ describe("flow peek director", () => {
       await waitFor(() => expect(learningOf(shown.drawer)).not.toBeNull());
       return shown;
     }
+
+    const nextRun = (draft?: Draft): Placed => {
+      const first = card(draft);
+      return { ...first, key: "o__r__42__2", run: { ...first.run!, item: { ...first.run!.item, run: "o__r__42__2" } } } as Placed;
+    };
+
+    it("starts the next run's edit from its own draft, not from what was typed on the run before it", async () => {
+      fakeDaemon({});
+      const live = await peekLive(card(drafted()));
+      const shown = live.drawer();
+      fireEvent.click(within(footOf(shown)).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown), { target: { value: EDITED } });
+      live.swap(nextRun(drafted()));
+      expect(live.drawer()).toBe(shown);
+      expect(within(shown).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+      fireEvent.click(within(footOf(shown)).getByRole("button", { name: "Edit" }));
+      expect(field(shown).value).toBe(ANSWER);
+    });
+
+    it("keeps what was typed while the same run's card changes", async () => {
+      fakeDaemon({});
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      live.swap({ ...card(drafted()), title: "Demo seed, again" });
+      expect(field(live.drawer()).value).toBe(EDITED);
+    });
+
+    it("keeps the learning offered for a sent edit when the answer starts the next run", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(live.drawer()));
+      await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
+      live.swap(runCard({ run: "o__r__42__2", step: "building" }, "building"));
+      expect(learningOf(live.drawer())).not.toBeNull();
+    });
 
     it("puts Edit in the foot between Send answer and Leave", async () => {
       fakeDaemon({});
@@ -2819,5 +2886,86 @@ describe("flow peek with the merge queue on", () => {
     fireEvent.click(within(drawer).getByRole("button", { name: "Take out of the queue" }));
     await within(drawer).findByRole("button", { name: "Taken out" });
     expect(daemon.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", "/api/factory/runs/o__r__42__1/queue", { do: "take-out" }]]);
+  });
+});
+
+describe("flow peek and the recently viewed cards", () => {
+  beforeEach(() => localStorage.clear());
+
+  const header = () => screen.getByRole("heading", { level: 2 }).previousElementSibling as HTMLElement;
+  const pill = () => header().querySelector("[data-stage-pill]") as HTMLElement;
+  const dot = () => /bg-\(--flow-\w+\)/.exec(pill().querySelector("[data-stage-dot]")?.className ?? "")?.[0];
+  const kept = () => (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as { id: string }[]).map((entry) => entry.id);
+  const other = placed({ key: "w9", title: "other", workspaces: [{ workspace: view({ id: "w9", name: "other" }), machine: studio }] });
+
+  it.each([
+    ["need", "Need you", "bg-(--flow-accent)"],
+    ["next", "Up next", "bg-(--flow-muted)"],
+    ["building", "Building", "bg-(--flow-accent)"],
+    ["gate", "Gate", "bg-(--flow-warn)"],
+    ["merge", "Ready for merge", "bg-(--flow-ok)"],
+  ] as const)("shows a card in %s as %s with that stage's dot", async (column, name, color) => {
+    await peek(placed({ column }));
+    expect(pill().textContent).toBe(name);
+    expect(dot()).toBe(color);
+  });
+
+  it("says where the card moved from while it is open, and follows the card's stage", async () => {
+    const card = runCard({}, "building");
+    recordViewed(card, card.title);
+    let move: (column: Column) => void = () => {};
+    function Moving() {
+      const [column, setColumn] = useState<Column>("gate");
+      useEffect(() => {
+        move = setColumn;
+      }, []);
+      return <FlowPeek card={runCard({}, column)} projects={projects} here={ME} onClose={() => {}} />;
+    }
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <Moving />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    expect(pill().textContent).toBe("Gate moved from Building");
+    act(() => move("merge"));
+    expect(pill().textContent).toBe("Ready for merge moved from Building");
+    act(() => move("building"));
+    expect(pill().textContent).toBe("Building");
+  });
+
+  it.each(["Attach", "Open workspace"])("puts the card first when you open its terminal with %s", async (name) => {
+    const card = runCard({}, "gate");
+    recordViewed(runCard({}, "building"), card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    expect(kept()).toEqual(["w9", "p0#42"]);
+    fireEvent.click(within(drawer).getByRole("link", { name }));
+    expect(kept()).toEqual(["p0#42", "w9"]);
+  });
+
+  it("puts the card first when you open the session that needs you", async () => {
+    const waiting = sessionRow("waiting_for_you");
+    const item: AttentionItem = { id: "i1", kind: "session_waiting", project: null, machine: ME, machine_name: "foundry-studio", what: "Asks", todo: "answer", terminal: "t1", issue_url: null, pr_url: null, retryable: false };
+    const card = placed({ column: "need", terminals: [waiting], lead: waiting, items: [item] });
+    recordViewed(card, card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    fireEvent.click(within(drawer).getByRole("link", { name: "Open" }));
+    expect(kept()).toEqual(["k", "w9"]);
+  });
+
+  it("leaves the order alone when you follow a link that opens no terminal", async () => {
+    const card = runCard({}, "gate");
+    recordViewed(card, card.title);
+    recordViewed(other, other.title);
+    const { drawer } = await peek(card);
+    const issue = within(drawer).getAllByRole("link", { name: "#42" })[0];
+    issue.addEventListener("click", (event) => event.preventDefault());
+    fireEvent.click(issue);
+    expect(kept()).toEqual(["w9", "p0#42"]);
   });
 });
