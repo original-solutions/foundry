@@ -426,14 +426,15 @@ A run that stopped because the Director is unsure about a disputed finding asks 
 
 ## Selecting a card and the peek
 
-- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order and move keyboard focus to the card they select.
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order and move keyboard focus to the card they select. While the peek is open, J and K show the peek of each card they select. It is hidden on a card that has none and comes back on the next card that has one.
+- The selection and the peek follow a card when its key changes, for example when a new run takes it over. When the selected card itself loses its peek, as a run that returns to Up next does, the peek closes and the selection stays. The next claim does not open it again.
 - ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
 - The selected card takes a 1.5 px `flow-accent` stroke and carries `aria-current="true"`.
 - A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
 
 The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
 
-1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. The header has no copy button; a card keeps its own. Then the title in Inter 20 semibold, then the stage track.
+1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), the stage pill, `esc` and close. The stage pill has the column's dot and name, and follows the card. When the card has moved since it was last viewed, the pill also says `moved from {column}`, with the column it was viewed in. The header has no copy button; a card keeps its own. Then the title in Inter 20 semibold, then the stage track.
 2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`. The current Gate stage reads `now` in place of its time. A stage still ahead carries when it is likely, and a line under the track says what that rests on (`### Likely next`, rule 6).
    - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
    - A stage not yet reached has a hollow dot and no clock time, only when it is likely, where there is an estimate.
@@ -464,6 +465,13 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 5. **Links and changes**. Above `Changes`, the row `Issue` shows `#{issue}` in `flow-text` and the row `Pull request` shows `PR #{n}` in `flow-ok`, each when the card has one, whether or not `Changes` shows. Each is a link with the `external-link` icon that opens in a new tab, and a `Copy link` button with the `copy` icon at the right of the row, named `Copy link to #{issue}` or `Copy link to PR #{n}`. The button copies the link the way a card's does, then reads `Copied` in `flow-ok` or `Could not copy` in `flow-err` for 1.5 s. `Changes` reads `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
 6. **Phone**. Below `md`, the workspace actions and the terminal controls wrap onto more lines, and their buttons are 40 px tall.
 7. **Footer**. It stays at the bottom of the drawer while the body scrolls. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+
+### Recently viewed
+
+1. A row headed `RECENT` sits between the slots strip and the columns, once a card was viewed. It shows the last eight cards viewed on this browser, newest first, each once. The launchpad and the phone's Blocked view do not show it.
+2. A live card's pill shows its stage dot, its name, its title, its column and, when it moved since it was viewed, `from {column}`. A card that left the board is dimmed, says `Merged`, `Closed` or `Gone`, and has a dismiss button. `Clear` empties the row.
+3. A click selects the card and opens its peek, and the order stays until the peek is closed. ⌘-click opens the lead terminal.
+4. A card counts as viewed when it is picked on the board, shown by One by one, named by `card=`, when its peek is opened or closed, and when its terminal is open. J and K alone record nothing.
 
 ### At the gate in the peek
 
