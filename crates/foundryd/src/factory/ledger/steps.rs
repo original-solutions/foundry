@@ -489,11 +489,7 @@ fn council_found(text: &str) -> Option<CouncilFound> {
 fn council_end(text: &str) -> Option<CouncilEnd> {
     let end: CouncilEnd = serde_json::from_str(text).ok()?;
     let facts_ok = end.diff_facts.as_deref().is_none_or(is_facts);
-    let seats_ok = !end.seats.is_empty()
-        && end
-            .seats
-            .iter()
-            .all(|seat| !seat.model.is_empty() && !seat.effort.is_empty());
+    let seats_ok = !end.seats.is_empty() && end.seats.iter().all(|seat| !seat.model.is_empty());
     (facts_ok && seats_ok).then_some(end)
 }
 

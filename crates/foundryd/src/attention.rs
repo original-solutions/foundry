@@ -1207,12 +1207,18 @@ fn council_line(council: &CouncilSettings) -> String {
         .iter()
         .map(|lens| {
             let seat = council.seat(*lens);
-            format!(
-                "{}: {} at {}",
-                lens.as_str().replace('_', " "),
-                seat.model.as_deref().unwrap_or("Factory's model"),
-                seat.effort.as_deref().unwrap_or("Factory's effort")
-            )
+            let runs = match seat.resolved_agent() {
+                Some((provider, model, effort)) => {
+                    let named = format!("{} {model}", coordinator::agent_name(provider));
+                    effort.map_or_else(|| named.clone(), |effort| format!("{named} at {effort}"))
+                }
+                None => format!(
+                    "{} at {}",
+                    seat.model.as_deref().unwrap_or("Factory's model"),
+                    seat.effort.as_deref().unwrap_or("Factory's effort")
+                ),
+            };
+            format!("{}: {runs}", lens.as_str().replace('_', " "))
         })
         .collect::<Vec<_>>()
         .join(" \u{b7} ")

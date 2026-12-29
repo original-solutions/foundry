@@ -69,8 +69,9 @@ const agentOf = (values: CouncilTexts, edits: Partial<CouncilTexts>, saved: Coun
   if (agent === "grok") return { agent: { provider: agent, model: (values[`${lens}_grok_model`] ?? "").trim(), effort: values[`${lens}_grok_effort`] } };
   const held = saved[lens]?.agent;
   if (agent === "antigravity") {
-    const effort = held?.provider === agent ? held.effort : undefined;
-    return { agent: { provider: agent, model: (values[`${lens}_antigravity_model`] ?? "").trim(), ...(effort && { effort }) } };
+    const model = (values[`${lens}_antigravity_model`] ?? "").trim();
+    const effort = held?.provider === agent && held.model === model ? held.effort : undefined;
+    return { agent: { provider: agent, model, ...(effort && { effort }) } };
   }
   if (agent === "claude" && chosen && held && held.provider !== "codex") return { agent: null };
   return codexSent(CODEX_OPEN.seats, seatCodex(values, lens), chosen);

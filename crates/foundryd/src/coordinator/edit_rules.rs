@@ -397,7 +397,7 @@ fn cannot_run(provider: Provider, name: &str) -> String {
     )
 }
 
-fn agent_name(provider: Provider) -> &'static str {
+pub(crate) fn agent_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
