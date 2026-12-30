@@ -139,7 +139,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start(INSTALLERS, GROK_OPEN) {
+    match start(INSTALLERS, LATEST, GROK_OPEN) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -149,7 +149,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start(installers: Installers, grok_open: bool) -> Result<(), DaemonError> {
+fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), DaemonError> {
     search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
@@ -178,7 +178,7 @@ fn start(installers: Installers, grok_open: bool) -> Result<(), DaemonError> {
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port, installers, grok_open));
+    let result = runtime.block_on(serve(home.clone(), port, installers, latest, grok_open));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
@@ -405,7 +405,6 @@ fn node_config(
         clock: daemon_clock(),
         sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
-            latest: Some(LATEST),
             tailscale: Some(tailscale_cli()),
             github: Some(Arc::new(UreqHttp::github())),
             ..Seams::default()
@@ -417,6 +416,7 @@ async fn serve(
     home: PathBuf,
     port: u16,
     installers: Installers,
+    latest: Latest,
     grok_open: bool,
 ) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
@@ -433,6 +433,7 @@ async fn serve(
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     config.seams.installers = Some(installers);
+    config.seams.latest = Some(latest);
     config.seams.grok_open = Some(grok_open);
     let Node {
         me,
@@ -2440,7 +2441,8 @@ chmod 755 "$bin/grok"
                 // thread reads or writes the environment.
                 unsafe { std::env::set_var(name, value) };
             }
-            start(Installers::stand_in(Path::new(&script)), true).unwrap();
+            let latest = Latest::stand_in("http://127.0.0.1:9");
+            start(Installers::stand_in(Path::new(&script)), latest, true).unwrap();
         }
 
         struct Service {
@@ -2821,19 +2823,6 @@ chmod 755 "$bin/grok"
 
             use super::*;
             use crate::accounts::antigravity_sign_in::until;
-
-            #[test]
-            fn is_looked_for_at_the_vendors_own_addresses() {
-                let config = node_config(
-                    "/x".into(),
-                    PORT,
-                    shared_store(secrets::MemorySecrets::default()),
-                    "/x/foundryd".into(),
-                    |name| (name == "HOME").then(|| "/home/x".into()),
-                )
-                .unwrap();
-                assert_eq!(config.seams.latest, Some(LATEST));
-            }
 
             #[tokio::test]
             async fn is_offered_in_the_record_run_by_the_route_and_gone_once_it_is_installed() {
