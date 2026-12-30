@@ -5322,6 +5322,8 @@ mod codex_cut_off_answer {
     fn a_text_without_the_whole_fixed_part_is_unknown() {
         for message in [
             "stream disconnected before completion",
+            "stream disconnected before completion:",
+            "stream disconnected before completion:overloaded",
             "stream disconnected before completion, by the vendor",
             "Stream disconnected before completion: overloaded",
             "stream disconnected",
