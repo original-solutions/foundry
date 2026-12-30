@@ -3538,6 +3538,14 @@ mod tests {
         }
 
         #[test]
+        fn a_closed_findings_words_at_another_place_are_a_new_finding() {
+            let (_dir, _ledger, record) = held();
+            let moved: &[&str] = &["FINDING: c3 | src/b.rs:9 | three", "STILL-OPEN: none"];
+            let steps = complete(&record, &ended(&record, [moved, moved, moved]));
+            assert_eq!(new_ones(&steps), [("c5", NEXT, Some(9), "three")]);
+        }
+
+        #[test]
         fn new_words_are_kept_when_another_seat_only_lists_the_closed_id() {
             let (_dir, _ledger, record) = held();
             let lists: &[&str] = &["STILL-OPEN: c3"];

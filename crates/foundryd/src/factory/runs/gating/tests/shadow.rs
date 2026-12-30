@@ -2180,6 +2180,94 @@ mod reopening {
         assert!(open_in_the_record(&side).is_empty());
         assert_eq!(side.flow.count("council-finding "), 1);
     }
+
+    fn kept_words(side: &Side) -> Vec<(String, String)> {
+        side.flow
+            .steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilFinding { id, text, .. } => Some((id, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn numbered_from(next: u64, read: CouncilReviewRead) -> CouncilReviewRead {
+        let CouncilReviewRead::Done(mut done) = read else {
+            panic!("{read:?}");
+        };
+        done.next_free = next;
+        CouncilReviewRead::Done(done)
+    }
+
+    #[test]
+    fn an_older_shadows_new_words_are_kept_when_a_newer_one_already_reopened_the_finding() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let older = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        side.reads(super::super::council::holds(&["c1"]));
+        side.live = vec![older];
+        side.reads(says_of_c1("another fault"));
+        assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
+        assert_eq!(kept_words(&side)[1].1, "another fault");
+    }
+
+    #[test]
+    fn an_older_shadow_leaves_closed_what_one_older_still_closed_before_the_newest_ended() {
+        let mut side = Side::running();
+        side.flow.rig.config.limits.gate_retries = 9;
+        side.reads(finds(&["c1"]));
+        side.live.clear();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let oldest = side.live.remove(0);
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let middle = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        let newest = side.live.remove(0);
+        for ends in [oldest, newest] {
+            side.live = vec![ends];
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+        }
+        side.live = vec![middle];
+        side.reads(super::super::council::holds(&["c1"]));
+        assert!(open_in_the_record(&side).is_empty());
+    }
+
+    #[test]
+    fn new_words_take_no_id_that_another_live_shadow_may_give() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let older = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        let starts = side.flow.starts();
+        let [.., first, second] = &starts[..] else {
+            panic!("{starts:?}");
+        };
+        let (first, second) = (first.next_free, second.next_free);
+        assert!(second > first + 119, "{first} {second}");
+        side.reads(numbered_from(second, says_of_c1("another fault")));
+        side.live = vec![older];
+        let raised = format!("c{first}");
+        side.reads(numbered_from(first + 1, finds(&[&raised])));
+        assert_eq!(
+            kept_words(&side)[1..],
+            [
+                (format!("c{second}"), "another fault".to_owned()),
+                (raised.clone(), format!("the {raised} fault")),
+            ]
+        );
+    }
 }
 
 mod beside_the_run {
