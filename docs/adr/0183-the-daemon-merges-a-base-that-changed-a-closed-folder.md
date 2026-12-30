@@ -37,6 +37,7 @@ The daemon can write there, but it runs outside the sandbox. A session has writt
 - Accepted: the clone's object store is shared with every session of the project, as it is for every other git command the daemon runs in the clone.
 - Accepted: taking back a merge that was cut short restores the files that merge wrote, so an edit made to one of them between the stop and the next ask is lost. The lock was in place all that time, so none of it was committed.
 - Accepted: a session that removes the lock of a merge that could not be taken back, and commits what is there, moves the branch. The next ask then gives the lock up and leaves the files as they are.
+- Accepted: a daemon killed while git is writing the merge's files can leave a file the plan did not name, because git records such a file only at the end. It stays in the worktree as an untracked file.
 - A build that does not know the half done answer reads it as an unknown one, and the run goes on as it did before.
 
 ## Code
