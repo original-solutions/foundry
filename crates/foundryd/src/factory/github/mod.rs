@@ -37,7 +37,7 @@ pub use gh::{
 };
 pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
-    CheckStatus, ChecksRule, Comment, CommitShape, ComparedFile, Comparison, DropReason, Dropped,
+    CheckStatus, ChecksRule, Comment, CommitShape, Comparison, DropReason, Dropped,
     FactoryIdentity, Feedback, FeedbackKind, InlineComment, InstructorWords, IssueDetail,
     IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing, MergeState, Mergeable,
     MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,

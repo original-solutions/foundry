@@ -546,32 +546,17 @@ mod sent_back_twice_waits_for_a_press {
 
 mod candidate_files {
     use super::*;
-    use crate::factory::github::read::{ComparedFile, Comparison};
 
-    fn changes(path: &str, complete: bool) -> Comparison {
-        Comparison {
-            files: vec![ComparedFile {
-                filename: path.into(),
-                previous_filename: None,
-                status: "modified".into(),
-            }],
-            complete,
-            holds_base: true,
-        }
-    }
+    const PROTECTED: &str = ".github/workflows/check.yml";
 
-    fn compared(comparison: Comparison) -> Queue {
+    fn with_a_candidate() -> (Queue, String) {
         let queue = Queue::with(&[12, 13]);
         queue.pass();
         let commit = queue.built(12).unwrap().1;
-        queue
-            .rig
-            .fake
-            .put_comparison(REPO, TIP, &commit, comparison);
-        queue
+        (queue, commit)
     }
 
-    fn merges_unpressed(queue: &Queue) {
+    fn merges_unpressed(queue: &Queue, commit: &str) {
         let board = queue.passes(4);
         let card = queue.card(&board, 12);
         assert_eq!(card.state, RunQueueState::Testing, "{:?}", queue.steps(12));
@@ -580,27 +565,26 @@ mod candidate_files {
         queue.pass();
         assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
         assert!(!queue.words(12).contains(&"queue-left".to_string()));
+        let mut compared = queue.calls(Op::CompareCommits);
+        compared.retain(|line| line.contains(&format!("{TIP} {commit}")));
+        assert_eq!(compared, Vec::<String>::new());
     }
 
     #[test]
     fn a_protected_file_only_the_candidate_changes_merges_with_no_press() {
-        let mut queue = compared(changes(".github/workflows/check.yml", true));
+        let (mut queue, commit) = with_a_candidate();
+        for (at, text) in [(TIP, "a"), (commit.as_str(), "b")] {
+            queue.rig.fake.put_file(REPO, PROTECTED, at, text);
+        }
         queue.restart();
-        merges_unpressed(&queue);
-    }
-
-    #[test]
-    fn a_comparison_github_cut_short_merges_with_no_press() {
-        merges_unpressed(&compared(changes("src/lib.rs", false)));
+        merges_unpressed(&queue, &commit);
     }
 
     #[test]
     fn a_comparison_github_does_not_have_merges_with_no_press() {
-        let queue = Queue::with(&[12, 13]);
-        queue.pass();
-        let commit = queue.built(12).unwrap().1;
+        let (queue, commit) = with_a_candidate();
         queue.rig.fake.lose_comparison(REPO, TIP, &commit);
-        merges_unpressed(&queue);
+        merges_unpressed(&queue, &commit);
     }
 }
 

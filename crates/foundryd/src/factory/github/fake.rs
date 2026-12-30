@@ -16,14 +16,13 @@ use foundry_proto::factory::{RunId, TurnMode};
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile, ChangedFiles,
-    CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
-    FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
-    IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
-    MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
-    PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView,
-    SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since, factory_state, full_id,
-    is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
-    text_changes_since, timeline_reaches,
+    CheckState, CheckStatus, CommitShape, Comparison, EditEntry, EditHistory, FactoryIdentity,
+    Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LabelChange,
+    LabelName, Listing, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest, PullChange,
+    PullFile, PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun,
+    ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
+    factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval,
+    judge_merged_hold, plain_label, text_changes_since, timeline_reaches,
 };
 use super::write::{
     CANDIDATES, IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
@@ -544,7 +543,7 @@ struct Repo {
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
     stacked: BTreeMap<String, String>,
-    comparisons: BTreeMap<(String, String), Option<Comparison>>,
+    lost_comparisons: BTreeSet<(String, String)>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
     move_during_send: Option<(String, String)>,
@@ -779,10 +778,6 @@ impl Repo {
         id
     }
 
-    fn contents(&self, tree: &str) -> Result<Contents, TrackerError> {
-        self.trees.get(tree).cloned().ok_or_else(not_found)
-    }
-
     fn holds(&self, from: &str, sha: &str) -> bool {
         let mut waiting = vec![from];
         let mut seen = BTreeSet::new();
@@ -993,44 +988,14 @@ impl Repo {
     }
 
     fn compare(&mut self, base: &str, head: &str) -> Result<Comparison, TrackerError> {
-        let scripted = (base.to_owned(), head.to_owned());
-        if let Some(known) = self.comparisons.get(&scripted) {
-            return known.clone().ok_or_else(not_found);
+        let asked = (base.to_owned(), head.to_owned());
+        if self.lost_comparisons.contains(&asked) {
+            return Err(not_found());
         }
-        let from = self.known(base).ok_or_else(not_found)?.tree;
-        let to = self.known(head).ok_or_else(not_found)?.tree;
-        let (from, to) = (self.contents(&from)?, self.contents(&to)?);
-        let holds_base = self.holds(head, base);
-        let mut complete = holds_base && from.root == to.root && from.heads.is_subset(&to.heads);
-        let mut files: BTreeMap<String, ComparedFile> = BTreeMap::new();
-        for added in to.heads.difference(&from.heads) {
-            let Some(fake) = self
-                .pulls
-                .values()
-                .find(|fake| fake.pull.head_sha == *added)
-            else {
-                complete = false;
-                continue;
-            };
-            for file in &fake.files {
-                let status = match file.previous_filename {
-                    Some(_) => "renamed",
-                    None => "modified",
-                };
-                files.insert(
-                    file.filename.clone(),
-                    ComparedFile {
-                        filename: file.filename.clone(),
-                        previous_filename: file.previous_filename.clone(),
-                        status: status.into(),
-                    },
-                );
-            }
-        }
+        self.known(base).ok_or_else(not_found)?;
+        self.known(head).ok_or_else(not_found)?;
         Ok(Comparison {
-            complete: complete && files.len() < MAX_COMPARED_FILES,
-            holds_base,
-            files: files.into_values().take(MAX_COMPARED_FILES).collect(),
+            holds_base: self.holds(head, base),
         })
     }
 
@@ -1520,17 +1485,10 @@ impl FakeGitHub {
         self.edit(repo, |at| at.scripted_merges.clear());
     }
 
-    pub fn put_comparison(&self, repo: &str, base: &str, head: &str, comparison: Comparison) {
-        self.edit(repo, |at| {
-            at.comparisons
-                .insert((base.to_owned(), head.to_owned()), Some(comparison));
-        });
-    }
-
     pub fn lose_comparison(&self, repo: &str, base: &str, head: &str) {
         self.edit(repo, |at| {
-            at.comparisons
-                .insert((base.to_owned(), head.to_owned()), None);
+            at.lost_comparisons
+                .insert((base.to_owned(), head.to_owned()));
         });
     }
 
@@ -4891,9 +4849,7 @@ mod merge_queue {
 
     use super::super::gh::testing::fake_gh;
     use super::super::gh::{Budgets, GhCli};
-    use super::super::read::{
-        CommitShape, ComparedFile, Comparison, RefCheck, RefCheckState, RefJob, RefRun,
-    };
+    use super::super::read::{CommitShape, RefCheck, RefCheckState, RefJob, RefRun};
     use super::super::write::{QueueMerge, QueueRef, QueueRefGone, TreeCommit};
     use super::*;
 
@@ -5195,37 +5151,22 @@ mod merge_queue {
     }
 
     #[test]
-    fn a_comparison_lists_the_files_of_the_pulls_between_and_a_scripted_one_wins() {
+    fn a_comparison_says_whether_the_head_holds_the_base_until_it_is_lost() {
         let hub = hub();
         let (first, _) = candidate(&hub, "1-1", TIP, HEAD);
         let (second, _) = candidate(&hub, "2-1", &first, SECOND);
-        let one = hub.compare_commits(REPO, &first, &second).unwrap();
-        assert_eq!(
-            one,
-            Comparison {
-                files: vec![ComparedFile {
-                    filename: "new.rs".into(),
-                    previous_filename: Some("old.rs".into()),
-                    status: "renamed".into(),
-                }],
-                complete: true,
-                holds_base: true,
-            }
-        );
-        let both = hub.compare_commits(REPO, TIP, &second).unwrap();
-        assert_eq!(both.files.len(), 2);
-        assert!(both.complete);
-        assert!(both.holds_base);
-        let back = hub.compare_commits(REPO, &second, TIP).unwrap();
-        assert!(!back.complete);
-        assert!(!back.holds_base);
-        let part = Comparison {
-            files: Vec::new(),
-            complete: false,
-            holds_base: false,
+        let holds = |base: &str, head: &str| {
+            let read = hub.compare_commits(REPO, base, head);
+            read.map(|read| read.holds_base)
         };
-        hub.put_comparison(REPO, &first, &second, part.clone());
-        assert_eq!(hub.compare_commits(REPO, &first, &second).unwrap(), part);
+        assert_eq!(holds(&first, &second), Ok(true));
+        assert_eq!(holds(TIP, &second), Ok(true));
+        assert_eq!(holds(TIP, TIP), Ok(true));
+        assert_eq!(holds(&second, TIP), Ok(false));
+        assert_eq!(holds(TIP, MADE), Err(not_found()));
+        hub.lose_comparison(REPO, &first, &second);
+        assert_eq!(holds(&first, &second), Err(not_found()));
+        assert_eq!(holds(TIP, &second), Ok(true));
     }
 
     #[test]
@@ -5504,7 +5445,7 @@ mod merge_queue {
             "api",
             &format!("repos/{REPO}/compare/{TIP}...{HEAD}"),
             "--jq",
-            "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}",
+            "{merge_base: .merge_base_commit.sha}",
         ])
     }
 
@@ -5766,43 +5707,36 @@ mod merge_queue {
     }
 
     fn compare_cases() -> Vec<Case> {
-        let answer = |base: &str, count: usize| {
-            let files: Vec<_> = (0..count)
-                .map(|n| serde_json::json!({ "filename": format!("f{n}"), "previous_filename": null, "status": "modified" }))
-                .collect();
-            Answer::ok(serde_json::json!({ "merge_base": base, "files": files }).to_string())
-        };
-        let files = |count: usize| -> Box<dyn Fn(&FakeGitHub)> {
-            Box::new(move |hub| {
-                let files = (0..count).map(|n| changed(&format!("f{n}"), None));
-                hub.put_pull(REPO, ready(14, LATER, files.collect()));
-                let (sha, _) = merged(hub, BUILD, TIP, LATER);
-                let whole = hub.compare_commits(REPO, TIP, &sha).unwrap();
-                hub.put_comparison(REPO, TIP, HEAD, whole);
-            })
-        };
+        let answer = |base: &str| Answer::ok(serde_json::json!({ "merge_base": base }).to_string());
         let ask = || -> Ask {
             Box::new(|on| {
                 shown(
                     on.compare_commits(REPO, TIP, HEAD)
-                        .map(|seen| (seen.files.len(), seen.complete)),
+                        .map(|seen| seen.holds_base),
                 )
             })
         };
         vec![
             Case {
-                name: "a whole comparison",
-                gh: vec![(compare_call(), answer(TIP, 299))],
-                fake: files(299),
+                name: "a head that holds the base",
+                gh: vec![(compare_call(), answer(TIP))],
+                fake: Box::new(|hub| hub.put_head_on(REPO, HEAD, TIP)),
                 ask: ask(),
-                says: "(299, true)",
+                says: "true",
             },
             Case {
-                name: "a comparison at the limit",
-                gh: vec![(compare_call(), answer(TIP, 300))],
-                fake: files(301),
+                name: "a head that does not hold the base",
+                gh: vec![(compare_call(), answer(LATER))],
+                fake: Box::new(|_| {}),
                 ask: ask(),
-                says: "(300, false)",
+                says: "false",
+            },
+            Case {
+                name: "a comparison GitHub does not have",
+                gh: vec![(compare_call(), Answer::fail(1, "gh: Not Found (HTTP 404)"))],
+                fake: Box::new(|hub| hub.lose_comparison(REPO, TIP, HEAD)),
+                ask: ask(),
+                says: "Err(NotFound)",
             },
         ]
     }

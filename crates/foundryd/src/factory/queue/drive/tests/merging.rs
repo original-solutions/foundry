@@ -8,9 +8,7 @@ use super::landing::OTHER_TREE;
 use super::*;
 use crate::factory::council;
 use crate::factory::github::fake::{FakeGitHub, FakeMerge, Stopped};
-use crate::factory::github::{
-    Actor, ComparedFile, Comparison, LatestReview, ReviewState, SquashMerge, TreeCommit,
-};
+use crate::factory::github::{Actor, LatestReview, ReviewState, SquashMerge, TreeCommit};
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
 use crate::factory::queue_records::OUT_LABEL;
@@ -499,25 +497,25 @@ fn what_no_longer_holds_a_pull_request_does_not_stop_its_send_either() {
 
 #[test]
 fn what_the_candidate_changes_does_not_stop_the_send() {
-    let compared = |path: &str, complete| Comparison {
-        files: vec![ComparedFile {
-            filename: path.into(),
-            previous_filename: None,
-            status: "modified".into(),
-        }],
-        complete,
-        holds_base: true,
-    };
+    type Changed = fn(&FakeGitHub, &str, &str);
+    let changes: [(&str, Changed); 2] = [
+        ("a protected file", |fake, on, commit| {
+            for (at, text) in [(on, "a"), (commit, "b")] {
+                fake.put_file(REPO, ".github/workflows/check.yml", at, text);
+            }
+        }),
+        ("a comparison GitHub does not have", |fake, on, commit| {
+            fake.lose_comparison(REPO, on, commit);
+        }),
+    ];
     for (opens, pr) in FRONTS {
-        for comparison in [
-            compared(".github/workflows/check.yml", true),
-            compared("src/lib.rs", false),
-        ] {
+        for (what, change) in changes {
             let queue = changed_with_the_queue(opens, pr, Op::HasPullLabel, |queue| {
                 let (_, commit, _, on) = queue.built(pr).unwrap();
-                move |fake: &FakeGitHub| fake.put_comparison(REPO, &on, &commit, comparison)
+                move |fake: &FakeGitHub| change(fake, &on, &commit)
             });
-            assert_eq!(sent(&queue, pr).len(), 1, "#{pr}: {:?}", queue.steps(pr));
+            let steps = queue.steps(pr);
+            assert_eq!(sent(&queue, pr).len(), 1, "#{pr}, {what}: {steps:?}");
         }
     }
 }

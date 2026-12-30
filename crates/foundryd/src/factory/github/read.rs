@@ -4350,27 +4350,14 @@ pub fn commit_shape<G: Gh + ?Sized>(
     })
 }
 
-pub const MAX_COMPARED_FILES: usize = 300;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-pub struct ComparedFile {
-    pub filename: String,
-    #[serde(default)]
-    pub previous_filename: Option<String>,
-    pub status: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
-    pub files: Vec<ComparedFile>,
-    pub complete: bool,
     pub holds_base: bool,
 }
 
 #[derive(serde::Deserialize)]
 struct RawComparison {
     merge_base: String,
-    files: Vec<ComparedFile>,
 }
 
 pub fn compare_commits<G: Gh + ?Sized>(
@@ -4385,24 +4372,11 @@ pub fn compare_commits<G: Gh + ?Sized>(
         "api".to_string(),
         format!("repos/{repo}/compare/{base}...{head}"),
         "--jq".into(),
-        "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}".into(),
+        "{merge_base: .merge_base_commit.sha}".into(),
     ];
-    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base and files")?;
-    let unreadable = |file: &ComparedFile| {
-        [&file.filename, &file.status]
-            .iter()
-            .any(|word| word.is_empty())
-            || file.previous_filename.as_deref() == Some("")
-            || (file.status == "renamed" && file.previous_filename.is_none())
-    };
-    if raw.files.iter().any(unreadable) {
-        return Err(parse_error(&args, "a path and a status for each file"));
-    }
-    let holds_base = raw.merge_base.eq_ignore_ascii_case(base);
+    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base")?;
     Ok(Comparison {
-        complete: raw.files.len() < MAX_COMPARED_FILES && holds_base,
-        holds_base,
-        files: raw.files,
+        holds_base: raw.merge_base.eq_ignore_ascii_case(base),
     })
 }
 
@@ -14578,79 +14552,35 @@ mod merge_queue {
         }
     }
 
-    fn compared(merge_base: &str, files: serde_json::Value) -> Answer {
-        Answer::ok(serde_json::json!({"merge_base": merge_base, "files": files}).to_string())
-    }
-
-    fn many(count: usize) -> serde_json::Value {
-        (0..count)
-            .map(|n| serde_json::json!({"filename": format!("f{n}"), "status": "added"}))
-            .collect()
-    }
-
     #[test]
-    fn a_comparison_lists_each_file_with_its_old_and_new_path_and_status() {
-        let gh = FakeTracker::answering([compared(
-            SHA,
-            serde_json::json!([
-                {"filename": "new.rs", "previous_filename": "old.rs", "status": "renamed"},
-                {"filename": "gone.rs", "previous_filename": null, "status": "removed"},
-            ]),
-        )]);
-        let file = |filename: &str, previous: Option<&str>, status: &str| ComparedFile {
-            filename: filename.into(),
-            previous_filename: previous.map(str::to_owned),
-            status: status.into(),
-        };
-        assert_eq!(
-            gh.compare_commits(REPO, SHA, HEAD),
-            Ok(Comparison {
-                files: vec![
-                    file("new.rs", Some("old.rs"), "renamed"),
-                    file("gone.rs", None, "removed"),
-                ],
-                complete: true,
-                holds_base: true,
-            })
-        );
-        assert_eq!(
-            gh.calls(),
-            [[
-                "api",
-                &format!("repos/rawphp/softfac/compare/{SHA}...{HEAD}"),
-                "--jq",
-                "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}",
-            ]]
-        );
-    }
-
-    #[test]
-    fn a_comparison_at_githubs_limit_or_from_another_base_is_not_whole() {
-        for (merge_base, count, complete) in [
-            (SHA, 0, true),
-            (SHA, 299, true),
-            (SHA, 300, false),
-            (SHA, 301, false),
-            (TREE, 1, false),
-        ] {
-            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
+    fn a_comparison_says_whether_the_head_holds_the_base() {
+        for (merge_base, holds_base) in
+            [(SHA, true), (&SHA.to_uppercase()[..], true), (TREE, false)]
+        {
+            let answer = serde_json::json!({ "merge_base": merge_base });
+            let gh = FakeTracker::answering([Answer::ok(answer.to_string())]);
             let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
-            assert_eq!((read.files.len(), read.complete), (count, complete));
+            assert_eq!(read.holds_base, holds_base, "{merge_base}");
+            assert_eq!(
+                gh.calls(),
+                [[
+                    "api",
+                    &format!("repos/rawphp/softfac/compare/{SHA}...{HEAD}"),
+                    "--jq",
+                    "{merge_base: .merge_base_commit.sha}",
+                ]]
+            );
         }
     }
 
     #[test]
-    fn a_comparison_says_whether_the_head_holds_the_base_however_many_files_it_lists() {
-        for (merge_base, count, holds_base) in [
-            (SHA, 0, true),
-            (SHA, 300, true),
-            (SHA, 301, true),
-            (TREE, 0, false),
-            (TREE, 1, false),
-        ] {
-            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
-            let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
-            assert_eq!((read.files.len(), read.holds_base), (count, holds_base));
+    fn an_answer_without_a_merge_base_is_no_comparison() {
+        for answer in ["{}", r#"{"merge_base":null}"#, "[]"] {
+            let gh = FakeTracker::answering([Answer::ok(answer.to_owned())]);
+            assert!(
+                is_kind(gh.compare_commits(REPO, SHA, HEAD), OtherKind::Parse),
+                "{answer}"
+            );
         }
     }
 
@@ -14679,23 +14609,6 @@ mod merge_queue {
                     conclusion: conclusion.into(),
                     run: page,
                 }
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_without_a_path_a_status_or_its_old_name_is_no_comparison() {
-        for file in [
-            serde_json::json!({"filename": "", "status": "added"}),
-            serde_json::json!({"filename": "a", "status": ""}),
-            serde_json::json!({"filename": "a"}),
-            serde_json::json!({"filename": "a", "status": "renamed"}),
-            serde_json::json!({"filename": "a", "previous_filename": "", "status": "renamed"}),
-        ] {
-            let gh = FakeTracker::answering([compared(SHA, serde_json::json!([file]))]);
-            assert!(
-                is_kind(gh.compare_commits(REPO, SHA, HEAD), OtherKind::Parse),
-                "{file}"
             );
         }
     }

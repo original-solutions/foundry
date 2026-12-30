@@ -1,5 +1,4 @@
 use super::*;
-use crate::factory::github::read::{ComparedFile, Comparison};
 use crate::factory::queue::candidate::{Asked, Outcome};
 
 const NO_CALLS: [(Op, String); 0] = [];
@@ -81,20 +80,6 @@ fn a_front_head_that_holds_the_tip_is_its_own_candidate() {
     );
     assert_eq!(made_on_github(&queue), NO_CALLS);
     assert_eq!(queue.refs(), Vec::<String>::new());
-}
-
-#[test]
-fn a_front_head_that_holds_the_tip_and_changes_more_files_than_github_lists_is_its_own_candidate() {
-    let queue = holding(&[12]);
-    let part = Comparison {
-        files: Vec::new(),
-        complete: false,
-        holds_base: true,
-    };
-    queue.rig.fake.put_comparison(REPO, TIP, &head(12), part);
-    queue.pass();
-    assert_eq!(queue.built(12).unwrap().1, head(12));
-    assert_eq!(made_on_github(&queue), NO_CALLS);
 }
 
 #[test]
@@ -236,18 +221,9 @@ fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes
     queue.rig.fake.put_head_on(REPO, &head(12), MOVED);
     queue.config_at(MOVED, CONFIG);
     queue.main_says(MOVED, "success");
-    let protected = Comparison {
-        files: vec![ComparedFile {
-            filename: ".github/workflows/check.yml".into(),
-            previous_filename: None,
-            status: "modified".into(),
-        }],
-        complete: true,
-        holds_base: true,
-    };
-    for on in [TIP, MOVED] {
+    for (commit, text) in [(TIP, "a"), (MOVED, "a"), (head(12).as_str(), "b")] {
         let fake = &queue.rig.fake;
-        fake.put_comparison(REPO, on, &head(12), protected.clone());
+        fake.put_file(REPO, ".github/workflows/check.yml", commit, text);
     }
     queue.pass();
     let (_, commit, _, on) = queue.built(12).unwrap();
