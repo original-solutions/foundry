@@ -4350,14 +4350,51 @@ pub fn commit_shape<G: Gh + ?Sized>(
     })
 }
 
+const LINKS_ROW: &str =
+    r#"{truncated, links: [.tree[] | select(.mode == "120000" or .mode == "160000") | .path]}"#;
+
+#[derive(serde::Deserialize)]
+struct RawLinks {
+    truncated: bool,
+    links: BTreeSet<String>,
+}
+
+pub fn tree_links<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<Option<BTreeSet<String>>, TrackerError> {
+    full_id(sha)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/git/trees/{sha}?recursive=1"),
+        "--jq".into(),
+        LINKS_ROW.into(),
+    ];
+    let raw: RawLinks = gh_json(gh, &args, "JSON of the links in a tree")?;
+    Ok((!raw.truncated).then_some(raw.links))
+}
+
+pub const MAX_COMPARED_FILES: usize = 300;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ComparedFile {
+    pub filename: String,
+    #[serde(default)]
+    pub previous_filename: Option<String>,
+    pub status: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
+    pub files: Vec<ComparedFile>,
     pub holds_base: bool,
 }
 
 #[derive(serde::Deserialize)]
 struct RawComparison {
     merge_base: String,
+    files: Vec<ComparedFile>,
 }
 
 pub fn compare_commits<G: Gh + ?Sized>(
@@ -4372,11 +4409,22 @@ pub fn compare_commits<G: Gh + ?Sized>(
         "api".to_string(),
         format!("repos/{repo}/compare/{base}...{head}"),
         "--jq".into(),
-        "{merge_base: .merge_base_commit.sha}".into(),
+        "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}".into(),
     ];
-    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base")?;
+    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base and files")?;
+    let unreadable = |file: &ComparedFile| {
+        [&file.filename, &file.status]
+            .iter()
+            .any(|word| word.is_empty())
+            || file.previous_filename.as_deref() == Some("")
+            || (file.status == "renamed" && file.previous_filename.is_none())
+    };
+    if raw.files.iter().any(unreadable) {
+        return Err(parse_error(&args, "a path and a status for each file"));
+    }
     Ok(Comparison {
         holds_base: raw.merge_base.eq_ignore_ascii_case(base),
+        files: raw.files,
     })
 }
 
@@ -14648,29 +14696,107 @@ mod merge_queue {
     }
 
     #[test]
-    fn a_comparison_says_whether_the_head_holds_the_base() {
-        for (merge_base, holds_base) in
-            [(SHA, true), (&SHA.to_uppercase()[..], true), (TREE, false)]
-        {
-            let answer = serde_json::json!({ "merge_base": merge_base });
-            let gh = FakeTracker::answering([Answer::ok(answer.to_string())]);
+    fn the_links_in_a_tree_are_read_as_their_paths_in_one_call() {
+        let gh = FakeTracker::answering([Answer::ok(
+            r#"{"truncated":false,"links":["src/link","vendor/lib"]}"#,
+        )]);
+        assert_eq!(
+            gh.tree_links(REPO, SHA),
+            Ok(Some(BTreeSet::from([
+                "src/link".to_owned(),
+                "vendor/lib".to_owned()
+            ])))
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                &format!("repos/rawphp/softfac/git/trees/{SHA}?recursive=1"),
+                "--jq",
+                r#"{truncated, links: [.tree[] | select(.mode == "120000" or .mode == "160000") | .path]}"#,
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_tree_github_cut_short_does_not_say_which_links_it_holds() {
+        let gh = FakeTracker::answering([Answer::ok(r#"{"truncated":true,"links":["a"]}"#)]);
+        assert_eq!(gh.tree_links(REPO, SHA), Ok(None));
+        for row in [r#"{"links":[]}"#, r#"{"truncated":false}"#, "[]"] {
+            let gh = FakeTracker::answering([Answer::ok(row)]);
+            assert!(is_kind(gh.tree_links(REPO, SHA), OtherKind::Parse), "{row}");
+        }
+    }
+
+    fn compared(merge_base: &str, files: serde_json::Value) -> Answer {
+        Answer::ok(serde_json::json!({"merge_base": merge_base, "files": files}).to_string())
+    }
+
+    fn many(count: usize) -> serde_json::Value {
+        (0..count)
+            .map(|n| serde_json::json!({"filename": format!("f{n}"), "status": "added"}))
+            .collect()
+    }
+
+    #[test]
+    fn a_comparison_lists_each_file_with_its_old_and_new_path_and_status() {
+        let gh = FakeTracker::answering([compared(
+            SHA,
+            serde_json::json!([
+                {"filename": "new.rs", "previous_filename": "old.rs", "status": "renamed"},
+                {"filename": "gone.rs", "previous_filename": null, "status": "removed"},
+            ]),
+        )]);
+        let file = |filename: &str, previous: Option<&str>, status: &str| ComparedFile {
+            filename: filename.into(),
+            previous_filename: previous.map(str::to_owned),
+            status: status.into(),
+        };
+        assert_eq!(
+            gh.compare_commits(REPO, SHA, HEAD),
+            Ok(Comparison {
+                files: vec![
+                    file("new.rs", Some("old.rs"), "renamed"),
+                    file("gone.rs", None, "removed"),
+                ],
+                holds_base: true,
+            })
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                &format!("repos/rawphp/softfac/compare/{SHA}...{HEAD}"),
+                "--jq",
+                "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}",
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_comparison_says_whether_the_head_holds_the_base_however_many_files_it_lists() {
+        for (merge_base, count, holds_base) in [
+            (SHA, 0, true),
+            (&SHA.to_uppercase()[..], 1, true),
+            (SHA, 300, true),
+            (SHA, 301, true),
+            (TREE, 0, false),
+            (TREE, 1, false),
+        ] {
+            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
             let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
-            assert_eq!(read.holds_base, holds_base, "{merge_base}");
-            assert_eq!(
-                gh.calls(),
-                [[
-                    "api",
-                    &format!("repos/rawphp/softfac/compare/{SHA}...{HEAD}"),
-                    "--jq",
-                    "{merge_base: .merge_base_commit.sha}",
-                ]]
-            );
+            assert_eq!((read.files.len(), read.holds_base), (count, holds_base));
         }
     }
 
     #[test]
     fn an_answer_without_a_merge_base_is_no_comparison() {
-        for answer in ["{}", r#"{"merge_base":null}"#, "[]"] {
+        for answer in [
+            "{}",
+            r#"{"merge_base":null,"files":[]}"#,
+            r#"{"files":[]}"#,
+            "[]",
+        ] {
             let gh = FakeTracker::answering([Answer::ok(answer.to_owned())]);
             assert!(
                 is_kind(gh.compare_commits(REPO, SHA, HEAD), OtherKind::Parse),
@@ -14704,6 +14830,23 @@ mod merge_queue {
                     conclusion: conclusion.into(),
                     run: page,
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_path_a_status_or_its_old_name_is_no_comparison() {
+        for file in [
+            serde_json::json!({"filename": "", "status": "added"}),
+            serde_json::json!({"filename": "a", "status": ""}),
+            serde_json::json!({"filename": "a"}),
+            serde_json::json!({"filename": "a", "status": "renamed"}),
+            serde_json::json!({"filename": "a", "previous_filename": "", "status": "renamed"}),
+        ] {
+            let gh = FakeTracker::answering([compared(SHA, serde_json::json!([file]))]);
+            assert!(
+                is_kind(gh.compare_commits(REPO, SHA, HEAD), OtherKind::Parse),
+                "{file}"
             );
         }
     }
@@ -14764,6 +14907,7 @@ mod merge_queue {
                 gh.commit_shape(REPO, id),
                 OtherKind::InvalidArgument
             ));
+            assert!(is_kind(gh.tree_links(REPO, id), OtherKind::InvalidArgument));
             assert!(is_kind(
                 gh.compare_commits(REPO, id, SHA),
                 OtherKind::InvalidArgument

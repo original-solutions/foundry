@@ -303,7 +303,7 @@ use super::{
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
-    InlineComment as ItemInline, is_safe_branch_name,
+    InlineComment as ItemInline, PullRequest, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -321,7 +321,7 @@ pub const NO_SLOT: &str = "no run slot is free";
 /// Why a round does not start when placement gives no reason of its own.
 pub const NO_MACHINE: &str = "no machine can take the round";
 
-const CONFLICTS_ITEM: &str = "resolve-conflicts";
+pub(in crate::factory::runs) const CONFLICTS_ITEM: &str = "resolve-conflicts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictsAsk {
@@ -375,6 +375,30 @@ pub fn conflicts_decided(events: &[RunEvent]) -> Option<usize> {
                     if items.iter().any(|item| item == CONFLICTS_ITEM)
             )
     })
+}
+
+fn conflicts_round(
+    ctx: &RunContext<'_>,
+    events: &[RunEvent],
+    round: &Round,
+    pull: &PullRequest,
+    base: &str,
+) -> Result<Option<Step>, RunError> {
+    if round.items != [CONFLICTS_ITEM]
+        || pull.base_ref != base
+        || matches!(why_asked(events), Some(QueueSentBack::Checks { .. }))
+    {
+        return Ok(None);
+    }
+    match ctx.tracker()?.branch_tip(ctx.repo(), base) {
+        Ok(tip) => Ok(Some(Step::ConflictsRound {
+            n: round.n,
+            head: pull.head_sha.to_lowercase(),
+            base: tip.to_lowercase(),
+        })),
+        Err(TrackerError::NotFound { .. }) => Ok(None),
+        Err(fault) => Err(fault.into()),
+    }
 }
 
 fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
@@ -1592,6 +1616,11 @@ fn read_and_decide(
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };
+    let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
+    let from = conflicts_round(ctx, events, &round, pull, base).map_err(failed)?;
+    if let Some(from) = from {
+        note_step(ctx, run, RoundKind::Feedback, &from, "conflicts-round")?;
+    }
     ctx.held()?;
     record_decision(ctx, run, &round)?;
     ctx.reads().forget_pull_request(run);
@@ -4997,6 +5026,124 @@ mod tests {
             world.rig.step(&world.run, "resolve-conflicts-asked");
             let events = world.rig.ledger.read(&world.run).unwrap();
             assert_eq!(why_asked(&events), None);
+        }
+    }
+
+    mod the_round_a_review_is_carried_through {
+        use super::*;
+
+        const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn asked(world: World, why: Option<&str>) -> World {
+            world.rig.fake.set_tip(REPO, "main", TIP);
+            if let Some(why) = why {
+                world
+                    .rig
+                    .step(&world.run, &format!("queue-sent-back {SHA} {why}"));
+            }
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            world
+        }
+
+        fn records(world: &World) -> Vec<String> {
+            world.steps_of("resolve-conflicts-from")
+        }
+
+        #[test]
+        fn is_recorded_with_the_head_it_started_on_and_the_commit_it_merges_in() {
+            for why in [None, Some("conflict")] {
+                let world = asked(World::new(), why);
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(
+                    records(&world),
+                    [format!("resolve-conflicts-from 1 {SHA} {TIP}")],
+                    "{why:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn is_not_recorded_when_it_also_carries_feedback_or_failed_checks() {
+            let feedback = asked(World::reviewed(), None);
+            assert!(matches!(
+                feedback.go(),
+                FeedbackStep::Decided { items: 2, .. }
+            ));
+            let checks = asked(World::new(), Some("checks rust"));
+            assert!(matches!(
+                checks.go(),
+                FeedbackStep::Decided { items: 1, .. }
+            ));
+            let plain = World::reviewed();
+            plain.rig.fake.set_tip(REPO, "main", TIP);
+            assert!(matches!(plain.go(), FeedbackStep::Decided { items: 1, .. }));
+            for world in [feedback, checks, plain] {
+                assert_eq!(records(&world), Vec::<String>::new());
+            }
+        }
+
+        #[test]
+        fn waits_for_the_tip_to_be_read_and_is_decided_once() {
+            let world = asked(World::new(), None);
+            world.rig.fake.fail(Op::BranchTip, 1);
+            assert!(world.try_go().is_err());
+            assert!(world.decisions().is_empty());
+            world.wait(ONE_MINUTE);
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.decisions().len(), 2, "one round, decided once");
+            assert_eq!(records(&world).len(), 1);
+        }
+
+        fn just_before_the_decision(world: &World) -> Option<String> {
+            let events = world.events();
+            let decided = events
+                .iter()
+                .position(|event| event.event == names::FEEDBACK_RELAUNCHING)?;
+            step_text(&events[decided.checked_sub(1)?])
+        }
+
+        #[test]
+        fn is_recorded_just_before_it_is_decided() {
+            let world = asked(World::new(), None);
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(
+                just_before_the_decision(&world),
+                Some(format!("resolve-conflicts-from 1 {SHA} {TIP}"))
+            );
+        }
+
+        #[test]
+        fn is_recorded_again_when_the_decision_was_cut_off_after_its_record() {
+            let world = asked(World::new(), None);
+            let cut_off = format!("resolve-conflicts-from 1 {SHA} {}", "b".repeat(40));
+            world.rig.step(&world.run, &cut_off);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            let decided_on = format!("resolve-conflicts-from 1 {SHA} {TIP}");
+            assert_eq!(records(&world), [cut_off, decided_on.clone()]);
+            assert_eq!(just_before_the_decision(&world), Some(decided_on));
+        }
+
+        #[test]
+        fn is_not_recorded_when_the_pull_request_is_on_another_branch_than_the_runs() {
+            for (on, recorded) in [("main", true), ("release-7", false)] {
+                let mut world = asked(World::new(), None);
+                world.rig.config.base = "release-7".into();
+                world.rig.fake.set_tip(REPO, on, TIP);
+                world
+                    .rig
+                    .fake
+                    .set_pull(REPO, pull("OPEN", false, BRANCH, on));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(!records(&world).is_empty(), recorded, "{on}");
+            }
+        }
+
+        #[test]
+        fn starts_without_the_record_when_the_base_branch_has_no_tip() {
+            let world = World::new();
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(records(&world), Vec::<String>::new());
         }
     }
 
@@ -9622,6 +9769,7 @@ mod tests {
                 (Op::PullRequest, false),
                 (Op::Issue, true),
                 (Op::Issue, false),
+                (Op::BranchTip, false),
             ] {
                 let world = asked_while_failing(fails, 1000, commented);
                 let failed = failures_in(&world, Duration::from_secs(3600));
@@ -9641,11 +9789,16 @@ mod tests {
 
         #[test]
         fn a_conflict_request_starts_its_round_on_the_first_try_that_works() {
-            for fails in [Op::PrFeedback, Op::PullRequest, Op::Issue] {
-                let world = asked_while_failing(fails, 2, true);
+            for (fails, commented, started_on) in [
+                (Op::PrFeedback, true, 2),
+                (Op::PullRequest, true, 2),
+                (Op::Issue, true, 2),
+                (Op::BranchTip, false, 1),
+            ] {
+                let world = asked_while_failing(fails, 2, commented);
                 assert_eq!(failures_in(&world, 3 * ONE_MINUTE), [0, 60], "{fails:?}");
                 assert!(
-                    matches!(world.go(), FeedbackStep::Decided { items: 2, .. }),
+                    matches!(world.go(), FeedbackStep::Decided { items, .. } if items == started_on),
                     "{fails:?}"
                 );
             }

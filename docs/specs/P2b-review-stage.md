@@ -174,6 +174,25 @@ A run stopped `arbiter-unsure` asks a question, and `factory:ready` starts no ru
 
 A feedback round's new head is gated and then reviewed the same way. `review_rounds` and the no-progress comparison start again for the round, as `gate_retries` does.
 
+One round is the exception (#2579, [ADR 0178](../adr/0178-a-review-is-carried-through-a-round-that-only-resolved-a-conflict.md)): a round that only resolved a conflict with the default branch carries the review instead. The new head is gated as any head is. Once its required checks are green the run goes to `factory:pr-open` with no review, no review session and no council. This holds under `review-gate`, `shadow` and `council`, and whether the merge queue, the factory or a press on **Resolve conflicts** started the round. All of these must be true, and a head that fails any of them is reviewed as any head:
+
+- the round was asked for the conflict alone. A round that also carries an instructor's feedback, or that the queue asked for because checks failed, is reviewed;
+- no review was requested on a head the round pushed. A head after one that was sent to review is reviewed;
+- the head before the round had passed its review, or its review had itself been carried;
+- no instructor's comment and no edit of the issue's body reached the session during the round;
+- the session's turn was not started again after it stopped stuck;
+- the session did not change the branch again after the first head it reported, unless GitHub still found a conflict on that head. A head whose checks failed and that the session then changed is reviewed;
+- the new head holds both the head before the round and the default branch's commit the round was asked to merge in. A rebased or force-pushed branch does not hold them;
+- every commit from the new head back to the head before the round, following first parents, is a merge of the default branch: it has two parents, and the second is on the default branch as it is when the carry is decided. There are at most five. A commit of any other kind is a change no reviewer has read;
+- each of those merges changes only files its sides changed. Compared with the default branch's side it touches only files the pull request had changed, and compared with the pull request's side only files the default branch had changed. A comparison GitHub cuts short (300 files) does not count as one that holds;
+- no file the pull request changes is a symbolic link or a submodule, on the new head or on the default branch's commit it merged. A tree listing GitHub cuts short does not count as one that holds.
+
+The default branch here is the base branch the run recorded when its session was launched, never the one the pull request happens to name. A pull request aimed at another branch when the round starts gets no `resolve-conflicts-from` step, so its new head is reviewed. A merge of a commit that is not on the recorded branch is reviewed too, even when it is the commit the round was asked to merge.
+
+A carry that these conditions refuse is refused for that attempt on that head. The daemon remembers it, so a head that waits for its review does not have its commits read again on every pass. A restart forgets it and reads them once more.
+
+The ledger keeps two steps for it. `resolve-conflicts-from <n> <head> <base>` is written just before the round is decided, and counts only for the decision that follows it. `review-carried <attempt> <reviewed> <head>` is written where the review would otherwise start: the head's gate session has passed it and ended. It stands in for the review's own pass on that head. The required checks may still be running then, so the step does not say they passed. The run still waits for every one of them to be green before `factory:pr-open`, and one that fails is sent back. After a second conflict `<reviewed>` is still the head a reviewer read. A build that does not know the step reads the head as not reviewed. The results comment says ``Review carried from `<reviewed>` after a conflict was resolved. No reviewer read `<head>`.``
+
 ## review-gate's change
 
 In `Trilogy-Care/tc-review-gate`, `pr-state`, `post` and `needs-round` take `--poster <login>`, default `github-actions[bot]`, and use it wherever `BOT` is read today (`review_gate/pr.py`, `_mine`; `review_gate/ghguard.py`). Both of `BOT`'s roles move with it: finding the tool's comment and threads, and ignoring settles and commands from that login. The Action passes nothing and is unchanged. Tests cover a comment by the poster found as the tool's, and a settle by the poster ignored while a settle by another writer counts.

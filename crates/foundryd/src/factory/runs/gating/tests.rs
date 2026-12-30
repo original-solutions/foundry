@@ -1168,6 +1168,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
     reported_again(rig, run, hub, 2);
 }
 
+mod carried_reviews;
 mod ci_checks;
 mod codex_builds;
 pub(in crate::factory::runs) mod council;

@@ -37,5 +37,6 @@
   "ci-waiting 4 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 21 22 cccccccccccccccccccccccccccccccccccccccc",
   "gate-moved-while-pending 4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "ci-waiting 5 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 21 22 cccccccccccccccccccccccccccccccccccccccc",
+  "review-carried 5 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "gate-ready-marked 5"
 ]

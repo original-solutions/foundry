@@ -11,7 +11,7 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 ## Decision
 
 - Under `auto`, a pull request that meets the conditions below joins the queue by itself. Tom decided this on 2026-12-30.
-- The conditions are those ADR 0165 kept outside its holds: the factory's own open pull request, not a draft, to the default branch; the run at `factory:pr-open` with its issue open; no feedback or conflict round waiting; the head the gate and the project's review passed; every required check green on it; no review that requests changes.
+- The conditions are those ADR 0165 kept outside its holds: the factory's own open pull request, not a draft, to the default branch; the run at `factory:pr-open` with its issue open; no feedback or conflict round waiting; the head the gate and the project's review passed, or one that review was carried to ([ADR 0178](0178-a-review-is-carried-through-a-round-that-only-resolved-a-conflict.md)); every required check green on it; no review that requests changes.
 - "The review passed" is read from the run's own ledger. A `score:5` label is not read, because anyone who can label could set it.
 - The queue does not read an instructor's words, protected paths, the receipt's criteria, rulings, the files a review read, or the `merge` block of `.dw/config.yml`. None of them holds a pull request, in either mode, and neither does a read of them that fails.
 - An open review thread no longer keeps a pull request out. The review's own findings are scored before its head passes.

@@ -37,7 +37,7 @@ pub use gh::{
 };
 pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
-    CheckStatus, ChecksRule, Comment, CommitShape, Comparison, DropReason, Dropped,
+    CheckStatus, ChecksRule, Comment, CommitShape, ComparedFile, Comparison, DropReason, Dropped,
     FactoryIdentity, Feedback, FeedbackKind, InlineComment, InstructorWords, IssueDetail,
     IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing, MergeState, Mergeable,
     MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
@@ -323,7 +323,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -626,6 +626,11 @@ macro_rules! forward_tracker {
     (@ $to:ident commit_shape) => {
         fn commit_shape(&self, repo: &str, sha: &str) -> ::std::result::Result<$crate::factory::github::CommitShape, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::commit_shape(self.$to(), repo, sha)
+        }
+    };
+    (@ $to:ident tree_links) => {
+        fn tree_links(&self, repo: &str, sha: &str) -> ::std::result::Result<::std::option::Option<::std::collections::BTreeSet<::std::string::String>>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::tree_links(self.$to(), repo, sha)
         }
     };
     (@ $to:ident compare_commits) => {
@@ -1071,6 +1076,7 @@ pub trait Tracker: Send + Sync {
         on: bool,
     ) -> Result<(), TrackerError>;
     fn commit_shape(&self, repo: &str, sha: &str) -> Result<CommitShape, TrackerError>;
+    fn tree_links(&self, repo: &str, sha: &str) -> Result<Option<BTreeSet<String>>, TrackerError>;
     fn compare_commits(
         &self,
         repo: &str,
@@ -1497,6 +1503,9 @@ impl<T: Gh> Tracker for T {
     }
     fn commit_shape(&self, repo: &str, sha: &str) -> Result<CommitShape, TrackerError> {
         read::commit_shape(self, repo, sha)
+    }
+    fn tree_links(&self, repo: &str, sha: &str) -> Result<Option<BTreeSet<String>>, TrackerError> {
+        read::tree_links(self, repo, sha)
     }
     fn compare_commits(
         &self,

@@ -272,6 +272,9 @@ impl Gate<'_, '_> {
                 Err(error) => Err(error),
             };
         }
+        if self.carry_review(attempt, sha, log)? {
+            return Ok(GateStep::ChecksPending);
+        }
         if log.reviews.reqs.iter().any(|req| {
             req.attempt == attempt
                 && !req.cnr
@@ -524,6 +527,9 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn review_passed(&self, log: &Log, attempt: u32, sha: &str) -> bool {
+        if log.carried(attempt, sha).is_some() {
+            return true;
+        }
         if self.council() {
             log.council_passed(attempt, sha)
         } else {
