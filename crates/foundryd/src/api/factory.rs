@@ -15764,9 +15764,9 @@ mod view_tests {
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn with_no_way_to_post_it_says_why_and_gives_the_lines_and_stores_nothing() {
-            for (director, login) in [("", Some(DIRECTOR)), (DIRECTOR, None)] {
+            for director in ["", DIRECTOR] {
                 let fleet = waiting_with(director).await;
-                fleet[0].hub.set_director(login);
+                fleet[0].hub.set_director(None);
                 let (_, shown) = show(&fleet[0]).await;
                 let why = shown["cannot_post"].as_str().unwrap_or_default().to_owned();
                 assert!(!why.is_empty(), "{director:?}: {shown}");
@@ -15781,6 +15781,26 @@ mod view_tests {
                 assert!(posts(&fleet[0]).is_empty());
                 assert_eq!(resumes(&fleet[0]), 0);
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_blank_director_with_a_usable_connection_posts_the_boards_answer() {
+            let fleet = waiting_with("").await;
+            fleet[0].hub.set_director(Some(DIRECTOR));
+            let (_, shown) = show(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert!(stored(&fleet[0]));
+            let posted = posts(&fleet[0]);
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(
+                posted[0].contains("settle F1: Keep the change as it is."),
+                "{posted:?}"
+            );
+            assert_eq!(resumes(&fleet[0]), 1);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

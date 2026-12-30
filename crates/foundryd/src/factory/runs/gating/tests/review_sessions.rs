@@ -6293,6 +6293,38 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_ruling_the_app_posted_is_found_after_the_connection_changes() {
+                        let mut flow = undirected_as(BOT, TOKEN);
+                        asked_as_the_connection(&mut flow);
+                        let head = flow.arbiter.arbiter_starts()[0].head.clone();
+                        let body = crate::factory::arbiter::comment(
+                            &flow.run,
+                            1,
+                            &head,
+                            &[ruling_of(
+                                "F1",
+                                crate::factory::arbiter::Verdict::Stands,
+                                "the case is not covered",
+                            )],
+                        );
+                        let id = flow.rig.sim.comment_as(BOT, &body);
+                        unname_the_director(&mut flow, LOGIN, LOGIN_TOKEN);
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        pass(&flow);
+                        assert!(
+                            has_step(
+                                &flow.rig,
+                                &flow.run,
+                                &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                            ),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert_eq!(arbiter_calls(&flow), 1);
+                    }
+
+                    #[test]
                     fn a_ruling_it_already_posted_is_found_on_retry() {
                         for (login, token) in [(BOT, TOKEN), (LOGIN, LOGIN_TOKEN)] {
                             let mut flow = undirected_as(login, token);

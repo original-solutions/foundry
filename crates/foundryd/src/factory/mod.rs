@@ -8212,10 +8212,10 @@ mod tests {
                     let (tracker, _) = host
                         .tracker(&director_watched(""))
                         .expect("a tracker for the held login");
-                    assert!(matches!(
-                        tracker.ruling_poster(),
-                        Err(github::NoPoster::Never(_))
-                    ));
+                    let poster = tracker.ruling_poster().unwrap();
+                    assert_eq!(poster.login(), "softfac-bot");
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
                 })
                 .await
                 .unwrap();
