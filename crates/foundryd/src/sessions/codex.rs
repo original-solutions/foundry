@@ -426,9 +426,90 @@ pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionErro
 }
 
 pub fn closed_beside_the_granted(
-    files: BTreeMap<String, &'static str>,
+    mut files: BTreeMap<String, &'static str>,
 ) -> Result<BTreeMap<String, &'static str>, String> {
+    let of = |denied: bool| {
+        let named = files
+            .iter()
+            .filter(move |(_, at)| (**at == "deny") == denied);
+        named.map(|(path, _)| PathBuf::from(path))
+    };
+    let granted: Vec<PathBuf> = of(false).collect();
+    let within = |path: &Path, folder: &Path| path != folder && path.starts_with(folder);
+    let mut kept: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut split = Vec::new();
+    for shut in of(true) {
+        let inside: Vec<&PathBuf> = granted.iter().filter(|path| within(path, &shut)).collect();
+        let outermost = inside
+            .iter()
+            .filter(|path| !inside.iter().any(|outer| within(path, outer)));
+        for grant in outermost {
+            for path in grant.ancestors().take_while(|path| *path != shut) {
+                if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+                    let names = kept.entry(folder.to_path_buf()).or_default();
+                    names.insert(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if !inside.is_empty() {
+            split.push(shut);
+        }
+    }
+    for shut in split {
+        if shut.to_string_lossy().contains(PATTERN_LETTERS) {
+            return Err(cannot_close_beside(&shut.to_string_lossy()));
+        }
+        files.remove(shut.to_string_lossy().as_ref());
+    }
+    for (folder, names) in kept {
+        for pattern in beside(&names)? {
+            let pattern = folder.join(pattern).to_string_lossy().into_owned();
+            files.insert(format!("{pattern}/**"), "deny");
+            files.insert(pattern, "deny");
+        }
+    }
     Ok(files)
+}
+
+const PATTERN_LETTERS: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
+
+fn cannot_close_beside(name: &str) -> String {
+    format!(
+        "{name:?} holds a letter that a pattern of a Codex build's profile cannot hold, so the \
+         profile cannot close what is beside it."
+    )
+}
+
+fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    let mut follow: BTreeMap<&str, BTreeSet<char>> = BTreeMap::new();
+    for name in names {
+        let held = |letter: char| letter == ' ' || letter.is_ascii_graphic();
+        if name.contains(PATTERN_LETTERS) || !name.chars().all(held) {
+            return Err(cannot_close_beside(name));
+        }
+        for (at, letter) in name.char_indices() {
+            follow.entry(&name[..at]).or_default().insert(letter);
+        }
+        follow.entry(name).or_default();
+    }
+    let mut patterns = Vec::new();
+    for (start, mut letters) in follow {
+        let granted = names.contains(start);
+        if !granted && !["", ".", ".."].contains(&start) {
+            patterns.push(start.to_owned());
+        }
+        if letters.is_empty() {
+            patterns.push(format!("{start}?*"));
+            continue;
+        }
+        if granted {
+            letters.insert('/');
+        }
+        let dash = if letters.remove(&'-') { "-" } else { "" };
+        let letters: String = letters.into_iter().collect();
+        patterns.push(format!("{start}[!{letters}{dash}]*"));
+    }
+    Ok(patterns)
 }
 
 fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
