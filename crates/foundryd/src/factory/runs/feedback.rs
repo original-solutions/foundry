@@ -1430,7 +1430,7 @@ fn read_and_decide(
     let pr_since = second_before(reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
     let floor = second_before(reached_ms.max(clean_floor));
-    let read = due || log.found;
+    let read = due || log.found || log.owed;
     let items = if read {
         match new_feedback(
             ctx,
@@ -8987,6 +8987,49 @@ mod tests {
                 assert!(world.decisions().is_empty(), "{fails:?}");
                 assert!(waiting(&world.events()), "{fails:?}");
             }
+        }
+
+        fn found_then_lost(fails: Op) -> World {
+            let world = World::reviewed();
+            let mut none_free = slots(0);
+            world
+                .try_pass(&mut none_free, &mut Reserved::default())
+                .unwrap();
+            if fails == Op::PrFeedback {
+                world.wait(TEN_MINUTES);
+            }
+            world.rig.fake.fail(fails, 1);
+            assert!(world.try_go().is_err(), "{fails:?}");
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            world
+        }
+
+        #[test]
+        fn a_conflict_round_carries_the_feedback_a_failed_read_left_owed() {
+            for fails in [Op::PrFeedback, Op::PullRequest, Op::Issue] {
+                let world = found_then_lost(fails);
+                assert!(
+                    matches!(world.go(), FeedbackStep::Decided { items: 2, .. }),
+                    "{fails:?}"
+                );
+                let decisions = world.decisions();
+                let items = decisions[0]["items"].as_array().unwrap();
+                assert_eq!(items[0], "resolve-conflicts", "{fails:?}");
+                assert!(
+                    items[1].as_str().unwrap().starts_with("review:"),
+                    "{items:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn no_conflict_round_starts_while_the_owed_feedback_cannot_be_read() {
+            let world = found_then_lost(Op::PrFeedback);
+            world.rig.fake.fail(Op::PrFeedback, 1);
+            assert!(world.try_go().is_err());
+            assert!(world.decisions().is_empty());
+            assert!(waiting(&world.events()));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
         }
     }
 
