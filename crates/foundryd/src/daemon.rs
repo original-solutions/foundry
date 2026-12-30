@@ -2913,7 +2913,7 @@ chmod 755 "$bin/grok"
                 let started = machine.posts("cli-update", r#"{"provider":"codex"}"#).await;
                 assert_eq!(started, (202, String::new()));
                 let (status, body) = machine.posts("update", r#"{"tag":"v9.9.9"}"#).await;
-                assert_eq!(status, 409, "{body}");
+                assert_eq!(status, 423, "{body}");
                 assert!(
                     body.contains("Codex is being updated on this machine."),
                     "{body}"

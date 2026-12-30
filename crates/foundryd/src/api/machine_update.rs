@@ -96,17 +96,19 @@ fn routes(held: Held) -> Router {
         .with_state(Arc::new(held))
 }
 
-fn install_held(held: &Held, tag: &str) -> Result<Option<Hold>, InstallError> {
-    let hold = match held.updates.as_ref().map(CliUpdates::hold).transpose() {
-        Ok(hold) => hold,
-        Err(reason) => {
-            let state = update::state(&held.home)
-                .map_err(update::io_error("cannot read the update state"))?;
-            let ready = update::reportable(&held.home, &state, &held.exe, &held.running);
-            return Err(InstallError::NotReady { ready, reason });
-        }
-    };
-    update::install_ready(&held.home, tag, &held.running, &held.exe)?;
+enum Refused {
+    Updating(String),
+    Install(InstallError),
+}
+
+fn install_held(held: &Held, tag: &str) -> Result<Option<Hold>, Refused> {
+    let hold = held
+        .updates
+        .as_ref()
+        .map(CliUpdates::hold)
+        .transpose()
+        .map_err(Refused::Updating)?;
+    update::install_ready(&held.home, tag, &held.running, &held.exe).map_err(Refused::Install)?;
     Ok(hold)
 }
 
@@ -164,11 +166,12 @@ async fn install(
                 Ok((StatusCode::ACCEPTED, stops_once_written(held.stop.clone())).into_response())
             }
         }
-        Ok(Err(InstallError::NotReady { ready, reason })) => {
+        Ok(Err(Refused::Updating(reason))) => Ok(error(StatusCode::LOCKED, reason)),
+        Ok(Err(Refused::Install(InstallError::NotReady { ready, reason }))) => {
             let body = serde_json::json!({ "error": reason, "ready": ready });
             Ok((StatusCode::CONFLICT, Json(body)).into_response())
         }
-        Ok(Err(InstallError::Failed(failed))) => {
+        Ok(Err(Refused::Install(InstallError::Failed(failed)))) => {
             tracing::warn!("api: the ready release was not installed: {failed}");
             Ok(error(StatusCode::INTERNAL_SERVER_ERROR, failed.to_string()))
         }
@@ -367,7 +370,7 @@ mod tests {
         use crate::cli_update::tests::{held, it_ends, one_under_way};
 
         #[tokio::test]
-        async fn the_install_is_409_until_it_ends_and_no_other_update_starts_after_it() {
+        async fn the_install_is_423_until_it_ends_and_no_other_update_starts_after_it() {
             let (home, exe) = ready_home(READY);
             let scratch = tempfile::tempdir().unwrap();
             let (updates, go) = one_under_way(scratch.path()).await;
@@ -377,14 +380,13 @@ mod tests {
 
             for carried in [false, true] {
                 let (status, asked, text) = served.post(served.me, body, carried).await;
-                assert_eq!((status, asked), (409, false), "{text}");
+                assert_eq!((status, asked), (423, false), "{text}");
                 let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(
                     answer,
                     serde_json::json!({
                         "error": "Codex is being updated on this machine. \
                                   Install the release once that has ended.",
-                        "ready": "v0.2.0",
                     })
                 );
             }
