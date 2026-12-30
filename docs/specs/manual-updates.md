@@ -135,8 +135,7 @@ When the command ends, the installed version is read again at once. If it reache
 |---|---|
 | `` `codex update` failed. Run it on <machine> to see why. `` | The command failed |
 | `` `codex update` did not finish within 10 minutes. `` | It was stopped |
-| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not change, for example when Homebrew is behind the vendor |
-| `` `codex update` ran, and Codex is now <installed>, but the latest is <latest>. `` | It succeeded and the version moved, but not to the latest |
+| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not reach the latest, for example when Homebrew is behind the vendor. `<installed>` is the version read after the command, so an update that moved the CLI part of the way uses the same sentence with the version it moved to |
 
 What the command prints is never in the record, a log line or an answer.
 
