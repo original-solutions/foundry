@@ -31,12 +31,16 @@ interface CliRow {
 
 let sents: Record<string, Sent> = {};
 let turns = 0;
+export const UNSEEN_FOR = 15_000;
 const { subscribe, tell } = createListeners();
 function change(next: Record<string, Sent>) {
   sents = next;
   tell();
 }
 const read = () => sents;
+function amend(key: string, turn: number, part: Partial<Sent>) {
+  if (sents[key]?.turn === turn) change({ ...sents, [key]: { ...sents[key], ...part } });
+}
 
 export function forgetCliUpdates() {
   change({});
@@ -50,7 +54,7 @@ const sameVersions = (a: CliUpdate, b: CliUpdate) => a.installed === b.installed
 
 const same = (a: CliUpdate, b: CliUpdate) => sameVersions(a, b) && !!a.running === !!b.running && a.failed === b.failed;
 
-const started = ({ call }: Sent) => call.kind === "answered" && call.status === 202;
+const started = ({ call }: Pick<Sent, "call">) => call.kind === "answered" && call.status === 202;
 
 function observe(sent: Sent, record: MachineHeld | undefined): Sent {
   if (!record) return sent;
@@ -123,7 +127,8 @@ function send(rows: CliRow[], held: Held) {
   change({ ...sents, ...Object.fromEntries(out.map(({ key, sent }) => [key, sent])) });
   for (const { key, sent } of out) {
     void outcomeOf(updateCli(sent.machine, sent.before.provider)).then((call) => {
-      if (sents[key]?.turn === sent.turn) change({ ...sents, [key]: { ...sents[key], call } });
+      amend(key, sent.turn, { call });
+      if (started({ call }) && sent.before.failed !== undefined) setTimeout(() => amend(key, sent.turn, { moved: true }), UNSEEN_FOR);
     });
   }
 }
