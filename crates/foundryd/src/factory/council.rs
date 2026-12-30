@@ -325,7 +325,7 @@ pub fn parse(message: &str, ids: &Ids) -> Result<Verdict, NoVerdict> {
                     }
                     if !ids.allows(id) {
                         return Err(malformed(format!(
-                            "{id} is not an open id of this pull request"
+                            "{id} is not an open or closed finding of this pull request, nor one turn 1 gave"
                         )));
                     }
                 }
@@ -887,6 +887,44 @@ pub struct Completed {
     pub seats: Vec<Verdict>,
 }
 
+fn said_under_a_closed_id<'a>(record: &Record, review: &'a Completed) -> Vec<(u64, &'a Finding)> {
+    let named: Vec<(u64, &Finding)> = review
+        .seats
+        .iter()
+        .flat_map(|verdict| &verdict.findings)
+        .filter_map(|found| match &found.id {
+            FindingId::Known(id) => council_number(id).map(|n| (n, found)),
+            FindingId::New => None,
+        })
+        .collect();
+    let after_named = named.iter().map(|(n, _)| n + 1).max().unwrap_or(1);
+    let mut next = record.next_free().max(after_named);
+    let mut said: BTreeMap<u64, &Finding> = BTreeMap::new();
+    for (n, found) in named {
+        let adds = record.held.get(&n).is_some_and(|held| {
+            held.state == State::Closed
+                && !review.given_open.contains(&held.id)
+                && (held.site != found.site || held.text != found.text)
+        });
+        if adds {
+            said.entry(n).or_insert(found);
+        }
+    }
+    said.into_values()
+        .map(|found| {
+            let written = record.held.range(after_named..).find(|(_, held)| {
+                held.state == State::Pending
+                    && held.head == review.head
+                    && held.site == found.site
+                    && held.text == found.text
+            });
+            let n = written.map_or(next, |(n, _)| *n);
+            next = next.max(n + 1);
+            (n, found)
+        })
+        .collect()
+}
+
 pub fn complete(record: &Record, review: &Completed) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut open: BTreeMap<u64, String> = BTreeMap::new();
@@ -922,6 +960,20 @@ pub fn complete(record: &Record, review: &Completed) -> Vec<Step> {
         for id in verdict.still_open.iter().flatten() {
             add(id);
         }
+    }
+    for (n, found) in said_under_a_closed_id(record, review) {
+        let id = format!("c{n}");
+        if record.get(&id).is_none() {
+            steps.push(Step::CouncilFinding {
+                pr: record.pr,
+                kind: record.kind,
+                id: id.clone(),
+                head: review.head.clone(),
+                site: council_site(&found.site),
+                text: found.text.clone(),
+            });
+        }
+        open.insert(n, id);
     }
     let closed = record
         .held

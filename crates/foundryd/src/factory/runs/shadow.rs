@@ -254,13 +254,35 @@ fn saved(events: &[RunEvent], which: impl Fn(u32) -> bool) -> bool {
     })
 }
 
-fn within(mut steps: Vec<Step>, given: &Given, newer: bool, record: &council::Record) -> Vec<Step> {
+fn closed_after(events: &[RunEvent], k: u32) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(step_text)
+        .filter_map(|text| match Step::parse(&text) {
+            Step::CouncilSaved {
+                kind: CouncilKind::Shadow,
+                review,
+                closed,
+                ..
+            } if review > k => Some(closed),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn within(
+    mut steps: Vec<Step>,
+    given: &Given,
+    newer: Option<&[String]>,
+    record: &council::Record,
+) -> Vec<Step> {
     for step in &mut steps {
         if let Step::CouncilSaved { open, closed, .. } = step {
-            closed.retain(|id| !newer && given.open.contains(id));
-            if newer {
+            closed.retain(|id| newer.is_none() && given.open.contains(id));
+            if let Some(closed_since) = newer {
                 open.retain(|id| {
-                    !given.open.contains(id)
+                    !(given.open.contains(id) || closed_since.contains(id))
                         || record
                             .get(id)
                             .is_none_or(|held| held.state != council::State::Closed)
@@ -873,8 +895,9 @@ impl Driver<'_, '_> {
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {
-                let newer = saved(events, |review| review > shadow.k);
-                within(steps, &given, newer, &record)
+                let newer = saved(events, |review| review > shadow.k)
+                    .then(|| closed_after(events, shadow.k));
+                within(steps, &given, newer.as_deref(), &record)
             }
             _ => Vec::new(),
         };
