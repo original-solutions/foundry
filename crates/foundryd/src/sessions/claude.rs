@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::{
-    GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
-    removed_claude, removed_of, url_name,
+    GITHUB_SIGN_INS, Keys, PROVIDERS, is_at, is_default_login, kept_of, key_name, live_any,
+    live_here, live_of, removed_claude, removed_of, url_name,
 };
 use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
@@ -37,8 +37,8 @@ use crate::sync::on_store;
 use crate::terminals::HELD;
 
 use super::factory::{
-    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT,
-    WORKSPACE,
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS,
+    SEAT_REFUSALS_OF_CHECK, TRANSCRIPT, WORKSPACE,
 };
 use super::state::Hook;
 use super::{Credential, GIVEN, KEYCURL, SessionError, codex};
@@ -330,6 +330,7 @@ fn foundry_machinery() -> Vec<String> {
         GATE,
         COUNCIL,
         SEAT_REFUSALS,
+        SEAT_REFUSALS_OF_CHECK,
         REACH,
         ASKED_BY,
         TRANSCRIPT,
@@ -458,7 +459,7 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
-fn event_name(hook: Hook) -> &'static str {
+pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
 
@@ -1203,14 +1204,60 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
-    let allow = tool_allow(event).to_string();
-    let empty_deny = tool_deny(event, "").to_string();
-    let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    let answers = Answers {
+        allow: tool_allow(event),
+        deny: &|reason| tool_deny(event, reason),
+    };
+    check_command_by(curl_config, &answers, unanswered, refusals)
+}
+
+pub(super) fn check_script(
+    config: &str,
+    event: Hook,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
+    let answers = Answers {
+        allow: tool_allow(event),
+        deny: &|reason| tool_deny(event, reason),
+    };
+    script_by(config, &answers, unanswered, refusals)
+}
+
+pub(super) struct Answers<'a> {
+    pub allow: Value,
+    pub deny: &'a dyn Fn(&str) -> Value,
+}
+
+pub(super) fn check_command_by(
+    curl_config: &Path,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&Path>,
+) -> String {
+    let refusals = refusals.map(|refusals| shell_quote(&refusals.to_string_lossy()));
+    script_by(
+        &shell_quote(&curl_config.to_string_lossy()),
+        answers,
+        unanswered,
+        refusals.as_deref(),
+    )
+}
+
+fn script_by(
+    config: &str,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
+    let allow = answers.allow.to_string();
+    let empty_deny = (answers.deny)("").to_string();
+    let (deny_prefix, deny_end) =
+        empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
-            "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
+            "{{ printf '%s' {} >> {refusals}; }} 2>/dev/null; ",
             shell_quote(super::factory::SEAT_REFUSAL),
-            shell_quote(&refusals.to_string_lossy()),
         )
     });
     format!(
@@ -1219,12 +1266,11 @@ fn check_command(
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
          *) {noted}printf '%s' {unanswered};; esac",
-        config = shell_quote(&curl_config.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
-        deny_end = shell_quote("\"}}200"),
-        unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
+        deny_end = shell_quote(&format!("{deny_end}200")),
+        unanswered = shell_quote(&(answers.deny)(unanswered).to_string()),
     )
 }
 
@@ -1393,12 +1439,20 @@ fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus
     if by_turn {
         return None;
     }
-    let status = match answer {
-        Ok(Ok(sign_in)) if sign_in.identity == record.identity => AccountStatus::Ready,
-        Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => AccountStatus::SignedOut,
-        Ok(Err(_)) | Err(LoggedOut::Unchecked) => return None,
+    let status = if login_works(record, answer)? {
+        AccountStatus::Ready
+    } else {
+        AccountStatus::SignedOut
     };
     (status != record.status).then_some(status)
+}
+
+fn login_works(record: &AccountRecord, answer: &Answer) -> Option<bool> {
+    match answer {
+        Ok(Ok(sign_in)) => Some(sign_in.identity == record.identity),
+        Err(LoggedOut::NotLoggedIn) => Some(false),
+        Ok(Err(_)) | Err(LoggedOut::Unchecked) => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1439,6 +1493,7 @@ fn after_turn(
 pub enum Refusal {
     SignedOut,
     GrokSignedOut,
+    DefaultSignedOut,
     AtLimit,
     Failed,
     TurnFailed,
@@ -1446,6 +1501,7 @@ pub enum Refusal {
     NoFactoryKey,
     Gone,
     Changed,
+    DefaultChanged,
     Disabled,
     Removed,
 }
@@ -1453,13 +1509,13 @@ pub enum Refusal {
 impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::SignedOut | Self::GrokSignedOut => "account_signed_out",
+            Self::SignedOut | Self::GrokSignedOut | Self::DefaultSignedOut => "account_signed_out",
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
             Self::NoAccount(_) | Self::NoFactoryKey => "no_account",
             Self::Gone => "account_gone",
-            Self::Changed => "account_changed",
+            Self::Changed | Self::DefaultChanged => "account_changed",
             Self::Disabled => "account_disabled",
             Self::Removed => "account_removed",
         }
@@ -1471,6 +1527,9 @@ impl Refusal {
                 "{email} is signed out on {machine}. Sign in again from Settings › AI accounts, or pick another account."
             ),
             Self::GrokSignedOut => format!("{email} is signed out on {machine}."),
+            Self::DefaultSignedOut | Self::DefaultChanged => format!(
+                "{email} is not signed in as Claude Code's default login on {machine}, which this session runs on. Run `claude auth login` there as the user foundryd runs as, or start a new session."
+            ),
             Self::AtLimit => format!(
                 "{email} hit its usage limit on {machine}. Try again, or pick another account."
             ),
@@ -1523,6 +1582,10 @@ pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Opti
 fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) -> Option<usize> {
     let held = settings.accounts.providers.get(&provider)?;
     held.order.iter().position(|key| key == identity)
+}
+
+fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
+    !record.kind.is_subscription() && place(settings, Provider::Claude, &record.identity).is_none()
 }
 
 fn chosen<'a>(
@@ -1630,24 +1693,50 @@ pub(crate) fn rule<'a>(
     Ok(record)
 }
 
+pub(crate) fn grok_seat_account<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+) -> Result<&'a AccountRecord, (Refusal, String)> {
+    let usable = startable(me, Provider::Grok);
+    let record = records
+        .iter()
+        .filter(|record| usable(record))
+        .filter(|record| barred(settings, Provider::Grok, &record.identity).is_none())
+        .min_by_key(|record| {
+            (
+                record.status != AccountStatus::Ready,
+                record.identity.clone(),
+            )
+        })
+        .ok_or((Refusal::NoAccount(Provider::Grok), String::new()))?;
+    grok_judged(record, false).map_err(|refusal| (refusal, record.email.clone()))?;
+    Ok(record)
+}
+
+fn grok_judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
+    judged(record, try_again).map_err(|refusal| match refusal {
+        Refusal::SignedOut => Refusal::GrokSignedOut,
+        other => other,
+    })
+}
+
 struct Held {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     default_dir: Option<PathBuf>,
+    lapsed: Mutex<BTreeSet<AccountId>>,
 }
 
 impl Held {
     fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
-        let is_default = self.is_default_dir();
-        move |record| record.default_login && is_default(&record.directory)
+        let dir = self.default_dir.clone();
+        move |record| is_default_login(record, dir.as_deref())
     }
 
     fn is_default_dir(&self) -> impl Fn(&str) -> bool + use<> {
-        let dir = self
-            .default_dir
-            .as_ref()
-            .map(|dir| dir.display().to_string());
-        move |directory| dir.as_deref() == Some(directory)
+        let dir = self.default_dir.clone();
+        move |directory| is_at(directory, dir.as_deref())
     }
 
     async fn read(&self) -> Result<(Vec<AccountRecord>, SharedSettings), SessionError> {
@@ -1697,24 +1786,35 @@ impl Held {
 
     async fn settle(&self, id: AccountId, answer: Answer) {
         let me = self.me;
-        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
+        let written = on_store(&self.store, move |store| -> Result<_, StoreError> {
             let held = store
                 .accounts()?
                 .into_iter()
                 .find(|record| record.id == id && live_any(me)(record));
-            if let Some(record) = held
-                && let Some(status) = status_after(&record, &answer)
-            {
+            let Some(record) = held else {
+                return Ok(None);
+            };
+            let works = login_works(&record, &answer);
+            if let Some(status) = status_after(&record, &answer) {
                 store.write_own_factory(
                     me,
                     FactoryBody::Account(AccountRecord { status, ..record }),
                 )?;
             }
-            Ok(())
+            Ok(works)
         })
         .await;
-        if let Err(error) = written {
-            tracing::warn!(%error, "an account's login status could not be written");
+        match written {
+            Ok(Some(true)) => {
+                lock(&self.lapsed).remove(&id);
+            }
+            Ok(Some(false)) => {
+                lock(&self.lapsed).insert(id);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "an account's login status could not be written");
+            }
         }
     }
 
@@ -1855,7 +1955,7 @@ impl Held {
 
     async fn removals(&self) {
         let me = self.me;
-        let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
+        let marked = on_store(&self.store, move |store| -> Result<_, StoreError> {
             let settings = store.settings()?;
             let accounts = store.accounts()?;
             let owed: Vec<AccountRecord> = PROVIDERS
@@ -1870,18 +1970,27 @@ impl Held {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            let mut live: BTreeSet<AccountId> = accounts
+                .iter()
+                .filter(|record| live_any(me)(record))
+                .map(|record| record.id)
+                .collect();
             for record in owed {
+                live.remove(&record.id);
                 let record = AccountRecord {
                     removed: true,
                     ..record
                 };
                 store.write_own_factory(me, FactoryBody::Account(record))?;
             }
-            Ok(())
+            Ok(live)
         })
         .await;
-        if let Err(error) = marked {
-            tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
+        match marked {
+            Ok(live) => lock(&self.lapsed).retain(|id| live.contains(id)),
+            Err(error) => {
+                tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
+            }
         }
     }
 }
@@ -1974,6 +2083,7 @@ impl Login {
             me,
             store,
             default_dir,
+            lapsed: Mutex::default(),
         });
     }
 
@@ -1992,6 +2102,46 @@ impl Login {
 
     pub(crate) fn default_dir(&self) -> Option<PathBuf> {
         self.held.get().and_then(|held| held.default_dir.clone())
+    }
+
+    pub(crate) fn starts_without_default(
+        &self,
+        records: &[AccountRecord],
+        settings: &SharedSettings,
+        me: MachineId,
+        out: LoggedOut,
+    ) -> bool {
+        let held = self.held.get();
+        chosen(records, settings, me, Provider::Claude, None).is_some_and(|record| {
+            let lapsed = held.is_some_and(|held| lock(&held.lapsed).contains(&record.id));
+            !self.is_default(record)
+                && !lapsed
+                && matches!(record.status, AccountStatus::Ready | AccountStatus::AtLimit)
+                && (out == LoggedOut::NotLoggedIn || !last_resort(record, settings))
+        })
+    }
+
+    pub(crate) fn has_only_default(
+        &self,
+        records: &[AccountRecord],
+        settings: &SharedSettings,
+        me: MachineId,
+    ) -> bool {
+        let claude = Provider::Claude;
+        !records
+            .iter()
+            .filter(|record| startable(me, claude)(record))
+            .any(|record| match barred(settings, claude, &record.identity) {
+                Some(Refusal::Removed) => false,
+                Some(_) => true,
+                None => !self.is_default(record),
+            })
+    }
+
+    fn is_default(&self, record: &AccountRecord) -> bool {
+        self.held
+            .get()
+            .map_or(record.default_login, |held| held.at_default()(record))
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
@@ -2027,10 +2177,6 @@ impl Login {
         let (records, settings) = held.read().await?;
         let mut candidate = chosen(&records, &settings, me, Provider::Claude, pick).cloned();
         let mut no_identity = false;
-        let last_resort = |record: &AccountRecord, settings: &SharedSettings| {
-            !record.kind.is_subscription()
-                && place(settings, Provider::Claude, &record.identity).is_none()
-        };
         if pick.is_none()
             && candidate
                 .as_ref()
@@ -2175,16 +2321,27 @@ impl Login {
         let candidate = pick
             .and_then(|pick| chosen(&records, &settings, held.me, Provider::Grok, Some(pick)))
             .ok_or_else(|| none.refused("", &machine))?;
-        judged(candidate, try_again).map_err(|refusal| {
-            let refusal = match refusal {
-                Refusal::SignedOut => Refusal::GrokSignedOut,
-                other => other,
-            };
-            refusal.refused(&candidate.email, &machine)
-        })?;
+        grok_judged(candidate, try_again)
+            .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
         Ok(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+        })
+    }
+
+    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
+        };
+        held.look_at_grok(None).await?;
+        let (records, settings) = held.read().await?;
+        let account =
+            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
+                refusal.refused(&email, &machine_name(&settings, held.me))
+            })?;
+        Ok(SessionAccount {
+            identity: account.identity.clone(),
+            directory: account.directory.clone(),
         })
     }
 
@@ -2267,7 +2424,12 @@ impl Login {
         } else if let Some(id) = there {
             held.settle(id, answer).await;
         }
-        seen.map_err(refused)?;
+        seen.map_err(|refusal| match refusal {
+            Refusal::SignedOut if at_default => Refusal::DefaultSignedOut,
+            Refusal::Changed if at_default => Refusal::DefaultChanged,
+            other => other,
+        })
+        .map_err(refused)?;
         Ok((!at_default).then_some(dir))
     }
 
@@ -4809,6 +4971,7 @@ mod tests {
                 "sessions/*/gate",
                 "sessions/*/council",
                 "sessions/*/council-refused",
+                "sessions/*/council-refused-by-check",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
                 "sessions/*/transcript",
@@ -6299,6 +6462,132 @@ mod account_checks {
 
         assert_eq!(rig.record(back.id).status, AccountStatus::Ready);
         assert_eq!(rig.record(other.id).status, AccountStatus::SignedOut);
+    }
+
+    fn logged_out_listed(rig: &Rig) -> bool {
+        let settings = rig.store.lock().unwrap().settings().unwrap();
+        let fleet = crate::raise::Fleet {
+            me: rig.me,
+            accounts: rig.records(),
+            records: Vec::new(),
+            settings,
+            online: BTreeSet::from([rig.me]),
+        };
+        !crate::raise::Source::items(&*rig.login, &fleet).is_empty()
+    }
+
+    #[tokio::test]
+    async fn an_account_removed_and_signed_in_again_hides_the_logged_out_item_before_a_check() {
+        for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", status);
+            rig.write(&record);
+            rig.login.round().await;
+            assert!(logged_out_listed(&rig), "{status:?}");
+
+            rig.write(&AccountRecord {
+                removed: true,
+                ..record.clone()
+            });
+            rig.login.removals().await;
+            rig.write(&record);
+
+            assert!(!logged_out_listed(&rig), "{status:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_default_login_record_hides_the_item_only_away_from_the_default_location() {
+        let rig = Rig::new(None);
+        let away = AccountRecord {
+            default_login: true,
+            ..rig.account("a@example.com", AccountStatus::Ready)
+        };
+        let answer = signed_in("a@example.com");
+        rig.answer(Path::new(&away.directory), Some(&answer));
+        rig.write(&away);
+        rig.login.round().await;
+        assert!(!logged_out_listed(&rig));
+
+        rig.write(&AccountRecord {
+            directory: rig.default_location().display().to_string(),
+            ..away
+        });
+
+        assert!(logged_out_listed(&rig));
+    }
+
+    #[tokio::test]
+    async fn only_a_default_login_at_the_default_location_leaves_the_machine_with_no_account() {
+        let rig = Rig::new(None);
+        for (at_location, expected) in [(true, true), (false, false)] {
+            for status in [
+                AccountStatus::Ready,
+                AccountStatus::SignedOut,
+                AccountStatus::AtLimit,
+            ] {
+                let mut record = AccountRecord {
+                    default_login: true,
+                    ..rig.account("a@example.com", status)
+                };
+                if at_location {
+                    record.directory = rig.default_location().display().to_string();
+                }
+                let settings = rig.store.lock().unwrap().settings().unwrap();
+                let only = rig.login.has_only_default(&[record], &settings, rig.me);
+                assert_eq!(only, expected, "{at_location} {status:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_at_the_default_location_names_the_command_that_signs_it_in() {
+        let rig = Rig::new(None);
+        let on = SessionAccount {
+            identity: identity("a@example.com"),
+            directory: rig.default_location().display().to_string(),
+        };
+        let another = signed_in("b@example.com");
+        for (answer, expected) in [
+            (None, "account_signed_out"),
+            (Some(another.as_str()), "account_changed"),
+        ] {
+            rig.answer(&rig.default_location(), answer);
+
+            let error = rig.login.resume(&on).await.unwrap_err();
+
+            let SessionError::Account { reason, said } = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(reason, expected);
+            assert_eq!(
+                said,
+                "a@example.com is not signed in as Claude Code's default login on this machine, which this session runs on. Run `claude auth login` there as the user foundryd runs as, or start a new session."
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_at_its_limit_hides_the_logged_out_item_only_while_its_own_login_works() {
+        let rig = Rig::new(None);
+        let record = rig.account("a@example.com", AccountStatus::AtLimit);
+        rig.write(&record);
+        let (works, another) = (signed_in("a@example.com"), signed_in("b@example.com"));
+        for (answer, expected) in [
+            (Some(works.as_str()), false),
+            (None, true),
+            (Some("not json"), true),
+            (Some(works.as_str()), false),
+            (Some("not json"), false),
+            (Some(another.as_str()), true),
+        ] {
+            rig.answer(Path::new(&record.directory), answer);
+
+            rig.login.round().await;
+
+            assert_eq!(logged_out_listed(&rig), expected, "{answer:?}");
+            assert_eq!(rig.record(record.id).status, AccountStatus::AtLimit);
+        }
     }
 
     #[tokio::test]
@@ -9054,6 +9343,59 @@ mod grok_accounts {
 
         assert_eq!(rig.record(removed.id), removed);
         assert_eq!(rig.record(antigravity.id), antigravity);
+    }
+
+    mod grok_seat {
+        use super::*;
+
+        fn picks(rig: &Rig) -> Result<AccountId, String> {
+            let store = rig.store.lock().unwrap();
+            let (records, settings) = (store.accounts().unwrap(), store.settings().unwrap());
+            grok_seat_account(&records, &settings, rig.me)
+                .map(|record| record.id)
+                .map_err(|(refusal, email)| refusal.sentence(&email, "this machine"))
+        }
+
+        #[test]
+        fn the_lowest_ready_identity_is_taken_and_every_other_status_is_passed_over() {
+            let rig = Rig::new();
+            let ready: Vec<_> = (0..4)
+                .map(|_| rig.account(AccountStatus::Ready, Some(SIGNED_IN)))
+                .collect();
+            for status in EVERY_STATUS {
+                for _ in 0..4 {
+                    if status != AccountStatus::Ready {
+                        rig.account(status, Some(SIGNED_IN));
+                    }
+                }
+            }
+            let lowest = ready.iter().min_by_key(|record| &record.identity).unwrap();
+            assert_eq!(picks(&rig), Ok(lowest.id));
+        }
+
+        #[test]
+        fn an_account_that_is_removed_or_another_providers_is_not_taken() {
+            let rig = Rig::new();
+            for change in [
+                (|record: &mut AccountRecord| record.removed = true) as fn(&mut AccountRecord),
+                |record| record.provider = Provider::Codex,
+            ] {
+                let mut record = rig.account(AccountStatus::Ready, Some(SIGNED_IN));
+                change(&mut record);
+                rig.write(&record);
+            }
+            assert_eq!(picks(&rig).unwrap_err(), "No Grok account on this machine.");
+        }
+
+        #[test]
+        fn a_signed_out_account_is_not_taken_and_the_refusal_names_it() {
+            let rig = Rig::new();
+            rig.account(AccountStatus::SignedOut, Some(SIGNED_IN));
+            assert_eq!(
+                picks(&rig).unwrap_err(),
+                "Work is signed out on this machine."
+            );
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx", offlineName: "src/fleet.ts", repeatOptions: "src/ScheduleFields.tsx" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -118,6 +118,11 @@ const drawnAt = (node, name) => {
   return value.type === "Literal" ? String(value.value) : stringOf(value);
 };
 
+const SUN_RAYS = /^\s*M8 1\.5\s*v1\.5/;
+const MOON = /^\s*M13\.5 9\.6\s*A5\.75 5\.75/;
+
+const OFFLINE_NAME = /\(offline\)/;
+
 const isLastDot = (node) => node.name.name === "circle" && drawnAt(node, "cx") === "12.5" && drawnAt(node, "cy") === "8";
 
 export default {
@@ -140,7 +145,9 @@ export default {
       listeners: `Who listens to a store, and telling them, is kept by createListeners in ${OWNERS.listeners}.`,
       workspaceIn: `A workspace and its machine are found by id with workspaceIn in ${OWNERS.workspaceIn}.`,
       sendsNow: `Whether a key press sends what is typed is decided by sendsNow in ${OWNERS.sendsNow}.`,
-      icon: `The close and more icons are drawn by CloseIcon and MoreIcon in ${OWNERS.icon}.`,
+      icon: `The close, more, sun and moon icons are drawn by CloseIcon, MoreIcon and ThemeIcon in ${OWNERS.icon}.`,
+      offlineName: `A machine's name with (offline) after it is written by offlineNamed in ${OWNERS.offlineName}.`,
+      repeatOptions: `How often a schedule repeats is offered by RepeatOptions in ${OWNERS.repeatOptions}.`,
       timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
@@ -168,6 +175,9 @@ export default {
     const attention = (node, texts) => {
       if (!owns("attentionCall") && !file.endsWith(`/web/${FAKE_DAEMON}`) && texts.some((text) => ATTENTION_ROUTE.test(text))) context.report({ node, messageId: "attentionCall" });
     };
+    const offlineName = (node, texts) => {
+      if (!owns("offlineName") && texts.some((text) => OFFLINE_NAME.test(text))) context.report({ node, messageId: "offlineName" });
+    };
     const named = (node, texts) => {
       if (!owns("workspaceName") && texts.some((text) => WORKSPACE_NAME.test(text))) context.report({ node, messageId: "workspaceName" });
     };
@@ -175,19 +185,23 @@ export default {
       Literal(node) {
         if (typeof node.value === "string") {
           named(node, [node.value]);
+          offlineName(node, [node.value]);
           attention(node, [node.value]);
         }
         if (node.regex) named(node, [node.regex.pattern]);
       },
       JSXOpeningElement(node) {
-        if (!owns("icon") && (isLastDot(node) || CLOSE_PATH.test(drawnAt(node, "d") ?? ""))) context.report({ node, messageId: "icon" });
+        if (!owns("repeatOptions") && node.name.name === "option" && drawnAt(node, "value") === "weekday") context.report({ node, messageId: "repeatOptions" });
+        if (!owns("icon") && (isLastDot(node) || [CLOSE_PATH, SUN_RAYS, MOON].some((path) => path.test(drawnAt(node, "d") ?? "")))) context.report({ node, messageId: "icon" });
       },
       JSXText(node) {
+        offlineName(node, [node.value]);
         named(node, [node.value]);
       },
       TemplateLiteral(node) {
         const texts = node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw);
         named(node, texts);
+        offlineName(node, texts);
         attention(node, texts);
       },
       BinaryExpression(node) {

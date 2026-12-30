@@ -49,11 +49,13 @@ pub(super) struct Asked<'a> {
     pub(super) head: &'a str,
     pub(super) k: u32,
     pub(super) on: &'a str,
+    pub(super) tip: &'a str,
     pub(super) failed: Option<Failure>,
     pub(super) misses: u32,
 }
 
-enum Outcome {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
     Built { commit: String, tree: String },
     Not(QueueUnbuilt),
 }
@@ -89,6 +91,16 @@ pub(super) fn build(
         },
     )?;
     let step = match make(ctx, member.pull, &asked)? {
+        Outcome::Built { commit, tree }
+            if commit == asked.head
+                && tree == ctx.tracker()?.commit_shape(ctx.repo(), asked.on)?.tree =>
+        {
+            Step::QueueUnbuilt {
+                head,
+                k,
+                why: QueueUnbuilt::Nothing,
+            }
+        }
         Outcome::Built { commit, tree } => Step::QueueBuilt {
             head,
             k,
@@ -101,7 +113,11 @@ pub(super) fn build(
     write(ctx, &member.run, &step)
 }
 
-fn make(ctx: &RunContext<'_>, pull: u64, asked: &Asked<'_>) -> Result<Outcome, RunError> {
+pub(super) fn make(
+    ctx: &RunContext<'_>,
+    pull: u64,
+    asked: &Asked<'_>,
+) -> Result<Outcome, RunError> {
     let repo = ctx.repo();
     let scratch = build_branch(pull, asked.k);
     let name = branch(pull, asked.k);
@@ -110,6 +126,18 @@ fn make(ctx: &RunContext<'_>, pull: u64, asked: &Asked<'_>) -> Result<Outcome, R
             words: said(ctx, &message),
         }))
     };
+    if asked.on == asked.tip
+        && ctx
+            .tracker()?
+            .compare_commits(repo, asked.on, asked.head)?
+            .holds_base
+    {
+        let tree = ctx.tracker()?.commit_shape(repo, asked.head)?.tree;
+        return Ok(Outcome::Built {
+            commit: asked.head.to_owned(),
+            tree,
+        });
+    }
     match ctx.tracker()?.create_queue_ref(repo, &scratch, asked.on)? {
         QueueRef::Made => {}
         QueueRef::Exists => return Err(taken(&scratch)),

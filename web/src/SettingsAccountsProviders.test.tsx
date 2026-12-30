@@ -8,7 +8,7 @@ import type { MachineSample, SharedSettings } from "./api";
 import { fieldLook } from "./Modal";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
 const open = vi.hoisted(() => ({ sessions: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -117,12 +117,12 @@ function daemon(routes: Routes = {}) {
 }
 
 beforeEach(() => FakeSocket.install());
-afterEach(() => {
+afterEach(async () => {
+  await endTest();
   open.sessions = true;
   localStorage.clear();
   sessionStorage.clear();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("SettingsAccounts while Codex is not open", () => {

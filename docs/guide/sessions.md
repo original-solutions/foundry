@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code, Codex or Antigravity, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
+A terminal is where you talk to Claude Code, Codex, Antigravity or Grok, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
 
 ## The header
 
@@ -27,7 +27,7 @@ When the bar is short of room, for example in a split with Steps open, what you 
 
 ## Sessions and shells
 
-A session is Claude Code, or [Codex](#start-codex) or [Antigravity](#start-antigravity) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
+A session is Claude Code, or [Codex](#start-codex), [Antigravity](#start-antigravity) or [Grok](#start-grok) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -35,7 +35,7 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex or Antigravity. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** does not bring back today.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex, Antigravity or Grok. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** brings back today only if it was Claude Code's default login there.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
@@ -51,7 +51,7 @@ A Claude session you start or resume on one of your machines does not ask before
 - **To change the mode**, press Shift+Tab in the terminal. It moves to the next mode, and the line under Claude's prompt box names the one you are in. The change is for that session only.
 - **A scheduled task does not ask either**, and nobody may be there to see what it does. What Claude Code would still ask about is refused, and Claude tries another way. See [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule). While that session is still running, this stays so even after you type in it or change its mode with Shift+Tab. To be asked, end the session and resume it. If you resume that session yourself, it is like any other you start: nothing is refused for you, and what Claude Code still asks waits for your answer.
 - **A task you start on Vims is different too.** Its session follows the mode set for Claude Code on Vims, not this one. Today that is auto mode, which runs a low-risk call without asking and asks about or blocks the rest, so the task can stop and wait for you.
-- **A Codex or an Antigravity session** you start or resume does not ask either. See [Start Codex](#start-codex) and [Start Antigravity](#start-antigravity).
+- **A Codex, an Antigravity or a Grok session** you start or resume does not ask either. See [Start Codex](#start-codex), [Start Antigravity](#start-antigravity) and [Start Grok](#start-grok).
 
 ### Start Codex
 
@@ -94,11 +94,39 @@ What is different from a Claude session:
 - **Skills.** On a machine with a skills hub the dialog says `Antigravity reads its own skills folder, not this machine's skills hub.`
 - **What does not run on it.** Council seats, factory builds and scheduled tasks never run on Antigravity. It runs only in a session that you start or resume yourself.
 
+### Start Grok
+
+Grok Build is xAI's agent, and `grok` is its command. It runs on a machine you name, and only when you pick it. `grok` 1.0.116 or later must be installed there, and the machine needs a Grok account: [Grok](settings.md#grok) in AI accounts says how to add one, which also installs a missing `grok`. A fleet that several people share [must not run it on one person's plan](settings.md#grok).
+
+1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has `grok`, the list has **Grok** at its side. When it does not, it says `Grok is not installed on <machine>.`
+2. Click **Grok**. Type a model's name, or leave it empty for Grok's own default. Pick an effort, or leave it on **auto** and Grok uses its own.
+3. Check **Account**. The first account on that machine by label is picked, and you can pick another. When Grok cannot start there, the dialog says why:
+   - `No Grok account on <machine>.` Press **Add account** beside it.
+   - `<label> is signed out on <machine>.` Press **Sign in again** beside it.
+   - The account is **Failed**. Press **Try again**: see [Try a failed account again](#try-a-failed-account-again).
+   - The machine's Grok is older than 1.0.116. Run `grok update` there.
+4. Press **Start session**, or **Start** in **New task**.
+
+What is different from a Claude session:
+
+- **Grok edits files and runs commands without asking, and there is no sandbox.** Nobody checks a call before it runs.
+- **What it can reach.** A command in the session can read, change and delete every file that the user Foundry runs as can, not only the workspace, and it can use the network. That includes every key and token Foundry keeps on that machine, and the Grok account's own sign-in. A wrong command, or an instruction hidden in a repo or a web page, runs without anyone checking it first.
+- **The repo's own Grok setup loads.** Its `.grok/` hooks and MCP servers run with no review, and Grok reads its `AGENTS.md`. Grok also loads the MCP servers and allow rules in `~/.claude` on that machine. Start Grok only in a repo you trust.
+- **What was not tested.** Do not rely on any of these:
+  - that a subagent also runs without asking;
+  - that a `deny` rule still applies;
+  - that Grok asks after you turn asking on in its terminal. One check speaks against it: with `bypassPermissions` in `~/.claude/settings.json`, Grok edited files on macOS without asking, even when it was started in a mode that asks.
+- **Resume.** [Resume an ended session](#resume-an-ended-session) works for Grok too, on the same account and machine. A resume always starts without asking, also when you had turned asking on before the session ended.
+- **States.** The session shows **Needs you** when Grok asks you a question, or asks for your approval after you turned asking on. [Session states](#session-states) says when it shows **Ready** while work goes on, and what it misses when a subagent asks for approval.
+- **A usage limit or a failed call.** The session shows **Ready**, and Grok's own message is in the terminal. Foundry has no state for a Grok plan's usage limit.
+- **Skills.** On a machine with a skills hub the dialog says `Grok reads its own skills folders, not this machine's skills hub.`
+- **What does not run on it.** API keys, council seats, factory builds and scheduled tasks do not run on Grok. It runs only on a plan, in a session that you start or resume yourself.
+
 ### Try a failed account again
 
-A Claude key shows **Failed** under **Settings → AI accounts** from the moment you add it until a model turn completes on it on that machine, and again when its vendor refuses it. A Codex account does not show it today: Foundry does not learn that a Codex session's call was refused, so its row does not change and Codex's own message is in the terminal. A start on a failed account is refused with `<label> has completed no turn on <machine> since it was added or since the vendor refused it. Try again, or check the account with its vendor.`
+A Claude key shows **Failed** under **Settings → AI accounts** from the moment you add it until a model turn completes on it on that machine, and again when its vendor refuses it. A Codex key or endpoint shows it after a council seat on it was refused or found its quota spent, until a turn completes on it on that machine. Foundry does not learn that a call of a Codex session you start yourself was refused, so that changes no row, and Codex's own message is in the terminal. A Grok account shows **Failed** after a turn that xAI refused the sign-in for, until a turn completes on it or you sign in to it again. A start on a failed account is refused with `<label> has completed no turn on <machine> since it was added or since the vendor refused it. Try again, or check the account with its vendor.`
 
-The refusal shows in the **New session** dialog. Press **Try again** there to let that one start through. The account stays **Failed** until a model turn completes on it, so send the session a prompt. If the turn fails too, check the key, its credit and its spending limit with the vendor. A key cannot be changed in place: [remove the account and add the new key](settings.md#ai-accounts).
+The refusal shows in the **New session** dialog, and for Grok in **New task** too. Press **Try again** there to let that one start through. The account stays **Failed** until a model turn completes on it, so send the session a prompt. If the turn fails too, check the key, its credit and its spending limit with the vendor. For a Grok account, press **Sign in again** on its row. A key cannot be changed in place: [remove the account and add the new key](settings.md#ai-accounts).
 
 ### Rename a session
 
@@ -126,6 +154,19 @@ An Antigravity session shows **Ready** while work still goes on in two cases, be
 - A turn can end while a sub-agent still works.
 
 Look at the terminal before you type a prompt or end such a session.
+
+A Grok session shows **Needs you** when Grok asks you a question, and when it asks for your approval, which is meant to happen only after you turned asking on in its terminal. It is **Working** during a turn. It is **Ready** when a turn is done, failed or was cancelled. `Ctrl+C` in the terminal cancels a turn; `Esc` does not. It also shows **Ready** while work still goes on in two cases:
+
+- A turn can end while a subagent still works. The session shows **Working** again when the subagent wakes it.
+- A hook of the repo's own can keep Grok going after its turn ended. The session shows **Ready** until Grok uses its next tool.
+
+When a Grok subagent asks for your approval, Grok does not tell Foundry that it was a subagent. So **Needs you** has three limits:
+
+- After you answer, the session stays **Needs you** until the main agent does its next step.
+- When the main agent does a step or ends its turn before you answer, the session stops showing **Needs you**, though the subagent still waits for you.
+- When the main agent's turn is already done, the session stays **Ready** and the request does not show. A question that a subagent asks then does not show either.
+
+If you turned asking on, open the terminal to see whether a subagent waits for you.
 
 You may also see **Starting**, before the session has reported anything (for a Codex session with no prompt, until you send the first one), and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
@@ -272,7 +313,7 @@ When the open terminal goes, its neighbouring tab shows, or the Flow board if it
 
 ### Resume an ended session
 
-A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. An Antigravity session is the exception: it resumes on the Google account that `agy` is signed in to on that machine at that moment, which may not be the one it ran on. There are three places to press it:
+A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. An Antigravity session is the exception: it resumes on the Google account that `agy` is signed in to on that machine at that moment, which may not be the one it ran on. A Grok session resumes only on its own account: Foundry refuses it when you removed that account or it is **Signed out**, and allows it when the account is **Failed**. It [starts without asking](#start-grok), whatever you had set before it ended. There are three places to press it:
 
 - The ended session's page, which reads **Ended. You can resume it until** and the date.
 - Under a session that stopped by itself, beside **Clear**, until you clear it.
@@ -282,7 +323,7 @@ If its workspace was archived, Foundry makes the worktree again from the branch.
 
 A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
 
-Council seats run on Claude today, and an ended one cannot be resumed. Foundry also records the conversation of a seat that runs on Codex, so once seats can run there, an ended one is listed like your own sessions and you resume it here. It comes back as a read-only seat.
+An ended council seat that ran on Claude cannot be resumed. An ended seat that ran on Codex is listed like your own sessions, and you resume it here. It comes back as a read-only seat.
 
 ### Archive a workspace
 

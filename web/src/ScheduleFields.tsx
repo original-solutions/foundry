@@ -144,9 +144,7 @@ export function ScheduleFields({
           className={`${inlineField} font-sans`}
         >
           <option value="">Don't repeat</option>
-          <option value="day">Every day</option>
-          <option value="weekday">Weekdays</option>
-          <option value="week">Every week</option>
+          <RepeatOptions />
         </select>
       </label>
       {repeating && repeat === "week" && (
@@ -170,6 +168,16 @@ export function ScheduleFields({
       )}
       {repeating && <LimitFields limit={typed} disabled={off} onLimit={setTyped} />}
       {repeating && <span className="basis-full">{runsUnasked}</span>}
+    </>
+  );
+}
+
+export function RepeatOptions() {
+  return (
+    <>
+      <option value="day">Every day</option>
+      <option value="weekday">Weekdays</option>
+      <option value="week">Every week</option>
     </>
   );
 }

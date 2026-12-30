@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
+use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use crate::factory::config;
@@ -16,24 +16,26 @@ use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, NoPoster};
-use crate::factory::ledger::events::CauseStep;
+use crate::factory::ledger::cut_output;
+use crate::factory::ledger::events::{CauseStep, Event};
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::building;
-use crate::factory::runs::progress::{PassRecord, parse_machine};
+use crate::factory::runs::progress::PassRecord;
+use crate::factory::runs::question::FindingIds;
 use crate::factory::runs::stuck::StuckCode;
-use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
+use crate::factory::runs::{RunContext, RunError, Stop, question, ruling, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
     CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart,
     FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
-use crate::workspaces::ReviewSetup;
 use crate::workspaces::review_result::ReviewExit;
+use crate::workspaces::{ReviewSettle, ReviewSetup};
 
 pub(in crate::factory::runs) struct CouncilOf {
     pub run: String,
@@ -146,6 +148,10 @@ fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a Saved>> {
     }
     states.push(None);
     states
+}
+
+fn finding_ids(ids: &[String]) -> FindingIds {
+    ids.iter().map(String::as_str).collect()
 }
 
 fn summary(saved: &Saved, findings: &[String]) -> String {
@@ -335,10 +341,7 @@ impl Gate<'_, '_> {
     }
 
     fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         Ok(match self.session_workspace(req, target)? {
             Ok(id) => Ok(id.0.to_string()),
             Err(error) => Err(gate::could_not_run(Some(&error), Duration::ZERO, None)
@@ -354,9 +357,7 @@ impl Gate<'_, '_> {
             .iter()
             .filter(|req| left_on_gone_machine(req))
         {
-            let (Some(created), Some(machine)) =
-                (req.created.as_deref(), parse_machine(&req.machine))
-            else {
+            let (Some(created), Some(machine)) = (req.created.as_deref(), req.machine_id()) else {
                 continue;
             };
             if !self.ctx.view.online(Target::Machine(machine)) {
@@ -386,21 +387,20 @@ impl Gate<'_, '_> {
         Ok(wrote)
     }
 
-    fn speaks_below(&self, machine: &str, since: u16) -> Option<u16> {
-        parse_machine(machine)
+    fn speaks_below(&self, req: &Req, since: u16) -> Option<u16> {
+        req.machine_id()
             .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
             .filter(|speaks| *speaks < since)
     }
 
-    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
-        self.speaks_below(machine, REVIEW_SESSION_SINCE)
+    fn speaks_below_review_session(&self, req: &Req) -> Option<u16> {
+        self.speaks_below(req, REVIEW_SESSION_SINCE)
     }
 
-    fn below_council_review(&self, machine: &str) -> Option<String> {
-        self.speaks_below(machine, COUNCIL_REVIEW_SINCE)
-            .map(|speaks| {
-                format!("the gate's machine speaks protocol {speaks}, below COUNCIL_REVIEW_SINCE")
-            })
+    fn below_council_review(&self, req: &Req) -> Option<String> {
+        self.speaks_below(req, COUNCIL_REVIEW_SINCE).map(|speaks| {
+            format!("the gate's machine speaks protocol {speaks}, below COUNCIL_REVIEW_SINCE")
+        })
     }
 
     fn review_in_session(
@@ -570,8 +570,8 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_waits(&self, machine: &str) -> Result<Option<GateStep>, RunError> {
-        let Some(machine) = parse_machine(machine) else {
+    fn council_waits(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
+        let Some(machine) = req.machine_id() else {
             return Ok(None);
         };
         let paused = placing::paused(self.shared);
@@ -592,7 +592,7 @@ impl Gate<'_, '_> {
         }
         let project = self.ctx.project;
         let seats = placing::For::project(&project.fleet_login, self.shared, project.id);
-        if let Some(reason) = placing::codex_seats_wait(self.ctx.view, &seats, machine) {
+        if let Some(reason) = placing::seats_wait(self.ctx.view, &seats, machine) {
             return Ok(Some(GateStep::Waiting {
                 reason: format!(
                     "waiting for its machine: {}: {reason}",
@@ -663,7 +663,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_waits(&gate_req.machine)?
+            && let Some(step) = self.council_waits(gate_req)?
         {
             return Ok(step);
         }
@@ -722,13 +722,13 @@ impl Gate<'_, '_> {
         let ctx = self.ctx;
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
-        if let Some(reason) = self.below_council_review(&req.machine) {
+        if let Some(reason) = self.below_council_review(req) {
             return could_not(&reason);
         }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(&req.machine)? {
+        if let Some(step) = self.council_waits(req)? {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
@@ -784,13 +784,13 @@ impl Gate<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
-        if let Some(reason) = self.below_council_review(&req.machine) {
+        if let Some(reason) = self.below_council_review(req) {
             return could_not(&reason);
         }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(&req.machine)? {
+        if let Some(step) = self.council_waits(req)? {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -1209,10 +1209,8 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn gate_machine_gone(&self, req: &Req) -> Option<String> {
-        self.ctx.machine_gone(
-            Target::Machine(parse_machine(&req.machine)?),
-            "the gate's machine",
-        )
+        self.ctx
+            .machine_gone(Target::Machine(req.machine_id()?), "the gate's machine")
     }
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
@@ -1240,7 +1238,7 @@ impl Gate<'_, '_> {
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        if let Some(speaks) = self.speaks_below_review_session(&req.machine) {
+        if let Some(speaks) = self.speaks_below_review_session(req) {
             return self.could_not_run_as(
                 ReqKind::Review,
                 log,
@@ -1256,12 +1254,15 @@ impl Gate<'_, '_> {
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
         }
-        if let Some(machine) = parse_machine(&req.machine)
+        if let Some(machine) = req.machine_id()
             && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);
         }
-        let review = match self.review_setup(req) {
+        let Some(settles) = self.settles(req, log)? else {
+            return self.read_waits(req, "the protocol of the review's machine is not known");
+        };
+        let review = match self.review_setup(req, settles) {
             Ok(Ok(review)) => review,
             Ok(Err(why)) => {
                 return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &why, None);
@@ -1273,6 +1274,7 @@ impl Gate<'_, '_> {
             Ok(tip) => tip.to_lowercase(),
             Err(error) => return self.request_waits(req, &error),
         };
+        self.settles_sent(req, log, &review.settles)?;
         let review = ReviewSetup { base_sha, ..review };
         let start = ReviewStart {
             project: ctx.project.id,
@@ -1419,6 +1421,7 @@ impl Gate<'_, '_> {
         else {
             return Ok(());
         };
+        let wrote = super::session_wrote(&read, req);
         let Some(text) = read.text else {
             return Ok(());
         };
@@ -1426,6 +1429,16 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         if let Some(saved) = verdict_on(&file, req) {
+            if !wrote && log.tail_of(req.k).is_none() {
+                self.record(
+                    Event::GateCleanupFailed {
+                        dir: gate::name(self.run, req.k),
+                        error: cut_output(&text).to_owned(),
+                    },
+                    "gate-output",
+                    req.attempt,
+                )?;
+            }
             self.save_facts(log, req, posted)?;
             self.save_round(log, req, saved)?;
         }
@@ -1482,7 +1495,11 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, &reason)
     }
 
-    pub(super) fn review_setup(&self, req: &Req) -> Result<Result<ReviewSetup, String>, RunError> {
+    pub(super) fn review_setup(
+        &self,
+        req: &Req,
+        settles: Vec<ReviewSettle>,
+    ) -> Result<Result<ReviewSetup, String>, RunError> {
         let ctx = self.ctx;
         let tracker = ctx.tracker()?;
         let repo = ctx.repo();
@@ -1509,7 +1526,61 @@ impl Gate<'_, '_> {
             body: review::request_body(&body, self.issue, &issue.body),
             poster: poster.login,
             token: poster.token,
+            settles,
         }))
+    }
+
+    fn review_protocol(&self, req: &Req) -> Option<u16> {
+        let machine = req.machine_id()?;
+        self.ctx.view.protocol(Target::Machine(machine))
+    }
+
+    fn settles_sent(&self, req: &Req, log: &Log, settles: &[ReviewSettle]) -> Result<(), RunError> {
+        let mut seen = FindingIds::default();
+        let ids: Vec<String> = settles
+            .iter()
+            .filter(|settle| seen.insert(&settle.id))
+            .map(|settle| settle.id.clone())
+            .collect();
+        if log.settles_sent.get(&req.k) == Some(&ids) {
+            return Ok(());
+        }
+        self.write(
+            &Step::ReviewSettlesSent { k: req.k, ids },
+            "review-settles-sent",
+            Some(req.attempt),
+        )?;
+        Ok(())
+    }
+
+    fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
+        let mut owed = self.settles_owed(req)?;
+        if let Some(chosen) = log.settles_sent.get(&req.k) {
+            let chosen = finding_ids(chosen);
+            owed.retain(|settle| chosen.holds(&settle.id));
+        }
+        if owed.is_empty() {
+            return Ok(Some(owed));
+        }
+        Ok(self.review_protocol(req).map(|speaks| {
+            if speaks >= REVIEW_SETTLES_SINCE {
+                owed
+            } else {
+                Vec::new()
+            }
+        }))
+    }
+
+    fn settles_owed(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
+        let ctx = self.ctx;
+        let director = &ctx.settings.project.director;
+        let mut settles: Vec<ReviewSettle> =
+            ruling::owed_rulings(&ctx.ledger.read(self.run)?, req.k)
+                .into_iter()
+                .map(|settle| question::credited(director, settle))
+                .collect();
+        settles.extend(question::kept_settles(ctx, self.run, self.pr, req.k)?);
+        Ok(settles)
     }
 
     fn reviewed_pass(&self, pass: &PassRecord, turn: Option<u64>) -> Result<GateStep, RunError> {
@@ -1588,8 +1659,7 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let arbiter_settled =
-            super::super::ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
+        let arbiter_settled = ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()

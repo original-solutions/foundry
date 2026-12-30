@@ -2356,6 +2356,81 @@ mod gate_session_review {
     }
 }
 
+mod one_failed_reread_past_its_deadline {
+    use super::gate_session_in_ci::green;
+    use super::review_session::{Flow, result};
+    use super::*;
+    use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::worker::ReviewState;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn rereading() -> Flow {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "in_progress", None, ACTIONS_APP_ID),
+            ],
+        );
+        assert_eq!(
+            flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
+            GateStep::ChecksPending
+        );
+        flow.rig.clock.advance(29 * MINUTE);
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        green(&flow.hub);
+        flow
+    }
+
+    #[track_caller]
+    fn asked_again(flow: &Flow, after: Duration) {
+        flow.rig.clock.advance(after);
+        let step = try_go(&flow.rig, &flow.run);
+        assert!(matches!(step, Err(RunError::Tracker(_))), "{step:?}");
+        assert_eq!(event_count(&flow.rig, &flow.run, "stuck"), 0);
+    }
+
+    #[test]
+    fn it_is_asked_again_and_a_green_read_finishes_the_run() {
+        for needle in ["pr view", "check-runs"] {
+            let flow = rereading();
+            flow.hub.fail(needle, 1);
+            asked_again(&flow, 2 * MINUTE);
+            flow.rig.clock.advance(MINUTE);
+            for _ in 0..3 {
+                flow.go();
+            }
+            assert!(!flow.hub.lock().pulls[&12].draft, "{needle}");
+            assert_eq!(event_count(&flow.rig, &flow.run, "stuck"), 0, "{needle}");
+        }
+    }
+
+    #[test]
+    fn it_ends_the_run_once_the_read_has_failed_for_5_minutes() {
+        for (needle, public) in [
+            (
+                "pr view",
+                "the pull request could not be read within 30 minutes",
+            ),
+            (
+                "check-runs",
+                "the required checks could not be read within 30 minutes",
+            ),
+        ] {
+            let flow = rereading();
+            flow.hub.fail(needle, 1000);
+            asked_again(&flow, 2 * MINUTE);
+            asked_again(&flow, 5 * MINUTE - Duration::from_secs(1));
+            flow.rig.clock.advance(Duration::from_secs(1));
+            let step = try_go(&flow.rig, &flow.run).unwrap();
+            assert_stuck(&flow.rig, &flow.run, &step, "checks-timed-out", public);
+        }
+    }
+}
+
 mod conflict_during_gating {
     use super::gate_session_in_ci::{
         FAILING, PASSING, green, gsession, idle, on, placed, receipt, red, view_at,

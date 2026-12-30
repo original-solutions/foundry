@@ -7,6 +7,9 @@ developer_instructions = "The code is in @WORKTREE@, not in the folder you start
 project_doc_max_bytes = 0
 default_permissions = "foundry-seat"
 
+[features]
+unbounded_connection_retries = false
+
 [tui]
 resume_cwd = "current"
 

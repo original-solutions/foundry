@@ -1,6 +1,6 @@
 # Getting started
 
-Foundry runs Claude Code, or Codex or Antigravity where you pick it, on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
+Foundry runs Claude Code, or Codex, Antigravity or Grok where you pick it, on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
 
 ## Open the UI
 
@@ -20,10 +20,12 @@ Under the box, from left to right:
 
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
-- **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex or Antigravity. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). It offers **Antigravity** in the same way, with its own models and no effort. See [Start Antigravity](sessions.md#start-antigravity). **let Foundry choose**, **Vims** and a repeated task run Claude.
-- **Effort.** The menu beside the model: `low`, `medium`, `high`, `xhigh` or `max`. It starts on the effort set under **Settings → AI accounts**, `high` when none is set. It reads **auto** and cannot be changed on **Vims**, or on a machine whose Foundry is too old to take one, and the agent then uses its own.
+- **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex, Antigravity or Grok. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). It offers **Antigravity** in the same way, with its own models and no effort. See [Start Antigravity](sessions.md#start-antigravity). It offers **Grok** in the same way: you type the model's name or leave it empty, and pick an effort and the account. See [Start Grok](sessions.md#start-grok). **let Foundry choose**, **Vims** and a repeated task run Claude.
+- **Effort.** The menu beside the model: `low`, `medium`, `high`, `xhigh` or `max`. For Claude it starts on the effort set under **Settings → AI accounts**, `high` when none is set. For Codex and Grok it starts on **auto**, which leaves the effort to the agent, and you can pick one the model takes. Antigravity has no effort menu. The menu reads **auto** and cannot be changed on **Vims**, or on a machine whose Foundry is too old to take one, and the agent then uses its own.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
+
+When this machine has no Claude account, or only Claude Code's default login and that is logged out, the line `No Claude account is signed in on <machine>.` shows under the box. **Sign in** beside it opens the same sign-in as [AI accounts](settings.md#ai-accounts), and the line goes once an account is signed in there.
 
 **Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 
@@ -39,7 +41,7 @@ A new fleet has no projects, so the first-run screen starts one step earlier: **
 
 ![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
 
-1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
+1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays. For a private repo, git on the machine needs a login that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
 
 To add more projects later, use **Projects** in the task box.
@@ -51,7 +53,7 @@ While Foundry works, a line under the box says what it is doing: "Making fix-the
 When it finishes, you have:
 
 - A workspace with its own git branch and its own folder, made from the base branch you chose.
-- Claude Code, or Codex or Antigravity if you picked it, already running in that folder, with your task as its first prompt.
+- Claude Code, or Codex, Antigravity or Grok if you picked it, already running in that folder, with your task as its first prompt.
 - The session's terminal open on screen, where you can watch the agent work or type to it. See [Working in a terminal](sessions.md).
 
 If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. To archive it or open a shell in it, type its name in **Jump to anything** (`Cmd+K` on a Mac, `Ctrl+K` elsewhere); it has no card on the board. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.

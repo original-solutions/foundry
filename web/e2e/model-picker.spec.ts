@@ -75,13 +75,7 @@ for (const [what, viewport] of [
       const name = `model-picker-${viewport.width}`;
       const workspace = await addWorkspace(request, name);
       try {
-        await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-        await page.keyboard.press("ControlOrMeta+k");
-        await page.getByRole("dialog", { name: "Jump to" }).waitFor();
-        await page.keyboard.type(name);
-        await page.keyboard.press("Tab");
-        await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
-        const popover = await openPicker(page, sessionTrigger(page));
+        const popover = await newSessionPicker(page, name);
         await reachesEveryRow(page, popover);
         const effort = popover.getByRole("combobox", { name: "Effort" });
         await effort.scrollIntoViewIfNeeded();
@@ -109,8 +103,8 @@ async function rewritesHeld(page: Page, rewrite: (held: MachineHeld) => MachineH
 const withoutAgents = (page: Page) => rewritesHeld(page, (held) => ({ ...held, agents: [], unread_agents: [] }));
 
 const others = (held: MachineHeld) => ({
-  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity"),
-  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity"),
+  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity" && agent.provider !== "grok"),
+  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity" && provider !== "grok"),
 });
 
 const withoutAntigravity = (page: Page) => rewritesHeld(page, (held) => ({ ...held, ...others(held) }));
@@ -130,13 +124,7 @@ test.describe("the model picker's notes on a phone on its side", () => {
     const workspace = await addWorkspace(request, name);
     try {
       await withoutAgents(page);
-      await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-      await page.keyboard.press("ControlOrMeta+k");
-      await page.getByRole("dialog", { name: "Jump to" }).waitFor();
-      await page.keyboard.type(name);
-      await page.keyboard.press("Tab");
-      await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
-      const popover = await openPicker(page, sessionTrigger(page));
+      const popover = await newSessionPicker(page, name);
       await insideViewport(page, popover);
       const provider = (await popover.getByTestId("provider").boundingBox())!;
       for (const agent of ["Codex", "Antigravity"]) {
@@ -151,10 +139,36 @@ test.describe("the model picker's notes on a phone on its side", () => {
   });
 });
 
+async function firstStateHeld(page: Page, ms: number) {
+  await page.routeWebSocket(/\/api\/events/, (ws) => {
+    let released: Promise<void> | undefined;
+    ws.connectToServer().onMessage((data) => {
+      const message = JSON.parse(data.toString()) as UiMessage;
+      if (message.type === "state") released ??= new Promise((resolve) => setTimeout(resolve, ms));
+      if (!released) return ws.send(data);
+      void released.then(() => ws.send(data));
+    });
+  });
+}
+
+test("New session opens from the jump palette on a page that gets its first state two seconds late", async ({ page, request }) => {
+  const name = "model-picker-late-state";
+  const workspace = await addWorkspace(request, name);
+  try {
+    await firstStateHeld(page, 2_000);
+    const popover = await newSessionPicker(page, name);
+    await expect(popover.getByRole("group", { name: "Models" }).getByRole("button").first()).toBeVisible();
+  } finally {
+    await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
+  }
+});
+
 async function newSessionPicker(page: Page, name: string) {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  const palette = page.getByRole("dialog", { name: "Jump to" });
+  await palette.waitFor();
+  await palette.getByRole("option", { name: /^New shell in / }).filter({ hasText: name }).waitFor();
   await page.keyboard.type(name);
   await page.keyboard.press("Tab");
   await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();

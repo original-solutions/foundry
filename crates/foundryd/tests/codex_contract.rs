@@ -1778,6 +1778,8 @@ mod c4 {
 mod c4_one_attempt {
     use super::*;
 
+    const LOST: &str = "Connection failed: error sending request";
+
     fn one_attempt(profile: String) -> String {
         profile.replace("_max_retries = 1\n", "_max_retries = 0\n")
     }
@@ -1793,7 +1795,7 @@ mod c4_one_attempt {
         call["kind"] == "sampling" && call["thread_id"] == call["session_id"]
     }
 
-    fn attempt_fails(kind: Kind, pays: Pays, cause: &str) {
+    fn attempt_fails(kind: Kind, pays: Pays, cause: &str) -> Value {
         let with_a_key = matches!(pays, Pays::Key);
         let requests = usize::from(matches!(pays, Pays::StandIn(_)));
         let rig = Rig::edited(kind, pays, None, &one_attempt);
@@ -1825,10 +1827,15 @@ mod c4_one_attempt {
             requests,
             "requests after {cause}"
         );
+        ended["error"].clone()
     }
 
     fn answered(kind: Kind, answer: Answer, cause: &str) {
         attempt_fails(kind, Pays::StandIn(answer), cause);
+    }
+
+    fn is_lost_once(kind: Kind, url: String, cause: &str) {
+        assert_eq!(attempt_fails(kind, Pays::At(url), cause), LOST);
     }
 
     fn connection_refused(kind: Kind) {
@@ -1836,12 +1843,12 @@ mod c4_one_attempt {
         let port = closed.local_addr().unwrap().port();
         drop(closed);
         let url = format!("http://127.0.0.1:{port}/v1");
-        attempt_fails(kind, Pays::At(url), "a refused connection");
+        is_lost_once(kind, url, "a refused connection");
     }
 
     fn name_lookup_fails(kind: Kind) {
         let url = "http://codex-contract.invalid/v1".to_string();
-        attempt_fails(kind, Pays::At(url), "a failed name lookup");
+        is_lost_once(kind, url, "a failed name lookup");
     }
 
     fn a_sub_agents_call_fails(kind: Kind) {
@@ -1890,12 +1897,14 @@ mod c4_one_attempt {
             call["kind"], "sampling",
             "not produced: Codex did not compact"
         );
+        assert_eq!(call["kind"], "foreground_compaction", "{call}");
+        assert_eq!(call["thread_id"], call["session_id"], "{call}");
         assert_eq!(call["status"], "failed", "{call}");
         let went_on = |hook: &Value| is(hook, "Stop") && hook["turn_id"] != turn;
+        let stop = rig.posted.first(went_on, TURN);
         assert!(
-            rig.posted.first(went_on, TURN).is_some(),
-            "the turn sent no Stop: the rule for a failed turn must take in kind {}",
-            call["kind"]
+            stop.is_none(),
+            "the turn went on to a Stop: the rule for a failed turn must not take in this kind: {stop:?}"
         );
     }
 
@@ -1909,6 +1918,8 @@ mod c4_one_attempt {
         seat_timeout_is_one_failed_call: answered(Kind::Seat, Answer::Silent, "a timeout");
         seat_refused_connection_is_one_failed_call: connection_refused(Kind::Seat);
         seat_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Seat);
+        build_refused_connection_is_one_failed_call: connection_refused(Kind::Build);
+        build_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Build);
         seat_spent_quota_is_one_failed_call: attempt_fails(Kind::Seat, Pays::Key, "spent quota");
         seat_answer_cut_off_is_one_failed_call: answered(Kind::Seat, Answer::CutOff, "an answer cut off partway");
         seat_server_error_as_an_event_is_one_failed_call: answered(Kind::Seat, Answer::Events(SERVER_ERROR_EVENT), "a server error, as an event");
@@ -2576,6 +2587,12 @@ mod rig {
                 assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
                 assert!(soon.contains(&line), "{name} in {kind:?}");
             }
+            let profile: toml::Table = text.parse().unwrap();
+            let endless = profile
+                .get("features")
+                .and_then(|features| features.get("unbounded_connection_retries"));
+            let wanted = (kind != Kind::Manual).then_some(toml::Value::Boolean(false));
+            assert_eq!(endless, wanted.as_ref(), "{kind:?}");
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
         for name in ["request_max_retries", "stream_max_retries"] {

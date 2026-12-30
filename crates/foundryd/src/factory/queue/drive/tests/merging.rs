@@ -524,6 +524,7 @@ fn what_the_candidate_changes_is_judged_again_before_the_send() {
             status: "modified".into(),
         }],
         complete,
+        holds_base: true,
     };
     for (opens, pr) in FRONTS {
         for comparison in [

@@ -157,6 +157,13 @@ pub(super) fn standing(member: &Member, head: &str, branch: &str) -> Vec<PutAsid
     with_written(member, derived, head)
 }
 
+pub(super) fn sent_back_twice_unwaived(member: &Member, waives: &[String]) -> bool {
+    let head = member.head.as_deref().unwrap_or_default();
+    with_written(member, sent_back_twice(member, head, ""), head)
+        .iter()
+        .any(|aside| aside.kind == QueueHeldKind::SentBackTwice && !waives.contains(&aside.key()))
+}
+
 fn at_rest(member: &Member, head: &str, branch: &str) -> Option<RunQueue> {
     let asides = with_written(member, sent_back_twice(member, head, branch), head);
     if asides.is_empty() {

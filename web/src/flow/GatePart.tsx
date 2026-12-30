@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
 import { factoryOverview, type LiveRun, runEvents } from "../api";
 import { factoryKey } from "../factory";
-import type { MachineView } from "../fleet";
+import { offlineNamed, type MachineView } from "../fleet";
 import { couldNot, listed, plural } from "../labels";
 import { useRereadOnChange } from "../poll";
 import { useNow } from "../StepsPanel";
@@ -53,7 +53,7 @@ const outcomeOf = (attempt: GateAttempt): string => {
 
 function machineName(id: string | undefined, machines: MachineView[]): string | undefined {
   const machine = machines.find((one) => one.id === id);
-  return machine && (machine.status === "offline" ? `${machine.name} (offline)` : machine.name);
+  return machine && offlineNamed(machine.name, machine.status === "offline");
 }
 
 function answerOf(now: GateAttempt | undefined, live: LiveRun, gating: boolean, machines: MachineView[]): { text: string; tone: string; inParts?: boolean } {

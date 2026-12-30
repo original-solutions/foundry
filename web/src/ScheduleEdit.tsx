@@ -5,7 +5,7 @@ import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
 import { button, inlineField } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
-import { LimitFields, limitTyped, typedLimit } from "./ScheduleFields";
+import { LimitFields, limitTyped, RepeatOptions, typedLimit } from "./ScheduleFields";
 import { clockOf, days, limitChange, limitInRange, limitOf, whenOf, type Day } from "./scheduleApi";
 import { LockedReason } from "./SettingsFactory";
 
@@ -71,9 +71,7 @@ export function ScheduleEdit({
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-neutral-300">
         <select name="repeat" aria-label="Repeat" value={repeat} disabled={pending} onChange={(e) => setRepeat(e.target.value as When["every"])} className={`${inlineField} font-sans`}>
-          <option value="day">Every day</option>
-          <option value="weekday">Weekdays</option>
-          <option value="week">Every week</option>
+          <RepeatOptions />
         </select>
         {repeat === "week" && (
           <label className="flex items-center gap-1.5">

@@ -7,8 +7,8 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
-    ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins,
-    fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
+    ReviewSettle, ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused,
+    carried_logins, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
 };
 
 const ONLY_HERE_LISTED: usize = 10;
@@ -488,8 +488,9 @@ impl Inner {
                     .rev(clone, &format!("refs/remotes/origin/{name}^{{commit}}"))
                     .await?
                     .ok_or_else(|| WorkspaceError::UnknownBase(name.clone()))?;
-                let list = self.git(clone, "worktree", ["list", "--porcelain"]).await?;
-                let checked_out = worktrees_in(&list)
+                let checked_out = self
+                    .worktrees(clone)
+                    .await?
                     .iter()
                     .filter_map(|listed| listed.branch.as_deref())
                     .any(|b| fold(b) == fold(name))
@@ -684,6 +685,8 @@ struct ReviewRequest<'a> {
     login: &'a str,
     checkout: PathBuf,
     out: &'a str,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    settles: &'a [ReviewSettle],
 }
 
 fn write_request(
@@ -719,6 +722,7 @@ fn write_request(
         login: &review.poster,
         checkout,
         out: super::REVIEW_OUT,
+        settles: &review.settles,
     };
     let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()

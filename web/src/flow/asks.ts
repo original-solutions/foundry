@@ -28,6 +28,7 @@ export function askWord(card: FlowCard): { text: string; tone: Tone | undefined 
 export const isQuiet = (card: FlowCard): boolean => card.kind === "manual" && card.items.length === 0 && card.lead?.kind === "session" && QUIET.includes(card.lead.state);
 
 export function todosOf(card: FlowCard): string[] {
+  if (isQuiet(card) && card.unlistedPrOpen) return ["No run lists this factory workspace; its pull request is still open."];
   if (isQuiet(card)) return ["Nothing runs here, and no pull request is ready for review."];
   return [...new Set(card.items.map((item) => item.todo).filter((todo) => todo !== ""))];
 }

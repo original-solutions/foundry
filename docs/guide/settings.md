@@ -13,7 +13,7 @@ No session Foundry starts in a terminal credits the agent in commits or pull req
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 - In the jump palette, type what you want to change, such as `poll`, `max sessions` or `desktop`. A setting whose name matches is listed under **Settings** with its page and its value now. One found only by its page, its help text or its value is listed under **More settings**, after the terminals. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment. The Theme entry opens Appearance.
 
-Some links open one category or page directly. While a release waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
+Some links open one category or page directly. While a release or an agent CLI update waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
 
 Settings takes the place of the Flow board, under the top bar. **Flow** or the Foundry mark in the top bar takes you back. On a phone, **Flow** is in the bottom bar.
 
@@ -40,7 +40,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-Each field on **Factory**, **Director** and **Council** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
+Each field on **Factory**, **Director** and **Council** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Agent**, **Codex model** and **Codex effort** of a council seat have neither.
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
 
@@ -81,6 +81,10 @@ Three read-only sessions review each pull request on their own, one per lens, an
 - **Intent**: does the change do what the issue asked, and nothing else?
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
+
+**Agent** sets what a seat runs on: **Claude**, or **Codex**. A seat on Codex has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` The seat keeps its Claude model and effort for when you set it back. A seat runs on Codex on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
+
+Update every machine in the fleet before you set a seat to Codex. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
 The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
 
@@ -212,7 +216,7 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, the install of a waiting release, and the agent CLI updates. Each machine's own settings are on its page.
 
 ![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
 
@@ -268,12 +272,20 @@ Each machine looks for a newer release on its own and keeps it waiting until you
 
 With nothing waiting, the list says `No machine has a release waiting.` [Updates](../install.md#updates) has the rules.
 
+### Update agent CLIs
+
+A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`, or `paused` if the machine is paused.
+
+**Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. If a second try fails exactly as the first did and the page heard nothing of it, the row stays on **Updating…**: reload the page to see the failure and send it again. An offline machine's row reads `Offline` and cannot be ticked.
+
+With nothing waiting, the list says `Every agent CLI is up to date, as far as each machine has checked.`
+
 ### A machine's page
 
 A machine's page has its name as its title, and these sections, in this order:
 
 - **New work**: the **Take new work** switch, which [pauses the machine](#pause-a-machine).
-- **Update**, only while a release waits on the machine.
+- **Update**, only while a release or an agent CLI update waits on the machine.
 - **In the shared settings**: its name and its limits.
 - **Model gateway**: whether the machine's sessions go through a gateway.
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store.
@@ -281,7 +293,7 @@ A machine's page has its name as its title, and these sections, in this order:
 
 ![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
 
-Under **Update**, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back.
+Under **Update**, while a release waits, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back. Each agent CLI with an update has its own row there, with its own **Update** button.
 
 A machine the fleet does not have says so, with a link back to **Settings → Machines**.
 
@@ -353,9 +365,9 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ## AI accounts
 
-Which model new sessions start with, and which accounts they run on. Council seats and factory builds run on Claude.
+Which model new sessions start with, and which accounts they run on. Factory builds run on Claude.
 
-Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex) or [Antigravity](sessions.md#start-antigravity) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
+Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
 
 Under **Claude** and under **Codex**, each account of that provider has its row, preferred top to bottom where it is signed in. Drag a row to change the order. **Disable** stops new sessions on an account on every machine and moves its row under **Disabled**, where **Enable** brings it back.
 
@@ -364,13 +376,14 @@ A row names each machine the account is on, with its state there:
 - **Ready**: a session can start on it.
 - **Signed out**: the row says `Signed out on <machine>.` **Sign in again** opens the same sign-in there. Closing the dialog does not end the sign-in: it can still be finished until its terminal ends or 15 minutes pass. A sign-in that is never finished changes nothing.
   - For a **Codex** account, finishing it signs the account back in, with its folder and its conversations. Once it is finished, the new login replaces the old one for good, whether or not its check then passes, and the account is **Ready** only when it passes. Codex says no more than that it is signed out, and it says the same when its `config.toml` or its saved sign-in on that machine is damaged.
-  - For a **Claude** account, finishing it does not bring the account back today. Foundry still lists the account on that machine, so it says `<email> is already signed in on <machine>. The new sign-in was discarded.` and the row stays signed out. Press **Remove** on the row instead, then **Add account → Sign-in** with the same Claude account. It comes back with its folder and its conversations, unless it was Claude Code's default login on that machine: then it gets a new folder, and its earlier conversations stay in the default location, usually `~/.claude`. **Remove** takes the account off every machine, so sign in again on each machine it was on. The exception is a machine with no gateway where the account is Claude Code's default login and still signed in: once you have signed in again on another machine, it lists the account again by itself within about 5 minutes, and needs no new sign-in. An offline machine takes it off when it next joins, and only if you have not signed in again anywhere by then, so bring it back online first. Running sessions are untouched.
-- **At limit**, for a Claude account: a session on it hit its usage limit, and starts on it there stop until a model turn completes. **Try again** on the row only opens that session's terminal. To start a new session on the account anyway, pick it in **New session** and press **Try again** when the start is refused. Foundry does not learn of a Codex account's limit, so read Codex's own message in the terminal.
-- **Failed**, for a Claude key: its vendor refused it, or it has completed no turn there yet. The row has no button for this. You try it again from **New session**: see [Try a failed account again](sessions.md#try-a-failed-account-again). Foundry does not learn that a Codex sign-in, key or endpoint was refused, so its row does not change. Read Codex's own message in the terminal.
+  - For a **Claude** account that was Claude Code's default login on that machine, finishing it signs the account back in, in a new folder that Foundry keeps. Its earlier conversations stay in the default location, usually `~/.claude`: to resume one of those sessions, run `claude auth login` on that machine as the user `foundryd` runs as.
+  - For any other **Claude** account, finishing it does not bring the account back today. Foundry still lists the account on that machine, so it says `<email> is already signed in on <machine>. The new sign-in was discarded.` and the row stays signed out. Press **Remove** on the row instead, then **Add account → Sign-in** with the same Claude account. It comes back with its folder and its conversations, except on a machine where it was Claude Code's default login: there it gets a new folder, and its earlier conversations stay in the default location. **Remove** takes the account off every machine, so sign in again on each machine it was on. The exception is a machine with no gateway where the account is Claude Code's default login and still signed in: once you have signed in again on another machine, it lists the account again by itself within about 5 minutes, and needs no new sign-in. An offline machine takes it off when it next joins, and only if you have not signed in again anywhere by then, so bring it back online first. Running sessions are untouched.
+- **At limit**, for a Claude account: a session on it hit its usage limit, and starts on it there stop until a model turn completes. **Try again** on the row only opens that session's terminal. To start a new session on the account anyway, pick it in **New session** and press **Try again** when the start is refused. Foundry does not learn that a Codex session you start yourself hit its account's limit, so read Codex's own message in the terminal. A council seat on Codex whose quota is spent makes its key or endpoint **Failed**, not **At limit**.
+- **Failed**, for a Claude key: its vendor refused it, or it has completed no turn there yet. The row has no button for this. You try it again from **New session**: see [Try a failed account again](sessions.md#try-a-failed-account-again). For a Codex key or endpoint: a council seat on it was refused there (a 401, 402 or 403), or its quota is spent. Councils do not use it on that machine until a turn completes on it there. Foundry does not learn that a Codex session you start yourself was refused, so its row does not change. Read Codex's own message in the terminal.
 
-**Add account**, at the top right of the page, asks for a provider, **Claude** or **Codex**, and an account type:
+**Add account**, at the top right of the page, asks for a provider, **Claude**, **Codex** or **Grok**. A Grok account is a sign-in only: see [Grok](#grok). For Claude and Codex it also asks for an account type:
 
-- **Sign-in** asks for a machine and opens a terminal there. When the machine does not have the provider's CLI, the terminal installs it first, with the vendor's own installer, into `~/.local/bin` on that machine: from `https://claude.ai/install.sh` for Claude, or `https://chatgpt.com/codex/install.sh` for Codex. The sign-in then starts in the same terminal. If the install fails, the terminal says why, and no account is added. For Claude it runs `claude auth login`, and you finish the sign-in in your browser, in Anthropic's own flow. For Codex, a machine without Codex is shown as `online, installs Codex`. A machine on an older Foundry cannot install it: it is shown as `Codex not installed` and cannot be picked until you update it. In a Foundry that offers Grok accounts, signing in to one installs a missing `grok` in the same way, from `https://x.ai/cli/install.sh`: the machine is shown as `online, installs Grok`, or as `Grok not installed` when its Foundry can run Grok but is too old to install it. A machine whose Foundry is too old to run Grok at all is shown as `older Foundry`. You cannot pick either of those two until you update the machine. You type a **Label**, because Codex does not tell Foundry whose account it is: `Use the same name on each machine for the same ChatGPT account.` **Open sign-in terminal** then runs `codex login`, in OpenAI's own flow. **Sign in with a device code** is for a machine whose browser is not yours; OpenAI calls it beta, and you turn it on in ChatGPT first. Foundry never sees the token of either. It keeps each Codex account in a folder of its own, and does not list, use or change the sign-in in your own `~/.codex`, so sign in once here even if you already use Codex on that machine. A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.
+- **Sign-in** asks for a machine and opens a terminal there. When the machine does not have the provider's CLI, the terminal installs it first, with the vendor's own installer, into `~/.local/bin` on that machine: from `https://claude.ai/install.sh` for Claude, or `https://chatgpt.com/codex/install.sh` for Codex. The sign-in then starts in the same terminal. If the install fails, the terminal says why, and no account is added. For Claude it runs `claude auth login`, and you finish the sign-in in your browser, in Anthropic's own flow. For Codex, a machine without Codex is shown as `online, installs Codex`. A machine on an older Foundry cannot install it: it is shown as `Codex not installed` and cannot be picked until you update it. You type a **Label**, because Codex does not tell Foundry whose account it is: `Use the same name on each machine for the same ChatGPT account.` **Open sign-in terminal** then runs `codex login`, in OpenAI's own flow. **Sign in with a device code** is for a machine whose browser is not yours; OpenAI calls it beta, and you turn it on in ChatGPT first. Foundry never sees the token of either. It keeps each Codex account in a folder of its own, and does not list, use or change the sign-in in your own `~/.codex`, so sign in once here even if you already use Codex on that machine. A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.
 - **API key** takes a **Label** and the key, and stores the key on each machine you tick. Set a spending limit with the vendor before you add it, because factory builds in this fleet can reach the key. **Remove** deletes it on every machine that has it; an offline machine deletes it when it next joins. To stop a key at once, revoke it with its vendor.
 - **Endpoint**, for Codex only, takes an **Endpoint URL** as well, for an endpoint that speaks OpenAI's Responses API. It is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it. Claude's endpoint is the machine's gateway, which you set [on that machine's page](#route-a-machine-through-a-gateway).
 
@@ -404,6 +417,43 @@ Under **Antigravity**, each machine has a row:
 **To change the account**, type `/logout` in an Antigravity session on that machine, then sign in again. This also changes the account that you use `agy` with there outside Foundry, and an ended session you resume later runs on the new one. Foundry checks each machine every five minutes, so a sign-in or a sign-out outside its dialog can take that long to show here.
 
 [Start Antigravity](sessions.md#start-antigravity) says how to start a session and what it can reach.
+
+### Grok
+
+A Grok plan runs the sessions you start on one machine. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for the factory.
+
+**One plan is for one person.** xAI's terms do not let people share an account. Anyone who can open this fleet can start a session on every Grok account in it. So a fleet that several people share must not run Grok on one person's plan. [xAI's terms](../specs/grok.md#xais-terms) says what this rests on.
+
+**To add an account:**
+
+1. Press **Add account** and pick **Grok**.
+2. Type a **Label**. One machine uses a label once.
+3. Pick the machine. `online, installs Grok` means that it has no `grok` yet, and the sign-in's terminal installs it first with xAI's own installer, from `https://x.ai/cli/install.sh`, into `~/.local/bin`. You cannot pick a machine that says `Grok not installed`, whose Foundry is too old to install it, or `older Foundry`, whose Foundry is too old to run it, until you update that machine.
+4. Sign in one of two ways:
+   - **Open sign-in terminal** runs `grok login --oauth`, and you finish in your browser.
+   - **Sign in with a device code** runs `grok login --device-auth`. It is for a machine whose browser is not yours.
+
+When it is done, the dialog says `Signed in as <label> on <machine>.` A new sign-in that fails, is cancelled or is not finished within 15 minutes adds no account. Foundry never opens the sign-in. It keeps each account in a folder of its own, and does not use or change the sign-in in your own `~/.grok`, so sign in once here even if you already use Grok on that machine.
+
+Under **Grok**, each account has a row with its label, its machine and its status:
+
+- **Ready**: a session can start on it.
+- **Signed out**: the account's folder holds no sign-in. Foundry checks this at each start and every five minutes. Press **Sign in again**.
+- **Failed**: xAI refused the sign-in during a turn. The next turn that completes, or a new sign-in, makes it **Ready**. A start is refused until then, with **Try again** beside it: see [Try a failed account again](sessions.md#try-a-failed-account-again).
+
+A Grok account never shows **At limit**. Grok reports a busy server and a used-up plan in the same way, so read its own message in the terminal.
+
+**Sign in again** signs the account in to the same folder, so its conversations stay. When it does not finish, the account's status does not change, unless Grok had already dropped the old sign-in: the dialog says so, and the account becomes **Signed out** at the next check.
+
+**Remove** takes the account off the list. Its folder on the machine stays, with its sign-in and conversations, and running sessions are not touched. Add an account with the same label on that machine and it comes back with its old folder.
+
+**A `config.toml` can change what pays.** The account's folder is `<home>/accounts/<id>` on its machine, where `<home>` is `FOUNDRY_HOME`, or `~/.local/share/foundry`, and its `config.toml` is Grok's and yours: Foundry writes none. If you put an API key or another sign-in command in it, that pays for the sessions, not the plan you signed in with, and Foundry does not notice.
+
+**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Council seats, factory builds and scheduled tasks do not run on it.
+
+A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
+
+[Start Grok](sessions.md#start-grok) says how to start and resume a session, what it can reach and what was not tested.
 
 ## Integrations
 

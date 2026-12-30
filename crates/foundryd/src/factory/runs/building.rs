@@ -46,9 +46,6 @@
 //!   worktree's HEAD), the launch-branch of a worktree path, a Paradev Cloud launch branch,
 //!   `earlierAttempts` and `otherRunHas`. A Foundry workspace is made on its branch, so a
 //!   session has no other.
-//! - The pull request the session leaves when it stops or asks (`recordLeftPullRequest`, the
-//!   `pr_left` line) is not written: the next attempt's launch finds the open pull request
-//!   itself (task 22).
 //! - The reminder is sent with the turn's prompt count, so a reminder whose line was typed is
 //!   refused with the count risen instead of typed twice (the runner's command id). A refusal
 //!   that typed nothing and will be refused again (`BodyWithoutPath`, `SecretsUnreadable`) is
@@ -93,13 +90,12 @@
 //!   GitHub never answers about is ended by `limits.minutes`.
 //! - The runner's case of a run with no ordinal and no result line, stuck at once, has no
 //!   counterpart: a turn always has a number. Its cases about a run a person stopped
-//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, the
-//!   pull request a session leaves, a branch an earlier attempt's session made and a Paradev
-//!   Cloud launch branch are the `stop` and `resume` steps', or T3's (tasks 24 and 28); the
-//!   runner's `watch` is the text check, which another task owns. A merged or closed pull
-//!   request and a closed issue (`advance: a closed issue`) are carried out by the shared
-//!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
-//!   here are Foundry's own.
+//!   (`stop-run.sh`), a run whose agent process died, `refused before anything is read`, a
+//!   branch an earlier attempt's session made and a Paradev Cloud launch branch are the `stop`
+//!   and `resume` steps', or T3's (tasks 24 and 28); the runner's `watch` is the text check,
+//!   which another task owns. A merged or closed pull request and a closed issue (`advance: a
+//!   closed issue`) are carried out by the shared [`end_run`], [`abandon`] and
+//!   [`end_own_merge`]; the cases here are Foundry's own.
 
 use std::time::Duration;
 
@@ -110,6 +106,7 @@ use foundry_proto::state::SessionState;
 use super::activity::{MachineWaits, read_machine_waits};
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
+use super::redraft::{Redrafted, redraft};
 use super::resumed::{self, Carried};
 use super::round::stuck_step;
 use super::ruling::{self, Dispute};
@@ -119,12 +116,12 @@ use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, abandon, apply_actions,
     closed_issue, closed_issue_live, end_own_merge, end_run, finish_building, finish_decision,
     finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
-    record_send_typed, recorded_decision, recorded_reason, send_once, session_id,
-    settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
+    record_left_by_stop, record_send_typed, recorded_decision, recorded_reason, send_once,
+    session_id, settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::arbiter;
-use crate::factory::github::{OtherKind, TrackerError};
+use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -389,10 +386,7 @@ fn not_this_steps(run: &RunId, seen: &Seen) -> Option<String> {
         return match seen.state {
             Some(State::Triage | State::Building | State::NeedsInfo) => None,
             Some(State::Stuck) if seen.stuck.is_some() || seen.stuck_stop.is_some() => None,
-            state => Some(format!(
-                "run {run} is in state {}, which another step owns",
-                state.map_or("none", State::name)
-            )),
+            state => Some(super::not_this_steps_state(run, state)),
         };
     };
     Some(format!("run {run} {reason}"))
@@ -669,10 +663,11 @@ fn release_old_claim(
 
 /// Ends a run whose questions are on the issue: the session is ended, its workspace archived by
 /// force, and the ledger finished as `needs-info`. Nothing is written on GitHub: the questions,
-/// the label and the release were done before `state_changed`, which is what says so. An archive
-/// that fails is an error with nothing written, so the next call ends the run.
+/// the label and the release were done before `state_changed`, which is what says so. The pull
+/// request it left is recorded first (`pr_left`). If that or the archive fails, it is retried.
 fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     stop_session(ctx, at)?;
+    record_left_by_stop(ctx, &at.run, at.step)?;
     if let Some(workspace) = &at.worktree {
         let workspace = workspace_id(workspace)?;
         if !machine_gone(ctx, workspace, at.machine.as_deref()) {
@@ -687,6 +682,39 @@ fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
         &Cause::new(CauseStep::Advance, "questions-asked"),
         None,
     )?;
+    Ok(())
+}
+
+pub(super) fn record_left_pull(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+) -> Result<(), RunError> {
+    if seen.last_pr.is_some() || !seen.left.is_empty() {
+        return Ok(());
+    }
+    let Some(branch) = seen
+        .last_branch
+        .as_deref()
+        .filter(|branch| is_safe_branch_name(branch))
+    else {
+        return Ok(());
+    };
+    let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
+    let pulls = ctx
+        .tracker()?
+        .open_pull_requests_on_head(ctx.repo(), branch)?;
+    if let Some(pull) = start::newest_resumable_own_pull(ctx, pulls, base) {
+        ctx.record(
+            run,
+            Event::PrLeft {
+                pr: pull.number,
+                url: pull.url,
+            },
+            &Cause::new(step, "pr-left"),
+        )?;
+    }
     Ok(())
 }
 
@@ -1246,62 +1274,11 @@ impl Step<'_, '_> {
         }
         let mut pull =
             pull.ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
-        // The session's pull request that is open and ready for review goes back to draft:
-        // only the gate marks it ready. The runner decides what GitHub refusing means; Foundry
-        // what GitHub being unreachable means.
-        // - A rate limit, a timeout, a refused login, `gh` not starting and an answer that
-        //   cannot be read are an error with nothing more written, asked again next pass.
-        // - Otherwise the pull request is read again, since the call's `Ok` means drafted or
-        //   no longer open (`github::write::mark_pr_draft`), and `NotFound` or any other `gh`
-        //   failure ("exited with status 1: boom") says nothing of which. A failed read is the
-        //   call's error, or its own after an `Ok` (GitHub is down). One merged or closed
-        //   meanwhile ends the run as below. After an `Ok`, or as a draft now, it goes on.
-        //   After a `gh` failure that got no answer from GitHub (`OtherKind::NoAnswer`, which
-        //   `github::gh::finish` tells from a refusal) it is that error (a pull request that
-        //   never drafts is ended by `limits.minutes`). One open and not a draft is stuck in the
-        //   runner's words (GitHub answered and the call was refused), and one gone is stuck as
-        //   one that does not exist.
-        if pull.open && !pull.is_draft {
-            let failed = match ctx.mark_pr_draft(pr) {
-                Ok(()) => None,
-                Err(
-                    error @ RunError::Tracker(
-                        TrackerError::NotFound { .. }
-                        | TrackerError::Other {
-                            kind: OtherKind::Failed | OtherKind::NoAnswer,
-                            ..
-                        },
-                    ),
-                ) => Some(error),
-                Err(error) => return Err(error),
-            };
-            match ctx.tracker()?.pull_request(ctx.repo(), pr) {
-                Err(read) => return Err(failed.unwrap_or_else(|| read.into())),
-                Ok(Some(now)) if !now.open => pull = now,
-                Ok(Some(now)) if failed.is_none() || now.is_draft => ctx.record(
-                    self.run,
-                    Event::PrSetDraft { pr },
-                    &self.cause("pr-set-draft"),
-                )?,
-                Ok(found) => {
-                    let no_answer = |error: &RunError| {
-                        matches!(
-                            error,
-                            RunError::Tracker(TrackerError::Other {
-                                kind: OtherKind::NoAnswer,
-                                ..
-                            })
-                        )
-                    };
-                    if let Some(error) = failed.filter(no_answer) {
-                        return Err(error);
-                    }
-                    let unbound = match found {
-                        Some(_) => binding::not_a_draft(pr),
-                        None => binding::does_not_exist(pr),
-                    };
-                    return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
-                }
+        match redraft(ctx, self.run, pr, &pull, &self.cause("pr-set-draft"))? {
+            Redrafted::Kept => {}
+            Redrafted::Closed(now) => pull = now,
+            Redrafted::Refused(unbound) => {
+                return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
             }
         }
         // Once per hand-off to the gate: the first report, and the report after each send-back.
@@ -3229,6 +3206,8 @@ mod tests {
             }
         }
     }
+
+    mod the_pull_request_a_stop_leaves;
 
     // ----- the runner's `advance: a run left in needs-info` -----
 

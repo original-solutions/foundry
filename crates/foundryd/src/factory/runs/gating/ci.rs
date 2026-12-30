@@ -18,9 +18,9 @@ use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
-use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen, parse_machine};
+use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
 use crate::factory::runs::stuck::StuckCode;
-use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
+use crate::factory::runs::{CiRead, RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
 
@@ -35,6 +35,7 @@ pub(super) struct Gated {
 }
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
+const UNREAD_FOR: Duration = Duration::from_secs(5 * 60);
 const GATE_VERDICT: &str = "the gate's verdict";
 const GATE_SESSION_START_LIMIT: Duration = Duration::from_secs(5 * 60);
 const SESSION_START: &str = "the gate session's start";
@@ -356,17 +357,9 @@ impl Gate<'_, '_> {
         if self.conflict_holds(log, attempt, pull)? {
             return self.conflicted(attempt, pull.clone(), turn).map(Err);
         }
-        let checks = match self
-            .ctx
-            .tracker()?
-            .actions_checks(self.ctx.repo(), &wait.sha, required)
-        {
+        let checks = match self.read_actions(budget, wait, required)? {
             Ok(checks) => checks,
-            Err(error) => {
-                return self
-                    .ci_unread(budget, attempt, CI_UNREAD_CHECKS, error)
-                    .map(Err);
-            }
+            Err(step) => return Ok(Err(step)),
         };
         let read = checks_read(&wait.sha, &checks, true);
         let step = match checks_say(&checks) {
@@ -388,11 +381,36 @@ impl Gate<'_, '_> {
         budget: &Budget,
         attempt: u32,
     ) -> Result<Result<Option<PullRequest>, GateStep>, RunError> {
-        match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
-            Ok(pull) => Ok(Ok(pull)),
-            Err(error) => self
-                .ci_unread(budget, attempt, CI_UNREAD_PULL, error)
-                .map(Err),
+        let read = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr);
+        self.ci_answer(budget, attempt, CiRead::Pull, read)
+    }
+
+    fn read_actions(
+        &self,
+        budget: &Budget,
+        wait: &CiWaiting,
+        required: &[String],
+    ) -> Result<Result<Vec<CheckStatus>, GateStep>, RunError> {
+        let read = self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), &wait.sha, required);
+        self.ci_answer(budget, wait.attempt, CiRead::Checks, read)
+    }
+
+    fn ci_answer<T>(
+        &self,
+        budget: &Budget,
+        attempt: u32,
+        kind: CiRead,
+        read: Result<T, TrackerError>,
+    ) -> Result<Result<T, GateStep>, RunError> {
+        match read {
+            Ok(answer) => {
+                self.ctx.reads().ci_read_answered(self.run, kind);
+                Ok(Ok(answer))
+            }
+            Err(error) => self.ci_unread(budget, attempt, kind, error).map(Err),
         }
     }
 
@@ -479,13 +497,9 @@ impl Gate<'_, '_> {
             return self.head_moved(attempt, pull, log, Move::Spent);
         }
         let required = &self.ctx.config.required_checks;
-        let checks = match self
-            .ctx
-            .tracker()?
-            .actions_checks(self.ctx.repo(), &wait.sha, required)
-        {
+        let checks = match self.read_actions(budget, wait, required)? {
             Ok(checks) => checks,
-            Err(error) => return self.ci_unread(budget, attempt, CI_UNREAD_CHECKS, error),
+            Err(step) => return Ok(step),
         };
         let kind = if checks_pending_after_move(&checks) {
             Move::Free
@@ -549,12 +563,22 @@ impl Gate<'_, '_> {
         &self,
         budget: &Budget,
         attempt: u32,
-        what: &str,
+        kind: CiRead,
         error: TrackerError,
     ) -> Result<GateStep, RunError> {
-        if !self.wait_ran_out(budget, attempt)? {
+        let now = self.ctx.clock.now();
+        let failing = self
+            .ctx
+            .reads()
+            .ci_read_failing_for(self.run, kind, attempt, now);
+        let ran_out = self.wait_ran_out(budget, attempt)?;
+        if !ran_out || failing < UNREAD_FOR.min(self.checks_limit()) {
             return Err(error.into());
         }
+        let what = match kind {
+            CiRead::Pull => CI_UNREAD_PULL,
+            CiRead::Checks => CI_UNREAD_CHECKS,
+        };
         let minutes = self.ctx.config.limits.checks_minutes;
         self.stuck(
             StuckCode::ChecksTimedOut,
@@ -860,10 +884,7 @@ impl Gate<'_, '_> {
 
     fn open_session(&self, req: &Req, runs: &GateRuns) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         let workspace = match &req.created {
             Some(id) => workspace_id(id)?,
             None => match self.session_workspace(req, target)? {
@@ -951,10 +972,7 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
     ) -> Result<Option<GateStep>, RunError> {
         let ctx = self.ctx;
-        let target: Target = req
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let target = req.target()?;
         let machine = fleet_machine(target)?;
         let gone = gate::could_not_run(
             None,
@@ -1184,7 +1202,7 @@ impl Gate<'_, '_> {
         }
         let has_session = req.session_id.is_some();
         if has_session
-            && let Some(machine) = parse_machine(&req.machine)
+            && let Some(machine) = req.machine_id()
             && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);
