@@ -11,7 +11,7 @@ use super::rules::{
     Built, Candidate, Check, CheckState, Content, Landing, Merged, Named, Place, Pull, StepOut,
 };
 use crate::factory::config::ProjectConfig;
-use crate::factory::github::read::{CommitShape, Comparison};
+use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState};
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::QueueHeldKind;
@@ -26,7 +26,6 @@ pub struct Queues {
     pub(super) ended: BTreeMap<RunId, Ended>,
     pub(super) seen: BTreeMap<String, u64>,
     pub(super) shapes: BTreeMap<String, CommitShape>,
-    pub(super) compared: BTreeMap<(String, String), Comparison>,
     pub(super) passed: BTreeMap<String, Vec<RefCheck>>,
     pub(super) landings: BTreeMap<(u64, u32), Landing>,
     pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,

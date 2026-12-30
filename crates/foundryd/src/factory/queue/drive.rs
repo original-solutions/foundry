@@ -11,8 +11,8 @@ use foundry_proto::settings::SharedSettings;
 use self::merge::Front;
 use super::board::{self, Board};
 use super::candidate::{self, Asked as Building};
-use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
-use super::history::{Made, Past};
+use super::entry::{self, Answer, Asked, Facts, Mode, Press, Project};
+use super::history::Past;
 use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
@@ -379,9 +379,8 @@ impl Driver<'_, '_> {
             head: press.head.clone(),
             waives: press.waives.clone(),
         });
-        let tested = self.tested(member, &head)?;
         let answers = |facts: &Facts| {
-            let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
+            let answer = entry::judge(facts, mode, press.as_ref());
             self.with_put_aside(member, &head, &project.branch, press.as_ref(), answer)
         };
         let (mut facts, kept) = self.facts(project, member, &head, reading)?;
@@ -510,33 +509,6 @@ impl Driver<'_, '_> {
                 asides.extend(holds);
                 Answer::Held { holds: asides }
             }
-        }
-    }
-
-    fn tested(&self, member: &Member, head: &str) -> Result<Tested, RunError> {
-        let Some(Made { on, content, .. }) = member.past.last_made(head) else {
-            return Ok(Tested::None);
-        };
-        let pair = (on.clone(), content.commit.clone());
-        let kept = self.ctx.reads().queue.compared.get(&pair).cloned();
-        if let Some(kept) = kept {
-            return Ok(Tested::Read(kept));
-        }
-        match self
-            .ctx
-            .tracker()?
-            .compare_commits(self.ctx.repo(), on, &content.commit)
-        {
-            Ok(comparison) => {
-                self.ctx
-                    .reads()
-                    .queue
-                    .compared
-                    .insert(pair, comparison.clone());
-                Ok(Tested::Read(comparison))
-            }
-            Err(fault) if passing(&fault) => Err(fault.into()),
-            Err(_) => Ok(Tested::Unread),
         }
     }
 
@@ -984,11 +956,6 @@ impl Driver<'_, '_> {
     fn forget(&self, tip: &str, members: &[Member]) {
         let mut commits = BTreeSet::from([tip.to_owned()]);
         let mut built = BTreeSet::new();
-        let last: BTreeSet<(&str, &str)> = members
-            .iter()
-            .filter_map(|member| member.past.last_made(member.head.as_deref()?))
-            .map(|made| (made.on.as_str(), made.content.commit.as_str()))
-            .collect();
         for member in members {
             if member.unanswered() {
                 commits.insert(member.aside_key());
@@ -1011,9 +978,6 @@ impl Driver<'_, '_> {
         queue.verified.retain(|sha| commits.contains(sha));
         queue.seen.retain(|commit, _| commits.contains(commit));
         queue.shapes.retain(|commit, _| commits.contains(commit));
-        queue
-            .compared
-            .retain(|(on, commit), _| last.contains(&(on.as_str(), commit.as_str())));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, landing| {
             built.contains(key)
@@ -1151,22 +1115,6 @@ impl Driver<'_, '_> {
 
 fn merges(action: &Action) -> bool {
     matches!(action, Action::Merge { .. } | Action::AskLanding { .. })
-}
-
-enum Tested {
-    None,
-    Unread,
-    Read(crate::factory::github::read::Comparison),
-}
-
-impl Tested {
-    fn as_candidate(&self) -> Candidate<'_> {
-        match self {
-            Tested::None => Candidate::None,
-            Tested::Unread => Candidate::Unread,
-            Tested::Read(comparison) => Candidate::Read(comparison),
-        }
-    }
 }
 
 fn passing(fault: &TrackerError) -> bool {

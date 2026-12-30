@@ -356,7 +356,6 @@ use super::{
     without_session, workspace_id,
 };
 use crate::factory::config;
-use crate::factory::council::{self, FileFact};
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
@@ -526,12 +525,6 @@ pub(super) struct CouncilPass {
     pub(super) posted_ms: u64,
 }
 
-pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
-    let log = Log::read(events);
-    let raw = foundry_proto::hex::decode(log.passing_facts(attempt, sha)?)?;
-    council::diff_facts(&raw).ok()
-}
-
 pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
     let seen = read_progress(events);
     let pass = seen.pass.filter(|_| seen.state == Some(State::PrOpen))?;
@@ -573,7 +566,6 @@ pub(in crate::factory) struct GatePass {
     pub(in crate::factory) attempt: u32,
     pub(in crate::factory) head: String,
     pub(in crate::factory) reviewed: bool,
-    pub(in crate::factory) needs_person: Option<Vec<receipt::NeedsPerson>>,
 }
 
 pub(in crate::factory) fn gate_pass(
@@ -590,15 +582,10 @@ pub(in crate::factory) fn gate_pass(
         }
         config::Review::Council => log.council_passed(pass.attempt, &pass.sha),
     };
-    let needs_person = log
-        .passing_receipt(pass.attempt, &pass.sha)
-        .filter(|req| !req.needs_person_unread)
-        .map(|req| req.needs_person.clone());
     Some(GatePass {
         attempt: pass.attempt,
         head: pass.sha,
         reviewed,
-        needs_person,
     })
 }
 
@@ -1197,7 +1184,7 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
-    review_facts: BTreeMap<u32, (String, Option<String>)>,
+    review_facts: BTreeSet<u32>,
     settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
@@ -1561,33 +1548,15 @@ impl Log {
     }
 
     fn passed_review(&self, attempt: u32, sha: &str) -> Option<&review::Saved> {
-        self.passed_round(attempt, sha).map(|round| &round.saved)
-    }
-
-    fn passed_round(&self, attempt: u32, sha: &str) -> Option<&SavedRound> {
-        self.saved.iter().rev().find(|round| {
+        let mut rounds = self.saved.iter().rev();
+        let passed = rounds.find(|round| {
             round.attempt == attempt
                 && self.review_passed.contains(&round.k)
                 && round.saved.status == "done"
                 && round.saved.score == "5"
                 && round.saved.head.eq_ignore_ascii_case(sha)
-        })
-    }
-
-    fn passing_facts(&self, attempt: u32, sha: &str) -> Option<&str> {
-        let council = self.council_pass(attempt, sha);
-        let round = self.passed_round(attempt, sha);
-        match (council, round) {
-            (Some(req), round) if round.is_none_or(|round| round.k < req.k) => {
-                let end = req.council.as_ref()?.end.as_ref()?;
-                end.diff_facts.as_deref()
-            }
-            (_, Some(round)) => {
-                let (head, facts) = self.review_facts.get(&round.k)?;
-                facts.as_deref().filter(|_| head.eq_ignore_ascii_case(sha))
-            }
-            _ => None,
-        }
+        });
+        passed.map(|round| &round.saved)
     }
 
     fn council_passed(&self, attempt: u32, sha: &str) -> bool {
@@ -2100,8 +2069,8 @@ impl Log {
                 };
                 self.saved.push(saved);
             }
-            Step::ReviewFacts { k, head, diff } => {
-                self.review_facts.insert(k, (head, diff.diff_facts));
+            Step::ReviewFacts { k, .. } => {
+                self.review_facts.insert(k);
             }
             Step::ReviewPassed { k } => {
                 self.review_passed.insert(k);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::github::read::{Feedback, FeedbackKind};
-use crate::factory::runs::feedback::{self, FeedbackStep};
 use crate::factory::placing::{Reserved, Slots};
+use crate::factory::runs::feedback::{self, FeedbackStep};
 
 const LIB: &str = "7372632f6c69622e7273";
 const REVIEW_RULES: &str = "2e7265766965772e6d64";
@@ -40,8 +40,18 @@ fn an_instructor_has_written_everywhere(queue: &Queue, pr: u64) {
         REPO,
         pr,
         vec![
-            comment(FeedbackKind::PrComment, "pr-comment:1", early, "Looks close."),
-            comment(FeedbackKind::IssueComment, "issue-comment:2", early, DECISION),
+            comment(
+                FeedbackKind::PrComment,
+                "pr-comment:1",
+                early,
+                "Looks close.",
+            ),
+            comment(
+                FeedbackKind::IssueComment,
+                "issue-comment:2",
+                early,
+                DECISION,
+            ),
         ],
     );
 }
@@ -146,7 +156,6 @@ fn a_pull_request_with_old_comments_edits_and_a_decision_joins_by_itself_and_mer
     let joined = format!("queue-joined {} itself", queue.head(12));
     assert!(queue.steps(12).contains(&joined), "{:?}", queue.steps(12));
     assert_eq!(merged(&queue, &[12]), [12]);
-    assert_eq!(queue.calls(Op::InstructorWords), Vec::<String>::new());
 }
 
 #[test]
@@ -212,7 +221,12 @@ fn criterion_5_under_press_one_press_on_the_head_merges_it_whatever_is_written_l
     queue.press(12, &["press"]);
     queue.pass();
     queue.candidate_says(12, "success");
-    let later = [EDITS[0], EDITS[1], EDITS[2], ("2030-03-17T17:55:00Z", "tom")];
+    let later = [
+        EDITS[0],
+        EDITS[1],
+        EDITS[2],
+        ("2030-03-17T17:55:00Z", "tom"),
+    ];
     let history = approval_history(LABELED_AT, "tom", &later);
     queue.rig.fake.set_history(REPO, issue_of(12), history);
     green_until_nothing_moves(&queue, &[12, 13]);

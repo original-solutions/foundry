@@ -3459,13 +3459,7 @@ mod tests {
     mod review_facts {
         use super::*;
         use crate::api::review_round::tests::review_facts::of_a_passed_round;
-        use crate::factory::council::FileFact;
-        use crate::factory::ledger::events::Event;
-        use crate::factory::ledger::steps::{
-            CouncilEnd, CouncilKind, CouncilSeatEnd, ReviewedDiff, Step,
-        };
-        use crate::factory::runs::gating::reviewed_files;
-        use foundry_proto::factory::{RunEvent, RunId};
+        use crate::factory::council::{FileFact, diff_facts};
 
         fn many_kinds() -> Repo {
             let mut repo = repo();
@@ -3508,111 +3502,22 @@ mod tests {
             }
         }
 
-        fn files(steps: &[Step], head: &str) -> Option<Vec<FileFact>> {
-            let events: Vec<RunEvent> = steps
-                .iter()
-                .map(|step| {
-                    let (name, data) = Event::StepChanged {
-                        step: step.to_string(),
-                    }
-                    .parts();
-                    RunEvent {
-                        run: RunId::new("o/foundry", 7, 1).unwrap(),
-                        generation: 1,
-                        ts: String::new(),
-                        ms: 1,
-                        event: name.into(),
-                        data,
-                        cause: None,
-                    }
-                })
-                .collect();
-            reviewed_files(&events, 1, head)
+        fn files(facts: Option<String>) -> Option<Vec<FileFact>> {
+            diff_facts(&foundry_proto::hex::decode(&facts?).unwrap()).ok()
         }
 
         async fn after_a_council(repo: &Repo) -> Option<Vec<FileFact>> {
             let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
             let (_, read) = review(&host, repo).await;
-            let done = done(read);
-            let head = repo.head.clone();
-            let steps = [
-                Step::CouncilRequested {
-                    attempt: 1,
-                    k: 2,
-                    head: head.clone(),
-                    target: "machine".into(),
-                    workspace: "workspace".into(),
-                    review: 1,
-                },
-                Step::council_ended(
-                    2,
-                    CouncilEnd {
-                        seats: CouncilLens::ALL
-                            .into_iter()
-                            .map(|lens| CouncilSeatEnd {
-                                lens,
-                                model: "opus".into(),
-                                effort: "high".into(),
-                                ready: true,
-                                win: None,
-                                risk: None,
-                            })
-                            .collect(),
-                        clean: done.clean_pass,
-                        diff_facts: done.diff_facts,
-                        diff_facts_failed: done.diff_facts_failed,
-                    },
-                ),
-                Step::CouncilSaved {
-                    pr: 12,
-                    kind: CouncilKind::Review,
-                    review: 1,
-                    head: head.clone(),
-                    base: repo.base.clone(),
-                    clean: true,
-                    open: Vec::new(),
-                    closed: Vec::new(),
-                    settled: Vec::new(),
-                },
-                Step::CouncilPosted { k: 2, comment: 99 },
-            ];
-            files(&steps, &head)
+            files(done(read).diff_facts)
         }
 
         async fn after_review_gate(repo: &Repo) -> Option<Vec<FileFact>> {
-            let read = of_a_passed_round(&repo.path, &repo.base, &repo.head).await;
-            let head = repo.head.clone();
-            let steps = [
-                Step::ReviewSessionRequested {
-                    attempt: 1,
-                    k: 2,
-                    head: head.clone(),
-                    target: "machine".into(),
-                    workspace: "workspace".into(),
-                },
-                Step::ReviewFacts {
-                    k: 2,
-                    head: head.clone(),
-                    diff: ReviewedDiff {
-                        diff_facts: read.diff_facts,
-                        diff_facts_failed: read.diff_facts_failed,
-                    },
-                },
-                Step::ReviewSaved {
-                    k: 2,
-                    status: "done".into(),
-                    round: 1,
-                    score: "5".into(),
-                    head: head.clone(),
-                    blockers: 0,
-                    actions: 0,
-                    settled: 0,
-                    comment: "https://github.com/o/r/pull/12#issuecomment-77".into(),
-                    ids: Vec::new(),
-                },
-                Step::ReviewPassed { k: 2 },
-            ];
-            files(&steps, &head)
+            files(
+                of_a_passed_round(&repo.path, &repo.base, &repo.head)
+                    .await
+                    .diff_facts,
+            )
         }
 
         #[tokio::test]

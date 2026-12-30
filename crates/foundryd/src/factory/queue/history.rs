@@ -110,10 +110,6 @@ impl Past {
         )
     }
 
-    pub fn last_made(&self, head: &str) -> Option<&Made> {
-        self.made.iter().rev().find(|made| made.head == head)
-    }
-
     pub fn last_passed(&self, head: &str) -> Option<&Made> {
         self.made
             .iter()

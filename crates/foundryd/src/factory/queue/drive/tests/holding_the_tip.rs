@@ -234,7 +234,7 @@ fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes
     let queue = Queue::with(&[12]);
     queue.rig.fake.put_head_on(REPO, MOVED, TIP);
     queue.rig.fake.put_head_on(REPO, &head(12), MOVED);
-    queue.main_is_at(MOVED);
+    queue.config_at(MOVED, CONFIG);
     queue.main_says(MOVED, "success");
     let protected = Comparison {
         files: vec![ComparedFile {
@@ -245,17 +245,16 @@ fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes
         complete: true,
         holds_base: true,
     };
-    queue
-        .rig
-        .fake
-        .put_comparison(REPO, TIP, &head(12), protected);
+    for on in [TIP, MOVED] {
+        let fake = &queue.rig.fake;
+        fake.put_comparison(REPO, on, &head(12), protected.clone());
+    }
     queue.pass();
     let (_, commit, _, on) = queue.built(12).unwrap();
-    assert_eq!((commit, on.as_str()), (head(12), MOVED));
-    queue
-        .rig
-        .fake
-        .before(Op::SquashMessage, |fake| fake.set_tip(REPO, "main", TIP));
+    assert_eq!((commit, on.as_str()), (head(12), TIP));
+    queue.rig.fake.before(Op::SquashMessage, |fake| {
+        fake.set_tip(REPO, "main", MOVED);
+    });
     queue.pass();
     assert_eq!(queue.landed_as(12), None);
     for _ in 0..4 {
@@ -266,7 +265,7 @@ fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes
         }
     }
     let (k, commit, _, on) = queue.built(12).unwrap();
-    assert_eq!((k, commit, on.as_str()), (2, head(12), TIP));
+    assert_eq!((k, commit, on.as_str()), (2, head(12), MOVED));
     assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
 }
 

@@ -1779,7 +1779,7 @@ impl Gate<'_, '_> {
     }
 
     fn save_facts(&self, log: &Log, req: &Req, done: ReviewRead) -> Result<(), RunError> {
-        if log.review_facts.contains_key(&req.k) {
+        if log.review_facts.contains(&req.k) {
             return Ok(());
         }
         let facts = done.diff_facts.ok_or_else(|| {

@@ -1,15 +1,9 @@
-use super::council::{self as council_flow, done_with, one_small_change, verdict};
 use super::review_session::{Flow, result};
 use super::*;
-use crate::factory::config::Review;
-use crate::factory::council::FileFact;
-use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, Step};
-use crate::factory::runs::gating::reviewed_files;
-use crate::factory::worker::{CouncilReviewRead, ReviewRead, ReviewState};
-use foundry_proto::settings::CouncilLens;
-
-const OTHER: &str = "0000000000000000000000000000000000000009";
-const BASE: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+use crate::factory::council::{FileFact, diff_facts};
+use crate::factory::ledger::steps::Step;
+use crate::factory::worker::{ReviewRead, ReviewState};
+use foundry_proto::hex::decode as unhex;
 
 fn hex(raw: &[u8]) -> String {
     raw.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -56,104 +50,14 @@ fn facts_steps(flow: &Flow) -> Vec<String> {
 }
 
 fn files_of(flow: &Flow) -> Option<Vec<FileFact>> {
-    reviewed_files(&flow.rig.events(&flow.run), 1, HEAD)
-}
-
-fn ledger(steps: &[Step]) -> Vec<RunEvent> {
-    steps.iter().map(event).collect()
-}
-
-fn event(step: &Step) -> RunEvent {
-    let (name, data) = Event::StepChanged {
-        step: step.to_string(),
-    }
-    .parts();
-    RunEvent {
-        run: RunId::new("o/foundry", 7, 1).unwrap(),
-        generation: 1,
-        ts: String::new(),
-        ms: 1,
-        event: name.into(),
-        data,
-        cause: None,
-    }
-}
-
-fn gate_round(k: u32, status: &str, score: &str, facts: Option<&str>) -> Vec<Step> {
-    let mut steps = vec![
-        Step::ReviewSessionRequested {
-            attempt: 1,
-            k,
-            head: HEAD.into(),
-            target: "machine".into(),
-            workspace: "workspace".into(),
-        },
-        Step::ReviewSessionStarted { k },
-    ];
-    if let Some(facts) = facts {
-        steps.push(Step::review_facts(k, HEAD, Ok(facts.to_owned())));
-    }
-    steps.push(Step::ReviewSaved {
-        k,
-        status: status.into(),
-        round: 1,
-        score: score.into(),
-        head: HEAD.into(),
-        blockers: 0,
-        actions: 0,
-        settled: 0,
-        comment: "https://github.com/o/r/pull/12#issuecomment-77".into(),
-        ids: Vec::new(),
-    });
-    if status == "done" {
-        steps.push(Step::ReviewPassed { k });
-    }
-    steps
-}
-
-fn council_round(k: u32, ready: bool, facts: Option<&str>) -> Vec<Step> {
-    vec![
-        Step::CouncilRequested {
-            attempt: 1,
-            k,
-            head: HEAD.into(),
-            target: "machine".into(),
-            workspace: "workspace".into(),
-            review: 1,
-        },
-        Step::CouncilStarted { k },
-        Step::council_ended(
-            k,
-            CouncilEnd {
-                seats: CouncilLens::ALL
-                    .into_iter()
-                    .map(|lens| CouncilSeatEnd {
-                        lens,
-                        model: "opus".into(),
-                        effort: "high".into(),
-                        ready,
-                        win: None,
-                        risk: None,
-                    })
-                    .collect(),
-                clean: ready,
-                diff_facts: facts.map(str::to_owned),
-                diff_facts_failed: String::new(),
-            },
-        ),
-        Step::CouncilSaved {
-            pr: 12,
-            kind: CouncilKind::Review,
-            review: 1,
-            head: HEAD.into(),
-            base: BASE.into(),
-            clean: ready,
-            open: if ready { Vec::new() } else { vec!["c1".into()] },
-            closed: Vec::new(),
-            settled: Vec::new(),
-        },
-        Step::CouncilPosted { k, comment: 99 },
-    ]
+    let recorded = facts_steps(flow);
+    let [step] = &recorded[..] else {
+        panic!("{recorded:?}");
+    };
+    let Step::ReviewFacts { diff, .. } = Step::parse(step) else {
+        panic!("{step}");
+    };
+    diff_facts(&unhex(&diff.diff_facts?).unwrap()).ok()
 }
 
 mod written {
@@ -243,14 +147,13 @@ mod written {
     }
 
     #[test]
-    fn a_round_with_open_findings_writes_its_facts_and_answers_none() {
+    fn a_round_with_open_findings_writes_its_facts_too() {
         let (flow, step) = reviewed(
             read_with(Some(change_of("src/lib.rs")), ""),
             &result(10, "open", 1, (1, 0)),
         );
         assert_eq!(step, GateStep::SentBack { attempt: 1 });
-        assert_eq!(facts_steps(&flow).len(), 1);
-        assert_eq!(files_of(&flow), None);
+        assert_eq!(files_of(&flow), Some(vec![changed("src/lib.rs")]));
     }
 
     #[test]
@@ -314,126 +217,5 @@ mod written {
             posted: Some(false),
             ..read_with(Some(change_of("src/lib.rs")), "")
         }
-    }
-}
-
-mod read_back {
-    use super::*;
-
-    #[test]
-    fn a_council_pass_answers_the_files_its_round_read() {
-        let mut flow = council_flow::begin(Review::Council);
-        let read = done_with(
-            std::array::from_fn(|_| verdict(true, Vec::new(), &[])),
-            true,
-        );
-        assert!(matches!(read, CouncilReviewRead::Done(_)));
-        flow.reviewed(read);
-        assert!(flow.has("council-posted "), "{:#?}", flow.steps());
-        assert_eq!(
-            reviewed_files(&flow.rig.events(&flow.run), 1, HEAD),
-            Some(vec![changed("src/lib.rs")])
-        );
-        assert_eq!(change_of("src/lib.rs"), one_small_change());
-    }
-
-    #[test]
-    fn a_passed_review_answers_and_any_other_head_or_attempt_does_not() {
-        let facts = change_of("src/lib.rs");
-        for steps in [
-            gate_round(2, "done", "5", Some(&facts)),
-            council_round(2, true, Some(&facts)),
-        ] {
-            let events = ledger(&steps);
-            let files = Some(vec![changed("src/lib.rs")]);
-            assert_eq!(reviewed_files(&events, 1, HEAD), files);
-            assert_eq!(reviewed_files(&events, 1, &HEAD.to_uppercase()), files);
-            assert_eq!(reviewed_files(&events, 1, OTHER), None);
-            assert_eq!(reviewed_files(&events, 2, HEAD), None);
-        }
-    }
-
-    #[test]
-    fn a_review_that_did_not_pass_answers_none() {
-        let facts = change_of("src/lib.rs");
-        for steps in [
-            gate_round(2, "open", "3", Some(&facts)),
-            council_round(2, false, Some(&facts)),
-        ] {
-            assert_eq!(reviewed_files(&ledger(&steps), 1, HEAD), None);
-        }
-    }
-
-    #[test]
-    fn a_round_with_no_facts_or_a_ledger_from_before_them_answers_none() {
-        for steps in [
-            gate_round(2, "done", "5", None),
-            council_round(2, true, None),
-            Vec::new(),
-        ] {
-            assert_eq!(reviewed_files(&ledger(&steps), 1, HEAD), None);
-        }
-    }
-
-    #[test]
-    fn an_empty_diff_answers_an_empty_list() {
-        for steps in [
-            gate_round(2, "done", "5", Some("")),
-            council_round(2, true, Some("")),
-        ] {
-            assert_eq!(reviewed_files(&ledger(&steps), 1, HEAD), Some(Vec::new()));
-        }
-    }
-
-    #[test]
-    fn truncated_or_malformed_facts_answer_none() {
-        let whole = change_of("src/lib.rs");
-        let cut = &whole[..whole.len() - 2];
-        for facts in [cut, "3a00", "00", "ff"] {
-            for steps in [
-                gate_round(2, "done", "5", Some(facts)),
-                council_round(2, true, Some(facts)),
-            ] {
-                assert_eq!(reviewed_files(&ledger(&steps), 1, HEAD), None, "{facts}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_newer_of_two_passes_answers_and_never_borrows_the_older_ones_facts() {
-        let (old, new) = (change_of("old.rs"), change_of("new.rs"));
-        let answer = |first: Vec<Step>, second: Vec<Step>| {
-            reviewed_files(&ledger(&[first, second].concat()), 1, HEAD)
-        };
-        for (facts, wanted) in [(Some(&*new), Some(vec![changed("new.rs")])), (None, None)] {
-            assert_eq!(
-                answer(
-                    council_round(2, true, Some(&old)),
-                    gate_round(3, "done", "5", facts)
-                ),
-                wanted
-            );
-            assert_eq!(
-                answer(
-                    gate_round(2, "done", "5", Some(&old)),
-                    council_round(3, true, facts)
-                ),
-                wanted
-            );
-            assert_eq!(
-                answer(
-                    gate_round(2, "done", "5", Some(&old)),
-                    gate_round(3, "done", "5", facts)
-                ),
-                wanted
-            );
-        }
-    }
-
-    #[test]
-    fn facts_of_another_head_than_the_rounds_answer_none() {
-        let mut steps = gate_round(2, "done", "5", None);
-        steps.insert(2, Step::review_facts(2, OTHER, Ok(change_of("src/lib.rs"))));
-        assert_eq!(reviewed_files(&ledger(&steps), 1, HEAD), None);
     }
 }

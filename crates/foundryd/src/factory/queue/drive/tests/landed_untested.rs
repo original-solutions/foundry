@@ -172,6 +172,7 @@ fn a_pull_request_closed_and_ended_is_not_asked_about_again() {
 #[test]
 fn a_merge_commit_is_matched_by_its_first_parent_only_when_it_is_known_to_be_the_pull_request() {
     use crate::factory::github::read::CommitShape;
+    use crate::factory::queue::history::Made;
     use crate::factory::queue::rules::Content;
     let content = |commit: &str, tree: &str| Content {
         commit: commit.into(),

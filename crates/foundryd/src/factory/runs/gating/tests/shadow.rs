@@ -287,7 +287,7 @@ fn refused<T>() -> Result<T, WorkerError> {
 
 mod review_facts {
     use super::*;
-    use crate::factory::runs::gating::reviewed_files;
+    use crate::factory::council::diff_facts;
     use crate::factory::worker::ReviewRead;
 
     fn answered(facts: Option<String>) -> Option<Vec<String>> {
@@ -321,9 +321,20 @@ mod review_facts {
         side.flow.says(BOT, "Bot", at, &body);
         side.flow.go();
         assert!(side.flow.has("review-passed 2"), "{:#?}", side.flow.steps());
-        let events = side.flow.rig.events(&side.flow.run);
-        reviewed_files(&events, 1, &head)
-            .map(|files| files.into_iter().map(|file| file.new_path).collect())
+        let steps = side.flow.steps();
+        let recorded: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::ReviewFacts { diff, .. } => Some(diff),
+                _ => None,
+            })
+            .collect();
+        let [diff] = &recorded[..] else {
+            panic!("{recorded:?}");
+        };
+        let raw = foundry_proto::hex::decode(diff.diff_facts.as_deref()?).unwrap();
+        let files = diff_facts(&raw).unwrap();
+        Some(files.into_iter().map(|file| file.new_path).collect())
     }
 
     #[test]

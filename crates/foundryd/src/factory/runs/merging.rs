@@ -681,38 +681,18 @@ pub(super) fn mergeable(read: read::Mergeable, passes: u32) -> Mergeable {
 }
 
 fn ruled(events: &[RunEvent], pr: u64) -> bool {
-    !rulings(events, pr).is_empty()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::factory) struct SettledByRuling {
-    pub(in crate::factory) run: RunId,
-    pub(in crate::factory) ruling: u32,
-    pub(in crate::factory) finding: String,
-}
-
-pub(in crate::factory) fn rulings(events: &[RunEvent], pr: u64) -> Vec<SettledByRuling> {
     let mut runs: BTreeMap<&RunId, Vec<RunEvent>> = BTreeMap::new();
     for event in events {
         runs.entry(&event.run).or_default().push(event.clone());
     }
-    let mut found = Vec::new();
-    for (run, events) in runs {
-        let seen = read_progress(&events);
+    runs.values().any(|events| {
+        let seen = read_progress(events);
         let here =
             seen.last_pr.as_ref().is_some_and(|pull| pull.pr == pr) || seen.opened.contains(&pr);
-        if !here {
-            continue;
-        }
-        for (ruling, finding) in events.iter().flat_map(ruling::settled_in) {
-            found.push(SettledByRuling {
-                run: run.clone(),
-                ruling,
-                finding,
-            });
-        }
-    }
-    found
+        here && events
+            .iter()
+            .any(|event| !ruling::settled_in(event).is_empty())
+    })
 }
 
 #[derive(Debug, Default)]
