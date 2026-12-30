@@ -56,8 +56,7 @@ function observe(sent: Sent, record: MachineHeld | undefined): Sent {
   if (!record) return sent;
   const entry = entryOf(record, sent.before.provider);
   const gone = !entry;
-  const failedAgain = started(sent) && entry?.failed !== undefined && ranBetween(sent.sentOn, record, entry.provider);
-  const moved = sent.moved || !entry || !same(entry, sent.before) || failedAgain;
+  const moved = sent.moved || !entry || !same(entry, sent.before) || ranBetween(sent.sentOn, record, entry.provider);
   return gone === sent.gone && moved === sent.moved ? sent : { ...sent, gone, moved };
 }
 

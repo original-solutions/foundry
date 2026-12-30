@@ -10,7 +10,7 @@ The page can receive the run and still not render it: one render can take in the
 
 ## Decision
 
-`followCliRuns` notes, as each `held` message is applied, the last record that came straight after one with the CLI running. `ranBetween` compares those notes for the record a call was sent on and the record now. When the page received a run in between, the record did change, and the `failed` text on it is this try's result.
+`followCliRuns` notes, as each `held` message is applied, the last record that came straight after one with the CLI running. `ranBetween` compares those notes for the record a call was sent on and the record now. When the page received a run in between, the record did change, even when its entry reads as it did before the call, and a `failed` text on it is this try's result.
 
 Nothing else ends the wait. A reconnect that brings the same entry, or time passing, does not show that the record changed, so the row keeps reading `Updating…` and cannot be sent again. Showing the failure on either would pass off the earlier try's text as this one's result, and offer a second call while the first may be running.
 
