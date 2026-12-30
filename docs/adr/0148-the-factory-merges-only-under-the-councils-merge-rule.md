@@ -27,7 +27,7 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - Out of scope: an instructor's edit of the pull request's title or body, or of somebody else's comment, which P2 does not treat as instructions; words written elsewhere; and words written between the last read and the send.
 - One merge is sent for a head at most. After a restart or a lost answer the coordinator reads the pull request and records what it finds. It never sends a second merge.
 - The merge queue has two exceptions to that (`docs/specs/merge-queue.md`, "The merge"). The coordinator writes `queue-refused` for every merge GitHub refuses in the queue, and never sends a head again after a refusal or a lost answer by itself, except in the first case here:
-  - The refusal came because the default branch's tip had moved since the last read. Nothing merged, the pull request keeps its place, and the same head may be sent again for a later candidate. The coordinator decides this when the refusal arrives, so a tip that moves later does not turn another refusal into this one.
+  - The refusal came because the default branch's tip had moved since the last read, or because GitHub no longer says the pull request is mergeable. Nothing merged, the pull request keeps its place, and it is read again on the next pass, where the same head may be sent again or goes back to its session for a conflict. The coordinator decides this when the refusal arrives, so a tip that moves later does not turn another refusal into this one. A pull request that cannot be read then counts as this one too, because the next pass reads it again before it sends. A tip that cannot be read then does not, and GitHub's words decide.
   - After any other refusal, or a lost answer, the queue holds the head, and the hold outlives the pull request leaving the queue. When a person's press names that hold, the same head may join again and be sent again.
 - A project that merges under `autonomy: merge` has neither exception.
 - A person's merge from the Flow board is unchanged.
@@ -41,4 +41,4 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - `crates/foundryd/src/factory/ledger/steps.rs`: `MergeSent`, `MergeHeld`, `MergeRecorded`, `MergeCommented`, `QueueRefused`, `QueueHeld`
 - `crates/foundryd/src/factory/runs/feedback.rs`: `waiting`
 - `crates/foundryd/src/factory/runs/merging.rs`: `advance`, `send`, `recover`, `merged_by_the_factory`, `written`
-- `crates/foundryd/src/factory/queue/drive/merge.rs`: `merge`, `judged_again`, `lands_as_tested`
+- `crates/foundryd/src/factory/queue/drive/merge.rs`: `merge`, `refused`, `judged_again`
