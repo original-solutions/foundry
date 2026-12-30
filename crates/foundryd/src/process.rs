@@ -230,7 +230,7 @@ pub async fn output_within(
         Ok(child) => child,
         Err(error) => return Some(Err(error)),
     };
-    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let mut group = KillGroupOnDrop(child.id().and_then(|pid| i32::try_from(pid).ok()));
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let waited = tokio::time::timeout(limit, async {
@@ -247,9 +247,12 @@ pub async fn output_within(
     })
     .await;
     match waited {
-        Ok(output) => Some(output),
+        Ok(output) => {
+            group.0 = None;
+            Some(output)
+        }
         Err(_) => {
-            kill_all(child, group).await;
+            kill_all(child, group.0.take()).await;
             None
         }
     }
