@@ -21,9 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, CODEX_OPEN, CODEX_SHUT, ClaudeCode,
-    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
-    Provider, SessionKeys,
+    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, CliUpdate, FactoryBody,
+    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -366,7 +365,7 @@ impl CodexWatch {
                 version: Some(read.version.clone()),
                 models: read.models.clone().unwrap_or_default(),
                 seat: read.seat.clone(),
-                build: offered(&read.build, CODEX_OPEN.builds),
+                build: read.build.clone(),
                 signed_in: None,
             })
             .collect()
@@ -384,16 +383,6 @@ fn note(unable: &mut Option<String>, now: &AgentCan, again: &str, cannot: &str) 
     if unable.as_ref() != Some(&why) {
         tracing::warn!(%why, "{cannot}");
         *unable = Some(why);
-    }
-}
-
-fn offered(build: &AgentCan, open: bool) -> AgentCan {
-    if open || !build.can {
-        return build.clone();
-    }
-    AgentCan {
-        can: false,
-        why: Some(CODEX_SHUT.to_owned()),
     }
 }
 
@@ -4426,23 +4415,6 @@ pub(crate) mod tests {
             why: None,
         };
 
-        #[test]
-        fn a_build_that_passed_its_check_is_offered_only_once_builds_are_open() {
-            assert_eq!(offered(&CAN, true), CAN);
-            let shut = AgentCan {
-                can: false,
-                why: Some("This build cannot run Codex yet.".to_owned()),
-            };
-            assert_eq!(offered(&CAN, false), shut);
-            let failed = AgentCan {
-                can: false,
-                why: Some("no namespace".to_owned()),
-            };
-            for open in [false, true] {
-                assert_eq!(offered(&failed, open), failed);
-            }
-        }
-
         fn codex(version: &str, models: Vec<AgentHeldModel>) -> AgentHeld {
             AgentHeld {
                 provider: Provider::Codex,
@@ -4453,7 +4425,7 @@ pub(crate) mod tests {
                     why: None,
                 },
                 build: if cfg!(target_os = "linux") {
-                    offered(&CAN, CODEX_OPEN.builds)
+                    CAN
                 } else {
                     AgentCan {
                         can: false,
