@@ -40,6 +40,11 @@ describe("marks", () => {
     expect(marks("billing-api", ["bill", "lling", "-api"])).toEqual([{ text: "billing-api", hit: true }]);
   });
 
+  it("keeps the whole of a word's mark when another word sits inside it", () => {
+    expect(marks("billing", ["billing", "ill"])).toEqual([{ text: "billing", hit: true }]);
+    expect(marks("billing", ["ill", "billing"])).toEqual([{ text: "billing", hit: true }]);
+  });
+
   it("leaves the text whole when nothing typed is in it", () => {
     expect(marks("fix login", [])).toEqual([{ text: "fix login", hit: false }]);
     expect(marks("fix login", ["zzz"])).toEqual([{ text: "fix login", hit: false }]);
@@ -109,6 +114,12 @@ describe("clip", () => {
     expect(clip(reason, ["webhooks"])).toBe("…tests/webhooks_test.rs::retries_after_503 timed out");
     expect(clip(reason, ["gate"])).toBe(reason);
     expect(clip("billing-api", ["zzz"])).toBe("billing-api");
+  });
+
+  it("starts near the earliest of several words, in whatever order they were typed", () => {
+    const reason = "Stuck · The gate failed 3 times: tests/webhooks_test.rs::retries_after_503 timed out";
+    expect(clip(reason, ["webhooks", "gate"])).toBe(reason);
+    expect(clip(reason, ["gate", "webhooks"])).toBe(reason);
   });
 
   it("counts the place of a word in the letters as written", () => {

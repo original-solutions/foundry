@@ -41,6 +41,13 @@ describe("findSkills", () => {
     ]);
   });
 
+  it("keeps the whole of a word's mark when another word sits inside it", () => {
+    expect(marks("release notes", ["release", "le"])).toEqual([
+      { text: "release", hit: true },
+      { text: " notes", hit: false },
+    ]);
+  });
+
   it("gives the text as one unmarked part for no words or no place found", () => {
     expect(marks("release notes", [])).toEqual([{ text: "release notes", hit: false }]);
     expect(marks("release notes", ["wcag"])).toEqual([{ text: "release notes", hit: false }]);
