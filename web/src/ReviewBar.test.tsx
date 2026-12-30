@@ -1,5 +1,5 @@
 import { act, fireEvent, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Change, Refusal } from "./reviewDiff";
 import { ReviewBar } from "./ReviewBar";
@@ -159,6 +159,28 @@ describe("ReviewBar", () => {
       expect(submit().disabled).toBe(true);
       await act(async () => fireEvent.click(submit()));
       expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it("gives the focus to Discard when a refused save comes back to a locked bar", async () => {
+      let finish: (r: Refusal[]) => void = () => {};
+      let lock: () => void = () => {};
+      function Locking() {
+        const [access, setAccess] = useState<Access>({ editable: true });
+        useEffect(() => {
+          lock = () => setAccess(locked);
+        }, []);
+        return <ReviewBar changes={[runs, paused]} onSave={() => new Promise((resolve) => (finish = resolve))} onDiscard={() => {}} stale={[]} access={access} />;
+      }
+      await renderApp(<Locking />);
+      await screen.findByRole("region", { name: "Unsaved changes" });
+      submit().focus();
+      fireEvent.click(submit());
+      act(() => lock());
+      submit().blur();
+      expect(document.activeElement).toBe(document.body);
+      await act(async () => finish([{ key: "max_runs", message: "Too many" }]));
+      expect(submit().disabled).toBe(true);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Discard" }));
     });
   });
 
