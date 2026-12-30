@@ -223,6 +223,12 @@ describe("UpdateChecklist", () => {
       says(/^Failed: could not point current/);
     });
 
+    it("7. Failed, not Already changed, for a 423 because an agent CLI is being updated there", async () => {
+      await installed((c) => c.answer({ status: 423, json: { error: "Codex is being updated on this machine. Install the release once that has ended." } }));
+      says(/^Failed: Codex is being updated on this machine\. Install the release once that has ended\.$/);
+      expect(within(row("laptop")).queryByText(/is ready now/)).toBeNull();
+    });
+
     it("7. Failed, not Not sent, for a 404", async () => {
       await installed((c) => c.answer({ status: 404, json: { error: "no route" } }));
       says(/^Failed: no route/);

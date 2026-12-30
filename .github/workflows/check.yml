@@ -2,33 +2,69 @@
 # gate's Rust commands again on macOS, where the factory gates. The commands are
 # factory.provision and factory.gate in .dw/config.yml: tests in crates/foundryd/src/factory/config.rs
 # fail when one is missing here or in the setup action, or when a job's cargo-nextest version
-# differs. Every job starts with factory.provision (.github/actions/setup), except its
-# cargo-nextest install: the jobs that run nextest take the same version from install-action.
+# differs. Each job that builds Rust starts with factory.provision (.github/actions/setup) when its
+# flag is true, except its cargo-nextest install: the jobs that run nextest take the same version
+# from install-action. The changes and web jobs provision nothing.
 # Each job's check name, one per matrix entry, is listed in factory.required_checks there too: a
 # test in crates/foundryd/src/factory/config.rs fails when the two lists differ.
 #
-#   lint     cargo fmt --all --check, cargo clippy
-#   test     cargo nextest run --workspace, split over four runners (keeps total Linux jobs per run
-#            at eight so two concurrent runs fit inside GitHub's 20-runner cap with less queueing);
-#            the doc tests (cargo test --workspace --doc), which nextest does not run, are in e2e
+#   changes  reads which paths a pull request or a queue candidate changed and sets one flag for
+#            each suite below. A suite whose flag is false still runs and succeeds, on Linux, with
+#            one echo step, because the factory reads a skipped check as missing: so no job here
+#            has an `if:`, its steps do. A suite's flag covers the files outside its folder that
+#            its tests read, too, and a deleted or moved file sets web and e2e whatever its path,
+#            because web/guide.test.ts checks that the paths README.md and docs/specs/README.md
+#            name exist. Every flag is true on a push to main, when the base cannot be read, when a
+#            file that every suite depends on changed, and when a check did not pass on the commit
+#            the change is built on, or none ran there: a suite with nothing to do would succeed on
+#            top of a failure it never saw, and the merge queue would merge it. For the same reason
+#            every flag is true while that commit is main's tip and a check in CHECKS has not passed
+#            on it: the queue does not rebuild a change on the tip when the tip fails later. It does
+#            rebuild one that is built on a candidate that fails, so that one is narrowed. A check
+#            that has not started counts as not passed: until this job ends, GitHub lists no other
+#            check of a commit.
+#            Tests in crates/foundryd/src/factory/config.rs run its script. They fail when its
+#            module lists differ from the ones macos-check and release-cfg test, when CHECKS differs
+#            from factory.required_checks, and when no flag is set for: a file outside crates/ that
+#            a Rust test names through include_str!, include_bytes! or CARGO_MANIFEST_DIR; a file
+#            that docs/code-map.md or an ADR names; one of the daemon files the web tests read; a
+#            path that README.md or docs/specs/README.md names, when it is deleted. They also fail
+#            when a daemon source file that names target_os = "macos" or not(target_os = "linux")
+#            does not set macos. No test finds any other file that a web or e2e test reads from
+#            outside web/: add it to the web or e2e rule by hand
+#   lint     cargo fmt --all --check, cargo clippy, and cargo check of the foundryd library's tests
+#            as macos-check builds them, under the macos_check cfg: a change that sets rust and not
+#            macos could break that build, which fails the same way on Linux
+#   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
+#            run are in progress at once, as changes ends before the others start, so two
+#            concurrent runs fit inside GitHub's 20-runner cap with less queueing); the doc tests
+#            (cargo test --workspace --doc), which nextest does not run, are in e2e
 #   web      npm --prefix web run check
 #   macos-check  cargo clippy on the macOS targets, and the tests of the code that behaves
-#            differently on macOS, on one macOS runner. Clippy covers every #[cfg(target_os =
-#            "macos")] line (Linux lint already clippies --workspace --all-targets). The tests are
-#            the foundryd library modules that hold such code or drive processes and terminals
-#            (MACOS_MODULES), the daemon, cli, service and update test binaries, and the holder's
-#            tests; the rest (including platform-neutral foundry-proto) run in the test job. A
-#            module that gains macOS-only code joins MACOS_MODULES. The job sets the macos_check
-#            cfg, which leaves the tests of the factory and api modules out of the build:
-#            MACOS_MODULES selects none of them, and compiling them made the runner swap. A new test
-#            module or test-only helper in those two folders carries #[cfg(not(macos_check))] on the
-#            line under its #[cfg(test)], unless code outside them uses it (docs/adr/0163). Tests in
-#            crates/foundryd/src/factory/config.rs fail when code this job tests carries the cfg.
-#            One job, not a matrix: the free plan runs at most five macOS jobs at once across every
-#            pull request. Its name matches no release.yml job: required check names must be unique
-#            across workflows
+#            differently on macOS, on one macOS runner, or on Linux with nothing to do when the
+#            macos flag is false. Clippy covers every #[cfg(target_os = "macos")] line outside the
+#            library's own tests, which only the tests' build compiles (Linux lint already clippies
+#            --workspace --all-targets). The tests are the foundryd library
+#            modules that hold such code or drive processes and terminals (MACOS_MODULES), the
+#            daemon, cli, service and update test binaries, and the holder's tests; the rest
+#            (including platform-neutral foundry-proto) run in the test job. A module that gains
+#            macOS-only code joins MACOS_MODULES in this job and in changes, or, when its tests need
+#            not run on macOS, MACOS_CODE in changes, so that this job builds it. The job sets the
+#            macos_check cfg, as one step of lint does and nothing else may, which leaves the tests
+#            of the factory and api modules out of the build: MACOS_MODULES selects none of them,
+#            and compiling them made the runner swap. A new test module or test-only helper in those
+#            two folders carries
+#            #[cfg(not(macos_check))] on the line under its #[cfg(test)], unless code outside them
+#            uses it (docs/adr/0163). Tests in crates/foundryd/src/factory/config.rs fail when code
+#            this job tests carries the cfg. One job, not a matrix: the free plan runs at most five
+#            macOS jobs at once across every pull request. Its name matches no release.yml job:
+#            required check names must be unique across workflows
 #
-# Three things are CI only and not in factory.gate:
+# Four things are CI only and not in factory.gate: the macos-check job, one step of the lint job,
+# and the release-cfg and e2e jobs.
+#
+# The lint step runs cargo check -p foundryd --lib --profile test --locked under the macos_check
+# cfg, so that a change that skips macos-check cannot break its build unseen (docs/adr/0163).
 #
 # The release-cfg job runs the foundryd library tests that branch on debug_assertions
 # (daemon, tailscale and secrets) with debug assertions off, as in a release build, to prove such a
@@ -72,20 +108,131 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      rust: ${{ steps.flags.outputs.rust }}
+      web: ${{ steps.flags.outputs.web }}
+      e2e: ${{ steps.flags.outputs.e2e }}
+      release_cfg: ${{ steps.flags.outputs.release_cfg }}
+      macos: ${{ steps.flags.outputs.macos }}
+    steps:
+      # Every commit, to find the merge base, and no file contents: only paths are compared.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: set a flag for each suite the changed paths can break
+        id: flags
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          # Each name also covers the paths that start with it: daemon is daemon.rs and daemon/.
+          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
+          # These hold code only macOS builds or runs, but macos-check does not run their tests.
+          MACOS_CODE: accounts|storage|test_env
+          MACOS_TESTS: daemon|cli|service|update|holder
+          RELEASE_CFG_MODULES: daemon|tailscale|secrets
+          CHECKS: changes|lint|test (1)|test (2)|test (3)|test (4)|release-cfg (1)|e2e|web|macos-check
+        run: |
+          base='' head='' paths='' deleted='' all=false
+          unfinished() {
+            sed -n 's/^pending //p' <<<"$checks"
+            tr '|' '\n' <<<"$CHECKS" | while IFS= read -r name; do
+              grep -qxF "success $name" <<<"$checks" || echo "$name"
+            done
+          }
+          case "$EVENT:$REF" in
+            pull_request:*) base=$PR_BASE head=$PR_HEAD ;;
+            # A queue candidate is one commit on top of the tip, or of the candidate before it.
+            push:refs/heads/foundry-queue/*) base=$SHA^ head=$SHA ;;
+          esac
+          # --no-renames lists a moved file's old path too.
+          if [ -z "$base" ] || [ -z "$head" ] ||
+            ! paths=$(git diff --name-only --no-renames -z "$base...$head" -- | tr '\0' '\n') ||
+            ! deleted=$(git diff --name-only --no-renames --diff-filter=D "$base...$head" --); then
+            echo "no base to compare with: every suite runs"
+            all=true
+          # 15368 is GitHub Actions, the app whose checks the factory reads.
+          elif ! built_on=$(git merge-base "$base" "$head") ||
+            ! checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$built_on/check-runs?per_page=100&filter=latest&app_id=15368" \
+              --jq '.check_runs[] | (.conclusion // "pending") + " " + .name'); then
+            echo "the checks of the commit this is built on cannot be read: every suite runs"
+            all=true
+          elif grep -qvE '^(success|pending) ' <<<"$checks"; then
+            echo "a check did not pass, or none ran, on $built_on, which this is built on: every suite runs"
+            all=true
+          elif [ "$(git rev-parse -q --verify refs/remotes/origin/main || echo "$built_on")" = "$built_on" ] &&
+            [ -n "$(unfinished)" ]; then
+            echo "not every check has passed yet on main's tip $built_on, which this is built on: every suite runs"
+            all=true
+          fi
+          touches() { grep -qE "^($1)" <<<"$paths"; }
+          if touches '(.*/)?Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.config/nextest\.toml$|\.github/|\.dw/config\.yml$'; then
+            echo "a file every suite depends on changed: every suite runs"
+            all=true
+          fi
+          flag() {
+            if [ "$all" = true ] || touches "$2"; then
+              echo "$1=true"
+            else
+              echo "$1=false"
+            fi | tee -a "$GITHUB_OUTPUT"
+          }
+          shared='crates/foundry-(proto|holder|fake-agent)/'
+          # The Rust tests also read the web's shared cases and generated files, some documents, both
+          # index pages (README.md and docs/specs/README.md), and every file that the ADRs and
+          # docs/code-map.md name. The web tests also read every Markdown page, the guide's images,
+          # the flow board's reference and three daemon files.
+          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok)\.md$)'
+          web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
+          if [ -n "$deleted" ]; then
+            web='.*'
+          fi
+          flag rust "$rust"
+          flag web "$web"
+          flag e2e "$rust|$web|docs/specs/(flow-board|ai-accounts)/"
+          flag release_cfg "$shared|crates/foundryd/src/($RELEASE_CFG_MODULES)"
+          flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES|$MACOS_CODE)|crates/foundryd/tests/($MACOS_TESTS)"
+
   lint:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.rust == 'false'
+        run: echo "No changed path sets the rust flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.rust == 'true'
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        if: needs.changes.outputs.rust == 'true'
       - name: cargo fmt --all --check
+        if: needs.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo check on the library tests macos-check builds
+        if: needs.changes.outputs.rust == 'true'
+        env:
+          RUSTFLAGS: --cfg macos_check
+        run: cargo check -p foundryd --lib --profile test --locked
 
   test:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -93,19 +240,27 @@ jobs:
       matrix:
         partition: [1, 2, 3, 4]
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.rust == 'false'
+        run: echo "No changed path sets the rust flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.rust == 'true'
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        if: needs.changes.outputs.rust == 'true'
         with:
           save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        if: needs.changes.outputs.rust == 'true'
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
+        if: needs.changes.outputs.rust == 'true'
         run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
 
   release-cfg:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -113,82 +268,117 @@ jobs:
       matrix:
         partition: [1]
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.release_cfg == 'false'
+        run: echo "No changed path sets the release_cfg flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.release_cfg == 'true'
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        if: needs.changes.outputs.release_cfg == 'true'
         with:
           save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        if: needs.changes.outputs.release_cfg == 'true'
         with:
           tool: cargo-nextest@0.9.151
       # The library tests start the holder and the fake agent built beside them.
       - name: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
+        if: needs.changes.outputs.release_cfg == 'true'
         run: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run --cargo-profile release-cfg on debug_assertions modules
+        if: needs.changes.outputs.release_cfg == 'true'
         run: cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked -E 'test(/^(daemon|tailscale|secrets)::/)'
 
   e2e:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.e2e == 'false'
+        run: echo "No changed path sets the e2e flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.e2e == 'true'
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        if: needs.changes.outputs.e2e == 'true'
       - name: npm --prefix web run e2e
+        if: needs.changes.outputs.e2e == 'true'
         run: npm --prefix web run e2e
       - name: upload the browser test's traces
-        if: failure()
+        if: failure() && needs.changes.outputs.e2e == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-test-results
           path: web/test-results
           if-no-files-found: ignore
       - name: cargo test --workspace --doc --locked
+        if: needs.changes.outputs.e2e == 'true'
         run: cargo test --workspace --doc --locked
 
   web:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.web == 'false'
+        run: echo "No changed path sets the web flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.web == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: needs.changes.outputs.web == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: npm --prefix web ci
+        if: needs.changes.outputs.web == 'true'
         run: npm --prefix web ci
       - name: npm --prefix web run build
+        if: needs.changes.outputs.web == 'true'
         run: npm --prefix web run build
       - name: npm --prefix web run check
+        if: needs.changes.outputs.web == 'true'
         run: npm --prefix web run check
 
   macos-check:
-    runs-on: macos-15
+    needs: changes
+    runs-on: ${{ needs.changes.outputs.macos == 'true' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:
       RUSTFLAGS: --cfg macos_check
     steps:
+      - name: nothing this job checks changed
+        if: needs.changes.outputs.macos == 'false'
+        run: echo "No changed path sets the macos flag, so there is nothing to check."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.outputs.macos == 'true'
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        if: needs.changes.outputs.macos == 'true'
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        if: needs.changes.outputs.macos == 'true'
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo clippy on the macOS targets
+        if: needs.changes.outputs.macos == 'true'
         run: >-
           cargo clippy -p foundryd -p foundry-holder --lib --bins
           --test daemon --test cli --test service --test update --test holder
           --locked -- -D warnings
       # The tests start the holder and the fake agent built beside them.
       - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
+        if: needs.changes.outputs.macos == 'true'
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run on the macOS-sensitive tests
+        if: needs.changes.outputs.macos == 'true'
         env:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
         run: >-

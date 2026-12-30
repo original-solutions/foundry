@@ -272,7 +272,7 @@ fn target(path: &str) -> Option<Target> {
             "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back" | "unsettle"
             | "forget",
         ] => Some(Target::Session(SessionId(id.parse().ok()?))),
-        ["machines", id, "update"]
+        ["machines", id, "update" | "cli-update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage" | "storage" | "cleanups"]
@@ -1607,6 +1607,22 @@ mod tests {
         }
     }
 
+    mod cli_update {
+        use super::*;
+
+        #[test]
+        fn an_agent_clis_update_is_carried_to_the_machine_it_names() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/cli-update");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), BODY_LIMIT);
+            assert!(!carries(&format!("{path}/more")));
+            assert!(!carries("/api/machines/not-an-id/cli-update"));
+        }
+    }
+
     mod key_accounts {
         use super::*;
 
@@ -2560,6 +2576,35 @@ mod tests {
                     let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
                     assert!(answers.iter().all(|(status, _)| *status == 202));
                     assert_eq!(heard.len(), 2);
+                }
+            }
+
+            mod cli_update {
+                use foundry_proto::messages::CLI_UPDATE_SINCE;
+
+                use super::*;
+
+                async fn update_at(protocol: u16) -> ((u16, serde_json::Value), usize) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let path = format!("/api/machines/{owner}/cli-update");
+                    let answer = start_on(&calling, &path, r#"{"provider":"codex"}"#).await;
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().len();
+                    (answer, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn is_503_for_an_older_machine_and_never_sent() {
+                    let ((status, body), heard) = update_at(CLI_UPDATE_SINCE - 1).await;
+                    assert_eq!((status, heard), (503, 0), "{body}");
+                    let error = body["error"].as_str().unwrap();
+                    assert!(error.contains("vps runs an older Foundry"), "{error}");
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn is_sent_to_a_machine_at_the_constant() {
+                    let (_, heard) = update_at(CLI_UPDATE_SINCE).await;
+                    assert_eq!(heard, 1);
                 }
             }
 
