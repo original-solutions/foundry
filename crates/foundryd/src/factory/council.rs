@@ -3480,10 +3480,12 @@ mod tests {
 
         use super::*;
 
-        const RULES: [&str; 4] = [
-            "- One defect is one finding. When several ids name the same defect, keep the lowest id that is open or was given in turn 1, and leave the others off both the FINDING lines and the STILL-OPEN line.\n",
+        const RULES: [&str; 6] = [
+            "- Give zero to 20 FINDING lines. Each text is at most 500 characters. A finding the body file lists as open keeps its id, unless a rule below leaves that id out; any other is `new`, unless turn 1 already gave it an id.\n",
+            "- The STILL-OPEN line names each open finding of the body file that the diff still does not fix, unless a rule below leaves its id out, or `none`. Give it whenever the body file lists an open finding.\n",
+            "- One defect is one finding. When several ids name the same defect, keep the lowest id that is open or was given in turn 1, and leave the others off both the FINDING lines and the STILL-OPEN line. An open id whose text is no longer wholly true of the diff is never the one to keep, even when it is the lowest.\n",
             "- A finding's text states the defect itself. It never names another finding's id, and never says only that you agree.\n",
-            "- Before you keep an open finding from an earlier review, check it against the diff as it is now. When its text is still true, keep its id. When only part of the defect is left, or the text describes an earlier commit, leave the old id out and raise what is left as `new`, in current words.\n",
+            "- Before you keep an open finding from an earlier review, check it against the diff as it is now. When its text is still true, keep its id. When only part of the defect is left, or the text describes an earlier commit, leave the old id out and raise what is left as `new`, in current words. When turn 1 already gave what is left an id, use that id on a FINDING line instead of `new`.\n",
             "- Never raise a finding whose text is still true again as `new` only to reword it.\n",
         ];
 
@@ -3597,6 +3599,58 @@ mod tests {
                 "Open findings:\n\n\
                  - c1 | - | a failed save loses the row\n\
                  - c4 | src/read.rs:7 | the read has no test\n\n\
+                 Outcome: the council found open findings."
+            );
+        }
+
+        #[test]
+        fn what_is_left_of_a_stale_finding_keeps_the_id_turn_one_gave_it_and_the_stale_one_closes()
+        {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "neither the save nor the read has a test"),
+                    saved(1, &["c1"], &[], &[]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let says = |id: &str| {
+                let found = format!("FINDING: {id} | src/read.rs:7 | the read has no test");
+                block(&[
+                    "COUNCIL-READY: no",
+                    "WIN: high",
+                    "RISK: low",
+                    &found,
+                    "STILL-OPEN: none",
+                ])
+            };
+            let first = parse(&says("new"), &Ids::new(&record, &[])).unwrap();
+            let (turn_one, next_free) = number(&[first], record.next_free());
+            let last = parse(&says("c2"), &Ids::new(&record, &owned(&["c2"]))).unwrap();
+            let steps = complete(
+                &record,
+                &Completed {
+                    review: 2,
+                    head: NEXT.to_owned(),
+                    base: BASE.to_owned(),
+                    given_closed: record.closed(),
+                    next_free,
+                    passed_in_turn_one: false,
+                    turn_one: turn_one[0].findings.clone(),
+                    seats: vec![last; 3],
+                },
+            );
+            write(&ledger, &attempt(1), &steps);
+
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.open(), ["c2"]);
+            assert_eq!(after.closed(), ["c1"]);
+            assert_eq!(
+                listed(&after),
+                "Open findings:\n\n\
+                 - c2 | src/read.rs:7 | the read has no test\n\n\
                  Outcome: the council found open findings."
             );
         }
