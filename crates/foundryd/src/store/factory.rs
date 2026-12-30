@@ -2433,6 +2433,26 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     Ok(from_sql(version))
 }
 
+pub(super) fn own_factory_version(db: &Db) -> Result<u64, StoreError> {
+    let version: Option<i64> = db
+        .read("SELECT version FROM own_factory_version")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(version.map_or(0, from_sql))
+}
+
+pub(super) fn raise_own_factory_version(
+    tx: &Transaction<'_>,
+    version: u64,
+) -> Result<(), StoreError> {
+    tx.prepare_cached(
+        "INSERT INTO own_factory_version (only, version) VALUES (1, ?1)
+         ON CONFLICT (only) DO UPDATE SET version = MAX(version, excluded.version)",
+    )?
+    .execute([to_sql("version", version)?])?;
+    Ok(())
+}
+
 fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {
     let mut touched = Touched::RunEvents;
     for body in bodies {

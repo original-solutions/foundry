@@ -500,6 +500,23 @@ impl Store {
         self.db.write(Touched::Local, next_own_version)
     }
 
+    pub fn raise_own_versions(&mut self, records: u64, factory: u64) -> Result<bool, StoreError> {
+        let own: i64 = self
+            .db
+            .read("SELECT version FROM own_version")?
+            .query_row([], |row| row.get(0))?;
+        if records <= from_sql(own) && factory <= factory::own_factory_version(&self.db)? {
+            return Ok(false);
+        }
+        let records = to_sql("version", records)?;
+        self.db.write(Touched::Local, |tx| {
+            tx.prepare_cached("UPDATE own_version SET version = MAX(version, ?1)")?
+                .execute([records])?;
+            factory::raise_own_factory_version(tx, factory)
+        })?;
+        Ok(true)
+    }
+
     pub fn write_own(
         &mut self,
         make: impl FnOnce(u64) -> AnyRecord,

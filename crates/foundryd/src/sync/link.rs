@@ -641,7 +641,43 @@ async fn hello(
         factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
         newer_kinds,
     };
+    raise_own_versions(inner, &open).await?;
     Ok((open, catching))
+}
+
+const UNUSABLE_VERSION: u64 = 1 << 53;
+
+async fn raise_own_versions(inner: &Inner, open: &Open) -> Result<(), String> {
+    let peer = open.peer;
+    let usable = |kind: &str, version: u64| {
+        if version < UNUSABLE_VERSION {
+            return version;
+        }
+        tracing::warn!(
+            "sync: {peer} says it holds this machine's {kind} up to version {version}, which is too high to use"
+        );
+        0
+    };
+    let held = open.newer_kinds.map_or(0, |newer| newer.held);
+    let records = usable("records", open.sent);
+    let factory = usable("factory records", open.factory_sent.max(held));
+    let raised = on_store(&inner.store, move |store| {
+        store.raise_own_versions(records, factory)
+    })
+    .await;
+    match raised {
+        Ok(true) => tracing::warn!(
+            "sync: {peer} holds newer records of this machine than its store: records up to version {records}, factory records up to {factory}; this machine now writes above them"
+        ),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(
+                "sync: cannot raise the versions this machine writes above those {peer} holds: {error}"
+            );
+            return Err("this machine cannot raise the versions it writes".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// This machine's hello in `protocol`: the P1 versions it holds, the factory versions, and what
