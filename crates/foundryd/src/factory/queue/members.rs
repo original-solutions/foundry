@@ -23,7 +23,6 @@ pub struct Queues {
     pub(super) shown: BTreeMap<RunId, RunQueue>,
     pub(super) faults: BTreeMap<String, String>,
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
-    pub(super) branch: Option<String>,
     pub(super) closed: Option<u64>,
     pub(super) judged_under: Option<u64>,
     pub(super) orders: Orders,

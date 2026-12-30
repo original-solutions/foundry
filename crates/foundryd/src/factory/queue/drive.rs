@@ -174,7 +174,6 @@ impl Driver<'_, '_> {
         let project = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {
             Ok(project) => {
                 self.settled("project", Ok(()))?;
-                self.ctx.reads().queue.branch = Some(project.branch.clone());
                 project
             }
             Err(stopped) => {
