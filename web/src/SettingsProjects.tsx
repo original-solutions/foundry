@@ -717,7 +717,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     return seeded ? from[keyFollows(pid, setting)] === true : equalsDefault(pid, setting, from);
   };
   const inherits = (pid: string, setting: Setting) => followsIn(pid, setting, values) && !opened.has(settingKey[setting](pid));
-  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && followsIn(p.id, setting, now)).length;
+  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && (followsIn(p.id, setting, now) || (followed(setting) && equalsDefault(p.id, setting, values)))).length;
   const overridesOf = (pid: string, from: Values = now) => SETTINGS.filter((s) => !followsIn(pid, s, from));
   const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id).length > 0).length;
   const markOf = (key: string) => changeMark({ changed: changes.some((c) => c.key === key), stale: stale.includes(key) });

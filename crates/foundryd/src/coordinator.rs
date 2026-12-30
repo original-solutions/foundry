@@ -11643,6 +11643,48 @@ mod tests {
         }
 
         #[test]
+        fn an_override_that_equals_a_changed_default_follows_it_and_one_on_an_unchanged_default_stays()
+         {
+            let (p, q) = (on_github(7, "p"), on_github(8, "q"));
+            let held = held_with(
+                &[
+                    (
+                        p.clone(),
+                        factory(&["bot"], true, Priority::Low, Follows::default()),
+                    ),
+                    (
+                        q.clone(),
+                        factory(&["bot"], true, Priority::High, Follows::default()),
+                    ),
+                ],
+                defaults("bot", true, Priority::High),
+            );
+            let next = numbered(
+                &held,
+                &set_defaults(defaults("bot", true, Priority::Low)),
+                id(A),
+            );
+            assert_eq!(
+                factory_of(&next, &p),
+                factory(
+                    &["bot"],
+                    true,
+                    Priority::Low,
+                    Follows {
+                        login: false,
+                        on: false,
+                        priority: true
+                    }
+                )
+            );
+            assert_eq!(
+                factory_of(&next, &q),
+                factory(&["bot"], true, Priority::High, Follows::default())
+            );
+            followers_hold_their_defaults(&next);
+        }
+
+        #[test]
         fn a_follower_of_a_disabled_default_is_paused_and_keeps_its_switch() {
             let p = on_github(7, "p");
             let follows = Follows {

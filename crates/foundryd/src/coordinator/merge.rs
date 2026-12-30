@@ -75,7 +75,7 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     forget_dismissed(held, &mut next, edit, me, seq);
     let at = Stamp { seq, by: me };
-    let followed = follow_seeded(held, &mut next, at)
+    let followed = follow_equal(held, &mut next, at)
         | follow_new(held, &mut next, edit, at)
         | normalize(&mut next, at);
     if followed {
@@ -179,13 +179,17 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
     }
 }
 
-fn follow_seeded(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> bool {
-    if defaults_of(held).is_some() {
-        return false;
-    }
+fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> bool {
     let Some(defaults) = defaults_of(next).cloned() else {
         return false;
     };
+    let was = defaults_of(held);
+    if was == Some(&defaults) {
+        return false;
+    }
+    let login_changed = was.is_none_or(|was| !was.login.eq_ignore_ascii_case(&defaults.login));
+    let on_changed = was.is_none_or(|was| was.on != defaults.on);
+    let priority_changed = was.is_none_or(|was| was.priority != defaults.priority);
     let mut any = false;
     for project in next.projects.clone() {
         let factory = next
@@ -196,11 +200,12 @@ fn follow_seeded(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) ->
         let held = factory.follows;
         let follows = Follows {
             login: held.login
-                || factory.logins.is_empty()
-                || (factory.logins.len() == 1
-                    && factory.logins[0].eq_ignore_ascii_case(&defaults.login)),
-            on: held.on || factory.enabled() == defaults.on,
-            priority: held.priority || factory.priority == defaults.priority,
+                || (login_changed
+                    && (factory.logins.is_empty()
+                        || (factory.logins.len() == 1
+                            && factory.logins[0].eq_ignore_ascii_case(&defaults.login)))),
+            on: held.on || (on_changed && factory.enabled() == defaults.on),
+            priority: held.priority || (priority_changed && factory.priority == defaults.priority),
         };
         if follows == factory.follows {
             continue;

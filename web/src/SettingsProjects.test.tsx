@@ -1322,6 +1322,12 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(within(block("foundry")).getByText("0 overrides · 5 inherited settings")).toBeDefined();
   });
 
+  it("counts an override that equals the new default among the projects that follow it", async () => {
+    await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, priority: "high", follows: { login: true, on: true, priority: false } }, p2: { ...both.p2, login: "bot", logins: ["bot"], follows: following } } });
+    fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "high" } });
+    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · All projects priority (2 projects follow) Normal → High"]);
+  });
+
   it("saves a changed model or effort default with the fleet's settings, and no project defaults", async () => {
     const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(200, { settings: { ...FACTORY_DEFAULTS, model: "sonnet", effort: "max" } }) });
     await show();
