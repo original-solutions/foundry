@@ -195,9 +195,7 @@ use crate::factory::worker::{
     LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
-use crate::factory::{
-    ActingCoordinator, Answering, Leased, Leases, Missing, github_repo, on_github_https, status,
-};
+use crate::factory::{ActingCoordinator, Answering, Leased, Leases, Missing, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken};
 use crate::lock::lock;
 use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
@@ -3775,14 +3773,9 @@ async fn project_factory(
         .map(|defaults| defaults.login.clone());
     let mut default_login = None;
     let logins = match named {
-        named if !named.is_empty() => {
-            if edit.on && !held.on && !on_github_https(&held_project.repo) {
-                return Err(refused_url());
-            }
-            named
-        }
+        named if !named.is_empty() => named,
         _ if !edit.on => Vec::new(),
-        _ if let Some(login) = followed_login.filter(|_| !held.on) => vec![login],
+        _ if let Some(login) = followed_login.filter(|_| follows.login || !held.on) => vec![login],
         _ => {
             // On with no login: only a turn-on takes one, the acting coordinator's default at
             // that moment (F4), which only that machine's secret store holds. So the edit is
@@ -3802,7 +3795,7 @@ async fn project_factory(
                     rules::field::LOGINS,
                 ));
             }
-            if !on_github_https(&held_project.repo) {
+            if Missing::to_be_on(&held_project.repo, &[], held.on).repo {
                 return Err(refused_url());
             }
             // Read through `secrets::try_github_default` and not `secrets::github_default`: it
@@ -8763,6 +8756,31 @@ mod view_tests {
                 assert_eq!(answer["factory"]["logins"], json!(["bot"]), "{answer}");
                 assert_eq!(answer["factory"]["follows"]["login"], json!(true));
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_project_already_on_that_is_put_on_the_default_login_takes_it_with_no_login_named()
+         {
+            let stored = ProjectFactory {
+                on: true,
+                logins: vec!["mine".into()],
+                ..Default::default()
+            };
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(stored)).await;
+            seed(&fleet);
+            let alone = &fleet[0];
+            let defaults = Some(with_defaults("ops", true, "normal"));
+            let (status, answer) = alone.post("/api/factory/settings", defaults).await;
+            assert_eq!(status, 200, "{answer}");
+            let edit = |follows: Value| json!({ "on": true, "paused": false, "follows": follows });
+            let (status, answer) = alone.post(&project_path(), Some(edit(json!({})))).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], json!("logins"), "{answer}");
+            let follow = edit(json!({ "login": true }));
+            let (status, answer) = alone.post(&project_path(), Some(follow)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["logins"], json!(["ops"]), "{answer}");
+            assert_eq!(answer["factory"]["follows"]["login"], json!(true));
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

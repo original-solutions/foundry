@@ -101,3 +101,19 @@ fn a_build_of_a_project_with_its_own_model_is_launched_on_that_model() {
         .collect();
     assert_eq!(launched, vec!["launch-model sonnet".to_owned()]);
 }
+
+#[test]
+fn the_release_manager_of_a_project_with_its_own_effort_starts_at_it() {
+    let mut rig = Rig::new();
+    fleet_on(&mut rig);
+    own(&mut rig, "", "low");
+    let asked = Mutex::new(None);
+    let effort = rig.with_world(|world, _| {
+        let settings = run_settings(world);
+        let ticket = world.book.ticket(world.project.id);
+        with_release_manager(world, &asked, &settings, ticket, 1, |asker| {
+            asker.effort.clone()
+        })
+    });
+    assert_eq!(effort, "low");
+}

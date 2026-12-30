@@ -10642,6 +10642,17 @@ mod director {
         }
 
         #[test]
+        fn a_draft_for_a_project_with_its_own_effort_starts_at_it() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|fleet| fleet.effort = "high".into());
+            rig.project_settings(|project| project.effort = "low".into());
+            started(&mut rig);
+            let sent = sends(&rig);
+            let efforts: Vec<&str> = sent.iter().map(|start| start.effort.as_str()).collect();
+            assert_eq!(efforts, ["low"]);
+        }
+
+        #[test]
         fn a_stop_ready_to_draft_is_driven_through_one_session_and_drafted() {
             let mut rig = Rig::new();
             rig.hub.comment_as(5, "ada", "mine");
@@ -25085,6 +25096,18 @@ mod a_dispute_the_arbiter_rules_on {
 
     fn gates_held(book: &Book) -> Option<u32> {
         book.lock().held.get(&project_id()).map(|held| held.gates)
+    }
+
+    #[test]
+    fn a_ruling_for_a_project_with_its_own_effort_starts_at_it() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.fleet_settings(|fleet| fleet.effort = "high".into());
+        rig.project_settings(|project| project.effort = "low".into());
+        let report = rig.pass();
+        let starts = rig.worker.inner.arbiter_starts();
+        let efforts: Vec<&str> = starts.iter().map(|start| start.effort.as_str()).collect();
+        assert_eq!(efforts, ["low"], "{report:?}");
     }
 
     #[test]

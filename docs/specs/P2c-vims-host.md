@@ -212,7 +212,7 @@ Vims's controls live on P3's Settings page. P3 moves the Projects dialog and the
   - a takeover with no record that finds the build workspace by its key and reads its source key from the workspace, and one where the gate's key cannot be recovered and the run waits and goes stuck
   - a takeover after the template moved, making the gate from the source key the first holder wrote
   - a coordinator killed between two setup commands, with the next one running neither twice
-  - turn 1 and a turn 2 sent after a failed gate: `turn:1` carries the factory's model and effort and no `--resume`, `turn:2` carries them and `--resume` with the session id from turn 1's result, and each line arrives on standard input and in no argument
+  - turn 1 and a turn 2 sent after a failed gate: `turn:1` carries the run's model and effort ([P2-factory.md](P2-factory.md)) and no `--resume`, `turn:2` carries them and `--resume` with the session id from turn 1's result, and each line arrives on standard input and in no argument
   - a turn whose start is sent twice, or whose answer is lost, started once
   - a `turn:<n>` script that exits with a failure before it makes its folder, which makes the run stuck with the script's output as the reason, spends no resume and sends no second `turn:<n>`
   - a turn whose `turn:<n>` operation has finished with no supervisor id in its folder, and one whose launch cannot be told, each waited on with no interruption spent and no next turn sent, and the run stuck once `limits.minutes` has passed

@@ -11905,6 +11905,39 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn seeding_changes_no_value_of_a_project_whose_flags_were_set_before_it() {
+            let projects = [on_github(1, "a"), on_github(2, "b"), on_github(3, "c")];
+            let (_dir, coordinator) = alone_with(&projects);
+            let mine = factory(&["ops"], true, Priority::High, Follows::ALL);
+            let bot = factory(&["bot"], true, Priority::Normal, Follows::default());
+            for (project, sent) in projects.iter().zip([mine.clone(), bot.clone(), bot]) {
+                coordinator
+                    .edit_from(
+                        None,
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(project, sent),
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert!(coordinator.keep_project_defaults().await.unwrap());
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(
+                defaults_of(&held),
+                Some(&defaults("bot", true, Priority::Normal))
+            );
+            let follows = Follows {
+                on: true,
+                ..Follows::default()
+            };
+            assert_eq!(
+                factory_of(&held, &projects[0]),
+                ProjectFactory { follows, ..mine }
+            );
+        }
+
+        #[tokio::test]
         async fn seeding_runs_once() {
             let (_dir, coordinator) = alone_with(&[on_github(1, "a")]);
             assert!(coordinator.keep_project_defaults().await.unwrap());
@@ -12636,6 +12669,46 @@ mod tests {
                         ..was
                     }
                 );
+            }
+        }
+
+        #[test]
+        fn a_default_change_on_one_side_and_a_projects_own_change_on_the_other_both_hold() {
+            let p = on_github(7, "p");
+            let was = defaults("bot", true, Priority::High);
+            let now = defaults("ops", false, Priority::Low);
+            let held = held_with(
+                &[(
+                    p.clone(),
+                    factory(&["bot"], true, Priority::High, Follows::ALL),
+                )],
+                was,
+            );
+            let own = ProjectFactory {
+                model: "haiku".into(),
+                ..factory(&["bot"], true, Priority::High, Follows::ALL)
+            };
+            let overridden = ProjectFactory {
+                model: "haiku".into(),
+                ..factory(&["mine"], true, Priority::Normal, Follows::default())
+            };
+            let following = ProjectFactory {
+                paused: true,
+                logins: vec!["ops".into()],
+                priority: Priority::Low,
+                ..own.clone()
+            };
+            for (sent, wanted) in [(own, following), (overridden.clone(), overridden)] {
+                let edited = numbered(&held, &edit_of(&p, sent), id(B));
+                let mut ahead = held.clone();
+                ahead.seq = edited.seq;
+                let changed = numbered(&ahead, &set_defaults(now.clone()), id(A));
+                for (first, second) in [(&edited, &changed), (&changed, &edited)] {
+                    let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                    assert_eq!(factory_of(&met, &p), wanted);
+                    let again = with_copy(&met, PROJECT_DEFAULTS_SINCE, changed.clone());
+                    assert_eq!(factory_of(&again, &p), wanted);
+                }
             }
         }
 

@@ -28,7 +28,7 @@ import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
-import { SettingEffort, SettingPick, SettingSelect } from "./SettingSelect";
+import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
 import { rightNow } from "./slots";
@@ -520,6 +520,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     if (!saved) continue;
     for (const setting of FOLLOWED) {
       const [key, flag] = [settingKey[setting](p.id), keyFollows(p.id, setting)];
+      if (now[flag] !== true && values[flag] === true) values[key] = values[fleetKeyOf[setting]];
       if (now[flag] === true && !(flag in edits) && key in edits && edits[key] !== now[key]) values[flag] = false;
     }
     if (keyVims(p.id) in edits) continue;
@@ -580,15 +581,18 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const sent = { ...edits };
     const land = send([...fleetKeys, ...changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)])].filter((key) => key in sent));
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
-    const followsSent = (p: Project): FollowsAsk => {
+    const taking = (p: Project) => FOLLOWED.filter((setting) => isChanged(fleetKeyOf[setting]) && isChanged(keyFollows(p.id, setting)) && values[keyFollows(p.id, setting)] === true);
+    const followsSent = (p: Project, waiting: Followed[]): FollowsAsk => {
       const named: FollowsAsk = {};
       for (const setting of FOLLOWED) {
+        if (waiting.includes(setting)) continue;
         const flag = keyFollows(p.id, setting);
         if (isChanged(flag) || now[flag] === true) named[setting] = values[flag] === true;
       }
       return named;
     };
-    const saveOne = async (p: Project): Promise<Outcome> => {
+    const saveOne = async (p: Project, waiting: Followed[]): Promise<Outcome> => {
+      const sentValue = (setting: Followed) => (waiting.includes(setting) ? now : values)[settingKey[setting](p.id)];
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
       const factoryChanged = touched(factoryKeys(p.id));
       const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
@@ -606,17 +610,17 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           outcome.factory = await saveProjectFactory(
             p.id,
             {
-              ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
-              logins: parseLogins(String(values[keyLogins(p.id)])),
+              ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, sentValue("on") === true) : { on: storedFactory.on, paused: storedFactory.paused }),
+              logins: parseLogins(String(sentValue("login"))),
               ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
               ...(touched([keyMergeQueue(p.id)]) ? { merge_queue: String(values[keyMergeQueue(p.id)]) as MergeQueue } : {}),
               ...(touched([keyReleaseManager(p.id)]) ? { release_manager: values[keyReleaseManager(p.id)] === true } : {}),
               ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyModel(p.id)) ? { model: String(values[keyModel(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyEffort(p.id)) ? { effort: String(values[keyEffort(p.id)]) } : {}),
-              ...(seeded && defaultsAccess.editable ? { follows: followsSent(p) } : {}),
+              ...(seeded && defaultsAccess.editable ? { follows: followsSent(p, waiting) } : {}),
             },
-            touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
+            touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(sentValue("priority")) as Priority) : undefined,
             { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]) },
           );
           return true;
@@ -653,11 +657,14 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         return isChanged(fleetKeyOf[setting]) && isChanged(flag) && values[flag] === false && (valueOf(p.id, setting) === String(values[fleetKeyOf[setting]])) === equalsNew;
       });
     const overrides = (p: Project, equalsNew: boolean) => overriding(p, equalsNew).length > 0;
-    const saveAll = async (these: Project[]) => Promise.all(these.map(async (p) => ({ p, result: await saveOne(p) })));
-    const before = await saveAll(changed.filter((p) => overrides(p, false)));
+    const saveAll = async (these: Project[], waitingOf: (p: Project) => Followed[] = () => []) => Promise.all(these.map(async (p) => ({ p, result: await saveOne(p, waitingOf(p)) })));
+    const before = await saveAll(
+      changed.filter((p) => overrides(p, false)),
+      taking,
+    );
     const heldUp = before.find(({ result }) => result.refusal && !result.factory);
     const fleetSaved = heldUp ? { landed: {}, refusal: { key: firstDefault(), message: `The defaults were not saved, as ${heldUp.p.name} would have followed them: its override was not saved.` } } : await saveFleet();
-    const after = await saveAll(changed.filter((p) => !overrides(p, false) || (!heldUp && overrides(p, true))));
+    const after = await saveAll(changed.filter((p) => !overrides(p, false) || (!heldUp && (overrides(p, true) || taking(p).length > 0))));
     const results = [...before, ...after];
     const refusals: Refusal[] = fleetSaved.refusal ? [fleetSaved.refusal] : [];
     setFleetRefusal(fleetSaved.refusal);
@@ -684,7 +691,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       if (!first || !result.refusal || result.factory || fleetSaved.refusal) continue;
       const taken = overriding(p, true);
       kept[p.id] = { ...first, follows: { ...first.follows!, ...Object.fromEntries(taken.map((setting) => [setting, true])) } };
-      for (const setting of taken) {
+      for (const setting of [...taken, ...taking(p)]) {
         delete landed[keyFollows(p.id, setting)];
         delete landed[settingKey[setting](p.id)];
       }
@@ -1073,15 +1080,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               <tr>
                 <td colSpan={7} className="px-5 pb-3">
                   <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
-                    <input
+                    <SettingInput
                       id={`${id}-${p.id}-director`}
                       aria-label={`Director login for ${p.name}`}
-                      autoComplete="off"
-                      spellCheck={false}
                       value={String(values[keyDirector(p.id)])}
                       disabled={!factoryAccess.editable}
                       onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
-                      className={`${field} font-mono`}
                     />
                     {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
                   </Row>
@@ -1145,15 +1149,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                                     </>
                                   }
                                 >
-                                  <input
+                                  <SettingInput
                                     id={`${id}-${p.id}-template`}
                                     aria-label={`Vims template for ${p.name}`}
-                                    autoComplete="off"
-                                    spellCheck={false}
                                     value={String(values[keyTemplate(p.id)])}
                                     disabled={!hostAccess.editable}
                                     onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
-                                    className={`${field} font-mono`}
                                   />
                                 </Row>
                                 <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
@@ -1163,15 +1164,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                                     </>
                                   }
                                 >
-                                  <input
+                                  <SettingInput
                                     id={`${id}-${p.id}-gate`}
                                     aria-label={`Vims gate template for ${p.name}`}
-                                    autoComplete="off"
-                                    spellCheck={false}
                                     value={String(values[keyGate(p.id)])}
                                     disabled={!hostAccess.editable}
                                     onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
-                                    className={`${field} font-mono`}
                                   />
                                 </Row>
                                 <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>

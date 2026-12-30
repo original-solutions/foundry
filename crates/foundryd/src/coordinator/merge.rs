@@ -102,12 +102,27 @@ fn own(factory: &ProjectFactory) -> (&str, &str, Follows) {
 }
 
 fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactory {
-    ProjectFactory {
+    let (theirs, unchanged) = (factory.follows, still_followed(newer, &factory));
+    let mut kept = ProjectFactory {
         model: newer.model.clone(),
         effort: newer.effort.clone(),
-        follows: still_followed(newer, &factory),
+        follows: Follows {
+            login: unchanged.login || (newer.follows.login && theirs.login),
+            on: unchanged.on || (newer.follows.on && theirs.on),
+            priority: unchanged.priority || (newer.follows.priority && theirs.priority),
+        },
         ..factory
+    };
+    if theirs.login && !newer.follows.login {
+        kept.logins.clone_from(&newer.logins);
     }
+    if theirs.on && !newer.follows.on {
+        (kept.on, kept.paused) = (newer.on, newer.paused);
+    }
+    if theirs.priority && !newer.follows.priority {
+        kept.priority = newer.priority;
+    }
+    kept
 }
 
 pub(crate) fn defaults_of(settings: &SharedSettings) -> Option<&ProjectDefaults> {
@@ -219,7 +234,7 @@ pub(crate) fn follows_next(
         [login] => login.eq_ignore_ascii_case(&defaults.login),
         _ => false,
     };
-    let held = factory.follows;
+    let held = was.map_or_else(Follows::default, |_| factory.follows);
     Follows {
         login: held.login || (login_changed && takes_login),
         on: held.on || (on_changed && factory.enabled() == defaults.on),
