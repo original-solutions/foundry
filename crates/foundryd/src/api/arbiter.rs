@@ -2042,6 +2042,18 @@ mod tests {
             assert_eq!(*lock(&phase), Phase::Stopped);
         }
 
+        #[tokio::test]
+        async fn a_verdict_reached_after_the_phase_is_stopped_never_posts() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let (job, phase) = job(&rig, Phase::Stopped);
+
+            job.run().await;
+
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(*lock(&phase), Phase::Stopped);
+        }
+
         #[test]
         fn a_job_still_ruling_with_no_stop_begins_its_post() {
             let rig = rig(Script::RunsOn);
