@@ -817,13 +817,7 @@ pub(super) fn start_refused(e: SessionError) -> ApiError {
 }
 
 async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     api.rounds.stop(id);
     api.arbiters.stop(id);
     api.councils.stop(id);
@@ -852,13 +846,7 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     if !is_commit_id(&ask.review.head) {
         return Err(unprocessable("review.head is not a commit sha".to_owned()));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if api.rounds.has(id, &ask.review.head, ask.review.k) {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
@@ -935,13 +923,7 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "findings is not one or more finding lines".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if api.arbiters.has(id, &ask.run, &ask.head) {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
@@ -984,13 +966,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
 }
 
 async fn arbiter_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     let stop = api.arbiters.stop_ruling(id);
     if stop == RulingStop::BeforePost {
         api.sessions.end_factory(id).await?;
@@ -1011,13 +987,7 @@ async fn director(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, 
             "run is not a director run, such as 9-1-d1".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if !api.directors.has(id, &ask.run, &ask.head) {
         api.directors.begin(id, ask);
     }
@@ -1326,13 +1296,7 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
             "commit is not a commit sha".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     let commit = ask.commit;
     let found = api
         .workspaces
