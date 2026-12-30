@@ -2,7 +2,7 @@ use foundry_proto::factory::RunId;
 
 use super::*;
 use crate::factory::council::{CheckState, Ruleset};
-use crate::factory::github::read::{ComparedFile, Word};
+use crate::factory::github::read::Word;
 
 mod the_project;
 
@@ -112,7 +112,7 @@ fn press(head: &str, waives: &[&str]) -> Press {
 }
 
 fn auto(facts: &Facts) -> Answer {
-    judge(facts, Mode::Auto, None, Candidate::None)
+    judge(facts, Mode::Auto, None)
 }
 
 fn holds(answer: Answer) -> Vec<Hold> {
@@ -125,21 +125,6 @@ fn holds(answer: Answer) -> Vec<Hold> {
 
 fn keys(answer: Answer) -> Vec<String> {
     holds(answer).into_iter().map(|hold| hold.key).collect()
-}
-
-fn compared(paths: &[&str], complete: bool) -> Comparison {
-    Comparison {
-        files: paths
-            .iter()
-            .map(|path| ComparedFile {
-                filename: (*path).into(),
-                previous_filename: None,
-                status: "modified".into(),
-            })
-            .collect(),
-        complete,
-        holds_base: true,
-    }
 }
 
 fn everything() -> Facts {
@@ -255,7 +240,7 @@ fn each_condition_that_fails_or_cannot_be_read_puts_it_out_with_its_reason() {
             (Mode::Press, Some(&pressed)),
         ] {
             assert_eq!(
-                judge(&facts, mode, press, Candidate::None),
+                judge(&facts, mode, press),
                 Answer::Out { why: why.into() },
                 "{mode:?} {press:?}"
             );
@@ -284,10 +269,7 @@ fn a_project_with_no_review_has_a_hold_in_place_of_a_reviewed_head() {
         }]
     );
     let pressed = press(HEAD, &["review-off"]);
-    assert_eq!(
-        judge(&facts, Mode::Auto, Some(&pressed), Candidate::None),
-        Answer::In
-    );
+    assert_eq!(judge(&facts, Mode::Auto, Some(&pressed)), Answer::In);
 }
 
 #[test]
@@ -371,14 +353,7 @@ fn a_text_for_the_card_carries_no_control_character() {
 fn a_press_waives_the_holds_it_names_and_leaves_the_others() {
     let facts = everything();
     let all = keys(auto(&facts));
-    let judged = |waives: &[&str]| {
-        keys(judge(
-            &facts,
-            Mode::Auto,
-            Some(&press(HEAD, waives)),
-            Candidate::None,
-        ))
-    };
+    let judged = |waives: &[&str]| keys(judge(&facts, Mode::Auto, Some(&press(HEAD, waives))));
     let named: Vec<&str> = all.iter().map(String::as_str).collect();
     assert!(judged(&named).is_empty());
     for left in &named {
@@ -394,12 +369,9 @@ fn on_a_new_head_nothing_is_waived() {
     let all = keys(auto(&facts));
     let named: Vec<&str> = all.iter().map(String::as_str).collect();
     let old = press(OLD, &named);
+    assert_eq!(keys(judge(&facts, Mode::Auto, Some(&old))), all);
     assert_eq!(
-        keys(judge(&facts, Mode::Auto, Some(&old), Candidate::None)),
-        all
-    );
-    assert_eq!(
-        keys(judge(&facts, Mode::Press, Some(&old), Candidate::None)),
+        keys(judge(&facts, Mode::Press, Some(&old))),
         [WAITING, "comment:5@one"]
     );
 }
@@ -413,7 +385,7 @@ fn a_new_comment_an_edited_one_and_a_later_ruling_hold_after_a_press() {
     facts.words.as_mut().unwrap().words = vec![word("comment:5@later"), word("comment:6@one")];
     facts.rulings.push(settled(1, 3, "c2"));
     assert_eq!(
-        keys(judge(&facts, Mode::Auto, Some(&pressed), Candidate::None)),
+        keys(judge(&facts, Mode::Auto, Some(&pressed))),
         [
             "ruling:rawphp__softfac__8__1:3:c2",
             "comment:5@later",
@@ -425,107 +397,35 @@ fn a_new_comment_an_edited_one_and_a_later_ruling_hold_after_a_press() {
 #[test]
 fn under_press_a_pull_request_nobody_added_waits_with_the_words_beside_it() {
     assert_eq!(
-        holds(judge(&ready(), Mode::Press, None, Candidate::None)),
+        holds(judge(&ready(), Mode::Press, None)),
         [Hold {
             key: WAITING.into(),
             text: "It waits to be added.".into(),
         }]
     );
     assert_eq!(
-        keys(judge(&everything(), Mode::Press, None, Candidate::None)),
+        keys(judge(&everything(), Mode::Press, None)),
         [WAITING, "comment:5@one"]
     );
 }
 
 #[test]
-fn after_a_press_only_words_it_did_not_name_and_the_candidates_paths_hold_it() {
+fn after_a_press_only_words_it_did_not_name_hold_it() {
     let facts = everything();
     let bare = press(HEAD, &[]);
     let named = press(&HEAD.to_uppercase(), &["comment:5@one"]);
-    let candidate = compared(&["src/auth/key.rs", "src/auth/other.rs"], true);
-    let judged = |press, candidate| keys(judge(&facts, Mode::Press, Some(press), candidate));
-    assert_eq!(judged(&bare, Candidate::None), ["comment:5@one"]);
-    assert!(judged(&named, Candidate::None).is_empty());
-    assert_eq!(
-        judged(&named, Candidate::Read(&candidate)),
-        ["path:src/auth/other.rs"]
-    );
+    let judged = |press| keys(judge(&facts, Mode::Press, Some(press)));
+    assert_eq!(judged(&bare), ["comment:5@one"]);
+    assert!(judged(&named).is_empty());
 }
 
 #[test]
 fn what_could_not_be_read_is_a_hold_under_press_too_until_a_press_names_it() {
     let facts = with(|facts| facts.files = None);
-    let judged = |press: Option<&Press>| keys(judge(&facts, Mode::Press, press, Candidate::None));
+    let judged = |press: Option<&Press>| keys(judge(&facts, Mode::Press, press));
     assert_eq!(judged(None), [WAITING, "unread:files"]);
     assert_eq!(judged(Some(&press(HEAD, &[]))), ["unread:files"]);
     assert!(judged(Some(&press(HEAD, &["unread:files"]))).is_empty());
-}
-
-#[test]
-fn a_candidates_protected_path_the_reviewed_diff_did_not_touch_is_a_hold() {
-    let facts = with(|facts| {
-        facts.files = Some(vec![FileFact {
-            old_path: "src/auth/old.rs".into(),
-            ..file("src/lib.rs")
-        }]);
-    });
-    let pressed = press(HEAD, &["path:src/auth/old.rs"]);
-    let mut candidate = compared(&["src/auth/old.rs", "src/lib.rs", "src/auth/new.rs"], true);
-    candidate.files.push(ComparedFile {
-        filename: "src/moved.rs".into(),
-        previous_filename: Some(".github/moved.yml".into()),
-        status: "renamed".into(),
-    });
-    for mode in [Mode::Auto, Mode::Press] {
-        let judged = |press: &Press| {
-            keys(judge(
-                &facts,
-                mode,
-                Some(press),
-                Candidate::Read(&candidate),
-            ))
-        };
-        assert_eq!(
-            judged(&pressed),
-            ["path:src/auth/new.rs", "path:.github/moved.yml"],
-            "{mode:?}"
-        );
-        let all = press(
-            HEAD,
-            &[
-                "path:src/auth/old.rs",
-                "path:src/auth/new.rs",
-                "path:.github/moved.yml",
-            ],
-        );
-        assert!(judged(&all).is_empty(), "{mode:?}");
-    }
-    let text = &holds(judge(
-        &facts,
-        Mode::Auto,
-        Some(&pressed),
-        Candidate::Read(&candidate),
-    ))[0]
-        .text;
-    assert_eq!(
-        text,
-        "Merged with the default branch, it changes the protected file src/auth/new.rs, which its own diff does not."
-    );
-}
-
-#[test]
-fn a_candidates_path_is_not_compared_with_a_diff_whose_files_are_not_known() {
-    let facts = with(|facts| facts.files = None);
-    let candidate = compared(&["src/auth/new.rs"], true);
-    let found = holds(judge(&facts, Mode::Auto, None, Candidate::Read(&candidate)));
-    assert_eq!(
-        found.last(),
-        Some(&Hold {
-            key: "path:src/auth/new.rs".into(),
-            text: "Merged with the default branch, it changes the protected file src/auth/new.rs."
-                .into(),
-        })
-    );
 }
 
 #[test]
@@ -544,36 +444,7 @@ fn a_review_gate_pass_that_left_no_files_says_protected_files_were_not_checked()
             "{review:?}"
         );
         let pressed = press(HEAD, &["unrecorded:files"]);
-        assert_eq!(
-            judge(&facts, Mode::Auto, Some(&pressed), Candidate::None),
-            Answer::In
-        );
-    }
-}
-
-#[test]
-fn a_candidate_list_that_is_cut_off_or_unread_is_a_hold_with_its_own_key() {
-    let cut = compared(&["src/auth/new.rs"], false);
-    for (candidate, keyed) in [
-        (Candidate::Unread, vec!["candidate-unread"]),
-        (
-            Candidate::Read(&cut),
-            vec!["path:src/auth/new.rs", "candidate-unread"],
-        ),
-    ] {
-        assert_eq!(
-            keys(judge(&ready(), Mode::Auto, None, candidate)),
-            keyed,
-            "{candidate:?}"
-        );
-        let pressed = press(HEAD, &keyed);
-        for mode in [Mode::Auto, Mode::Press] {
-            assert_eq!(
-                judge(&ready(), mode, Some(&pressed), candidate),
-                Answer::In,
-                "{mode:?} {candidate:?}"
-            );
-        }
+        assert_eq!(judge(&facts, Mode::Auto, Some(&pressed)), Answer::In);
     }
 }
 
@@ -611,14 +482,7 @@ fn facts_a_receipt_or_a_merge_block_that_cannot_be_read_is_a_hold_a_press_waives
                 text: text.into(),
             }]
         );
-        let judged = |head| {
-            judge(
-                &facts,
-                Mode::Auto,
-                Some(&press(head, &[key])),
-                Candidate::None,
-            )
-        };
+        let judged = |head| judge(&facts, Mode::Auto, Some(&press(head, &[key])));
         assert_eq!(judged(HEAD), Answer::In, "{key}");
         assert_eq!(keys(judged(OLD)), [key]);
     }
@@ -638,7 +502,7 @@ fn words_keep_their_own_keys_where_github_does_not_show_when_the_issue_was_ready
     );
     let pressed = press(HEAD, &["ready-not-shown"]);
     assert_eq!(
-        keys(judge(&facts, Mode::Auto, Some(&pressed), Candidate::None)),
+        keys(judge(&facts, Mode::Auto, Some(&pressed))),
         ["comment:5@one", "body:8@two"]
     );
 }
@@ -648,7 +512,7 @@ fn no_press_lets_unread_words_through() {
     let facts = with(|facts| facts.words = None);
     let pressed = press(HEAD, &["press", "ready-not-shown", "unread:words"]);
     assert_eq!(
-        judge(&facts, Mode::Auto, Some(&pressed), Candidate::None),
+        judge(&facts, Mode::Auto, Some(&pressed)),
         Answer::Out {
             why: "what the instructors wrote could not be read".into()
         }

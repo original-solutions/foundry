@@ -104,11 +104,7 @@ enum Reading {
 }
 
 impl Asker<'_> {
-    pub fn ask(
-        &self,
-        waiting: Vec<Candidate>,
-        testing: Vec<Candidate>,
-    ) -> Result<Asking, LeaseLost> {
+    pub fn ask(&self, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
         if waiting.is_empty() {
             return Ok(Asking::Later);
         }
@@ -132,19 +128,14 @@ impl Asker<'_> {
         if !self.room.take() {
             return Ok(Asking::NoSlot);
         }
-        let started = self.start(commit, waiting, testing);
+        let started = self.start(commit, waiting);
         if !matches!(started, Ok(Asking::Started)) {
             self.room.give();
         }
         started
     }
 
-    fn start(
-        &self,
-        commit: String,
-        waiting: Vec<Candidate>,
-        testing: Vec<Candidate>,
-    ) -> Result<Asking, LeaseLost> {
+    fn start(&self, commit: String, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
         let name = release_manager_name();
         let login = &self.project.fleet_login;
         let machine = match self.room.place(self.view, self.shared, login, &name) {
@@ -184,7 +175,7 @@ impl Asker<'_> {
             effort: self.effort.clone(),
             head: commit.clone(),
             waiting,
-            testing,
+            testing: Vec::new(),
         };
         self.guard.check()?;
         let unsent = match self.worker.start_release_manager(workspace, start.clone()) {
@@ -537,9 +528,7 @@ mod tests {
         }
 
         fn ask(&self) -> Asking {
-            self.asker()
-                .ask(vec![candidate(12), candidate(9)], vec![candidate(4)])
-                .unwrap()
+            self.asker().ask(vec![candidate(12), candidate(9)]).unwrap()
         }
 
         fn started() -> Self {
@@ -648,7 +637,7 @@ mod tests {
         assert_eq!(starts[0].head, TIP);
         assert_eq!(starts[0].effort, "high");
         assert_eq!(starts[0].waiting, [candidate(12), candidate(9)]);
-        assert_eq!(starts[0].testing, [candidate(4)]);
+        assert_eq!(starts[0].testing, []);
     }
 
     #[test]
@@ -669,10 +658,7 @@ mod tests {
     #[test]
     fn with_nothing_waiting_none_is_asked() {
         let desk = Desk::new();
-        assert_eq!(
-            desk.asker().ask(vec![], vec![candidate(4)]).unwrap(),
-            Asking::Later
-        );
+        assert_eq!(desk.asker().ask(vec![]).unwrap(), Asking::Later);
         assert_eq!(desk.worker.calls(), []);
         assert_eq!(desk.free(), 1);
     }
@@ -855,7 +841,7 @@ mod tests {
             guard: Box::new(HeldFor::new(1)),
             ..Desk::new()
         };
-        assert!(desk.asker().ask(vec![candidate(12)], Vec::new()).is_err());
+        assert!(desk.asker().ask(vec![candidate(12)]).is_err());
         assert!(desk.worker.release_manager_starts().is_empty());
         assert_eq!(desk.free(), 1);
         assert_eq!(super::holding(&desk.asked), 0);

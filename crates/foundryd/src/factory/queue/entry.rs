@@ -6,7 +6,7 @@ use crate::factory::config::{self, Autonomy, MergeNote, ProjectConfig, Review};
 use crate::factory::council::{
     self, Condition, FileFact, NOT_MERGED, READY_NOT_SHOWN, RequiredCheck, Standing, Touch,
 };
-use crate::factory::github::read::{Comparison, FactoryIdentity, WordsRead};
+use crate::factory::github::read::{FactoryIdentity, WordsRead};
 use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::runs::feedback;
@@ -55,13 +55,6 @@ pub enum Answer {
     In,
     Out { why: String },
     Held { holds: Vec<Hold> },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Candidate<'a> {
-    None,
-    Unread,
-    Read(&'a Comparison),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,7 +220,7 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
     }
 }
 
-pub fn judge(facts: &Facts, mode: Mode, press: Option<&Press>, candidate: Candidate<'_>) -> Answer {
+pub fn judge(facts: &Facts, mode: Mode, press: Option<&Press>) -> Answer {
     let (pass, words) = match may_join(facts) {
         Ok(found) => found,
         Err(why) => return Answer::Out { why },
@@ -236,7 +229,6 @@ pub fn judge(facts: &Facts, mode: Mode, press: Option<&Press>, candidate: Candid
     let q3 = settled_by_any_press(facts, pass);
     let mut named = words_holds(words);
     named.extend(unread_holds(facts, pass));
-    named.extend(candidate_holds(facts, candidate));
     let standing = match (mode, press) {
         (Mode::Auto, _) => [q3, named].concat(),
         (Mode::Press, Some(_)) => named,
@@ -413,43 +405,5 @@ fn unread_holds(facts: &Facts, pass: &GatePass) -> Vec<Hold> {
             ),
         )
     }));
-    holds
-}
-
-fn candidate_holds(facts: &Facts, candidate: Candidate<'_>) -> Vec<Hold> {
-    let (files, whole) = match candidate {
-        Candidate::None => return Vec::new(),
-        Candidate::Unread => (&[][..], false),
-        Candidate::Read(comparison) => (&comparison.files[..], comparison.complete),
-    };
-    let reviewed: BTreeSet<&str> = facts
-        .files
-        .iter()
-        .flatten()
-        .flat_map(|file| [file.old_path.as_str(), file.new_path.as_str()])
-        .collect();
-    let mut holds: Vec<Hold> = files
-        .iter()
-        .flat_map(|file| file.previous_filename.iter().chain([&file.filename]))
-        .filter(|path| !reviewed.contains(path.as_str()))
-        .filter(|path| council::is_protected_path(path, &facts.protected))
-        .map(|path| {
-            let compared = if facts.files.is_some() {
-                ", which its own diff does not"
-            } else {
-                ""
-            };
-            hold(
-                path_key(path),
-                format!("Merged with the default branch, it changes the protected file {path}{compared}."),
-            )
-        })
-        .collect();
-    if !whole {
-        holds.push(hold(
-            "candidate-unread",
-            "The files it changes once merged with the default branch could not all be read.",
-        ));
-    }
     holds
 }
