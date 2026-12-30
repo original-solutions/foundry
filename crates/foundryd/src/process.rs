@@ -20,6 +20,8 @@ pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
+const OUTPUT_AT_MOST: usize = 128 << 20;
+
 #[derive(Debug)]
 pub enum Ran {
     Exit {
@@ -236,8 +238,8 @@ pub async fn output_within(
     let waited = tokio::time::timeout(limit, async {
         let (status, out, err) = tokio::join!(
             child.wait(),
-            read_all(stdout.as_mut()),
-            read_all(stderr.as_mut())
+            read_all(stdout.as_mut(), OUTPUT_AT_MOST),
+            read_all(stderr.as_mut(), OUTPUT_AT_MOST)
         );
         Ok(Output {
             status: status?,
@@ -316,10 +318,18 @@ pub(crate) async fn exit_code_within(
 
 async fn read_all<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<&mut R>,
+    at_most: usize,
 ) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if let Some(pipe) = pipe {
-        tokio::io::AsyncReadExt::read_to_end(pipe, &mut bytes).await?;
+        let mut kept = tokio::io::AsyncReadExt::take(&mut *pipe, at_most as u64);
+        tokio::io::AsyncReadExt::read_to_end(&mut kept, &mut bytes).await?;
+        let dropped = tokio::io::copy(pipe, &mut tokio::io::sink()).await?;
+        if dropped > 0 {
+            return Err(std::io::Error::other(format!(
+                "the output is over {at_most} bytes"
+            )));
+        }
     }
     Ok(bytes)
 }
