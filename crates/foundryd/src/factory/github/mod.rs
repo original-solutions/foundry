@@ -42,7 +42,7 @@ pub use read::{
     InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
     MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead,
     PullRequest, PullSummary, PullToMerge, RefCheck, RefCheckState, RefJob, RefRun, ReviewState,
-    RulesetView, RunPull, SnapshotIssue, Word, WordsRead, WorkflowRun,
+    RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueMerge,
@@ -323,7 +323,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -481,11 +481,6 @@ macro_rules! forward_tracker {
     (@ $to:ident instructor_wrote) => {
         fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorWords, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, instructors)
-        }
-    };
-    (@ $to:ident instructor_words) => {
-        fn instructor_words(&self, repo: &str, issue: u64, pr: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::WordsRead, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::instructor_words(self.$to(), repo, issue, pr, instructors)
         }
     };
     (@ $to:ident squash_message) => {
@@ -926,14 +921,6 @@ pub trait Tracker: Send + Sync {
         instructors: &[String],
     ) -> Result<InstructorWords, TrackerError>;
 
-    fn instructor_words(
-        &self,
-        repo: &str,
-        issue: u64,
-        pr: u64,
-        instructors: &[String],
-    ) -> Result<WordsRead, TrackerError>;
-
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError>;
 
     fn squash_merge(
@@ -1332,16 +1319,6 @@ impl<T: Gh> Tracker for T {
         instructors: &[String],
     ) -> Result<InstructorWords, TrackerError> {
         read::instructor_wrote(self, repo, issue, pr, instructors)
-    }
-
-    fn instructor_words(
-        &self,
-        repo: &str,
-        issue: u64,
-        pr: u64,
-        instructors: &[String],
-    ) -> Result<WordsRead, TrackerError> {
-        read::instructor_words(self, repo, issue, pr, instructors)
     }
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {

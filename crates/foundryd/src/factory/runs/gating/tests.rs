@@ -1178,7 +1178,7 @@ mod out_of_memory;
 mod parallel_review_with_ci;
 mod placement;
 mod recovery;
-mod review_facts;
+mod review_end;
 mod review_sessions;
 mod review_stages;
 mod shadow;

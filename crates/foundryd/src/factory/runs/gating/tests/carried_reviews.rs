@@ -1,6 +1,4 @@
-use super::council::{
-    BOT, Flow, NEXT, begin, checks, configure, one_small_change, passed, publish,
-};
+use super::council::{BOT, Flow, NEXT, begin, checks, configure, passed, publish};
 use super::gate_sessions::gate_session_in_ci::{
     PASSING, built_at, gate_machine, gsession, receipt_on,
 };
@@ -14,7 +12,7 @@ use crate::factory::github::read::{
 use crate::factory::placing::Reserved;
 use crate::factory::runs::RunReads;
 use crate::factory::runs::feedback::{self, FeedbackStep};
-use crate::factory::runs::gating::{gate_pass, reviewed_files};
+use crate::factory::runs::gating::gate_pass;
 use crate::factory::worker::{FileRead, ReviewRead, ReviewState};
 
 const THIRD: &str = "0000000000000000000000000000000000000003";
@@ -49,10 +47,9 @@ fn review_gate_passes(flow: &mut Flow) -> GateStep {
     flow.until("review-session-started ", before);
     flow.gate_is(SessionState::Finished);
     let head = flow.head.clone();
-    flow.rig.worker.on_review_read(Ok(ReviewRead {
-        diff_facts: Some(one_small_change()),
-        ..ReviewRead::from(ReviewState::Done)
-    }));
+    flow.rig
+        .worker
+        .on_review_read(Ok(ReviewRead::from(ReviewState::Done)));
     flow.rig.worker.on_factory_file(Ok(FileRead {
         text: Some(result(0, "done", 1, (0, 0)).replace(HEAD, &head)),
         head: head.clone(),
@@ -189,7 +186,6 @@ fn changed(flow: &Flow, base: &str, head: &str, files: Vec<ComparedFile>) {
         head,
         Comparison {
             files,
-            complete: true,
             holds_base: head == NEXT,
         },
     );
@@ -358,19 +354,6 @@ mod a_resolved_conflict {
         );
         assert!(flow.has(&format!("review-carried 3 {HEAD} {THIRD}")));
         assert_eq!(flow.count("council-requested "), 1);
-    }
-
-    #[test]
-    fn names_the_files_the_review_really_read() {
-        let mut flow = reviewed_by(Review::Council);
-        let read = reviewed_files(&flow.rig.events(&flow.run), 1, HEAD);
-        assert!(read.is_some());
-        for (attempt, head) in [(2, NEXT), (3, THIRD)] {
-            carried_to(&mut flow, head);
-            let events = flow.rig.events(&flow.run);
-            assert_eq!(reviewed_files(&events, attempt, head), read);
-            assert_eq!(reviewed_files(&events, attempt, HEAD), None);
-        }
     }
 
     #[test]

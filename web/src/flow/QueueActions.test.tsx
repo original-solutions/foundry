@@ -18,6 +18,7 @@ const HEAD = "1".repeat(40);
 const NEXT_HEAD = "2".repeat(40);
 const CHECK = { key: "path:.github/workflows/check.yml", text: "It changes the protected file .github/workflows/check.yml." };
 const DOOR = { key: "door", text: "The review rated the change one-way." };
+const PRESS = { key: "press", text: "Ready. Add it to the queue to merge it." };
 const projects: Project[] = [{ id: "p0", name: "alpha", repo: "https://github.com/o/r" }];
 const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
 
@@ -93,6 +94,8 @@ describe("a queued card's line", () => {
     ["waiting with no reason", waiting, "4 in the queue"],
     ["one hold", { ...person, holds: [CHECK] }, `Waits for you: ${CHECK.text}`],
     ["every hold", person, `Waits for you: ${CHECK.text} ${DOOR.text}`],
+    ["only the press it waits for", { ...person, holds: [PRESS] }, "Ready. Add it to the queue to merge it."],
+    ["another reason beside the press", { ...person, holds: [PRESS, CHECK] }, `Waits for you: ${CHECK.text}`],
     ["out", out, "Not in the queue: lint has not finished"],
     ["a state from a newer Foundry", unknown, UNREAD],
     ["a state from a newer Foundry, whatever else it says", { ...unknown, place: 2, why: "a reason", next: true, holds: [CHECK] }, UNREAD],
@@ -195,6 +198,18 @@ describe("Add to queue", () => {
     fireEvent.click(press("Cancel", dialog()));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(daemon.calls).toEqual([]);
+  });
+
+  it("lists nothing to let through when it waits only for the press, and sends that press", async () => {
+    const daemon = fakeDaemon({}, json(200, {}));
+    board(queued({ ...person, holds: [PRESS] }));
+    fireEvent.click(press("Add to queue"));
+    expect(within(dialog()).getByText("Fix login")).toBeDefined();
+    expect(within(dialog()).queryByRole("list", { name: "What this lets through" })).toBeNull();
+    expect(within(dialog()).queryByText(PRESS.text)).toBeNull();
+    fireEvent.click(press("Add to queue", dialog()));
+    await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    expect(daemon.calls[0]).toEqual({ url: POST, method: "POST", body: { do: "add", head: HEAD, waives: [PRESS.key] } });
   });
 
   it("sends the head and the holds the dialog showed, not the ones that arrived while it was open", async () => {

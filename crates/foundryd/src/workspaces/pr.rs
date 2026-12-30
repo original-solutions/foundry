@@ -622,7 +622,7 @@ mod tests {
         async fn a_gh_that_does_not_answer_in_time_leaves_the_pull_request_unread() {
             let data = tempfile::Builder::new()
                 .prefix("fw")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let gpid = data.path().join("gpid");
             let script = data.path().join("gh");

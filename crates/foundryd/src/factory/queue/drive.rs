@@ -382,12 +382,12 @@ impl Driver<'_, '_> {
     ) -> Result<(Facts, bool), RunError> {
         let repo = self.ctx.repo();
         let issue = member.run.issue();
-        let issue_events = self.ctx.ledger.issue_events(repo, issue)?;
+        let events = self.ctx.ledger.read(&member.run)?;
         let snapped = self.ctx.snapped(issue);
         let of = FactsOf {
             project: project.clone(),
             head: head.to_owned(),
-            events: issue_events.len(),
+            events: events.len(),
             issue_updated: snapped.map(|issue| issue.updated_at.clone()),
         };
         let now_ms = self.ctx.ledger.now_ms();
@@ -408,7 +408,7 @@ impl Driver<'_, '_> {
                 repo,
                 pr: member.pull,
                 run: &member.run,
-                issue_events: &issue_events,
+                events: &events,
                 issue_open: snapped.is_some() && reading != Reading::Live,
             },
         );
