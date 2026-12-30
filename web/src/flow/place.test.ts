@@ -139,6 +139,12 @@ describe("shadow council", () => {
     ]);
   });
 
+  it("orders two seats on one lens by their number, ten after two, each lens still in its place", () => {
+    const names = ["intent 2", "correctness 10", "shipping risk", "correctness 2", undefined, "intent 1", "correctness 1"];
+    const board = build({ records: [...building, ...shadowOf(1, { names })], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(card(board, RUN).shadows?.[0]?.seats.map((seat) => seat.seat)).toEqual(["correctness 1", "correctness 2", "correctness 10", "shipping risk", "intent 1", "intent 2", "seat"]);
+  });
+
   it("speaks for a council by its most urgent seat, and by the lowest version between equals", () => {
     const board = build({ records: [...building, ...shadowOf(1, { states: ["idle", "waiting_for_you", "working"] }), ...shadowOf(2)], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
     expect(card(board, RUN).shadows?.map((s) => s.top.terminal)).toEqual(["t-x1-1", "t-x2-0"]);

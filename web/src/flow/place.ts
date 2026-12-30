@@ -136,9 +136,16 @@ function leadOf(terminals: FlowTerminal[], versions: Map<string, number>): FlowT
 
 const SEATS = ["correctness", "shipping risk", "intent"];
 
-function seatRank(seat: FlowSession): number {
-  const at = SEATS.indexOf(seat.seat ?? "");
-  return at < 0 ? SEATS.length : at;
+function seatOrder(a: FlowSession, b: FlowSession): number {
+  const [lensA, numberA] = seatRank(a);
+  const [lensB, numberB] = seatRank(b);
+  return lensA - lensB || numberA - numberB;
+}
+
+function seatRank(seat: FlowSession): [number, number] {
+  const [, lens = "", number = "0"] = /^(.*?)(?: (\d+))?$/.exec(seat.seat ?? "") ?? [];
+  const at = SEATS.indexOf(lens);
+  return [at < 0 ? SEATS.length : at, Number(number)];
 }
 
 function shadowsOf(workspaces: FlowWorkspace[], versions: Map<string, number>): { shadows?: FlowShadow[] } {
@@ -146,7 +153,7 @@ function shadowsOf(workspaces: FlowWorkspace[], versions: Map<string, number>): 
     const number = shadowWorkspace(at.workspace.name)?.shadow;
     const seats = sessionsOf({ terminals: terminalsOf([at], [], versions) });
     if (number === undefined || seats.length === 0) return [];
-    return [{ number, workspace: at.workspace.id, seats: seats.sort((a, b) => seatRank(a) - seatRank(b)), top: mostUrgent(seats, versions) }];
+    return [{ number, workspace: at.workspace.id, seats: seats.sort(seatOrder), top: mostUrgent(seats, versions) }];
   });
   return shadows.length === 0 ? {} : { shadows: shadows.sort((a, b) => a.number - b.number) };
 }
