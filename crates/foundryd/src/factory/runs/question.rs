@@ -14,8 +14,10 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
+use crate::factory::placing::{self, Reach};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 
 const BEFORE_ANY_COMMENT: &str = "1970-01-01T00:00:00Z";
@@ -115,7 +117,11 @@ pub(super) fn asked_of(
     Ok(open(&ctx.ledger.read(run)?))
 }
 
-pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
+pub(super) fn hold(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    issue: u64,
+) -> Result<Hold, RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
     let Some(run) = stopped_run(ctx, issue, next)? else {
         return Ok(Hold::Free);
@@ -159,7 +165,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
     if pull.is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&asked.head)) {
         asked.decided.retain(|ruling| ruling.stands);
     }
-    if let Err(why) = waive(ctx, &run, &asked)? {
+    if let Err(why) = waive(ctx, shared, &run, &asked)? {
         return Ok(Hold::Waits(ClaimOutcome::Skipped {
             reason: format!("the Director's rulings on issue #{issue} are not posted: {why}"),
         }));
@@ -218,12 +224,27 @@ fn pull(ctx: &RunContext<'_>, asked: &Asked) -> Result<Option<PullRequest>, RunE
     Ok(ctx.tracker()?.pull_request(ctx.repo(), asked.pr)?)
 }
 
-fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), String>, RunError> {
+fn waive(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    run: &RunId,
+    asked: &Asked,
+) -> Result<Result<(), String>, RunError> {
     if asked.decided.iter().all(|ruling| ruling.stands) {
         return Ok(Ok(()));
     }
     if let Some(why) = ruling::refusal(ctx) {
         return Ok(Err(why));
+    }
+    if ctx.settings.project.director.is_empty()
+        && placing::settles_reader(
+            ctx.view,
+            shared,
+            placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id),
+            placing::Need::of_review(ctx.config.review),
+        ) == Reach::None
+    {
+        return Ok(Err(ruling::NO_SETTLES_READER.into()));
     }
     let poster: Arc<dyn DirectorPoster> = match ctx.tracker()?.ruling_poster() {
         Ok(poster) => poster,
