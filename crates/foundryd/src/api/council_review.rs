@@ -48,6 +48,13 @@ const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
 const CAP: &str = "the council review ran past its 50-minute cap";
+const SERVER_ERROR: &str = "server_error";
+const SERVER_ERROR_RETRY: &str = "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end your answer with the verdict block.";
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
 
 #[derive(Clone, Debug)]
 pub(crate) struct Files {
@@ -976,7 +983,11 @@ impl Job {
         let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
         let begun = Instant::now();
         let cap = begun + self.cap;
-        let one = match self.turn(&sessions, 1, begun, cap).await {
+        let mut session_turns = vec![1; sessions.len()];
+        let one = match self
+            .turn(&sessions, &mut session_turns, 1, begun, cap)
+            .await
+        {
             Ok(answers) => answers,
             Err(read) => return read,
         };
@@ -1014,7 +1025,13 @@ impl Job {
                 return read;
             }
         }
-        let two = match self.turn(&sessions, 2, Instant::now(), cap).await {
+        for session_turn in &mut session_turns {
+            *session_turn += 1;
+        }
+        let two = match self
+            .turn(&sessions, &mut session_turns, 2, Instant::now(), cap)
+            .await
+        {
             Ok(answers) => answers,
             Err(read) => return read,
         };
@@ -1049,26 +1066,37 @@ impl Job {
     async fn turn(
         &self,
         sessions: &[SessionId],
+        session_turns: &mut [u64],
         turn: u64,
         from: Instant,
         cap: Instant,
     ) -> Result<Vec<String>, CouncilReviewRead> {
         let until = (from + self.turn_limit).min(cap);
         let mut answers: Vec<Option<String>> = vec![None; sessions.len()];
+        let mut retries = vec![0; sessions.len()];
+        let mut due: Vec<Option<Instant>> = vec![None; sessions.len()];
         loop {
             for (at, session) in sessions.iter().enumerate() {
-                if answers[at].is_some() {
+                if answers[at].is_some() || due[at].is_some() {
                     continue;
                 }
-                match self.host.look(*session, turn).await {
+                match self.host.look(*session, session_turns[at]).await {
                     Ok(Look::Ended(message)) => answers[at] = Some(message),
                     Ok(Look::Running) => {}
                     Err(FailedTurn(cause)) => {
+                        let mut after = String::new();
+                        if cause == SERVER_ERROR {
+                            if let Some(wait) = RETRY_WAITS.get(retries[at]) {
+                                due[at] = Some(Instant::now() + *wait);
+                                continue;
+                            }
+                            after = format!(" after {} retries", RETRY_WAITS.len());
+                        }
                         let seat = at + 1;
                         tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
                         return Err(could(
                             CouncilNoRun::Ended,
-                            format!("seat {seat}'s turn {turn} failed: {cause}"),
+                            format!("seat {seat}'s turn {turn} failed{after}: {cause}"),
                             Some(turn),
                         ));
                     }
@@ -1104,8 +1132,46 @@ impl Job {
                     Some(turn),
                 ));
             }
-            tokio::time::sleep(self.look_every.min(until - now)).await;
+            for (at, session) in sessions.iter().enumerate() {
+                if due[at].is_some_and(|due| due <= now)
+                    && self.retried(*session, turn, at + 1).await?
+                {
+                    due[at] = None;
+                    retries[at] += 1;
+                    session_turns[at] += 1;
+                    tracing::warn!(
+                        %session,
+                        seat = at + 1,
+                        turn,
+                        retry = retries[at],
+                        "a council seat cut off by a server error was asked to carry on"
+                    );
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            tokio::time::sleep(self.look_every.min(left)).await;
         }
+    }
+
+    async fn retried(
+        &self,
+        session: SessionId,
+        turn: u64,
+        seat: usize,
+    ) -> Result<bool, CouncilReviewRead> {
+        let message = Message {
+            line: SERVER_ERROR_RETRY.to_owned(),
+            body: None,
+        };
+        let reason = match self.host.send(session, message).await {
+            Ok(()) => return Ok(true),
+            Err(Unsent::Busy) => return Ok(false),
+            Err(Unsent::Gone) => format!("seat {seat} ended before its turn {turn} answer"),
+            Err(Unsent::Failed(why)) => {
+                format!("seat {seat} was not sent its turn {turn} retry: {why}")
+            }
+        };
+        Err(could(CouncilNoRun::Ended, reason, Some(turn)))
     }
 
     async fn send(
