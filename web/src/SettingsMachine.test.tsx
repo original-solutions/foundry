@@ -1238,6 +1238,23 @@ describe("machine pause", () => {
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/cli-update`, method: "POST", body: { provider: "codex" } }]);
     });
 
+    it("keeps the section, saying Up to date with no button, once the only update has gone through", async () => {
+      mockFetch(new Response(null, { status: 202 }));
+      let receive: (held: Record<string, MachineHeld>) => void;
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      const Live = () => {
+        const [held, setHeld] = useState<Record<string, MachineHeld>>({ [OTHER]: waiting });
+        receive = setHeld;
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited, held }, machines, here: ME })} machineId={OTHER} />;
+      };
+      await renderApp(<Live />);
+      fireEvent.click(within(update()).getByRole("button", { name: "Update Codex" }));
+      await waitFor(() => expect(update().textContent).toContain("Updating…"));
+      act(() => receive({ [OTHER]: { ...waiting, cli_updates: undefined } }));
+      expect(within(update()).getByRole("listitem", { name: "laptop Codex" }).textContent).toContain("Up to date");
+      expect(within(update()).queryByRole("button", { name: "Update Codex" })).toBeNull();
+    });
+
     it("shows both when a release waits too", async () => {
       await show(OTHER, { records: release, held: { [OTHER]: waiting } });
       expect(update().textContent).toContain("v0.9.1 is ready");

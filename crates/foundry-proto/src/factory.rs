@@ -4529,7 +4529,6 @@ pub(crate) mod tests {
             assert!(json.get("unheard").is_none(), "{json}");
             let held = MachineHeld {
                 unheard: vec![ProjectId::random()],
-                cli_updates: Vec::new(),
                 ..MachineHeld::default()
             };
             let json = serde_json::to_string(&held).unwrap();

@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, MachineHeld } from "./api";
+import type { AnyRecord, MachineHeld, UiMessage } from "./api";
 import { CliUpdates, forgetCliUpdates, MachineCliUpdates } from "./CliUpdates";
-import { fleet } from "./fleet";
+import { applyBatch, emptyState, fleet } from "./fleet";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json } from "./test-utils";
 
@@ -154,6 +154,26 @@ describe("CliUpdates", () => {
       await act(async () => calls[1].drop());
       expect(row("studio Codex").textContent).toContain("Sent, outcome unknown");
       expect(row("laptop Codex").textContent).toContain("Sent, outcome unknown");
+      expect([box("studio Codex")?.disabled, box("laptop Codex")?.disabled]).toEqual([false, false]);
+      press();
+      expect(calls).toHaveLength(4);
+      expect(row("studio Codex").textContent).toContain("Sending…");
+      expect(row("laptop Codex").textContent).toContain("Sending…");
+    });
+
+    it.each([
+      ["Sent, outcome unknown", 504],
+      ["Failed: already running", 409],
+      ["Not sent: already running", 503],
+    ])("does not say %s of a later version that was never sent", async (words, status) => {
+      const view = show({ [ME]: holding(codex) });
+      press();
+      await answer(0, json(status, { error: "already running" }));
+      expect(row("studio Codex").textContent).toContain(words);
+      view.unmount();
+      show({ [ME]: holding({ ...codex, installed: "0.180.0", latest: "0.181.0" }) });
+      expect(row("studio Codex").textContent).toBe("studioCodex0.180.0 → 0.181.0");
+      expect(sendButton()?.disabled).toBe(false);
     });
 
     it("takes a minute with no answer as a dropped connection", async () => {
@@ -304,6 +324,86 @@ describe("CliUpdates", () => {
     });
   });
 
+  describe("a retry that fails in the same words as the try before", () => {
+    const failed = () => holding({ ...codex, failed: "npm exited 1" });
+    const snapshot = (held: Held): UiMessage => ({ type: "state", protocol: 1, records: [], settings: two, online: [ME, OTHER], held });
+    const changed = (held: MachineHeld): UiMessage => ({ type: "held", protocol: 1, machine: ME, held });
+
+    function connected() {
+      let state = applyBatch(emptyState, [snapshot({ [ME]: failed() })]);
+      const view = show(state.held);
+      return (...messages: UiMessage[]) => {
+        state = applyBatch(state, messages);
+        view.update(state.held);
+      };
+    }
+
+    const readsFailed = () => {
+      expect(row("studio Codex").textContent).toContain("npm exited 1");
+      expect(row("studio Codex").textContent).not.toContain("Updating…");
+      expect(sendButton()?.disabled).toBe(false);
+    };
+
+    const readsUpdating = () => {
+      expect(row("studio Codex").textContent).toContain("Updating…");
+      expect(row("studio Codex").textContent).not.toContain("npm exited 1");
+      expect(box("studio Codex")?.disabled).toBe(true);
+    };
+
+    it("shows the failure, ready to send again, when the page reconnects after missing the run", async () => {
+      const receive = connected();
+      press();
+      await answer(0, started());
+      readsUpdating();
+      receive(snapshot({ [ME]: failed() }));
+      readsFailed();
+      press();
+      expect(calls).toHaveLength(2);
+      await answer(1, started());
+      readsUpdating();
+    });
+
+    it("shows it when the run's start and end arrive together", async () => {
+      const receive = connected();
+      press();
+      await answer(0, started());
+      receive(changed(holding({ ...codex, running: true })), changed(failed()), changed({ ...failed(), skill: false }));
+      readsFailed();
+    });
+
+    it("keeps the earlier failure back while something else in the machine's record changes", async () => {
+      const receive = connected();
+      press();
+      await answer(0, started());
+      receive(changed({ ...failed(), skill: false }));
+      readsUpdating();
+      receive(changed(holding({ ...codex, failed: "npm exited 1" }, { ...grok, running: true })), changed(holding({ ...codex, failed: "npm exited 1" }, grok)));
+      readsUpdating();
+      receive(changed(holding({ ...codex, running: true })));
+      receive(changed(failed()));
+      readsFailed();
+    });
+
+    it("keeps Sending… across a reconnect until the call answers", async () => {
+      const receive = connected();
+      press();
+      receive(snapshot({ [ME]: failed() }));
+      expect(row("studio Codex").textContent).toContain("Sending…");
+      expect(sendButton()?.disabled).toBe(true);
+      await answer(0, started());
+      readsFailed();
+    });
+
+    it("keeps Not sent across a reconnect", async () => {
+      const receive = connected();
+      press();
+      await answer(0, json(503, { error: "studio is not connected" }));
+      receive(snapshot({ [ME]: failed() }));
+      expect(row("studio Codex").textContent).toContain("Not sent: studio is not connected");
+      expect(row("studio Codex").textContent).not.toContain("npm exited 1");
+    });
+  });
+
   describe("leaving the page", () => {
     it("drops an Up to date row", async () => {
       const view = show({ [ME]: holding(codex) });
@@ -341,9 +441,24 @@ describe("CliUpdates", () => {
       expect(sendButton()?.disabled).toBe(false);
     });
 
+    const pageOf = (id: string, held: Held) => render(<MachineCliUpdates machine={machinesOf([ME, OTHER]).find((m) => m.id === id)!} held={held} />);
+
+    it("says Up to date once, on its own page, when the update went through while another machine's page was open", async () => {
+      const mine = pageOf(ME, { [ME]: holding(codex), [OTHER]: holding(grok) });
+      fireEvent.click(screen.getByRole("button", { name: "Update Codex" }));
+      await answer(0, started());
+      mine.unmount();
+      const after = { [ME]: holding(), [OTHER]: holding(grok) };
+      pageOf(OTHER, after).unmount();
+      const back = pageOf(ME, after);
+      expect(screen.getByRole("listitem", { name: "studio Codex" }).textContent).toContain("Up to date");
+      back.unmount();
+      pageOf(ME, after);
+      expect(screen.queryByRole("listitem", { name: "studio Codex" })).toBeNull();
+    });
+
     it("still shows that failure when another machine's page was open in between", async () => {
       const failed = () => holding({ ...codex, failed: "npm exited 1" });
-      const pageOf = (id: string, held: Held) => render(<MachineCliUpdates machine={machinesOf([ME, OTHER]).find((m) => m.id === id)!} held={held} />);
       const before = { [ME]: failed(), [OTHER]: holding(grok) };
       const mine = pageOf(ME, before);
       fireEvent.click(screen.getByRole("button", { name: "Update Codex" }));
