@@ -79,6 +79,9 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     if defaults_of(&next).is_some() && defaults_of(&next) != defaults_of(held) {
         next.defaults_stamp = at;
     }
+    if defaults_of(&next).is_some() && defaults_of(held).is_none() {
+        next.defaults_origin = at;
+    }
     let followed = follow_equal(held, &mut next, at)
         | follow_new(held, &mut next, edit, at)
         | normalize(&mut next, at);
@@ -272,14 +275,6 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
         login,
         on: enabled > 0 && enabled * 2 >= held.projects.len(),
         priority: Priority::Normal,
-    }
-}
-
-fn follows_in_both(a: Follows, b: Follows) -> Follows {
-    Follows {
-        login: a.login && b.login,
-        on: a.on && b.on,
-        priority: a.priority && b.priority,
     }
 }
 
@@ -565,6 +560,7 @@ pub(super) fn with_copy_among(
         ));
         copy.own_stamps.clone_from(&held.own_stamps);
         copy.defaults_stamp = held.defaults_stamp;
+        copy.defaults_origin = held.defaults_origin;
         unfollow_what_was_changed(held, &mut copy);
     }
     if speak < RE_ADDS_SINCE {
@@ -889,6 +885,7 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
             copy.factory.clone_from(&held.factory);
             copy.pool_stamp = held.pool_stamp;
             copy.defaults_stamp = held.defaults_stamp;
+            copy.defaults_origin = held.defaults_origin;
         }
         SettingKey::ProjectFactory(project) => match held.project_factory.get(project) {
             Some(ours) => {
@@ -1085,12 +1082,17 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     let defaults_stamp = a.defaults_stamp.max(b.defaults_stamp);
     let defaults = [a, b]
         .into_iter()
-        .filter_map(|side| defaults_of(side).map(|defaults| (side.defaults_stamp, defaults)))
-        .max_by_key(|(at, defaults)| (*at, serde_json::to_string(defaults).unwrap_or_default()))
-        .map(|(_, defaults)| defaults);
+        .filter_map(|side| defaults_of(side).map(|defaults| (side, defaults)))
+        .max_by_key(|(side, defaults)| {
+            let text = serde_json::to_string(defaults).unwrap_or_default();
+            (side.defaults_stamp, text, side.defaults_origin)
+        });
+    let defaults_origin = defaults.map_or(Stamp::NONE, |(side, _)| side.defaults_origin);
+    let defaults = defaults.map(|(_, defaults)| defaults);
     let mut out = SharedSettings {
         pool_stamp,
         defaults_stamp,
+        defaults_origin,
         ..SharedSettings::default()
     };
     let mut conflicts = Vec::new();
@@ -1163,13 +1165,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                     true => (a.own_stamps.get(project), b.own_stamps.get(project)),
                     false => (b.own_stamps.get(project), a.own_stamps.get(project)),
                 };
-                let mut kept = match other_at > kept_at {
+                let kept = match other_at > kept_at {
                     true => with_own_of(other, kept),
                     false => kept,
                 };
-                if sa == sb && other_at == kept_at {
-                    kept.follows = follows_in_both(kept.follows, other.follows);
-                }
                 Some(Value::Setting(SettingValue::ProjectFactory(kept)))
             }
             (_, held, _) => held,
@@ -1260,13 +1259,11 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let held = out.own_stamps.entry(*project).or_insert(*at);
         *held = (*held).max(*at);
     }
-    if let (Some(ours), Some(theirs), Some(chosen)) = (defaults_of(a), defaults_of(b), defaults)
-        && ours != theirs
+    if let Some(chosen) = defaults
+        && a.defaults_origin != b.defaults_origin
     {
-        for (project, factory) in &mut out.project_factory {
-            if a.project(*project).is_none() || b.project(*project).is_none() {
-                factory.follows = still_followed(factory, &factory.clone().followed(chosen));
-            }
+        for factory in out.project_factory.values_mut() {
+            factory.follows = still_followed(factory, &factory.clone().followed(chosen));
         }
     }
     out.numbered = a.numbered.clone();
@@ -1334,6 +1331,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         factory,
         pool_stamp,
         defaults_stamp,
+        defaults_origin,
         project_factory,
         own_stamps,
         factory_seen: _,
@@ -1374,6 +1372,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
         && defaults_stamp == &b.defaults_stamp
+        && defaults_origin == &b.defaults_origin
         && project_factory == &b.project_factory
         && own_stamps == &b.own_stamps
         && host == &b.host
@@ -1527,6 +1526,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         factory,
         pool_stamp: _,
         defaults_stamp: _,
+        defaults_origin: _,
         project_factory,
         own_stamps: _,
         factory_seen: _,
@@ -1972,7 +1972,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 25] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 26] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -2018,6 +2018,7 @@ mod settings_comparison_tests {
         ("factory", |s| s.factory = Some(FactorySettings::default())),
         ("pool_stamp", |s| s.pool_stamp = stamped(1)),
         ("defaults_stamp", |s| s.defaults_stamp = stamped(1)),
+        ("defaults_origin", |s| s.defaults_origin = stamped(1)),
         ("own_stamps", |s| {
             s.own_stamps.insert(ProjectId::random(), stamped(1));
         }),

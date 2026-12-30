@@ -1404,14 +1404,14 @@ describe("SettingsProjects: the list and the defaults", () => {
   });
 
   it("saves a default with every other fleet setting as it is held", async () => {
-    const fleet: FactorySettings = { ...seeded(), paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900 };
+    const fleet: FactorySettings = { ...seeded(), paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900, codex: { model: "gpt-5.6-sol", effort: "medium" } };
     const defaults = { login: "bot", on: true, priority: "low" as const };
     const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(200, { settings: { ...fleet, project_defaults: defaults } }) });
     await show({ factory: both, fleetFactory: fleet });
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
     fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect(posts(daemon.reads).at(-1)!.body).toEqual({ paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900, project_defaults: defaults });
+    expect(posts(daemon.reads).at(-1)!.body).toEqual({ paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900, codex: { model: "gpt-5.6-sol", effort: "medium" }, project_defaults: defaults });
   });
 
   it("lets go of the answer to its own save once newer settings arrive", async () => {
@@ -3443,6 +3443,11 @@ describe("SettingsProjects: factory config", () => {
         ["stuck_window_hours", "24", "default"],
         ["Config", "Loads"],
       ]);
+    });
+
+    it("shows the fleet's Codex model and effort, marked fleet, for a project with its own model and effort", async () => {
+      await showEffect(withLimits, { factory: { ...both, p2: { ...both.p2, model: "haiku", effort: "low" } }, fleetFactory: { paused: false, poll_seconds: 30, feedback_seconds: 600, max_runs: 3, max_gates: 2, model: "sonnet", effort: "max", codex: { model: "gpt-5.6-sol", effort: "medium" } } });
+      expect(entries()[0]).toEqual(["Factory", "gpt-5.6-sol", " · medium", "fleet"]);
     });
 
     it("shows the Codex model and effort for Factory while builds are on Codex, and leaves the Director on Claude's effort", async () => {
