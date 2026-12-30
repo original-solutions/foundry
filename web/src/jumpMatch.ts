@@ -1,36 +1,31 @@
+import { highlight, type Piece, type Span } from "./highlight";
 import type { Destination, Facet } from "./jump";
-
-export interface Piece {
-  text: string;
-  hit: boolean;
-}
 
 export function typed(query: string): string[] {
   return query.toLowerCase().split(/[\s/]+/).filter(Boolean);
 }
 
+function lowered(text: string): { lower: string; origin: Span[] } {
+  const origin: Span[] = [];
+  let at = 0;
+  for (const char of text) {
+    const span: Span = [at, at + char.length];
+    for (let unit = 0; unit < char.toLowerCase().length; unit++) origin.push(span);
+    at = span[1];
+  }
+  return { lower: text.toLowerCase(), origin };
+}
+
 export function marks(text: string, words: string[]): Piece[] {
-  const lower = text.toLowerCase();
-  const spans: [number, number][] = [];
-  for (const word of words) {
-    for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + 1)) spans.push([at, at + word.length]);
-  }
-  spans.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
-  for (const [start, end] of spans) {
-    const last = merged.at(-1);
-    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
-    else merged.push([start, end]);
-  }
-  const pieces: Piece[] = [];
-  let from = 0;
-  for (const [start, end] of merged) {
-    if (start > from) pieces.push({ text: text.slice(from, start), hit: false });
-    pieces.push({ text: text.slice(start, end), hit: true });
-    from = end;
-  }
-  if (from < text.length || pieces.length === 0) pieces.push({ text: text.slice(from), hit: false });
-  return pieces;
+  if (text === "") return [{ text, hit: false }];
+  const { lower, origin } = lowered(text);
+  return highlight(text, words, (word) => {
+    const spans: Span[] = [];
+    for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + 1)) {
+      spans.push([origin[at][0], origin[at + word.length - 1][1]]);
+    }
+    return spans;
+  });
 }
 
 function shown(d: Destination): string {
@@ -58,7 +53,8 @@ export function hides(d: Destination, words: string[]): boolean {
 const LEAD = 24;
 
 export function clip(value: string, words: string[]): string {
-  const lower = value.toLowerCase();
-  const at = Math.min(...words.map((word) => lower.indexOf(word)).filter((i) => i >= 0));
-  return Number.isFinite(at) && at > LEAD ? `…${value.slice(value.lastIndexOf(" ", at) + 1)}` : value;
+  const { lower, origin } = lowered(value);
+  const first = Math.min(...words.filter(Boolean).map((word) => lower.indexOf(word)).filter((i) => i >= 0));
+  const at = origin.at(first)?.[0] ?? 0;
+  return at > LEAD ? `…${value.slice(value.lastIndexOf(" ", at) + 1)}` : value;
 }

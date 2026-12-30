@@ -395,20 +395,29 @@ fn limits(max_sessions: u32) -> Limits {
     }
 }
 
+fn builder_held() -> MachineHeld {
+    MachineHeld {
+        logins: vec![LOGIN.into()],
+        skill: true,
+        sandbox: Some(true),
+        ..Default::default()
+    }
+}
+
+fn done_with_pull_12() -> TurnText {
+    TurnText {
+        message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+        question: None,
+        api_error: None,
+    }
+}
+
 fn fleet() -> StoreView {
     StoreView::builder()
         .online(me())
         .online(builder_machine())
         .sample(sample(builder_machine(), 0))
-        .held(
-            builder_machine(),
-            MachineHeld {
-                logins: vec![LOGIN.into()],
-                skill: true,
-                sandbox: Some(true),
-                ..Default::default()
-            },
-        )
+        .held(builder_machine(), builder_held())
         .build()
 }
 
@@ -508,6 +517,11 @@ impl Rig {
 
     fn project_settings(&mut self, change: impl FnOnce(&mut ProjectFactory)) {
         change(self.shared.project_factory.get_mut(&project_id()).unwrap());
+    }
+
+    fn finishes_with_pull_12(&self) {
+        self.hub.lock().pulls.insert(12, "fac/5-1".into());
+        self.worker.inner.on_turn(Ok(done_with_pull_12()));
     }
 
     fn guard_for(&mut self, checks: usize) {
@@ -826,15 +840,7 @@ mod the_lease {
                 .online(me())
                 .online(builder_machine())
                 .sample(sample(builder_machine(), 0))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        sandbox: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .held(builder_machine(), builder_held())
                 .workspace(workspace_record(
                     builder_machine(),
                     WorkspaceId(uuid::Uuid::from_u128(0x44)),
@@ -1007,15 +1013,7 @@ mod claiming_new_issues {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 8))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .build();
         for n in [5, 6] {
             rig.hub.ready(n);
@@ -3187,15 +3185,7 @@ mod following_a_building_run {
             .online(me())
             .online(builder_machine())
             .sample(builder)
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
             .session(
                 session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
@@ -3219,12 +3209,7 @@ mod following_a_building_run {
     fn a_session_that_reports_its_pull_request_has_its_gate_started_in_the_same_pass() {
         let mut rig = Rig::new();
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         let report = rig.pass();
         let said: Vec<&String> = report
             .runs
@@ -3242,12 +3227,7 @@ mod following_a_building_run {
     fn a_building_run_is_gating_in_its_status_once_its_session_reports_its_pull_request() {
         let mut rig = Rig::new();
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         rig.pass();
         let status = rig.status();
         let live = status.runs.iter().find(|r| r.run == run);
@@ -3268,12 +3248,7 @@ mod following_a_building_run {
     fn a_run_whose_gate_sent_it_back_is_no_longer_gating_and_still_names_its_pull_request() {
         let mut rig = Rig::new();
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         rig.pass();
         let gating = |rig: &Rig| {
             let status = rig.status();
@@ -3814,12 +3789,7 @@ mod a_reported_pull_request_cut_off_at_work {
 
     pub(super) fn gated(rig: &mut Rig) -> RunId {
         let run = building_with_report(rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         rig.worker.inner.on_create(Ok(gate_workspace()));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -4006,12 +3976,7 @@ mod a_gate_no_machine_can_take {
     fn ready_for_its_gate_on(change: impl FnOnce(&mut MachineSample)) -> (Vec<String>, Vec<RunId>) {
         let mut rig = Rig::new();
         let run = building_with_report_on(&mut rig, sample(builder_machine(), 1).with(change));
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = report
@@ -4047,12 +4012,7 @@ mod a_gate_no_machine_can_take {
         fn ready_for_its_gate(change: impl FnOnce(&mut MachineSample)) -> (Rig, RunId) {
             let mut rig = Rig::new();
             let run = building_with_report_on(&mut rig, sample(builder_machine(), 1).with(change));
-            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-            rig.worker.inner.on_turn(Ok(TurnText {
-                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-                question: None,
-                api_error: None,
-            }));
+            rig.finishes_with_pull_12();
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             (rig, run)
@@ -4130,7 +4090,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(
             &self,
@@ -4283,12 +4243,7 @@ mod a_comment_made_while_the_gate_waits {
             },
         );
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         let tracker = Honouring::over(rig.hub.clone());
 
         now.store(t0 + 10_000, Ordering::SeqCst);
@@ -4479,15 +4434,7 @@ mod a_comment_made_while_the_session_works {
             self.rig.view = view
                 .online(me())
                 .sample(sample(builder_machine(), 1))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        sandbox: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .held(builder_machine(), builder_held())
                 .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
                 .session(
                     session_record(builder_machine(), session, workspace, state).at(2 + prompts),
@@ -4956,12 +4903,7 @@ mod the_fleets_gate_slots {
             },
         );
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         said_of(&report, &run)
@@ -5717,12 +5659,7 @@ mod pool_pressure {
     fn a_gate_goes_ahead_with_a_spent_pool() {
         let mut rig = deferring(spent());
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said: Vec<&String> = report
@@ -6274,7 +6211,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(
             &self,
@@ -10490,15 +10427,9 @@ mod director {
             if gone.is_none() {
                 builder = builder.online(builder_machine());
             }
-            let mut builder = builder.sample(sample(builder_machine(), 0)).held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            );
+            let mut builder = builder
+                .sample(sample(builder_machine(), 0))
+                .held(builder_machine(), builder_held());
             if let Some(since) = speaks {
                 builder = builder.speaks(builder_machine(), since);
             } else {
@@ -11328,12 +11259,7 @@ mod director {
                     crate::factory::pass::tests::following_a_building_run::building_with_report(
                         &mut rig,
                     );
-                rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-                rig.worker.inner.on_turn(Ok(TurnText {
-                    message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-                    question: None,
-                    api_error: None,
-                }));
+                rig.finishes_with_pull_12();
                 if asked {
                     ask(&rig, WorkspaceId::random());
                 }
@@ -11889,15 +11815,7 @@ mod director {
                 .online(me())
                 .online(builder_machine())
                 .sample(sample(builder_machine(), 0).with(|s| s.load_per_core = 5.0))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        sandbox: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .held(builder_machine(), builder_held())
                 .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                 .build()
         }
@@ -12058,19 +11976,13 @@ mod director {
             use crate::factory::runs::directing::MACHINES_PAUSED;
 
             fn two_machines() -> StoreView {
-                let held = || MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                };
                 StoreView::builder()
                     .online(me())
                     .online(builder_machine())
                     .sample(sample(me(), 0))
                     .sample(sample(builder_machine(), 0))
-                    .held(me(), held())
-                    .held(builder_machine(), held())
+                    .held(me(), builder_held())
+                    .held(builder_machine(), builder_held())
                     .speaks(me(), foundry_proto::messages::SANDBOX_SINCE)
                     .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                     .build()
@@ -12130,24 +12042,8 @@ mod director {
                     .online(builder_machine())
                     .sample(sample(me(), 0))
                     .sample(sample(builder_machine(), 0).with(|s| s.load_per_core = 5.0))
-                    .held(
-                        me(),
-                        MachineHeld {
-                            logins: vec![LOGIN.into()],
-                            skill: true,
-                            sandbox: Some(true),
-                            ..Default::default()
-                        },
-                    )
-                    .held(
-                        builder_machine(),
-                        MachineHeld {
-                            logins: vec![LOGIN.into()],
-                            skill: true,
-                            sandbox: Some(true),
-                            ..Default::default()
-                        },
-                    )
+                    .held(me(), builder_held())
+                    .held(builder_machine(), builder_held())
                     .speaks(me(), foundry_proto::messages::SANDBOX_SINCE)
                     .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                     .build();
@@ -12315,15 +12211,7 @@ mod director {
                 .online(me())
                 .online(builder_machine())
                 .sample(sample(builder_machine(), 1))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        sandbox: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .held(builder_machine(), builder_held())
                 .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                 .workspace(workspace_record(
                     builder_machine(),
@@ -12349,12 +12237,7 @@ mod director {
                     question: false,
                 })
                 .build();
-            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-            rig.worker.inner.on_turn(Ok(TurnText {
-                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-                question: None,
-                api_error: None,
-            }));
+            rig.finishes_with_pull_12();
             script(&rig, Ok(DirectorRead::from(Seen::Running)));
             let report = directed(&mut rig, DIRECTOR);
             let said: Vec<&String> = report
@@ -18276,7 +18159,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -18462,15 +18345,7 @@ mod feedback_and_the_fleets_slots {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1).at(version))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            );
+            .held(builder_machine(), builder_held());
         if let Some(session) = session {
             view = view.session(session);
         }
@@ -18969,15 +18844,7 @@ mod a_failed_claim_keeps_what_the_pass_reserved {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 0))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(
                 workspace_record(
                     builder_machine(),
@@ -19519,15 +19386,7 @@ mod one_machine_s_session_limit_across_projects {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), sessions).at(version))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            );
+            .held(builder_machine(), builder_held());
         if ready {
             let workspace = WorkspaceId(uuid::Uuid::from_u128(0x77));
             let terminal = TerminalId(uuid::Uuid::from_u128(0x78));
@@ -21119,15 +20978,7 @@ cat "$d/answer""#,
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), SESSIONS))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            );
+            .held(builder_machine(), builder_held());
         for n in building {
             let (workspace, session) = ids_of(*n);
             view = view
@@ -21620,15 +21471,7 @@ mod a_session_that_failed_at_launch {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 0))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(
                 workspace_record(builder_machine(), workspace(), "fac/5-1")
                     .at(4)
@@ -21870,12 +21713,7 @@ mod which_step_acts {
 
     fn reported(rig: &mut Rig) -> RunId {
         let run = building_with_report(rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         run
     }
 
@@ -22056,15 +21894,7 @@ mod which_step_acts {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .held(
                 me(),
                 MachineHeld {
@@ -22971,15 +22801,7 @@ mod a_gate_failure_owed_to_the_session {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
             .session(session_record(builder_machine(), session, workspace, state).at(version))
             .turn(SessionTurn {
@@ -24317,15 +24139,7 @@ mod gate_queue_across_projects {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1).with(|s| s.load_per_core = load))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
             .session(
                 session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
@@ -24356,12 +24170,7 @@ mod gate_queue_across_projects {
             x,
             sample(builder_machine(), 1).with(|s| s.load_per_core = 5.0),
         );
-        x.hub.lock().pulls.insert(12, "fac/5-1".into());
-        x.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        x.finishes_with_pull_12();
         let report = x.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = said(&report, &run);
@@ -24637,12 +24446,7 @@ mod gate_queue_across_projects {
             &mut y,
             sample(builder_machine(), 1).with(|s| s.load_per_core = 5.0),
         );
-        y.hub.lock().pulls.insert(12, "fac/5-1".into());
-        y.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        y.finishes_with_pull_12();
         let theirs = y.pass();
         let said_theirs = said(&theirs, &run);
         assert!(
@@ -25825,12 +25629,7 @@ mod pass_routing_recovery {
     fn a_run_whose_report_starts_the_gate_forwards_no_comment_in_the_same_pass() {
         let mut rig = Rig::new();
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         rig.hub
             .comment_as(5, "tom", "please also handle the empty case");
         let report = rig.pass();
@@ -26021,15 +25820,7 @@ mod pass_routing_recovery {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
             .session(
                 session_record(builder_machine(), session, workspace, SessionState::Working).at(2),
@@ -26322,12 +26113,7 @@ mod pass_routing_recovery {
             }
         ));
         let run = building_with_report(&mut rig);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.finishes_with_pull_12();
         rig.hub
             .comment_as(5, "tom", "please also handle the empty case");
         let report = rig.pass();
@@ -26737,15 +26523,7 @@ mod a_host_project_s_resume {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 0))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .unreachable(gone, Duration::from_secs(15 * 60))
             .build();
         let report = rig.pass();
@@ -27536,15 +27314,6 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .collect()
     }
 
-    fn holding() -> MachineHeld {
-        MachineHeld {
-            logins: vec![LOGIN.into()],
-            skill: true,
-            sandbox: Some(true),
-            ..Default::default()
-        }
-    }
-
     pub(super) fn claimed_with_its_workspace_archived_on_the_builder(rig: &mut Rig) -> RunId {
         let run = RunId::new(REPO, 5, 1).unwrap();
         let cause = Cause::new(CauseStep::Start, "test");
@@ -27576,7 +27345,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 0))
-            .held(builder_machine(), holding())
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
             .build()
     }
@@ -27598,8 +27367,8 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .online(second())
             .sample(sample(builder_machine(), 0))
             .sample(sample(second(), 1))
-            .held(builder_machine(), holding())
-            .held(second(), holding())
+            .held(builder_machine(), builder_held())
+            .held(second(), builder_held())
             .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
             .build();
         let report = rig.pass();
@@ -27721,8 +27490,8 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .online(second())
             .sample(sample(builder_machine(), 0))
             .sample(sample(second(), 0))
-            .held(builder_machine(), holding())
-            .held(second(), holding())
+            .held(builder_machine(), builder_held())
+            .held(second(), builder_held())
             .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
             .build();
         seed(&rig.book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
@@ -28306,15 +28075,7 @@ mod feedback_relaunch_after_gate_send_back {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(
                 builder_machine(),
                 feedback_workspace,
@@ -28573,15 +28334,7 @@ mod a_starting_ask {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
-            .held(
-                builder_machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    sandbox: Some(true),
-                    ..Default::default()
-                },
-            )
+            .held(builder_machine(), builder_held())
             .workspace(workspace_record(
                 builder_machine(),
                 workspace,
@@ -29593,14 +29346,6 @@ mod a_starting_ask {
             run
         }
 
-        fn done() -> TurnText {
-            TurnText {
-                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-                question: None,
-                api_error: None,
-            }
-        }
-
         fn passes(rig: &mut Rig) {
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
@@ -29608,7 +29353,7 @@ mod a_starting_ask {
 
         fn ended_turn(rig: &mut Rig, state: SessionState, turn: u64) {
             replacement_runs_at(rig, 7, state, turn);
-            rig.worker.inner.on_turn(Ok(done()));
+            rig.worker.inner.on_turn(Ok(done_with_pull_12()));
             passes(rig);
         }
 
@@ -29715,7 +29460,7 @@ mod a_starting_ask {
                 prompts: Some(1),
             }));
             replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
-            rig.worker.inner.on_turn(Ok(done()));
+            rig.worker.inner.on_turn(Ok(done_with_pull_12()));
             rig.pass();
             assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
             let next = next_run(&run);
@@ -29736,7 +29481,7 @@ mod a_starting_ask {
                 prompts: Some(1),
             }));
             replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
-            rig.worker.inner.on_turn(Ok(done()));
+            rig.worker.inner.on_turn(Ok(done_with_pull_12()));
             rig.pass();
             rig.worker.inner.on_send(Ok(2));
             ended_turn(&mut rig, SessionState::Idle, 1);
@@ -29751,8 +29496,8 @@ mod a_starting_ask {
                 let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
                 passes(&mut rig);
                 replacement_runs_at(&mut rig, 7, state, 1);
-                rig.worker.inner.on_turn(Ok(done()));
-                rig.worker.inner.on_turn(Ok(done()));
+                rig.worker.inner.on_turn(Ok(done_with_pull_12()));
+                rig.worker.inner.on_turn(Ok(done_with_pull_12()));
                 rig.pass();
                 let next = next_run(&run);
                 assert!(!gated(&rig, &next), "{state:?}");
@@ -29887,11 +29632,7 @@ mod a_starting_ask {
         let run = started(&mut rig, None);
         replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
         rig.hub.lock().pulls.insert(12, "fac/7-1".into());
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        rig.worker.inner.on_turn(Ok(done_with_pull_12()));
         for _ in 0..2 {
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
@@ -30230,15 +29971,7 @@ mod a_starting_ask {
                 .online(me())
                 .online(builder_machine())
                 .sample(sample(builder_machine(), 1))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        sandbox: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .held(builder_machine(), builder_held())
                 .build();
         }
 

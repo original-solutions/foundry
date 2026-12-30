@@ -18,41 +18,7 @@ vi.mock("./generated/limits", async (importOriginal) => ({
   ANTIGRAVITY_OPEN: false,
   GROK_OPEN: false,
 }));
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    cols = 80;
-    rows = 24;
-    loadAddon() {}
-    open() {}
-    focus() {}
-    reset() {}
-    write() {}
-    onData() {
-      return { dispose() {} };
-    }
-    onResize() {
-      return { dispose() {} };
-    }
-    onWriteParsed() {
-      return { dispose() {} };
-    }
-    onScroll() {
-      return { dispose() {} };
-    }
-    buffer = { active: { length: 1, viewportY: 0, baseY: 0, cursorY: 0, getLine: () => undefined } };
-    registerLinkProvider() {
-      return { dispose() {} };
-    }
-    registerMarker() {
-      return { dispose() {} };
-    }
-    registerDecoration() {
-      return { dispose() {} };
-    }
-    scrollToLine() {}
-    dispose() {}
-  },
-}));
+vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(1));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
 

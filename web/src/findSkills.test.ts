@@ -41,9 +41,53 @@ describe("findSkills", () => {
     ]);
   });
 
+  it("keeps the whole of a word's mark when another word sits inside it", () => {
+    expect(marks("release notes", ["release", "le"])).toEqual([
+      { text: "release", hit: true },
+      { text: " notes", hit: false },
+    ]);
+  });
+
   it("gives the text as one unmarked part for no words or no place found", () => {
     expect(marks("release notes", [])).toEqual([{ text: "release notes", hit: false }]);
     expect(marks("release notes", ["wcag"])).toEqual([{ text: "release notes", hit: false }]);
     expect(marks("", ["a"])).toEqual([]);
+  });
+
+  it("marks every letter of matches of one word that overlap", () => {
+    expect(marks("aaaa", ["aaa"])).toEqual([{ text: "aaaa", hit: true }]);
+    expect(marks("xABABAx", ["aba"])).toEqual([
+      { text: "x", hit: false },
+      { text: "ABABA", hit: true },
+      { text: "x", hit: false },
+    ]);
+  });
+
+  it("marks a word's characters as text, not as a pattern", () => {
+    expect(marks("a.b axb (a.b)", ["a.b"])).toEqual([
+      { text: "a.b", hit: true },
+      { text: " axb (", hit: false },
+      { text: "a.b", hit: true },
+      { text: ")", hit: false },
+    ]);
+  });
+
+  it("keeps a character written as two units whole, before a match or in one", () => {
+    expect(marks("🚀 Ship 🚀🚀🚀", ["ship", "🚀🚀"])).toEqual([
+      { text: "🚀 ", hit: false },
+      { text: "Ship", hit: true },
+      { text: " ", hit: false },
+      { text: "🚀🚀🚀", hit: true },
+    ]);
+    expect(marks("a🚀b", ["\ud83d"])).toEqual([{ text: "a🚀b", hit: false }]);
+  });
+
+  it("passes over an empty word", () => {
+    expect(marks("notes", [""])).toEqual([{ text: "notes", hit: false }]);
+    expect(marks("notes", ["", "note"])).toEqual([
+      { text: "note", hit: true },
+      { text: "s", hit: false },
+    ]);
+    expect(marks("", [""])).toEqual([]);
   });
 });
