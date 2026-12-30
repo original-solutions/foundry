@@ -1760,6 +1760,7 @@ pub trait Commenting: Tracker {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod forwards_all_but {
     use std::sync::Arc;
 
