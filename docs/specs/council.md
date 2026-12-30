@@ -173,9 +173,9 @@ STILL-OPEN: none | <id>, <id>, ...
 
 The brief and the turn-2 message both give each seat four rules about its findings. They are instructions to the seat, not checks: a text that breaks one still parses and is recorded as written, so no review is lost to its wording.
 
-- **One defect is one finding.** When several ids name the same defect, the seat keeps the lowest id that is open or was given in turn 1, and leaves the others off both the `FINDING` lines and the `STILL-OPEN` line. The ids no seat names are closed (CN5).
+- **One defect is one finding.** When several ids name the same defect, the seat keeps the lowest id that is open or was given in turn 1, and leaves the others off both the `FINDING` lines and the `STILL-OPEN` line. An open id whose text is no longer wholly true of the diff is never the one to keep, even when it is the lowest. The ids no seat names are closed (CN5).
 - **The text states the defect itself.** It never names another finding's id, and never says only that the seat agrees.
-- **An open finding from an earlier review is checked against the diff as it is now.** When its text is still true, the seat keeps the id. When only part of the defect is left, or the text describes an earlier commit, the seat leaves the old id out and raises what is left as `new`, in current words.
+- **An open finding from an earlier review is checked against the diff as it is now.** When its text is still true, the seat keeps the id. When only part of the defect is left, or the text describes an earlier commit, the seat leaves the old id out and raises what is left as `new`, in current words. When turn 1 already gave what is left an id, the seat uses that id on a `FINDING` line instead of `new`, so the seats do not give one defect several new ids in turn 2.
 - **A true text is never reworded under a new id.** A finding whose text is still true is not raised again as `new` only to reword it: the new id would make a review that found nothing new look like progress, and hide `review-no-progress` (CN5).
 
 ### A council review
