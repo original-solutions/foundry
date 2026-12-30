@@ -261,12 +261,8 @@ export async function searchIssues(query: { q: string; project?: string; state?:
 
 export async function get(path: string): Promise<Record<string, unknown>> {
   const response = await reach(path);
-  let json: Record<string, unknown> = {};
-  try {
-    json = (await response.json()) as Record<string, unknown>;
-  } catch {
-  }
-  if (!response.ok) throw refused(response.status, json);
+  const { status, json } = await answered(response);
+  if (!response.ok) throw refused(status, json);
   return json;
 }
 
@@ -452,13 +448,7 @@ async function postForAMinute(url: string, body: unknown): Promise<{ status: num
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), INSTALL_WAIT_MS);
   try {
-    const response = await reach(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: stop.signal,
-    });
-    return await answered(response);
+    return await post(url, body, { signal: stop.signal });
   } finally {
     clearTimeout(timer);
   }

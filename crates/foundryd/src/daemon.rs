@@ -984,6 +984,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_reader.clone(),
                 sandbox,
                 sessions.link_check(),
+                sessions.build_sources(),
                 claude,
                 codex,
                 agy_watch,

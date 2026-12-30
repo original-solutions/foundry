@@ -572,7 +572,7 @@ async fn decided(
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
-    if matches!(live.provider, Provider::Codex | Provider::Grok) {
+    if live.provider == Provider::Grok {
         return None;
     }
     let payload = payload.clone();
@@ -594,6 +594,9 @@ async fn decided(
         );
     }
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
+        if live.provider == Provider::Codex {
+            return None;
+        }
         let config = live
             .account_dir
             .clone()
@@ -692,6 +695,28 @@ pub(super) fn seat_decision(
             "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
+}
+
+const UPDATED: &str = "*** Update File: ";
+const MOVED: &str = "*** Move to: ";
+const PATCHED: [&str; 4] = ["*** Add File: ", UPDATED, "*** Delete File: ", MOVED];
+
+fn patched(patch: &str) -> impl Iterator<Item = &str> {
+    let mut updating = false;
+    patch.lines().filter_map(move |line| {
+        let line = if updating {
+            line.trim_end()
+        } else {
+            line.trim()
+        };
+        let (header, named) = PATCHED
+            .iter()
+            .find_map(|header| Some((*header, line.strip_prefix(header)?)))?;
+        if header != MOVED {
+            updating = header == UPDATED;
+        }
+        Some(named)
+    })
 }
 
 pub(super) fn grok_seat_decision(
@@ -856,7 +881,7 @@ fn is_own_antigravity_output(real: &FsPath, home: Option<&FsPath>, conversation:
     !log && !inside.starts_with(".system_generated/logs")
 }
 
-const PATH_FREE: [&str; 13] = [
+const PATH_FREE: [&str; 15] = [
     "TodoWrite",
     "WebSearch",
     "Agent",
@@ -870,6 +895,23 @@ const PATH_FREE: [&str; 13] = [
     "TaskOutput",
     "TaskStop",
     "BashOutput",
+    "update_plan",
+    "write_stdin",
+];
+
+const CODEX_SUB_AGENTS: [&str; 12] = [
+    "spawn_agent",
+    "multi_agent_v1send_input",
+    "multi_agent_v1resume_agent",
+    "multi_agent_v1wait_agent",
+    "multi_agent_v1close_agent",
+    "collaborationspawn_agent",
+    "collaborationsend_message",
+    "collaborationfollowup_task",
+    "collaborationwait_agent",
+    "collaborationinterrupt_agent",
+    "collaborationlist_agents",
+    "list_agent_models",
 ];
 
 fn stuck_naming(what: &str) -> String {
@@ -922,14 +964,30 @@ fn tool_decision(
             })
     };
     match tool {
-        "Bash" | "Edit" | "Write" | "NotebookEdit" if !reach.sandboxed => Err(format!(
-            "This session only reads: it runs no command and writes no file, so {tool} was refused. \
+        "Bash" | "Edit" | "Write" | "NotebookEdit" | "apply_patch" if !reach.sandboxed => {
+            Err(format!(
+                "This session only reads: it runs no command and writes no file, so {tool} was refused. \
              Read instead: {}",
-            stuck_naming("tool")
-        )),
+                stuck_naming("tool")
+            ))
+        }
         "Edit" | "Write" => paths.written(named("file_path")?).map(|()| None),
         "NotebookEdit" => paths.written(named("notebook_path")?).map(|()| None),
+        "apply_patch" => {
+            let mut files = patched(named("command")?).peekable();
+            if files.peek().is_none() {
+                return Err(format!(
+                    "This apply_patch call names no file, so it was refused. Name each file in its \
+                     own header line: {}",
+                    stuck_naming("path")
+                ));
+            }
+            files
+                .try_for_each(|file| paths.written(file))
+                .map(|()| None)
+        }
         "Read" => paths.read(named("file_path")?).map(|()| None),
+        "view_image" => paths.read(named("path")?).map(|()| None),
         "Grep" => {
             named("pattern")?;
             paths.searched(input.get("path")).map(|_| None)
@@ -948,7 +1006,7 @@ fn tool_decision(
             Err(whole_suite::REFUSED.into())
         }
         "Bash" => Ok(None),
-        _ if PATH_FREE.contains(&tool) => Ok(None),
+        _ if PATH_FREE.contains(&tool) || CODEX_SUB_AGENTS.contains(&tool) => Ok(None),
         _ => Err(format!(
             "Foundry does not know the tool {tool:?}, so it was refused. Use another tool: {}",
             stuck_naming("tool")
@@ -2091,9 +2149,11 @@ const CODEX_TURN_KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
 
 const CODEX_LOST_CONNECTION: &str = "Connection failed: error sending request";
 
+const CODEX_CUT_OFF_ANSWER: &str = "stream disconnected before completion: ";
+
 const CODEX_PASSING_TEXTS: [&str; 3] = [
     CODEX_LOST_CONNECTION,
-    "stream disconnected before completion: idle timeout waiting for SSE",
+    CODEX_CUT_OFF_ANSWER,
     "We’re currently experiencing high demand, which may cause temporary errors.",
 ];
 
@@ -2138,9 +2198,16 @@ fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static st
         Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
-        _ if passing_texts.contains(&message) => SERVER_ERROR,
+        _ if says_the_failure_passes(message, passing_texts) => SERVER_ERROR,
         _ => UNKNOWN,
     }
+}
+
+fn says_the_failure_passes(message: &str, passing_texts: &[&str]) -> bool {
+    passing_texts.iter().any(|text| match *text {
+        CODEX_CUT_OFF_ANSWER => message.starts_with(CODEX_CUT_OFF_ANSWER),
+        whole => message == whole,
+    })
 }
 
 fn codex_status(message: &str) -> Option<u16> {
@@ -3977,17 +4044,17 @@ mod tool_check {
 
     use super::*;
 
-    struct Tree {
+    pub(super) struct Tree {
         _dir: tempfile::TempDir,
-        root: PathBuf,
-        home: PathBuf,
-        data: PathBuf,
-        worktree: PathBuf,
-        folder: PathBuf,
-        clone: PathBuf,
-        own: PathBuf,
-        built: claude::Reach,
-        reading: claude::Reach,
+        pub(super) root: PathBuf,
+        pub(super) home: PathBuf,
+        pub(super) data: PathBuf,
+        pub(super) worktree: PathBuf,
+        pub(super) folder: PathBuf,
+        pub(super) clone: PathBuf,
+        pub(super) own: PathBuf,
+        pub(super) built: claude::Reach,
+        pub(super) reading: claude::Reach,
     }
 
     fn put(path: &Path) {
@@ -3995,7 +4062,7 @@ mod tool_check {
         std::fs::write(path, "x\n").unwrap();
     }
 
-    fn tree() -> Tree {
+    pub(super) fn tree() -> Tree {
         let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let (home, data) = (root.join("home"), root.join("data"));
@@ -4084,7 +4151,7 @@ mod tool_check {
         tool_decision(Hook::PreToolUse, &call(tool, input), reach)
     }
 
-    fn text(path: &Path) -> String {
+    pub(super) fn text(path: &Path) -> String {
         path.to_string_lossy().into_owned()
     }
 
@@ -4914,6 +4981,244 @@ mod tool_check {
 }
 
 #[cfg(test)]
+mod a_codex_builds_tools {
+    use serde_json::{Value, json};
+
+    use super::tool_check::{Tree, text, tree};
+    use super::*;
+
+    fn recorded() -> Value {
+        serde_json::from_str(include_str!(
+            "../fixtures/codex/hooks/recorded/pre_tool_use.json"
+        ))
+        .unwrap()
+    }
+
+    fn asked(tree: &Tree, tool: &str, input: Value) -> Result<Option<String>, String> {
+        let mut payload = recorded();
+        payload["cwd"] = json!(text(&tree.folder.join("messages")));
+        payload["tool_name"] = json!(tool);
+        payload["tool_input"] = input;
+        tool_decision(Hook::PreToolUse, &payload, &tree.built)
+    }
+
+    fn patched(tree: &Tree, headers: &[String]) -> Result<Option<String>, String> {
+        let body: String = headers
+            .iter()
+            .map(|header| format!("*** {header}\n+planted\n"))
+            .collect();
+        let patch = format!("*** Begin Patch\n{body}*** End Patch");
+        asked(tree, "apply_patch", json!({"command": patch}))
+    }
+
+    fn added(tree: &Tree, name: &str) -> Result<Option<String>, String> {
+        patched(tree, &[format!("Add File: {name}")])
+    }
+
+    fn assert_refused(tree: &Tree, name: &str, answer: Result<Option<String>, String>) {
+        let reason = answer.expect_err(name);
+        let start = format!(
+            "{name} is outside the paths this session's file tools may write, or is closed inside \
+             them, so this write was refused. They write only in {}",
+            tree.worktree.display()
+        );
+        assert!(reason.starts_with(&start), "{reason}");
+        assert!(
+            reason.ends_with(
+                "work inside the worktree, or end with FACTORY-STOP: stuck and name the path you \
+                 needed."
+            ),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_patch_inside_the_roots_is_allowed() {
+        let tree = tree();
+        for path in [
+            tree.worktree.join("src/main.rs"),
+            tree.worktree.join("AGENTS.md"),
+            tree.folder.join("tmp/note"),
+            tree.data.join("cache/x"),
+            tree.clone.join("refs/heads/x"),
+        ] {
+            for header in ["Add", "Update", "Delete"] {
+                let headers = [format!("{header} File: {}", text(&path))];
+                assert_eq!(patched(&tree, &headers), Ok(None), "{headers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_of_a_closed_path_is_refused_with_what_to_do_instead() {
+        let tree = tree();
+        for path in [
+            tree.worktree.join(".codex/config.toml"),
+            tree.worktree.join(".agents/skills/s/SKILL.md"),
+            tree.clone.join("config"),
+            tree.home.join("notes.txt"),
+            tree.folder.join("messages/m.md"),
+        ] {
+            let name = text(&path);
+            for header in ["Add", "Update", "Delete"] {
+                assert_refused(
+                    &tree,
+                    &name,
+                    patched(&tree, &[format!("{header} File: {name}")]),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_relative_name_is_judged_from_the_folder_the_call_ran_in() {
+        let tree = tree();
+        for name in ["notes.txt", ".codex/config.toml"] {
+            assert_refused(&tree, name, added(&tree, name));
+        }
+        let up = "../../../worktrees/p/w";
+        assert_eq!(added(&tree, &format!("{up}/src/new.rs")), Ok(None));
+        let closed = format!("{up}/.codex/config.toml");
+        assert_refused(&tree, &closed, added(&tree, &closed));
+    }
+
+    #[test]
+    fn every_file_a_patch_names_is_judged_and_where_it_moves_one() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("src/main.rs"));
+        let shut = text(&tree.home.join("notes.txt"));
+        let first = format!("Update File: {open}");
+        let refused = patched(&tree, &[first.clone(), format!("Add File: {shut}")]);
+        assert_refused(&tree, &shut, refused);
+        let moved = patched(&tree, &[first, format!("Move to: {shut}")]);
+        assert_refused(&tree, &shut, moved);
+    }
+
+    #[test]
+    fn a_header_codex_reads_with_space_around_it_is_judged() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("src/main.rs"));
+        let shut = text(&tree.worktree.join(".codex/config.toml"));
+        let first = [
+            format!("*** Add File: {open}\n+x"),
+            format!("*** Delete File: {open}"),
+            format!("*** Update File: {open}\n@@\n-a\n+b\n*** Add File: {open}\n+x"),
+            format!("*** Update File: {open}\n@@\n-a\n+b\n*** Delete File: {open}"),
+        ];
+        for first in first {
+            for space in [" ", "\t", "  "] {
+                for header in ["Add", "Update", "Delete"] {
+                    let patch = format!(
+                        "*** Begin Patch\n{first}\n{space}*** {header} File: {shut}{space}\n+y\n*** End Patch"
+                    );
+                    let answer = asked(&tree, "apply_patch", json!({"command": patch}));
+                    assert_refused(&tree, &shut, answer);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_in_a_context_line_of_an_update_names_no_file() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("docs/patches.md"));
+        let hunk = "@@\n *** Add File: /etc/passwd\n-a\n+b";
+        for (moved, rest, allowed) in [
+            (String::new(), "", true),
+            (format!("*** Move to: {open}.old\n"), "", true),
+            (String::new(), "\n*** Add File: /etc/passwd\n+x", false),
+            ("*** Move to: /etc/passwd\n".to_owned(), "", false),
+        ] {
+            let patch = format!(
+                "*** Begin Patch\n*** Update File: {open}\n{moved}{hunk}{rest}\n*** End Patch"
+            );
+            let answer = asked(&tree, "apply_patch", json!({"command": patch}));
+            assert_eq!(answer.is_ok(), allowed, "{moved:?} {rest:?}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn its_sub_agent_tools_are_allowed_by_the_names_codex_gives_its_hooks() {
+        let tree = tree();
+        for tool in [
+            "spawn_agent",
+            "multi_agent_v1send_input",
+            "multi_agent_v1resume_agent",
+            "multi_agent_v1wait_agent",
+            "multi_agent_v1close_agent",
+            "collaborationspawn_agent",
+            "collaborationsend_message",
+            "collaborationfollowup_task",
+            "collaborationwait_agent",
+            "collaborationinterrupt_agent",
+            "collaborationlist_agents",
+            "list_agent_models",
+        ] {
+            assert_eq!(asked(&tree, tool, json!({})), Ok(None), "{tool}");
+        }
+        for tool in ["collaboration", "collaborationrun", "mcp__x__spawn_agent"] {
+            assert!(asked(&tree, tool, json!({})).is_err(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_header_inside_the_text_a_patch_writes_names_no_file() {
+        let tree = tree();
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {}\n+*** Add File: /etc/passwd\n*** End Patch",
+            text(&tree.worktree.join("docs/patches.md"))
+        );
+        assert_eq!(
+            asked(&tree, "apply_patch", json!({"command": patch})),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_patch_that_names_no_file_is_refused() {
+        let tree = tree();
+        for (input, says) in [
+            (json!({}), "This apply_patch call has no text in command"),
+            (
+                json!({"command": "*** Begin Patch\n*** End Patch"}),
+                "This apply_patch call names no file",
+            ),
+        ] {
+            let reason = asked(&tree, "apply_patch", input).unwrap_err();
+            assert!(reason.starts_with(says), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_only_reads_applies_no_patch() {
+        let tree = tree();
+        let patch = json!({"command": "*** Begin Patch\n*** Add File: x\n+y\n*** End Patch"});
+        let payload = json!({"tool_name": "apply_patch", "tool_input": patch});
+        let reason = tool_decision(Hook::PreToolUse, &payload, &tree.reading).unwrap_err();
+        assert!(reason.starts_with("This session only reads"), "{reason}");
+    }
+
+    #[test]
+    fn its_own_other_tools_are_allowed_and_an_image_is_read_like_a_file() {
+        let tree = tree();
+        let command = recorded()["tool_input"].clone();
+        for (tool, input) in [
+            ("Bash", command),
+            ("update_plan", json!({"plan": []})),
+            ("write_stdin", json!({"session_id": 1, "chars": ""})),
+            (
+                "view_image",
+                json!({"path": text(&tree.worktree.join("a.png"))}),
+            ),
+        ] {
+            assert_eq!(asked(&tree, tool, input), Ok(None), "{tool}");
+        }
+        let key = json!({"path": text(&tree.home.join(".ssh/id_ed25519"))});
+        assert!(asked(&tree, "view_image", key).is_err());
+    }
+}
+
+#[cfg(test)]
 mod codex_payloads {
     use serde_json::{Value, json};
 
@@ -5261,6 +5566,119 @@ mod codex_failed_turn {
         let mut payload = failure("sampling", LOST, json!(1));
         payload["error"] = Value::Null;
         assert_eq!(api_error(&payload), Some(json!("unknown")));
+    }
+}
+
+#[cfg(test)]
+mod codex_cut_off_answer {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const RECORDED: [&str; 3] = [
+        "stream disconnected before completion: Transport error: network error: error decoding response body",
+        "stream disconnected before completion: The model stopped before it was done.",
+        "stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.",
+    ];
+
+    fn read(message: &str) -> &'static str {
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+    }
+
+    #[test]
+    fn a_recorded_text_of_a_cut_off_answer_or_a_server_error_in_it_is_a_server_error() {
+        for message in RECORDED {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn other_vendor_wording_after_the_fixed_part_is_a_server_error() {
+        for message in [
+            "stream disconnected before completion: Upstream worker 7 went away, sorry.",
+            "stream disconnected before completion: overloaded",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn the_fixed_part_anywhere_but_at_the_start_is_unknown() {
+        for message in [
+            "The vendor says: stream disconnected before completion: The model stopped before it was done.",
+            " stream disconnected before completion: The model stopped before it was done.",
+            "unexpected status 400 Bad Request: stream disconnected before completion: Bad.",
+            "This prompt was refused. stream disconnected before completion: ",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_text_without_the_whole_fixed_part_is_unknown() {
+        for message in [
+            "stream disconnected before completion",
+            "stream disconnected before completion:",
+            "stream disconnected before completion:overloaded",
+            "stream disconnected before completion, by the vendor",
+            "Stream disconnected before completion: overloaded",
+            "stream disconnected",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn only_the_fixed_part_is_matched_at_the_start_and_every_other_text_is_matched_whole() {
+        for message in [
+            "Connection failed: error sending request for url",
+            "We\u{2019}re currently experiencing high demand, which may cause temporary errors. Bye.",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_cannot_pass_reads_as_it_did() {
+        for (message, read_as) in [
+            ("This prompt was refused.", "unknown"),
+            (
+                "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+                "unknown",
+            ),
+            (
+                "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://localhost/responses",
+                "authentication_failed",
+            ),
+            (
+                "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
+                "billing_error",
+            ),
+            (
+                "Quota exceeded. Check your plan and billing details.",
+                "billing_error",
+            ),
+        ] {
+            assert_eq!(read(message), read_as, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_failed_call_with_such_a_text_is_a_server_error_turn_without_the_text() {
+        for kind in CODEX_TURN_KINDS {
+            for message in RECORDED {
+                let mut payload: Value = serde_json::from_str(include_str!(
+                    "../fixtures/codex/hooks/recorded/post_model_request.json"
+                ))
+                .unwrap();
+                payload["status"] = json!("failed");
+                payload["kind"] = json!(kind);
+                payload["error"] = json!(message);
+                let turn = codex_failed_turn(&payload).unwrap();
+                assert_eq!(turn["error"], json!("server_error"), "{kind} {message}");
+                assert!(!turn.to_string().contains("stream disconnected"), "{turn}");
+            }
+        }
     }
 }
 

@@ -75,8 +75,7 @@ fn launch(branch: Option<&str>, base: Option<&str>) -> Event {
     }
 }
 
-fn building_with(rig: &Rig, run: &RunId, launch: Event) {
-    rig.step(run, &format!("approved {LABELED_AT}"));
+fn claimed_on_m1(rig: &Rig, run: &RunId) {
     rig.write(
         run,
         Event::Claimed {
@@ -85,6 +84,11 @@ fn building_with(rig: &Rig, run: &RunId, launch: Event) {
         },
     );
     rig.moved(run, State::Ready, State::Triage);
+}
+
+fn building_with(rig: &Rig, run: &RunId, launch: Event) {
+    rig.step(run, &format!("approved {LABELED_AT}"));
+    claimed_on_m1(rig, run);
     rig.step(run, "launch-model opus");
     rig.step(run, &format!("workspace-requested {BRANCH}"));
     rig.step(run, &format!("workspace-created {OLD}"));
@@ -312,6 +316,16 @@ fn pr_opened(rig: &Rig, run: &RunId) {
         Event::PrOpened {
             pr: 12,
             url: URL12.into(),
+        },
+    );
+}
+
+fn gate_sent_back(rig: &Rig, run: &RunId) {
+    rig.write(
+        run,
+        Event::GateSentBack {
+            attempt: 1,
+            run_ordinal: 1,
         },
     );
 }
@@ -606,14 +620,7 @@ mod a_session_its_worker_cut_off {
     fn with_no_recorded_approval_goes_stuck_saying_the_worker_had_not_heard() {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
@@ -1611,13 +1618,7 @@ mod a_relaunch_finds_the_branch {
         pr_opened(&rig, &run);
         rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         rig.fake.set_tip(REPO, BRANCH, SHA);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), PR_BRANCH);
     }
@@ -1668,13 +1669,7 @@ mod a_relaunch_finds_the_branch {
         never_written(&rig);
         pr_opened(&rig, &run);
         rig.fake.set_pull(REPO, pr_on("t3code/pr-head", false));
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), "t3code/pr-head");
     }
@@ -1687,13 +1682,7 @@ mod a_relaunch_finds_the_branch {
         rig.view = failed();
         never_written(&rig);
         pr_opened(&rig, &run);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         rig.fake.set_pull(REPO, pr_on("t3code/pr-head", true));
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), Value::Null);
@@ -1704,13 +1693,7 @@ mod a_relaunch_finds_the_branch {
             rig.view = failed();
             never_written(&rig);
             pr_opened(&rig, &run);
-            rig.write(
-                &run,
-                Event::GateSentBack {
-                    attempt: 1,
-                    run_ordinal: 1,
-                },
-            );
+            gate_sent_back(&rig, &run);
             rig.fake.set_pull(REPO, pr_on(head, false));
             let step = pass(&rig, &run);
             assert!(matches!(step, ResumeStep::Stuck { .. }), "{head} {step:?}");
@@ -1739,13 +1722,7 @@ mod a_relaunch_finds_the_branch {
     fn that_cannot_be_read_is_an_error_before_anything_is_written() {
         let (rig, run) = interrupted();
         pr_opened(&rig, &run);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         rig.fake.fail(Op::PullRequest, 1);
         let before = event_count(&rig, &run);
@@ -1837,13 +1814,7 @@ mod foundry {
         ] {
             let (rig, run) = interrupted();
             pr_opened(&rig, &run);
-            rig.write(
-                &run,
-                Event::GateSentBack {
-                    attempt: 1,
-                    run_ordinal: 1,
-                },
-            );
+            gate_sent_back(&rig, &run);
             rig.fake.set_pull(REPO, pr_on(head, false));
             let step = pass(&rig, &run);
             assert_eq!(
@@ -2137,13 +2108,7 @@ mod foundry {
         rig.view = failed();
         never_written(&rig);
         pr_opened(&rig, &run);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         pass_one(&rig, &run);
         rig.view = archived();
@@ -2462,14 +2427,7 @@ mod foundry {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.view = StoreView::builder()
             .online(m2())
             .unreachable(m1(), secs(60 * 60))
@@ -2479,14 +2437,7 @@ mod foundry {
 
     pub(super) fn claimed_not_built(rig: &Rig, run: &RunId) {
         rig.step(run, &format!("approved {LABELED_AT}"));
-        rig.write(
-            run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(run, State::Ready, State::Triage);
+        claimed_on_m1(rig, run);
         rig.step(run, "launch-model opus");
         rig.step(run, &format!("workspace-requested {BRANCH}"));
         rig.fake.set_labels(REPO, ISSUE, &["factory:triage"]);
@@ -2829,14 +2780,7 @@ mod foundry {
             let rig = Rig::on_fake();
             let run = run_id(1);
             rig.step(&run, &format!("approved {LABELED_AT}"));
-            rig.write(
-                &run,
-                Event::Claimed {
-                    machine: m1().to_string(),
-                    github_user: LOGIN.into(),
-                },
-            );
-            rig.moved(&run, State::Ready, State::Triage);
+            claimed_on_m1(&rig, &run);
             rig.step(&run, &format!("workspace-requested {BRANCH}"));
             rig.step(&run, &format!("claim-moved {}", m2()));
             rig.step(&run, &format!("workspace-created {}", fresh()));
@@ -2940,14 +2884,7 @@ mod advance_a_session_that_ended_badly {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "approval-rechecked");
         rig.write(
             &run,
@@ -3718,14 +3655,7 @@ mod review_cycle_1 {
     fn a_gone_session_with_no_recorded_approval_is_stuck_unconfirmed_naming_its_end() {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
@@ -4002,13 +3932,7 @@ mod review_cycle_2 {
     fn a_stuck_path_cut_short_for_a_branch_that_was_refused_is_finished() {
         let (rig, run) = interrupted();
         pr_opened(&rig, &run);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         rig.fake.set_pull(REPO, pr_on("-x", false));
         cut_short_then_finished(&rig, &run, LAUNCH_FAILED);
         assert!(stuck_reason(&rig, &run).contains(BRANCH_REFUSED));
@@ -4127,14 +4051,7 @@ mod review_cycle_2 {
     fn a_cut_short_path_of_another_code_on_a_gone_machine_is_finished_without_asking_it() {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
@@ -4610,13 +4527,7 @@ mod review_round_1 {
     fn a_run_with_a_recorded_gate_pass_is_left_to_the_gate() {
         let (rig, run) = interrupted();
         pr_opened(&rig, &run);
-        rig.write(
-            &run,
-            Event::GateSentBack {
-                attempt: 1,
-                run_ordinal: 1,
-            },
-        );
+        gate_sent_back(&rig, &run);
         rig.ledger
             .write(
                 &run,
@@ -4639,14 +4550,7 @@ mod review_round_1 {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "launch-model opus");
         rig.step(&run, &format!("workspace-requested {BRANCH}"));
         rig.step(&run, &format!("workspace-created {OLD}"));
@@ -8209,14 +8113,7 @@ mod first_build_activity {
         let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
-        rig.write(
-            &run,
-            Event::Claimed {
-                machine: m1().to_string(),
-                github_user: LOGIN.into(),
-            },
-        );
-        rig.moved(&run, State::Ready, State::Triage);
+        claimed_on_m1(&rig, &run);
         rig.step(&run, "launch-model opus");
         rig.step(&run, &format!("workspace-requested {BRANCH}"));
         rig.step(&run, &format!("workspace-created {OLD}"));

@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, CliUpdate, FactoryBody,
-    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, CODEX_OPEN, CODEX_SHUT, ClaudeCode,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -40,6 +41,7 @@ use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::{self, ClaudeVersion};
+use crate::sessions::factory::{BuildSources, ReadBuildSources};
 use crate::sessions::grok;
 use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
@@ -248,24 +250,30 @@ async fn able_to_build(
     }
 }
 
+const CODEX_READ: &str = "the read of codex";
+
 struct CodexWatch {
     command: Vec<String>,
     home: Option<PathBuf>,
+    sources: Option<ReadBuildSources>,
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
     seat_unable: Option<String>,
+    build_unable: Option<String>,
 }
 
 impl CodexWatch {
-    fn new(command: Vec<String>, data: Option<&Path>) -> Self {
+    fn new(command: Vec<String>, data: Option<&Path>, sources: Option<ReadBuildSources>) -> Self {
         Self {
             command,
             home: data.map(|data| data.join(CODEX_READ_HOME)),
+            sources,
             read: CodexKept::default(),
             running: None,
             models_unable: None,
             seat_unable: None,
+            build_unable: None,
         }
     }
 
@@ -275,13 +283,22 @@ impl CodexWatch {
             self.running = None;
             self.models_unable = None;
             self.seat_unable = None;
+            self.build_unable = None;
             return;
         };
         if self.running.is_none() && self.read.due(now, &found) {
             self.read.begun(found);
             let (command, home, clock) = (self.command.clone(), home.clone(), clock.clone());
-            self.running = Some(tokio::task::spawn_blocking(move || {
-                codex_models::read(&command, &home, &*clock)
+            let sources = self.sources.clone();
+            self.running = Some(tokio::spawn(async move {
+                let sources = match sources {
+                    Some(read) => read().await,
+                    None => Ok(BuildSources::default()),
+                };
+                let read = tokio::task::spawn_blocking(move || {
+                    codex_models::read(&command, &home, &sources, &*clock)
+                });
+                joined(CODEX_READ, read.await)
             }));
         }
     }
@@ -294,12 +311,13 @@ impl CodexWatch {
 
     async fn read_finished(&mut self, now: Duration) {
         if let Some(done) = self.running.take_if(|running| running.is_finished()) {
-            let read = joined("the read of codex", done.await);
+            let read = joined(CODEX_READ, done.await);
             let mut partly_failed = false;
             if let Ok(read) = &read {
                 self.note_models(read.models.as_ref().err());
                 self.note_seat(&read.seat);
-                partly_failed = read.models.is_err() || !read.seat.can;
+                self.note_build(&read.build);
+                partly_failed = read.partly_failed();
             }
             self.read.read(read, now);
             if partly_failed {
@@ -322,17 +340,21 @@ impl CodexWatch {
     }
 
     fn note_seat(&mut self, seat: &AgentCan) {
-        if seat.can {
-            if self.seat_unable.take().is_some() {
-                tracing::info!("Codex can hold a council seat on this machine again");
-            }
-            return;
-        }
-        let why = seat.why.clone().unwrap_or_default();
-        if self.seat_unable.as_ref() != Some(&why) {
-            tracing::warn!(%why, "Codex cannot hold a council seat on this machine");
-            self.seat_unable = Some(why);
-        }
+        note(
+            &mut self.seat_unable,
+            seat,
+            "Codex can hold a council seat on this machine again",
+            "Codex cannot hold a council seat on this machine",
+        );
+    }
+
+    fn note_build(&mut self, build: &AgentCan) {
+        note(
+            &mut self.build_unable,
+            build,
+            "Codex can run a build on this machine again",
+            "Codex cannot run a build on this machine",
+        );
     }
 
     fn held(&self) -> Vec<AgentHeld> {
@@ -344,10 +366,34 @@ impl CodexWatch {
                 version: Some(read.version.clone()),
                 models: read.models.clone().unwrap_or_default(),
                 seat: read.seat.clone(),
-                build: AgentCan::default(),
+                build: offered(&read.build, CODEX_OPEN.builds),
                 signed_in: None,
             })
             .collect()
+    }
+}
+
+fn note(unable: &mut Option<String>, now: &AgentCan, again: &str, cannot: &str) {
+    if now.can {
+        if unable.take().is_some() {
+            tracing::info!("{again}");
+        }
+        return;
+    }
+    let why = now.why.clone().unwrap_or_default();
+    if unable.as_ref() != Some(&why) {
+        tracing::warn!(%why, "{cannot}");
+        *unable = Some(why);
+    }
+}
+
+fn offered(build: &AgentCan, open: bool) -> AgentCan {
+    if open || !build.can {
+        return build.clone();
+    }
+    AgentCan {
+        can: false,
+        why: Some(CODEX_SHUT.to_owned()),
     }
 }
 
@@ -538,6 +584,7 @@ pub(crate) async fn run(
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
     links: LinkCheck,
+    builds: ReadBuildSources,
     claude: Vec<String>,
     codex: Vec<String>,
     agy: AntigravityWatch,
@@ -569,6 +616,7 @@ pub(crate) async fn run(
         grok,
         updates,
         Some(data),
+        Some(builds),
         crate::clock::system(),
         Some(freshness),
     )
@@ -598,11 +646,12 @@ pub(crate) async fn run_with(
     grok: Vec<String>,
     updates: CliUpdates,
     data: Option<PathBuf>,
+    builds: Option<ReadBuildSources>,
     clock: Arc<dyn Clock>,
     freshness: Option<Arc<Freshness>>,
 ) {
     let mut written: Option<MachineHeld> = None;
-    let mut codex = CodexWatch::new(codex, data.as_deref());
+    let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
@@ -1411,6 +1460,17 @@ pub(crate) mod tests {
         rig_looking(dir, review, sandbox, None, claude, codex)
     }
 
+    fn build_sources(dir: &Path) -> ReadBuildSources {
+        let (user, unread) = (dir.join("user"), dir.join("unread"));
+        Arc::new(move || {
+            let read = match std::fs::read_to_string(&unread) {
+                Ok(why) => Err(why),
+                Err(_) => crate::codex_models::tests::of_user(user.clone()),
+            };
+            Box::pin(async move { read })
+        })
+    }
+
     fn rig_looking(
         dir: tempfile::TempDir,
         review: Option<ReviewCheck>,
@@ -1449,6 +1509,7 @@ pub(crate) mod tests {
             Vec::new(),
             CliUpdates::none(),
             Some(dir.path().to_path_buf()),
+            Some(build_sources(dir.path())),
             clock.clone(),
             Some(freshness.clone()),
         ));
@@ -2210,6 +2271,7 @@ pub(crate) mod tests {
             AntigravityWatch::new(Vec::new(), Arc::default()),
             Vec::new(),
             CliUpdates::none(),
+            None,
             None,
             clock.clone(),
             None,
@@ -3191,6 +3253,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 CliUpdates::none(),
                 None,
+                None,
                 clock.clone(),
                 None,
             ));
@@ -3235,6 +3298,7 @@ pub(crate) mod tests {
                 AntigravityWatch::new(Vec::new(), Arc::default()),
                 Vec::new(),
                 CliUpdates::none(),
+                None,
                 None,
                 Arc::new(FakeClock::new()),
                 None,
@@ -3858,6 +3922,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     CliUpdates::none(),
                     None,
+                    None,
                     clock.clone(),
                     None,
                 ));
@@ -4272,6 +4337,7 @@ pub(crate) mod tests {
                     vec![dir.path().join("grok").display().to_string()],
                     CliUpdates::none(),
                     Some(dir.path().join("data")),
+                    None,
                     clock.clone(),
                     None,
                 ));
@@ -4593,13 +4659,13 @@ pub(crate) mod tests {
         use foundry_proto::factory::{AgentCan, AgentHeld, AgentHeldModel, Provider};
 
         use super::*;
-        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in};
+        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in, stood_in};
 
         const VERSION: &str = "echo 'codex-cli 0.179.0'";
 
         fn rig_running(dir: tempfile::TempDir) -> Rig {
             let claude = fake_claude(dir.path()).display().to_string();
-            let codex = dir.path().join("codex-under-test").display().to_string();
+            let codex = stood_in(dir.path()).display().to_string();
             rig_checking(dir, None, None, vec![claude], vec![codex]).0
         }
 
@@ -4614,6 +4680,28 @@ pub(crate) mod tests {
             held(rig).map(|held| held.agents).unwrap_or_default()
         }
 
+        const CAN: AgentCan = AgentCan {
+            can: true,
+            why: None,
+        };
+
+        #[test]
+        fn a_build_that_passed_its_check_is_offered_only_once_builds_are_open() {
+            assert_eq!(offered(&CAN, true), CAN);
+            let shut = AgentCan {
+                can: false,
+                why: Some("This build cannot run Codex yet.".to_owned()),
+            };
+            assert_eq!(offered(&CAN, false), shut);
+            let failed = AgentCan {
+                can: false,
+                why: Some("no namespace".to_owned()),
+            };
+            for open in [false, true] {
+                assert_eq!(offered(&failed, open), failed);
+            }
+        }
+
         fn codex(version: &str, models: Vec<AgentHeldModel>) -> AgentHeld {
             AgentHeld {
                 provider: Provider::Codex,
@@ -4623,7 +4711,14 @@ pub(crate) mod tests {
                     can: true,
                     why: None,
                 },
-                build: AgentCan::default(),
+                build: if cfg!(target_os = "linux") {
+                    offered(&CAN, CODEX_OPEN.builds)
+                } else {
+                    AgentCan {
+                        can: false,
+                        why: Some(crate::codex_models::NO_BUILD_ON_A_MAC.to_owned()),
+                    }
+                },
                 signed_in: None,
             }
         }
@@ -4646,13 +4741,14 @@ pub(crate) mod tests {
         async fn checks(rig: &Rig, count: usize) {
             for _ in 0..count {
                 let_a_check_run();
+                settle().await;
                 pass(rig, CHECK_EVERY).await;
             }
             let_a_check_run();
         }
 
         #[tokio::test(start_paused = true)]
-        async fn codex_is_one_entry_that_can_seat_and_not_build_and_claude_keeps_its_field() {
+        async fn codex_is_one_entry_that_says_what_it_can_do_and_claude_keeps_its_field() {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
             assert_eq!(
@@ -4712,6 +4808,66 @@ pub(crate) mod tests {
 
             std::fs::remove_file(&check).unwrap();
             read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_build_check_is_warned_once_and_tried_again_after_a_minute() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            let check = dir.path().join("build-check");
+            std::fs::write(&check, "echo 'no namespace 2160' >&2; exit 1").unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            polled(|| agents(&rig).len() == 1).await;
+            let wanted = AgentHeld {
+                build: AgentCan {
+                    can: false,
+                    why: Some("codex sandbox exited with code 1: no namespace 2160".into()),
+                },
+                ..codex("0.179.0", listed())
+            };
+            assert_eq!(agents(&rig), std::slice::from_ref(&wanted));
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
+            read_after(&rig, UNKNOWN_AFTER, 4).await;
+            assert_eq!(agents(&rig), [wanted]);
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("no namespace 2160"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+            std::fs::remove_file(&check).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 6, "a good read lasts");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test(start_paused = true)]
+        async fn a_build_whose_folders_and_names_are_unread_is_not_reported_until_they_are_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let unread = dir.path().join("unread");
+            std::fs::write(&unread, "the store is closed").unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            let wanted = AgentHeld {
+                build: AgentCan {
+                    can: false,
+                    why: Some("the store is closed".into()),
+                },
+                ..codex("0.179.0", listed())
+            };
+            agents_become(&rig, &[wanted]).await;
+
+            std::fs::remove_file(&unread).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 4).await;
             assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
         }
 
@@ -4807,7 +4963,7 @@ pub(crate) mod tests {
         async fn a_codex_that_is_removed_loses_its_entry_and_one_put_back_is_read_at_once() {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
-            let path = rig.dir.path().join("codex-under-test");
+            let path = stood_in(rig.dir.path());
             let aside = rig.dir.path().join("aside");
             std::fs::rename(&path, &aside).unwrap();
             checks(&rig, 2).await;
@@ -4884,7 +5040,8 @@ pub(crate) mod tests {
             #[tokio::test(start_paused = true)]
             async fn a_codex_that_may_not_be_run_is_there_and_unread() {
                 let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("codex-under-test");
+                let path = stood_in(dir.path());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, "").unwrap();
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
                 let rig = rig_running(dir);
@@ -4901,7 +5058,7 @@ pub(crate) mod tests {
                 let rig = rig_of("exit 3");
                 version_after(&rig, None).await.expect("a record at once");
                 assert_eq!(unread(&rig), Some(vec![Provider::Codex]));
-                std::fs::remove_file(rig.dir.path().join("codex-under-test")).unwrap();
+                std::fs::remove_file(stood_in(rig.dir.path())).unwrap();
                 checks(&rig, 2).await;
                 assert_eq!(unread(&rig), Some(Vec::new()));
             }
@@ -5165,6 +5322,7 @@ pub(crate) mod tests {
                     AntigravityWatch::new(Vec::new(), Arc::default()),
                     Vec::new(),
                     CliUpdates::none(),
+                    None,
                     None,
                     self.clock.clone(),
                     None,

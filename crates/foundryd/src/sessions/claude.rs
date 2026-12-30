@@ -200,19 +200,63 @@ pub fn deny_edit(settings: &mut Value, path: &Path) {
     add_permission(settings, "deny", permission_rule("Edit", path, "/**"));
 }
 
-pub fn deny_read(settings: &mut Value, path: &Path, worktree: &Path) {
-    let ends = if path.ends_with(PROJECTS) {
-        let mut ends = vec!["/**/*.jsonl".to_owned()];
-        ends.extend(other_projects(path, worktree));
-        ends
-    } else {
-        vec![String::new(), "/**".to_owned()]
-    };
+pub fn deny_read(
+    settings: &mut Value,
+    path: &Path,
+    worktree: &Path,
+    seen: Option<&crate::skills::hub::Seen>,
+) {
+    let whole = || vec![String::new(), "/**".to_owned()];
+    let is_codexs = path.ends_with(CODEX_HOME);
+    let is_projects = path.ends_with(PROJECTS);
     for path in [path.to_path_buf(), resolved(path)] {
+        let ends = if is_projects {
+            let mut ends = vec!["/**/*.jsonl".to_owned()];
+            ends.extend(other_projects(&path, worktree));
+            ends
+        } else if is_codexs {
+            let opened = seen
+                .into_iter()
+                .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
+            let opened: Vec<&Path> = opened.map(PathBuf::as_path).collect();
+            let mut shut = beside(&path, &opened);
+            if !shut.contains(&path) {
+                shut.insert(path.join("auth.json"));
+            }
+            for shut in shut {
+                for end in whole() {
+                    add_permission(settings, "deny", permission_rule("Read", &shut, &end));
+                }
+            }
+            continue;
+        } else {
+            whole()
+        };
         for end in &ends {
             add_permission(settings, "deny", permission_rule("Read", &path, end));
         }
     }
+}
+
+fn beside(folder: &Path, opened: &[&Path]) -> BTreeSet<PathBuf> {
+    let whole = || BTreeSet::from([folder.to_path_buf()]);
+    if !opened
+        .iter()
+        .any(|open| *open != folder && open.starts_with(folder))
+    {
+        return whole();
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return whole();
+    };
+    let mut shut = BTreeSet::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return whole() };
+        if !opened.contains(&entry.path().as_path()) {
+            shut.extend(beside(&entry.path(), opened));
+        }
+    }
+    shut
 }
 
 fn other_projects(projects: &Path, worktree: &Path) -> BTreeSet<String> {
@@ -744,6 +788,8 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
 
     let mut closed = vec![
         (worktree.join(".claude"), Some(Missing::Folder)),
+        (worktree.join(".codex"), Some(Missing::Folder)),
+        (worktree.join(".agents"), Some(Missing::Folder)),
         (worktree.join(".git"), None),
     ];
     for part in [crate::lessons::LESSONS, crate::lessons::DELIVERED] {
@@ -1000,7 +1046,7 @@ fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
-fn make_short_tmp(short: &Path, tmp: &Path) -> Result<(), SessionError> {
+pub(super) fn make_short_tmp(short: &Path, tmp: &Path) -> Result<(), SessionError> {
     match std::os::unix::fs::symlink(relative_tmp(short, tmp), short) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && leads_to(short, tmp) => {
             Ok(())
@@ -1039,7 +1085,7 @@ fn relative_tmp(short: &Path, tmp: &Path) -> PathBuf {
     path
 }
 
-const HOME_CREDENTIALS: [&str; 23] = [
+const HOME_CREDENTIALS: [&str; 24] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -1063,9 +1109,12 @@ const HOME_CREDENTIALS: [&str; 23] = [
     ".claude/.credentials.json",
     ".claude/projects",
     ".claude.json",
+    ".codex",
 ];
 
-pub(super) const NOT_SEARCHED: [&str; 17] = [
+const CODEX_HOME: &str = ".codex";
+
+pub(super) const NOT_SEARCHED: [&str; 18] = [
     ".netrc",
     ".docker/config.json",
     ".git-credentials",
@@ -1082,6 +1131,7 @@ pub(super) const NOT_SEARCHED: [&str; 17] = [
     ".claude/.credentials.json",
     ".claude/projects",
     ".claude.json",
+    ".codex",
     ".config/gcloud/virtenv",
 ];
 
@@ -1099,6 +1149,14 @@ const MAC_CREDENTIALS: [&str; 10] = [
 ];
 
 const ACCOUNT_CREDENTIALS: [&str; 3] = [".credentials.json", ".claude.json", "projects"];
+
+pub(super) fn known_home(home: Option<PathBuf>) -> Result<PathBuf, SessionError> {
+    home.ok_or_else(|| {
+        SessionError::Refused(
+            "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
+        )
+    })
+}
 
 pub(super) fn searched_credentials() -> impl Iterator<Item = &'static str> {
     HOME_CREDENTIALS
@@ -1207,9 +1265,19 @@ fn check_command(
 ) -> String {
     let answers = Answers {
         allow: tool_allow(event),
+        says_allow: true,
         deny: &|reason| tool_deny(event, reason),
     };
     check_command_by(curl_config, &answers, unanswered, refusals)
+}
+
+pub(super) fn codex_check_command(curl_config: &Path) -> String {
+    let answers = Answers {
+        allow: tool_allow(Hook::PreToolUse),
+        says_allow: false,
+        deny: &|reason| tool_deny(Hook::PreToolUse, reason),
+    };
+    check_command_by(curl_config, &answers, UNANSWERED, None)
 }
 
 pub(super) fn check_script(
@@ -1220,6 +1288,7 @@ pub(super) fn check_script(
 ) -> String {
     let answers = Answers {
         allow: tool_allow(event),
+        says_allow: true,
         deny: &|reason| tool_deny(event, reason),
     };
     script_by(config, &answers, unanswered, refusals)
@@ -1227,6 +1296,7 @@ pub(super) fn check_script(
 
 pub(super) struct Answers<'a> {
     pub allow: Value,
+    pub says_allow: bool,
     pub deny: &'a dyn Fn(&str) -> Value,
 }
 
@@ -1252,6 +1322,10 @@ fn script_by(
     refusals: Option<&str>,
 ) -> String {
     let allow = answers.allow.to_string();
+    let allowed = match answers.says_allow {
+        true => format!("printf '%s' {}", shell_quote(&allow)),
+        false => ":".to_owned(),
+    };
     let empty_deny = (answers.deny)("").to_string();
     let (deny_prefix, deny_end) =
         empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
@@ -1265,10 +1339,9 @@ fn script_by(
         "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m {SEAT_CHECK_SECONDS} -K {config} -X POST \
          --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
-         {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
+         {allow_answer}) {allowed};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
          *) {noted}printf '%s' {unanswered};; esac",
         allow_answer = shell_quote(&format!("{allow}200")),
-        allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
         deny_end = shell_quote(&format!("{deny_end}200")),
         unanswered = shell_quote(&(answers.deny)(unanswered).to_string()),
@@ -3396,12 +3469,15 @@ mod tests {
         }
 
         fn checked(event: Hook, curl: &Path, path: Option<&str>) -> Value {
+            let check = command(&factory_settings_json(curl, None), event_name(event));
+            let text = printed(&check, path);
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
+        }
+
+        fn printed(check: &str, path: Option<&str>) -> String {
             let mut run = std::process::Command::new("sh");
             run.arg("-c")
-                .arg(command(
-                    &factory_settings_json(curl, None),
-                    event_name(event),
-                ))
+                .arg(check)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
@@ -3415,11 +3491,14 @@ mod tests {
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "the check fails");
             assert!(output.stderr.is_empty(), "the check complains");
-            let text = String::from_utf8(output.stdout).unwrap();
-            serde_json::from_str(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
+            String::from_utf8(output.stdout).unwrap()
         }
 
         fn answered(event: Hook, status: &str, body: &str) -> Value {
+            asked(status, body, |curl| checked(event, curl, None))
+        }
+
+        fn asked<T>(status: &str, body: &str, check: impl FnOnce(&Path) -> T) -> T {
             let dir = tempfile::tempdir().unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -3441,7 +3520,7 @@ mod tests {
                 }
                 stream.write_all(answer.as_bytes()).unwrap();
             });
-            let printed = checked(event, &curl, None);
+            let printed = check(&curl);
             server.join().unwrap();
             printed
         }
@@ -3532,6 +3611,53 @@ mod tests {
                     posts.contains(&format!("-m {SEAT_CHECK_SECONDS} ")),
                     "{posts}"
                 );
+            }
+        }
+
+        fn codex_answered(status: &str, body: &str) -> String {
+            asked(status, body, |curl| {
+                printed(&codex_check_command(curl), None)
+            })
+        }
+
+        #[test]
+        fn a_codex_builds_check_is_silent_on_an_allow_alone_and_prints_the_daemons_deny() {
+            let event = Hook::PreToolUse;
+            let allow = tool_allow(event).to_string();
+            let deny =
+                tool_deny(event, "It's \"outside\" $HOME `x` \\ %s\n200, so no.").to_string();
+            assert_eq!(codex_answered("200 OK", &allow), "");
+            assert_eq!(codex_answered("200 OK", &deny), deny);
+            for (status, body) in [
+                ("204 No Content", ""),
+                ("200 OK", ""),
+                ("200 OK", "allow"),
+                ("200 OK", &allow[..allow.len() - 1]),
+                ("200 OK", &deny[..deny.len() - 1]),
+                ("500 Internal Server Error", &allow),
+                ("403 Forbidden", ""),
+            ] {
+                let said = codex_answered(status, body);
+                assert_eq!(said, unanswered(event).to_string(), "{status} {body}");
+            }
+        }
+
+        #[test]
+        fn a_codex_builds_check_refuses_when_its_post_fails() {
+            let allow = tool_allow(Hook::PreToolUse);
+            for (exit, tries) in [(28, 1), (7, HOOK_RETRIES as usize + 1)] {
+                let dir = tempfile::tempdir().unwrap();
+                let posts = dir.path().join("posts");
+                let script = format!(
+                    "echo post >> '{}'; printf '%s200' '{allow}'; exit {exit}",
+                    posts.display()
+                );
+                standing_in(dir.path(), "sleep", "exit 0");
+                let path = standing_in(dir.path(), "curl", &script);
+                let said = printed(&codex_check_command(Path::new(CURL)), Some(&path));
+                assert_eq!(said, unanswered(Hook::PreToolUse).to_string(), "{exit}");
+                let posts = std::fs::read_to_string(&posts).unwrap();
+                assert_eq!(posts.lines().count(), tries, "{exit}");
             }
         }
 
@@ -4115,6 +4241,87 @@ mod tests {
         }
 
         #[test]
+        fn a_skill_kept_in_codexs_folder_is_read_and_all_beside_it_stays_denied() {
+            let h = hub();
+            let codex = h.home.join(".codex");
+            let skill = codex.join("skills/kept");
+            for made in [&skill, &codex.join("skills/other"), &codex.join("sessions")] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(codex.join("config.toml"), "x").unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: kept\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let worktree = h.root.join("elsewhere-worktree");
+            let denies = |seen: &crate::skills::hub::Seen| {
+                let mut settings = json!({});
+                deny_read(&mut settings, &codex, &worktree, Some(seen));
+                list(&settings, "deny")
+            };
+            let both = |path: &Path| [permission_rule("Read", path, ""), folder_rule("Read", path)];
+
+            let without = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert_eq!(denies(&without), both(&codex));
+
+            symlink(&skill, h.root.join("real-hub/kept")).unwrap();
+            let with = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert!(with.sources.contains(&skill), "{:?}", with.sources);
+            let shut = ["auth.json", "config.toml", "sessions", "skills/other"];
+            let shut: Vec<String> = shut
+                .iter()
+                .flat_map(|name| both(&codex.join(name)))
+                .collect();
+            assert_eq!(denies(&with), shut);
+        }
+
+        #[test]
+        fn a_skill_kept_in_a_linked_codex_folder_is_read_and_all_beside_it_stays_denied() {
+            let h = hub();
+            let real = h.root.join("codex-config");
+            let skill = real.join("skills/kept");
+            for made in [&skill, &real.join("sessions")] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(real.join("config.toml"), "x").unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: kept\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let codex = h.home.join(".codex");
+            symlink(&real, &codex).unwrap();
+            symlink(&skill, h.root.join("real-hub/kept")).unwrap();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            assert!(seen.sources.contains(&skill), "{:?}", seen.sources);
+
+            let mut settings = json!({});
+            deny_read(
+                &mut settings,
+                &codex,
+                &h.root.join("elsewhere-worktree"),
+                Some(&seen),
+            );
+
+            let of_real: Vec<String> = list(&settings, "deny")
+                .into_iter()
+                .filter(|rule| rule.contains("codex-config"))
+                .collect();
+            let shut: Vec<String> = ["auth.json", "config.toml", "sessions"]
+                .iter()
+                .map(|name| real.join(name))
+                .flat_map(|path| {
+                    [
+                        permission_rule("Read", &path, ""),
+                        folder_rule("Read", &path),
+                    ]
+                })
+                .collect();
+            assert_eq!(of_real, shut);
+        }
+
+        #[test]
         fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
             let h = hub();
             let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
@@ -4319,6 +4526,8 @@ mod tests {
                 sorted(list(&settings, "filesystem", "denyWrite")),
                 texts(&[
                     m.worktree.join(".claude"),
+                    m.worktree.join(".codex"),
+                    m.worktree.join(".agents"),
                     m.worktree.join(".git"),
                     m.clone.join("objects/info"),
                     m.clone.join("refs/replace"),
@@ -4405,6 +4614,34 @@ mod tests {
         }
 
         #[test]
+        fn bash_cannot_write_the_worktrees_codex_or_agents_folder() {
+            let m = machinery();
+            let settings = m.settings();
+            for entry in [
+                ".codex/config.toml",
+                ".codex/hooks.json",
+                ".agents/skills/x/SKILL.md",
+            ] {
+                assert!(!may_write(&settings, &m.worktree.join(entry)), "{entry}");
+            }
+            assert!(may_write(&settings, &m.worktree.join("AGENTS.md")));
+        }
+
+        #[test]
+        fn a_codex_folder_that_is_a_link_is_closed_where_it_stands_and_where_it_leads() {
+            for name in [".codex", ".agents"] {
+                let m = machinery();
+                let real = m.worktree.join("shared");
+                std::fs::create_dir(&real).unwrap();
+                symlink("shared", m.worktree.join(name)).unwrap();
+                let closed = list(&m.settings(), "filesystem", "denyWrite");
+                for path in [real, m.worktree.join(name)] {
+                    assert!(closed.contains(&path.display().to_string()), "{closed:?}");
+                }
+            }
+        }
+
+        #[test]
         fn a_claude_folder_that_is_a_link_is_closed_where_it_stands_and_where_it_leads() {
             let m = machinery();
             let real = m.worktree.join("shared");
@@ -4422,6 +4659,8 @@ mod tests {
             m.settings();
             for folder in [
                 m.worktree.join(".claude"),
+                m.worktree.join(".codex"),
+                m.worktree.join(".agents"),
                 m.clone.join("objects/info"),
                 m.clone.join("refs/replace"),
                 m.folder.join("skills/lessons"),
@@ -4806,6 +5045,7 @@ mod tests {
                 ".claude.json",
                 ".claude/.credentials.json",
                 ".claude/projects",
+                ".codex",
             ]
             .map(|path| home.join(path))
             .to_vec();
@@ -4839,8 +5079,13 @@ mod tests {
             std::fs::create_dir(root.join("real")).unwrap();
             symlink(root.join("real"), root.join(".ssh")).unwrap();
             let mut settings = json!({});
-            deny_read(&mut settings, &root.join(".ssh"), Path::new("/w"));
-            deny_read(&mut settings, Path::new("/none/a[1]"), Path::new("/w"));
+            deny_read(&mut settings, &root.join(".ssh"), Path::new("/w"), None);
+            deny_read(
+                &mut settings,
+                Path::new("/none/a[1]"),
+                Path::new("/w"),
+                None,
+            );
             let root = root.display();
             assert_eq!(
                 settings["permissions"]["deny"],
@@ -4857,7 +5102,7 @@ mod tests {
 
         fn denied(projects: &Path, worktree: &Path) -> Vec<String> {
             let mut settings = json!({});
-            deny_read(&mut settings, projects, worktree);
+            deny_read(&mut settings, projects, worktree, None);
             let start = format!("Read(/{}", projects.display());
             texts_of(&settings["permissions"]["deny"])
                 .into_iter()
@@ -4882,6 +5127,26 @@ mod tests {
                 std::fs::create_dir_all(projects.join(name)).unwrap();
             }
             projects
+        }
+
+        #[test]
+        fn a_projects_folder_that_is_a_link_keeps_the_sessions_own_folder_open_by_both_names() {
+            let m = machinery();
+            let real = m.root.join("transcripts");
+            for name in ["-w-a", "q"] {
+                std::fs::create_dir_all(real.join(name)).unwrap();
+            }
+            let link = m.root.join("projects");
+            symlink(&real, &link).unwrap();
+            let mut settings = json!({});
+            deny_read(&mut settings, &link, Path::new("/w/a"), None);
+            let wanted: Vec<String> = [&link, &real]
+                .iter()
+                .flat_map(|path| {
+                    ["/**/*.jsonl", "/q*/**"].map(|end| permission_rule("Read", path, end))
+                })
+                .collect();
+            assert_eq!(texts_of(&settings["permissions"]["deny"]), wanted);
         }
 
         #[test]

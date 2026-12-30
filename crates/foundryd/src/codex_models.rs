@@ -8,7 +8,8 @@ use serde::Deserialize;
 use crate::clock::Clock;
 use crate::process::{probed, ran};
 use crate::sessions::claude::ClaudeVersion;
-use crate::sessions::codex::seat_check;
+use crate::sessions::codex::{Check, build_check, seat_check};
+use crate::sessions::factory::BuildSources;
 
 pub(crate) const CODEX_READ_HOME: &str = "codex-models";
 
@@ -16,12 +17,15 @@ const MODELS_OUTPUT: usize = 8 * 1024 * 1024;
 const REASON_OUTPUT: usize = 64 * 1024;
 const LINE_SHOWN: usize = 100;
 const REASON_SHOWN: usize = 200;
+pub(crate) const NO_BUILD_ON_A_MAC: &str =
+    "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodexRead {
     pub(crate) version: String,
     pub(crate) models: Result<Vec<AgentHeldModel>, String>,
     pub(crate) seat: AgentCan,
+    pub(crate) build: AgentCan,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +45,18 @@ struct PrintedLevel {
     effort: String,
 }
 
-pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<CodexRead, String> {
+impl CodexRead {
+    pub(crate) fn partly_failed(&self) -> bool {
+        self.models.is_err() || !self.seat.can || (!self.build.can && !cfg!(target_os = "macos"))
+    }
+}
+
+pub(crate) fn read(
+    codex: &[String],
+    home: &Path,
+    sources: &Result<BuildSources, String>,
+    clock: &dyn Clock,
+) -> Result<CodexRead, String> {
     let (program, args) = codex
         .split_first()
         .ok_or_else(|| "no codex command is set".to_owned())?;
@@ -56,13 +71,38 @@ pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<C
         version: version_in(&printed)?,
         models: listed(&mut command(&["debug", "models"]), clock)
             .map_err(|why| cut(&why, REASON_SHOWN)),
-        seat: seat(codex, home, clock),
+        seat: can(seat_check(codex, home), clock),
+        build: build(codex, home, sources, clock),
     })
 }
 
-fn seat(codex: &[String], home: &Path, clock: &dyn Clock) -> AgentCan {
+fn build(
+    codex: &[String],
+    home: &Path,
+    sources: &Result<BuildSources, String>,
+    clock: &dyn Clock,
+) -> AgentCan {
+    let no = |why: &str| AgentCan {
+        can: false,
+        why: Some(why.to_owned()),
+    };
+    match sources {
+        _ if cfg!(target_os = "macos") => no(NO_BUILD_ON_A_MAC),
+        Err(why) => no(&cut(why, REASON_SHOWN)),
+        Ok(sources) => {
+            let (codex, home, walk) = (codex.to_vec(), home.to_owned(), sources.walk.clone());
+            let sources = sources.clone();
+            can(
+                walk.run(move || build_check(&codex, &home, &sources)),
+                clock,
+            )
+        }
+    }
+}
+
+fn can(check: Result<Check, String>, clock: &dyn Clock) -> AgentCan {
     const WHAT: &str = "codex sandbox";
-    let checked = seat_check(codex, home)
+    let checked = check
         .map_err(|error| format!("{WHAT} did not start: {error}"))
         .and_then(|mut check| probed(WHAT, &mut check.command, REASON_OUTPUT, clock));
     AgentCan {
@@ -156,12 +196,17 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn stood_in(dir: &Path) -> PathBuf {
+        dir.join("codex-program/codex-under-test")
+    }
+
     pub(crate) fn stand_in(dir: &Path, version: &str, models: &str) -> PathBuf {
-        let path = dir.join("codex-under-test");
+        let path = stood_in(dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\ncase \"$*\" in\n*'sandbox -P '*)\n  printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-sandboxed'\n  if [ -f '{0}/seat-check' ]; then . '{0}/seat-check'; fi\n  exit 0 ;;\nesac\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-calls'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
+                "#!/bin/sh\ncase \"$*\" in\n*'sandbox -P '*)\n  printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-sandboxed'\n  case \"$3\" in foundry-build) check=build-check ;; *) check=seat-check ;; esac\n  if [ -f \"{0}/$check\" ]; then . \"{0}/$check\"; fi\n  exit 0 ;;\nesac\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-calls'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
                 dir.display()
             ),
         )
@@ -186,11 +231,23 @@ pub(crate) mod tests {
 
     const VERSION: &str = "echo 'codex-cli 0.179.0'";
 
+    pub(crate) fn of_user(home: PathBuf) -> Result<BuildSources, String> {
+        Ok(BuildSources {
+            user_home: Some(home),
+            ..BuildSources::default()
+        })
+    }
+
+    fn no_home() -> Result<BuildSources, String> {
+        Ok(BuildSources::default())
+    }
+
     fn read_in(dir: &Path, version: &str, models: &str) -> Result<CodexRead, String> {
         let codex = stand_in(dir, version, models);
         read(
             &[codex.display().to_string()],
             &dir.join("home"),
+            &of_user(dir.join("user")),
             &FakeClock::new(),
         )
     }
@@ -296,7 +353,7 @@ pub(crate) mod tests {
         let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
         let reading = std::thread::spawn({
             let clock = clock.clone();
-            move || read(&command, &home, &*clock)
+            move || read(&command, &home, &no_home(), &*clock)
         });
         while calls(dir.path()).len() < 2 && !reading.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -361,7 +418,7 @@ pub(crate) mod tests {
         #[test]
         fn a_codex_that_is_gone_when_the_sandbox_is_asked_reports_no_with_the_reason() {
             let dir = tempfile::tempdir().unwrap();
-            let program = dir.path().join("codex-under-test").display().to_string();
+            let program = stood_in(dir.path()).display().to_string();
             let models = format!("rm '{program}'; exit 1");
 
             let seat = read_in(dir.path(), VERSION, &models).unwrap().seat;
@@ -380,7 +437,7 @@ pub(crate) mod tests {
             let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
             let reading = std::thread::spawn({
                 let clock = clock.clone();
-                move || read(&command, &home, &*clock)
+                move || read(&command, &home, &no_home(), &*clock)
             });
             while !dir.path().join("codex-sandboxed").exists() && !reading.is_finished() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -426,7 +483,7 @@ pub(crate) mod tests {
                 crate::sessions::codex::tests::seat_profile(
                     &home.join("seat-check/workspace"),
                     &messages,
-                    &dir.path().canonicalize().unwrap(),
+                    &dir.path().canonicalize().unwrap().join("codex-program"),
                     &home.join("seat-check/seat.curl"),
                 )
             );
@@ -446,6 +503,265 @@ pub(crate) mod tests {
                 .count();
 
             assert_eq!(left, 0);
+        }
+    }
+
+    mod build_check {
+        use super::*;
+
+        fn build_when(sandbox: &str) -> AgentCan {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("build-check"), sandbox).unwrap();
+            let read = read_in(dir.path(), VERSION, "exit 1").unwrap();
+            assert!(read.seat.can, "the seat's check is its own");
+            read.build
+        }
+
+        fn no(why: &str) -> AgentCan {
+            AgentCan {
+                can: false,
+                why: Some(why.to_owned()),
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        #[test]
+        fn a_mac_takes_no_build_whatever_its_sandbox_says_and_runs_no_check() {
+            assert_eq!(build_when("exit 0"), no(NO_BUILD_ON_A_MAC));
+            assert_eq!(build_when("exit 1"), no(NO_BUILD_ON_A_MAC));
+            assert_eq!(sandboxed_profiles(), ["foundry-seat"]);
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        #[test]
+        fn a_macs_standing_no_to_builds_is_no_failed_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let models = printing(dir.path(), PRINTED);
+            let read = read_in(dir.path(), VERSION, &models).unwrap();
+            assert!(!read.build.can);
+            assert!(!read.partly_failed());
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_runs_the_command_reports_the_build() {
+            assert_eq!(
+                build_when("exit 0"),
+                AgentCan {
+                    can: true,
+                    why: None
+                }
+            );
+            assert_eq!(sandboxed_profiles(), ["foundry-seat", "foundry-build"]);
+        }
+
+        fn sandboxed_profiles() -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            read_in(dir.path(), VERSION, "exit 1").unwrap();
+            std::fs::read_to_string(dir.path().join("codex-sandboxed"))
+                .unwrap()
+                .lines()
+                .map(|line| line.split(' ').nth(2).unwrap().to_owned())
+                .collect()
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn it_runs_byte_for_byte_the_profile_a_build_gets_on_the_same_folders() {
+            use crate::sessions::codex::tests::{beside_a_folder_above, build_profile};
+
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let kept = root.join("kept");
+            std::fs::write(&kept, "").unwrap();
+            std::fs::write(
+                root.join("build-check"),
+                format!("cp \"$CODEX_HOME/$5.config.toml\" '{}'", kept.display()),
+            )
+            .unwrap();
+            let user = root.join("user");
+            let account = root.join("claude-accounts/one");
+            let skill = user.join(".claude/skills/factory-build");
+            for folder in [&account, &skill, &user.join(".ssh")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(account.join(".credentials.json"), "{}").unwrap();
+            std::fs::write(skill.join("SKILL.md"), "Build it.").unwrap();
+            let mut sources = of_user(user).unwrap();
+            sources.accounts = vec![account.clone()];
+            sources.names = vec!["box.tail1.ts.net".into()];
+            sources.shared.machines = vec![foundry_proto::settings::Machine {
+                id: foundry_proto::ids::MachineId::random(),
+                name: "worker-one".into(),
+                address: "100.64.0.9".into(),
+                key: foundry_proto::hex::Hex::default(),
+            }];
+            let codex = vec![stand_in(&root, VERSION, "exit 1").display().to_string()];
+            let home = root.join("data/codex-models");
+
+            let read = read(&codex, &home, &Ok(sources.clone()), &FakeClock::new()).unwrap();
+
+            assert_eq!(read.build.why, None);
+            let ran = std::fs::read_to_string(&kept).unwrap();
+            let gets = build_profile(&codex, &home, sources).unwrap();
+            let of_this_test = |text: &str| -> String {
+                let ours = |line: &&str| {
+                    let path = line
+                        .strip_prefix('"')
+                        .and_then(|line| line.split_once("\" = "));
+                    !path.is_some_and(|(path, _)| beside_a_folder_above(&root, Path::new(path)))
+                };
+                text.split_inclusive('\n').filter(ours).collect()
+            };
+            assert_eq!(of_this_test(&ran), of_this_test(&gets));
+            let profile: toml::Table = ran.parse().unwrap();
+            let bounds = &profile["permissions"]["foundry-build"];
+            for host in ["100.64.0.9", "worker-one", "box.tail1.ts.net"] {
+                let said = bounds["network"]["domains"].get(host);
+                assert_eq!(said.and_then(|said| said.as_str()), Some("deny"), "{host}");
+            }
+            let credentials = account.join(".credentials.json").display().to_string();
+            assert_eq!(bounds["filesystem"][&credentials].as_str(), Some("deny"));
+            let told = profile["developer_instructions"].as_str().unwrap();
+            assert!(told.contains("/lessons/"), "{told}");
+            assert!(
+                told.contains("This session may only read the file."),
+                "{told}"
+            );
+            assert!(!told.contains("Append it"), "{told}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn what_it_must_deny_and_cannot_read_reports_no_build_with_the_reason() {
+            let dir = tempfile::tempdir().unwrap();
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+
+            let read = read(
+                &[codex.display().to_string()],
+                &dir.path().join("home"),
+                &Err("the store is closed".to_owned()),
+                &FakeClock::new(),
+            )
+            .unwrap();
+
+            assert!(read.seat.can);
+            assert_eq!(read.build, no("the store is closed"));
+            let ran = std::fs::read_to_string(dir.path().join("codex-sandboxed")).unwrap();
+            assert!(!ran.contains("foundry-build"), "{ran}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn folders_still_being_listed_for_the_last_check_report_no_build_and_keep_the_rest() {
+            let dir = tempfile::tempdir().unwrap();
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+            let walk = crate::sessions::Walk::within(std::time::Duration::from_millis(50));
+            let last = walk.hold();
+            let sources = Ok(BuildSources {
+                walk,
+                ..of_user(dir.path().join("user")).unwrap()
+            });
+
+            let read = read(
+                &[codex.display().to_string()],
+                &dir.path().join("home"),
+                &sources,
+                &FakeClock::new(),
+            )
+            .unwrap();
+            drop(last);
+
+            assert!(read.seat.can);
+            let why = "codex sandbox did not start: the folders beside what a build must not read \
+                       were not listed in 0 s";
+            assert_eq!(read.build, no(why));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_fails_reports_no_build_with_its_last_line() {
+            assert_eq!(
+                build_when("echo first >&2; echo 'bwrap: no user namespace' >&2; exit 1"),
+                no("codex sandbox exited with code 1: bwrap: no user namespace")
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_long_reason_is_cut() {
+            let build = build_when("printf '%0500d\\n' 7 >&2; exit 1");
+
+            assert_eq!(build.why.unwrap().chars().count(), REASON_SHOWN);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_codex_that_is_gone_when_the_sandbox_is_asked_reports_no_build_with_the_reason() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = stood_in(dir.path()).display().to_string();
+            std::fs::write(dir.path().join("seat-check"), format!("rm '{program}'")).unwrap();
+
+            let read = read_in(dir.path(), VERSION, "exit 1").unwrap();
+
+            assert!(read.seat.can);
+            assert!(!read.build.can);
+            let why = read.build.why.unwrap();
+            assert!(why.starts_with("codex sandbox did not start: "), "{why}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_gives_no_answer_is_stopped_and_reports_no_build() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("build-check"),
+                format!("touch '{}/asked'; exec sleep 42", dir.path().display()),
+            )
+            .unwrap();
+            let clock = std::sync::Arc::new(FakeClock::new());
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+            let command = vec![codex.display().to_string()];
+            let (home, user) = (dir.path().join("home"), dir.path().join("user"));
+            let reading = std::thread::spawn({
+                let clock = clock.clone();
+                move || read(&command, &home, &of_user(user), &*clock)
+            });
+            while !dir.path().join("asked").exists() && !reading.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            while !reading.is_finished() {
+                clock.advance(crate::process::PROBE_LIMIT);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
+            assert_eq!(
+                reading.join().unwrap().unwrap().build,
+                no("codex sandbox did not finish in 30 s")
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_user_with_no_home_folder_reports_no_build() {
+            let dir = tempfile::tempdir().unwrap();
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+
+            let read = read(
+                &[codex.display().to_string()],
+                &dir.path().join("home"),
+                &no_home(),
+                &FakeClock::new(),
+            )
+            .unwrap();
+
+            assert!(read.seat.can);
+            assert_eq!(
+                read.build,
+                no(
+                    "codex sandbox did not start: this user has no home folder, so the credentials a factory session must not read cannot be told."
+                )
+            );
         }
     }
 
@@ -507,6 +823,7 @@ pub(crate) mod tests {
         read(
             &["sh".into(), codex, "extra".into()],
             &home,
+            &no_home(),
             &FakeClock::new(),
         )
         .unwrap();
@@ -514,7 +831,7 @@ pub(crate) mod tests {
         assert!(calls[0].starts_with("extra --version|"), "{calls:?}");
         assert!(calls[1].starts_with("extra debug models|"), "{calls:?}");
 
-        let error = read(&[], &home, &FakeClock::new()).unwrap_err();
+        let error = read(&[], &home, &no_home(), &FakeClock::new()).unwrap_err();
         assert_eq!(error, "no codex command is set");
     }
 }

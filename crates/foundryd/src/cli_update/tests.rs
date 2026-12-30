@@ -424,6 +424,7 @@ mod an_update {
         "SSH_AUTH_SOCK",
         "GPG_AGENT_INFO",
     ];
+    const CODEX_BUILD_KEPT: [&str; 2] = ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"];
     const ANTIGRAVITY_KEPT: [&str; 2] = ["GEMINI_API_KEY", "SSH_CONNECTION"];
     const GROK_KEPT: [&str; 5] = [
         "XAI_API_KEY",
@@ -479,7 +480,7 @@ mod an_update {
         let argv = ["sh", "-c", "env"].map(str::to_owned);
         for (provider, kept) in [
             (Provider::Claude, vec![CLAUDE_KEPT.as_slice()]),
-            (Provider::Codex, vec![OPENAI_KEPT.as_slice()]),
+            (Provider::Codex, vec![&OPENAI_KEPT, &CODEX_BUILD_KEPT]),
             (
                 Provider::Antigravity,
                 vec![&OPENAI_KEPT, &ANTIGRAVITY_KEPT, &GITHUB_KEPT],

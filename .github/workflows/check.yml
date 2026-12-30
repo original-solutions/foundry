@@ -138,7 +138,7 @@ jobs:
           SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           # Each name also covers the paths that start with it: daemon is daemon.rs and daemon/.
-          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
+          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|codex_models|skills|antigravity
           # These hold code only macOS builds or runs, but macos-check does not run their tests.
           MACOS_CODE: accounts|storage|test_env
           MACOS_TESTS: daemon|cli|service|update|holder
@@ -380,7 +380,7 @@ jobs:
       - name: cargo nextest run on the macOS-sensitive tests
         if: needs.changes.outputs.macos == 'true'
         env:
-          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills|antigravity
+          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|codex_models|skills|antigravity
         run: >-
           cargo nextest run -p foundryd -p foundry-holder --locked --lib --bins
           --test daemon --test cli --test service --test update --test holder
