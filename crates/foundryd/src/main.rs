@@ -231,7 +231,7 @@ fn factory_init(login: &str, gate: &[String], base: &str) -> ExitCode {
 fn workflow_notes(path: &Path) {
     for workflow in config::workflows_on_queue_build(path) {
         println!(
-            "note: {workflow}: runs on a push to a foundry-queue-build/ branch; leave those branches out before you turn the merge queue on"
+            "note: {workflow}: runs on a push to a foundry-queue-build/ branch; this build makes none, so leave those branches out only while a machine on an older build can coordinate the fleet"
         );
     }
 }

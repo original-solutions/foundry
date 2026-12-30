@@ -1321,7 +1321,8 @@ mod factory_check {
         fn note(name: &str) -> String {
             format!(
                 "note: .github/workflows/{name}: runs on a push to a foundry-queue-build/ branch; \
-                 leave those branches out before you turn the merge queue on\n"
+                 this build makes none, so leave those branches out only while a machine on an \
+                 older build can coordinate the fleet\n"
             )
         }
 
