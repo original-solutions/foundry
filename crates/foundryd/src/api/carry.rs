@@ -183,6 +183,7 @@ pub(super) enum Worker {
     ReleaseManager(WorkspaceId),
     ReleaseManagerState(WorkspaceId),
     ReleaseManagerStop(WorkspaceId),
+    MergeBase(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -230,6 +231,8 @@ pub(super) const RELEASE_MANAGER_ROUTES: [&str; 3] = [
     "/api/workspaces/{id}/factory/release-manager/state",
     "/api/workspaces/{id}/factory/release-manager/stop",
 ];
+
+pub(super) const BASE_MERGE_ROUTE: &str = "/api/workspaces/{id}/factory/merge-base";
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
 /// worker route a run carries, or a Factory view route its own handler carries.
@@ -349,6 +352,9 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "release-manager", "stop"] => Some(Target::Worker(
             Worker::ReleaseManagerStop(WorkspaceId(id.parse().ok()?)),
         )),
+        ["workspaces", id, "factory", "merge-base"] => Some(Target::Worker(Worker::MergeBase(
+            WorkspaceId(id.parse().ok()?),
+        ))),
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
         }
@@ -751,7 +757,8 @@ pub(super) async fn worker_owner(
         | Worker::DirectorState(id)
         | Worker::ReleaseManager(id)
         | Worker::ReleaseManagerState(id)
-        | Worker::ReleaseManagerStop(id) => on_store(&api.store, move |store| store.workspace(id))
+        | Worker::ReleaseManagerStop(id)
+        | Worker::MergeBase(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until

@@ -207,7 +207,9 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError, UNANSWERED};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
+use crate::workspaces::{
+    Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, branch_refused, is_commit_id,
+};
 
 /// The factory's routes, merged into [`super::router`].
 pub fn router() -> Router<Api> {
@@ -221,6 +223,7 @@ fn worker() -> Router<Api> {
     for path in carry::WORKER_ROUTES
         .into_iter()
         .chain(carry::RELEASE_MANAGER_ROUTES)
+        .chain([carry::BASE_MERGE_ROUTE])
     {
         router = router.route(path, post(serve).fallback(no_route));
     }
@@ -253,6 +256,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ReleaseManager(id) => release_manager(api, id, &body).await,
         Worker::ReleaseManagerState(id) => release_manager_state(api, id, &body).await,
         Worker::ReleaseManagerStop(id) => release_manager_stop(api, id).await,
+        Worker::MergeBase(id) => merge_base(api, id, &body).await,
         Worker::Council(id) => council(api, id, &body).await,
         Worker::CouncilState(id) => council_state(api, id, &body).await,
         Worker::CouncilStop(id) => council_stop(api, id).await,
@@ -1078,6 +1082,26 @@ async fn release_manager(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Res
         api.release_managers.begin(id, ask);
     }
     Ok(StatusCode::ACCEPTED.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseMergeAsk {
+    base: String,
+}
+
+async fn merge_base(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: BaseMergeAsk = read_fields(body, "base")?;
+    if branch_refused(&ask.base) {
+        return Err(unprocessable("base is not a branch name".to_owned()));
+    }
+    owned_here(api, id).await?;
+    let merged = api
+        .workspaces
+        .merge_base(id, &ask.base)
+        .await
+        .map_err(|why| ApiError::Rejected(StatusCode::CONFLICT, why))?;
+    hidden_state(api, merged, "the base merge").await
 }
 
 #[derive(Deserialize)]
@@ -17686,6 +17710,9 @@ mod base_merge {
         let (api, id) = owned(dir.path());
         let (status, said) = answer(&api, Worker::MergeBase(id), ask("main")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{said}");
-        assert!(said.contains("the workspace is not the factory's"), "{said}");
+        assert!(
+            said.contains("the workspace is not the factory's"),
+            "{said}"
+        );
     }
 }

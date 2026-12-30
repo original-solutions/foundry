@@ -29,7 +29,7 @@ use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
+use crate::workspaces::{BaseMerge, Checkout, FactoryTag, ReviewSetup, Setup};
 
 /// What a new workspace is made from. Where it is made is a separate argument of
 /// [`Worker::create`].
@@ -841,6 +841,10 @@ pub trait Worker: Send + Sync {
         Err(WorkerError::Failed(NO_RELEASE_MANAGER.to_owned()))
     }
 
+    fn merge_base(&self, _workspace: WorkspaceId, _base: &str) -> Result<BaseMerge, WorkerError> {
+        Ok(BaseMerge::LeftAlone)
+    }
+
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
     /// reach the machine is [`SendRefused::Failed`].
@@ -1640,6 +1644,10 @@ impl Worker for Routed<'_> {
         self.of_workspace(workspace).stop_release_manager(workspace)
     }
 
+    fn merge_base(&self, workspace: WorkspaceId, base: &str) -> Result<BaseMerge, WorkerError> {
+        self.of_workspace(workspace).merge_base(workspace, base)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -2026,6 +2034,8 @@ struct FakeState {
     calls: Vec<Call>,
     /// The host calls, each with how many of `calls` had been made before it.
     host_calls: Vec<(usize, HostCall)>,
+    merge_base: VecDeque<Result<BaseMerge, WorkerError>>,
+    base_merges: Vec<(usize, WorkspaceId, String)>,
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
@@ -2117,6 +2127,15 @@ impl FakeWorker {
     /// before it, whether it failed or not. They are not in [`FakeWorker::calls`].
     pub fn host_calls(&self) -> Vec<(usize, HostCall)> {
         self.lock().host_calls.clone()
+    }
+
+    pub fn on_merge_base(&self, answer: Result<BaseMerge, WorkerError>) -> &Self {
+        self.lock().merge_base.push_back(answer);
+        self
+    }
+
+    pub fn base_merges(&self) -> Vec<(usize, WorkspaceId, String)> {
+        self.lock().base_merges.clone()
     }
 
     /// Queues an answer for [`Worker::create`].
@@ -2613,6 +2632,16 @@ impl Worker for FakeWorker {
             .calls
             .push(Call::StopReleaseManager { workspace });
         Ok(())
+    }
+
+    fn merge_base(&self, workspace: WorkspaceId, base: &str) -> Result<BaseMerge, WorkerError> {
+        let mut state = self.lock();
+        let before = state.calls.len();
+        state.base_merges.push((before, workspace, base.to_owned()));
+        state
+            .merge_base
+            .pop_front()
+            .unwrap_or(Ok(BaseMerge::NotNeeded))
     }
 
     fn send(

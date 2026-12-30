@@ -48,7 +48,7 @@ use crate::sessions::turns::TurnText;
 use crate::store::Store;
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CallError, UNANSWERED};
-use crate::workspaces::{WorkspaceError, Workspaces};
+use crate::workspaces::{BaseMerge, WorkspaceError, Workspaces};
 
 pub const TAIL_LIMIT: usize = 64 * 1024;
 
@@ -695,6 +695,21 @@ fn release_manager_stop_request(workspace: WorkspaceId) -> Request {
     }
 }
 
+fn base_merge_request(workspace: WorkspaceId, base: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/merge-base"),
+        body: Some(serde_json::json!({ "base": base })),
+    }
+}
+
+fn base_merge_read(answer: &Answer) -> Result<BaseMerge, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    serde_json::from_slice(&answer.body)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a base merge: {e}")))
+}
+
 fn release_manager_answered(answer: &Answer) -> Result<(), WorkerError> {
     if success(answer) {
         Ok(())
@@ -1066,6 +1081,11 @@ impl Worker for FleetWorker {
     fn stop_release_manager(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let answer = self.answered(release_manager_stop_request(workspace))?;
         release_manager_answered(&answer)
+    }
+
+    fn merge_base(&self, workspace: WorkspaceId, base: &str) -> Result<BaseMerge, WorkerError> {
+        let answer = self.answered(base_merge_request(workspace, base))?;
+        base_merge_read(&answer)
     }
 
     fn start_gate_session(
