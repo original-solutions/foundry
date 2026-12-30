@@ -259,10 +259,11 @@ fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes
     assert_eq!(queue.landed_as(12), None);
     for _ in 0..4 {
         let board = queue.passes(1);
-        assert_ne!(queue.card(&board, 12).state, RunQueueState::Person);
         if queue.landed_as(12).is_some() {
+            assert_eq!(board.line, None);
             break;
         }
+        assert_ne!(queue.card(&board, 12).state, RunQueueState::Person);
     }
     let (k, commit, _, on) = queue.built(12).unwrap();
     assert_eq!((k, commit, on.as_str()), (2, head(12), MOVED));
