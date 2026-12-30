@@ -121,10 +121,7 @@ use edit_rules::{
 use merge::with_copy;
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, same_settings, stamp};
-use merge::{
-    Value, defaults_of, family_seen, known, normalized, put, seeded_defaults, vouch,
-    with_copy_among,
-};
+use merge::{Value, defaults_of, known, normalized, put, seeded_defaults, vouch, with_copy_among};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -2052,9 +2049,10 @@ fn not_heard_who_may_have_seeded(
     me: MachineId,
     taken: &BTreeMap<MachineId, Instant>,
 ) -> Vec<MachineId> {
-    family_seen(held, Family::Factory)
-        .into_keys()
-        .filter(|id| *id != me && !taken.contains_key(id) && held.machine(*id).is_some())
+    held.machines
+        .iter()
+        .map(|machine| machine.id)
+        .filter(|id| *id != me && !taken.contains_key(id))
         .collect()
 }
 
@@ -2091,6 +2089,7 @@ mod tests {
         SharedSettings, Stamp, StampKey,
     };
 
+    use super::merge::family_seen;
     use super::*;
     use crate::sync::{Conn, Dialer};
     use foundry_proto::hex::Hex;
@@ -12047,7 +12046,7 @@ mod tests {
             );
         }
 
-        fn unseeded_after_a_change_by(peer: MachineId) -> SharedSettings {
+        fn unseeded_beside(peer: MachineId) -> SharedSettings {
             let mut held = base();
             held.machines = vec![SettingsMachine {
                 id: peer,
@@ -12056,22 +12055,17 @@ mod tests {
                 key: Hex::default(),
             }];
             held.projects = vec![on_github(1, "a")];
-            numbered(
-                &held,
-                &Edit::SetFactory {
-                    settings: FactorySettings::default(),
-                },
-                peer,
-            )
+            held.seq += 1;
+            held
         }
 
         #[tokio::test(start_paused = true)]
-        async fn the_seeding_loop_waits_for_a_machine_that_may_have_seeded() {
+        async fn the_seeding_loop_waits_for_every_listed_machine_even_one_it_holds_no_change_of() {
             let (_dir, coordinator) = alone();
             let peer = id(B);
-            lock(&coordinator.store)
-                .apply_settings(unseeded_after_a_change_by(peer))
-                .unwrap();
+            let held = unseeded_beside(peer);
+            assert!(!family_seen(&held, Family::Factory).contains_key(&peer));
+            lock(&coordinator.store).apply_settings(held).unwrap();
             let seeding = tokio::spawn(super::super::keep_project_defaults(Arc::clone(
                 &coordinator,
             )));
@@ -12087,7 +12081,7 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn a_machine_no_longer_listed_holds_no_seeding_back() {
             let (_dir, coordinator) = alone();
-            let mut held = unseeded_after_a_change_by(id(B));
+            let mut held = unseeded_beside(id(B));
             held.machines.clear();
             lock(&coordinator.store).apply_settings(held).unwrap();
             assert!(coordinator.keep_project_defaults().await.unwrap());
@@ -12804,7 +12798,7 @@ mod tests {
         #[tokio::test]
         async fn a_default_change_before_the_seeding_is_refused_and_names_who_may_have_seeded() {
             let peer = MachineId::random();
-            let unseeded = unseeded_after_a_change_by(peer);
+            let unseeded = unseeded_beside(peer);
             for (heard, why) in [
                 (
                     false,
