@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
 import { cardKey, heldCard, itemCard, waitCard } from "../cards";
-import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
+import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, namesRun, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import type { IssueRef, Provider, RunQueueState } from "../generated/wire";
@@ -394,7 +394,8 @@ const waitsOf = (terminals: FlowTerminal[]) => sessionsOf({ terminals }).filter(
 
 function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; shipped: boolean } {
   const read = card.kind === "manual" ? prs[card.key] : undefined;
-  const open = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
+  const factoryMade = card.workspaces.some(({ workspace }) => namesRun(workspace.name));
+  const open = !factoryMade && typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
   const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0 && read.at_head === true;
   return { open, shipped };
 }

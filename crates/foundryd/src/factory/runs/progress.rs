@@ -203,6 +203,12 @@ pub struct LaunchedOn {
     pub effort: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launched {
+    pub worktree: Option<String>,
+    pub resumed_from_run: Option<String>,
+}
+
 /// A run's progress, read from its events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -429,6 +435,7 @@ pub struct Seen {
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
     pub resumed_from_run: Option<String>,
+    pub first_launch: Option<Launched>,
     pub current: Option<Current>,
     pub questions_cause: Option<String>,
     pub questions: Option<String>,
@@ -1332,6 +1339,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     resumed_from.map(|from| (from.branch, from.run)).unzip();
                 seen.resumed_from = resumed_branch;
                 seen.resumed_from_run = resumed_run;
+                if seen.first_launch.is_none() {
+                    seen.first_launch = Some(Launched {
+                        worktree: seen.worktree.clone(),
+                        resumed_from_run: seen.resumed_from_run.clone(),
+                    });
+                }
                 if let Some(branch) = branch {
                     seen.last_branch = Some(branch);
                 }
@@ -1925,13 +1938,20 @@ pub(crate) fn session_of(seen: &Seen) -> Option<SessionId> {
 
 /// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
 /// feedback round's, none twice.
-pub(crate) fn workspaces_of(seen: &Seen) -> Vec<WorkspaceId> {
-    let mut listed: Vec<WorkspaceId> = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId))
-        .into_iter()
-        .collect();
+pub(crate) fn workspaces_of(run: &RunId, seen: &Seen) -> Vec<WorkspaceId> {
+    let build = built_workspace(seen).or_else(|| {
+        let first = seen.first_launch.as_ref()?;
+        kept_at(run, seen, first)
+    });
+    with_rounds(build, seen)
+}
+
+fn built_workspace(seen: &Seen) -> Option<WorkspaceId> {
+    seen.workspace.as_deref()?.parse().ok().map(WorkspaceId)
+}
+
+fn with_rounds(build: Option<WorkspaceId>, seen: &Seen) -> Vec<WorkspaceId> {
+    let mut listed: Vec<WorkspaceId> = build.into_iter().collect();
     for round in &seen.round_workspaces {
         if let Some(id) = round.workspace.parse().ok().map(WorkspaceId)
             && !listed.contains(&id)
@@ -1944,11 +1964,8 @@ pub(crate) fn workspaces_of(seen: &Seen) -> Vec<WorkspaceId> {
 
 /// The machine its newest round named, when that round's workspace is the newest listed.
 pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
-    let newest = workspaces_of(seen).pop();
-    let build = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId));
+    let build = built_workspace(seen);
+    let newest = with_rounds(build, seen).pop();
     seen.round_workspaces
         .iter()
         .rev()
@@ -2067,10 +2084,18 @@ pub(crate) fn run_of_build_name(repo: &str, name: &str) -> Option<RunId> {
 }
 
 pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
-    if seen.worktree.is_none() || seen.workspace.is_some() || seen.workspace_requested.is_some() {
+    let newest = Launched {
+        worktree: seen.worktree.clone(),
+        resumed_from_run: seen.resumed_from_run.clone(),
+    };
+    in_place_at(run, seen, &newest)
+}
+
+fn in_place_at(run: &RunId, seen: &Seen, launch: &Launched) -> Option<RunId> {
+    if launch.worktree.is_none() || seen.workspace.is_some() || seen.workspace_requested.is_some() {
         return None;
     }
-    let from = seen.resumed_from_run.as_deref()?.parse::<RunId>().ok()?;
+    let from = launch.resumed_from_run.as_deref()?.parse::<RunId>().ok()?;
     (from.repo() == run.repo() && from.issue() == run.issue() && from.attempt() < run.attempt())
         .then_some(from)
 }
@@ -2078,6 +2103,11 @@ pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
 pub(super) fn kept_workspace(run: &RunId, seen: &Seen) -> Option<WorkspaceId> {
     resumed_in_place(run, seen)?;
     launched_workspace(seen)
+}
+
+fn kept_at(run: &RunId, seen: &Seen, launch: &Launched) -> Option<WorkspaceId> {
+    in_place_at(run, seen, launch)?;
+    launch.worktree.as_deref()?.parse().ok().map(WorkspaceId)
 }
 
 pub(super) fn launched_workspace(seen: &Seen) -> Option<WorkspaceId> {
