@@ -99,6 +99,15 @@ describe("the reads", () => {
     }
   });
 
+  it("each say the status in a sentence when the daemon refuses with a null body", async () => {
+    for (const [, read] of reads) {
+      answer(new Response("null", { status: 503 }));
+      const error = await read().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ status: 503, message: "The daemon answered 503 and gave no reason. Try again." });
+    }
+  });
+
   it("give back what the daemon sent", async () => {
     answer(json(200, { s1: { title: "fix it", now: null } }));
     expect(await sessionBriefs()).toEqual({ s1: { title: "fix it", now: null } });
