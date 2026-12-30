@@ -469,6 +469,8 @@ struct RawCheckRun {
     conclusion: Option<String>,
     #[serde(default)]
     html_url: Option<String>,
+    #[serde(default)]
+    app_id: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1376,6 +1378,42 @@ pub fn open_pull_requests_closing<G: Gh + ?Sized>(
         .collect())
 }
 
+fn select_checks(
+    names: &[String],
+    runs: &[RawCheckRun],
+    outcome: fn(&str, Option<&str>) -> (CheckState, String),
+) -> Vec<CheckStatus> {
+    names
+        .iter()
+        .map(|name| {
+            let mut found: Option<CheckStatus> = None;
+            for run in runs.iter().filter(|run| &run.name == name) {
+                let (state, conclusion) = outcome(&run.status, run.conclusion.as_deref());
+                if found
+                    .as_ref()
+                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
+                {
+                    found = Some(CheckStatus {
+                        name: name.clone(),
+                        state,
+                        conclusion,
+                        url: run
+                            .html_url
+                            .clone()
+                            .filter(|url| crate::git_auth::github_page(url)),
+                    });
+                }
+            }
+            found.unwrap_or_else(|| CheckStatus {
+                name: name.clone(),
+                state: CheckState::Missing,
+                conclusion: String::new(),
+                url: None,
+            })
+        })
+        .collect()
+}
+
 /// How each check in `names` stands on the commit `sha`.
 pub fn checks<G: Gh + ?Sized>(
     gh: &G,
@@ -1394,38 +1432,7 @@ pub fn checks<G: Gh + ?Sized>(
         "[.check_runs[] | {name, status, conclusion, html_url}]".into(),
     ];
     let runs: Vec<RawCheckRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
-    let statuses = names
-        .iter()
-        .map(|name| {
-            let mut found: Option<CheckStatus> = None;
-            for run in runs.iter().filter(|run| &run.name == name) {
-                let (state, conclusion) = check_outcome(&run.status, run.conclusion.as_deref());
-                if found
-                    .as_ref()
-                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
-                {
-                    // A link that does not point at GitHub is not passed on.
-                    let url = run
-                        .html_url
-                        .as_ref()
-                        .filter(|url| crate::git_auth::github_page(url))
-                        .cloned();
-                    found = Some(CheckStatus {
-                        name: name.clone(),
-                        state,
-                        conclusion,
-                        url,
-                    });
-                }
-            }
-            found.unwrap_or_else(|| CheckStatus {
-                name: name.clone(),
-                state: CheckState::Missing,
-                conclusion: String::new(),
-                url: None,
-            })
-        })
-        .collect();
+    let statuses = select_checks(names, &runs, check_outcome);
     Ok(rerun_pending(gh, repo, statuses))
 }
 
@@ -1535,18 +1542,6 @@ pub fn pull_request_change<G: Gh + ?Sized>(
 /// The id of the GitHub Actions app, as `app.id` on any Actions check run shows.
 pub const ACTIONS_APP_ID: u64 = 15368;
 
-#[derive(serde::Deserialize)]
-struct RawActionsRun {
-    name: String,
-    status: String,
-    #[serde(default)]
-    conclusion: Option<String>,
-    #[serde(default)]
-    html_url: Option<String>,
-    #[serde(default)]
-    app_id: Option<u64>,
-}
-
 /// The state one Actions run decides: only `success` passes.
 fn actions_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, String) {
     if status != "completed" {
@@ -1579,42 +1574,9 @@ pub fn actions_checks<G: Gh + ?Sized>(
         "--jq".into(),
         "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]".into(),
     ];
-    let runs: Vec<RawActionsRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
-    let statuses = names
-        .iter()
-        .map(|name| {
-            let mut found: Option<CheckStatus> = None;
-            let ours = runs
-                .iter()
-                .filter(|run| &run.name == name && run.app_id == Some(ACTIONS_APP_ID));
-            for run in ours {
-                let (state, conclusion) = actions_outcome(&run.status, run.conclusion.as_deref());
-                if found
-                    .as_ref()
-                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
-                {
-                    // A link that does not point at GitHub is not passed on.
-                    let url = run
-                        .html_url
-                        .as_ref()
-                        .filter(|url| crate::git_auth::github_page(url))
-                        .cloned();
-                    found = Some(CheckStatus {
-                        name: name.clone(),
-                        state,
-                        conclusion,
-                        url,
-                    });
-                }
-            }
-            found.unwrap_or_else(|| CheckStatus {
-                name: name.clone(),
-                state: CheckState::Missing,
-                conclusion: String::new(),
-                url: None,
-            })
-        })
-        .collect();
+    let mut runs: Vec<RawCheckRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
+    runs.retain(|run| run.app_id == Some(ACTIONS_APP_ID));
+    let statuses = select_checks(names, &runs, actions_outcome);
     Ok(rerun_pending(gh, repo, statuses))
 }
 
