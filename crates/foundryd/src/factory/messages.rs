@@ -443,7 +443,7 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 /// `git push origin HEAD:<branch>` below it wins.
 const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
-const CLOSED_TO_A_BUILD: &str = "If you cannot write a file under .claude/, .codex/ or .agents/, by an edit or by a git merge, the sandbox keeps that folder closed to this session: do not try another way, end with FACTORY-STOP: stuck and name each such file, so a person can make the edit or merge the base branch.";
+const CLOSED_FOLDERS: &str = "If you cannot write a file under .claude/, .codex/ or .agents/, by an edit or by a git merge, the sandbox keeps that folder closed to this session: do not try another way, end with FACTORY-STOP: stuck and name each such file, so a person can make the edit or merge the base branch.";
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
@@ -535,7 +535,7 @@ fn launch_body(
     let director = director.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
     let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base} {CLOSED_TO_A_BUILD}{resume}{director}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base} {CLOSED_FOLDERS}{resume}{director}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
 }
 
@@ -761,7 +761,7 @@ pub fn regate(
         GateFailure::Command(failure) => {
             failure_text_within(failure, BODY_LIMIT.saturating_sub(head.len()))
         }
-        GateFailure::Conflict { base, paths } => merge_conflict_text(base, paths),
+        GateFailure::Conflict { base, paths } => conflict_text(base, paths, ""),
     };
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
@@ -1140,8 +1140,6 @@ pub fn failure_text(failure: &CommandFailure) -> String {
 /// The most conflicted paths a merge conflict message lists.
 const MAX_LISTED_PATHS: usize = 10;
 
-const CLOSED_TO_A_MERGE: &str = "If git cannot write a file under .claude/, .codex/ or .agents/, the sandbox keeps that folder closed to this session: do not merge another way, end with FACTORY-STOP: stuck and name each such file, so a person can merge the base branch.";
-
 /// The longest path a merge conflict message shows, in characters.
 const MAX_PATH_CHARS: usize = 200;
 
@@ -1151,9 +1149,13 @@ const MAX_PATH_CHARS: usize = 200;
 /// listed, the rest counted. The base's name comes from the project config and is cleaned and
 /// cut at 200 characters too.
 pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
+    conflict_text(base, paths, &format!(" {CLOSED_FOLDERS}"))
+}
+
+fn conflict_text(base: &str, paths: &[String], closed: &str) -> String {
     let branch = one_line(base, NAME_LIMIT);
     let mut text = format!(
-        "The factory gate could not run: this branch conflicts with the base branch {branch}. Merge origin/{branch} into the branch, resolve the conflicts, push, and finish again. {CLOSED_TO_A_MERGE}"
+        "The factory gate could not run: this branch conflicts with the base branch {branch}. Merge origin/{branch} into the branch, resolve the conflicts, push, and finish again.{closed}"
     );
     if paths.is_empty() {
         return text;
@@ -1172,7 +1174,7 @@ pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
 pub fn resolve_conflicts_text(base: &str) -> String {
     let branch = one_line(base, NAME_LIMIT);
     format!(
-        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch. {CLOSED_TO_A_MERGE}"
+        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch. {CLOSED_FOLDERS}"
     )
 }
 
@@ -1184,7 +1186,7 @@ pub fn queue_checks_text(base: &str, checks: &str, run: Option<&str>) -> String 
         None => String::new(),
     };
     format!(
-        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch. {CLOSED_TO_A_MERGE}"
+        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch. {CLOSED_FOLDERS}"
     )
 }
 
@@ -2146,7 +2148,7 @@ mod tests {
                 format!(
                     "{}\n\nThe pull request https://github.com/rawphp/softfac/pull/12 of this issue passed the gate, and the gate failed when it ran again. The worktree holds that pull request's branch at its tip on origin. Fix the failure below from there and push your commits to the same branch with `git push origin HEAD:t3code/abc`, so the same pull request is updated. Do not open another pull request.\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n{}",
                     opening(),
-                    merge_conflict_text("main", &[])
+                    "The factory gate could not run: this branch conflicts with the base branch main. Merge origin/main into the branch, resolve the conflicts, push, and finish again."
                 )
             );
         }
