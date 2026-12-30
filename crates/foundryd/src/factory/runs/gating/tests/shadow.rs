@@ -202,7 +202,11 @@ impl Side {
         self.flow
             .steps()
             .into_iter()
-            .filter(|step| step.starts_with("council-") && !step.starts_with("council-shadow-"))
+            .filter(|step| {
+                step.starts_with("council-")
+                    && !step.starts_with("council-shadow-")
+                    && !step.starts_with("council-seats ")
+            })
             .collect()
     }
 
@@ -326,6 +330,12 @@ mod asked {
             after[steps.len()..],
             [
                 "council-shadow-chosen 2".to_owned(),
+                Step::CouncilSeats {
+                    kind: CouncilKind::Shadow,
+                    k: 2,
+                    seats: start.seats,
+                }
+                .to_string(),
                 format!(
                     "council-shadow-asked 2 {} {BASE_TIP} - {}",
                     shadow_ws(2),
@@ -1290,7 +1300,7 @@ mod told {
         side.only_comment()
     }
 
-    fn hides_hunter2(side: &mut Side) {
+    pub(super) fn hides_hunter2(side: &mut Side) {
         let fake = side.flow.rig.fake.clone();
         side.flow.rig.tracker = Hiding::new(
             fake.clone(),
@@ -1679,6 +1689,216 @@ mod told {
              pull request has an unresolved review thread."
         );
         assert!(!text.contains("not read by"), "{text}");
+    }
+}
+
+mod with_the_merge_queue_on {
+    use super::*;
+    use foundry_proto::factory::{MergeQueue, ProjectFactory};
+
+    const ON: [MergeQueue; 2] = [MergeQueue::Press, MergeQueue::Auto];
+    const ONLY_FOR_THE_REMOVED_PART: [Op; 9] = [
+        Op::DefaultBranch,
+        Op::BranchTip,
+        Op::PullHead,
+        Op::BranchRules,
+        Op::Ruleset,
+        Op::ActionsChecks,
+        Op::WorkflowRun,
+        Op::ReviewState,
+        Op::PullRequest,
+    ];
+
+    fn with_queue(mode: MergeQueue) -> Side {
+        let mut side = Side::running();
+        side.flow.settings.project_factory.insert(
+            project_id(),
+            ProjectFactory {
+                on: true,
+                merge_queue: mode,
+                ..ProjectFactory::default()
+            },
+        );
+        side
+    }
+
+    const ALL_READY: &str = "\
+        - correctness (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - shipping_risk (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - intent (model opus): COUNCIL-READY yes, WIN high, RISK low";
+    const ONE_NOT_READY: &str = "\
+        - correctness (model opus): COUNCIL-READY no, WIN high, RISK low\n\
+        - shipping_risk (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - intent (model opus): COUNCIL-READY yes, WIN high, RISK low";
+    const NOTHING_OPEN: &str = "No open findings.";
+    const ONE_OPEN: &str = "Open findings:\n\n- c1 | src/lib.rs:4 | the c1 fault";
+
+    fn short(side: &Side, seats: &str, findings: &str) -> String {
+        format!(
+            "Shadow council: decides nothing\n\
+             This change is 4 lines.\n\
+             \n\
+             The seats:\n\
+             \n\
+             {seats}\n\
+             \n\
+             {findings}\n\
+             \n\
+             {}",
+            shadow_marker(&side.flow.run, 2, HEAD)
+        )
+    }
+
+    #[test]
+    fn the_comment_is_the_line_count_the_seats_and_the_findings() {
+        for mode in ON {
+            let mut side = with_queue(mode);
+            side.reads(passed());
+            assert_eq!(side.only_comment(), short(&side, ALL_READY, NOTHING_OPEN));
+            let mut side = with_queue(mode);
+            side.reads(finds(&["c1"]));
+            assert_eq!(side.only_comment(), short(&side, ONE_NOT_READY, ONE_OPEN));
+        }
+    }
+
+    #[test]
+    fn a_queue_that_is_off_or_a_project_with_no_record_keeps_the_whole_comment() {
+        for (recorded, switch) in [(true, "on"), (false, "off")] {
+            let mut side = with_queue(MergeQueue::Off);
+            if !recorded {
+                side.flow.settings.project_factory.clear();
+            }
+            side.reads(passed());
+            assert_eq!(
+                side.only_comment(),
+                format!(
+                    "Shadow council: decides nothing\n\
+                     This change is 4 lines.\n\
+                     Would merge with review: council and autonomy: merge: yes.\n\
+                     As they stood:\n\
+                     - 3. Gated in CI: yes. Required checks: lint passed, test passed. \
+                     Built on Vims: no. The checks' workflow runs: not from this pull request \
+                     for lint, test. It fails: the required check lint is not from a workflow \
+                     run of this pull request.\n\
+                     - 8. The default branch is still the reviewed base: yes. Its rulesets \
+                     require checks and up-to-date branches: no. Whether the merging login can \
+                     bypass them: there is no ruleset. It fails: the default branch has no \
+                     ruleset requiring checks and up-to-date branches.\n\
+                     - 9. Mergeable: yes.\n\
+                     - 10. Unresolved review threads: 0. Reviews that request changes: 0. It \
+                     holds.\n\
+                     - 11. The factory pause: off. The project's Factory switch: {switch}. The \
+                     pause on this machine: off.\n\
+                     - 12. Acceptance criteria that need a person: 0. It holds.\n\
+                     \n\
+                     The seats:\n\
+                     \n\
+                     {ALL_READY}\n\
+                     \n\
+                     {NOTHING_OPEN}\n\
+                     \n\
+                     {}",
+                    shadow_marker(&side.flow.run, 2, HEAD)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_comment_is_posted_on_the_first_pass_without_the_reads_of_the_removed_part() {
+        for mode in ON {
+            let mut side = with_queue(mode);
+            for op in ONLY_FOR_THE_REMOVED_PART {
+                side.flow.rig.fake.fail(op, 100);
+            }
+            let before = side.flow.rig.fake.calls().len();
+            side.reads(finds(&["c1"]));
+            assert_eq!(side.only_comment(), short(&side, ONE_NOT_READY, ONE_OPEN));
+            let calls = side.flow.rig.fake.calls().split_off(before);
+            assert!(
+                !calls
+                    .iter()
+                    .any(|(op, _)| ONLY_FOR_THE_REMOVED_PART.contains(op)),
+                "{calls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_review_writes_the_same_steps_and_archives_its_workspace() {
+        let ended = |mode| {
+            let mut side = with_queue(mode);
+            side.reads(finds(&["c1", "c2"]));
+            assert_eq!(side.comments().len(), 1);
+            assert_eq!(side.archives(), [shadow_ws(2)]);
+            side.shadow_steps()
+        };
+        let off = ended(MergeQueue::Off);
+        let kinds: Vec<&str> = off
+            .iter()
+            .filter_map(|step| step.split(' ').next())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "council-finding",
+                "council-finding",
+                "council-saved",
+                "council-shadow"
+            ]
+        );
+        for mode in ON {
+            assert_eq!(ended(mode), off);
+        }
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_says_the_same_as_with_the_queue_off() {
+        for mode in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
+            let mut side = with_queue(mode);
+            side.reads(CouncilReviewRead::Lost);
+            side.incomplete("the council review ended with no result for this commit");
+            assert_eq!(side.archives(), [shadow_ws(2)]);
+        }
+    }
+
+    #[test]
+    fn a_line_count_that_cannot_be_read_is_said() {
+        let mut side = with_queue(MergeQueue::Press);
+        let CouncilReviewRead::Done(mut done) = passed() else {
+            panic!("not done");
+        };
+        done.diff_facts = None;
+        side.reads(CouncilReviewRead::Done(done));
+        let whole = short(&side, ALL_READY, NOTHING_OPEN);
+        assert_eq!(
+            side.only_comment(),
+            whole.replace(
+                "This change is 4 lines.",
+                "This change's line count could not be read."
+            )
+        );
+    }
+
+    #[test]
+    fn a_secret_in_a_seats_model_or_a_findings_site_or_text_is_hidden() {
+        let mut side = with_queue(MergeQueue::Press);
+        told::hides_hunter2(&mut side);
+        let CouncilReviewRead::Done(mut done) = finds(&["c1"]) else {
+            panic!("not done");
+        };
+        done.seats[0].model = "opus-hunter2".into();
+        let found = &mut done.seats[0].verdicts[0].findings[0];
+        found.site.as_mut().unwrap().path = "src/hunter2.rs".into();
+        found.text = "the fault prints hunter2".into();
+        side.reads(CouncilReviewRead::Done(done));
+        let comment = side.only_comment();
+        assert!(comment.contains("(model opus-[hidden])"), "{comment}");
+        assert!(
+            comment.contains("| src/[hidden].rs:4 | the fault prints [hidden]"),
+            "{comment}"
+        );
+        assert!(!comment.contains("hunter2"), "{comment}");
     }
 }
 
@@ -2334,5 +2554,136 @@ mod beside_the_run {
         assert!(side.only_comment().contains("the c1 fault"));
         assert_eq!(side.archives(), [shadow_ws(2)]);
         assert_eq!(side.flow.steps(), steps);
+    }
+}
+
+mod council_list {
+    use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
+
+    use super::super::council::council_list::{FIVE, all_ready, seated};
+    use super::*;
+
+    fn running(lenses: &[CouncilLens]) -> Side {
+        let mut flow = begin(Review::Shadow);
+        seated(&mut flow, lenses);
+        let mut side = Side::asked_of(flow);
+        side.starts();
+        side
+    }
+
+    #[test]
+    fn a_second_shadow_leaves_room_for_every_id_the_first_ones_seats_can_use() {
+        for restarts in [false, true] {
+            let mut side = running(&[CouncilLens::Correctness; 7]);
+            seated(&mut side.flow, &FIVE[..1]);
+            if restarts {
+                side.restarts();
+            }
+            side.review_gate_sends_back();
+            side.flow.pushes(NEXT);
+            side.asks();
+            side.starts();
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), 2);
+            let seven_seats = 7 * 20 * 2;
+            let reviews_with_no_seats_kept = 2 * 3 * 20 * 2;
+            assert_eq!(
+                starts[1].next_free,
+                starts[0].next_free + seven_seats + reviews_with_no_seats_kept
+            );
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_five_ready_seats_answer_passes_whatever_settings_say_since() {
+        let mut side = running(&FIVE);
+        seated(&mut side.flow, &FIVE[..1]);
+        side.restarts();
+        side.reads(all_ready(&FIVE));
+        let comment = side.only_comment();
+        assert!(comment.contains("correctness 3"), "{comment}");
+        assert!(!comment.contains(COULD_NOT), "{comment}");
+        assert!(!comment.contains("No council seat had"), "{comment}");
+    }
+
+    #[test]
+    fn a_shadow_that_four_of_its_five_seats_answer_could_not_run() {
+        let mut side = running(&FIVE);
+        seated(&mut side.flow, &FIVE[1..]);
+        side.reads(all_ready(&FIVE[1..]));
+        side.incomplete("a council seat gave no verdict");
+    }
+
+    #[test]
+    fn a_shadow_whose_seats_leave_a_lens_out_would_not_merge() {
+        let lenses = [CouncilLens::Correctness, CouncilLens::ShippingRisk];
+        let mut side = running(&lenses);
+        side.reads(all_ready(&lenses));
+        let comment = side.only_comment();
+        assert!(
+            would(&comment).contains("No council seat had the intent lens."),
+            "{comment}"
+        );
+    }
+
+    fn on_codex(flow: &mut Flow) {
+        flow.settings.council = CouncilSettings::of(vec![LensSeat {
+            lens: CouncilLens::Correctness,
+            seat: CouncilSeat {
+                agent: None,
+                codex: Some(foundry_proto::factory::AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }),
+                model: None,
+                effort: None,
+            },
+        }]);
+    }
+
+    #[test]
+    fn a_shadow_started_again_keeps_the_seats_it_was_first_asked_with() {
+        for read in [
+            CouncilReviewRead::Lost,
+            CouncilReviewRead::Waits {
+                reason: "no room".into(),
+            },
+        ] {
+            let mut flow = begin(Review::Shadow);
+            seated(&mut flow, &FIVE);
+            let mut side = Side::asked_of(flow);
+            side.flow.rig.worker.on_start_council(unreachable());
+            side.starts();
+            seated(&mut side.flow, &FIVE[..1]);
+            side.restarts();
+            side.reads(read);
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), 2);
+            assert_eq!(starts[0].seats.len(), FIVE.len());
+            assert_eq!(starts[1].seats, starts[0].seats);
+            assert_eq!(side.flow.count("council-seats "), 1);
+            side.reads(all_ready(&FIVE));
+            assert!(!side.only_comment().contains(COULD_NOT));
+        }
+    }
+
+    #[test]
+    fn a_shadow_whose_workspace_is_asked_for_again_keeps_its_seats_and_their_agents() {
+        let mut flow = begin(Review::Shadow);
+        seated(&mut flow, &FIVE);
+        let mut side = Side::asked_of(flow);
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert!(side.flow.starts().is_empty());
+        assert_eq!(side.flow.count("council-seats "), 1);
+        on_codex(&mut side.flow);
+        side.starts();
+        let lenses: Vec<CouncilLens> = side.flow.starts()[0]
+            .seats
+            .iter()
+            .map(|seat| seat.lens)
+            .collect();
+        assert_eq!(lenses, FIVE);
+        assert_eq!(side.flow.count("council-seats "), 1);
     }
 }

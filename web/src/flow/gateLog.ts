@@ -39,9 +39,14 @@ const page = (url: string | undefined) => (url?.startsWith("https://github.com/"
 
 const comment = (prUrl: string | undefined, id: string | undefined) => (counted(id ?? "") === undefined ? undefined : page(prUrl && `${prUrl}#issuecomment-${id}`));
 
-function allReady(json: string): boolean {
+const lensesOf = (seats: unknown): unknown[] | undefined => (Array.isArray(seats) && seats.length > 0 ? seats.map((seat) => seat?.lens) : undefined);
+
+function allReady(json: string, started: unknown[] | undefined): boolean {
   const seats = (parsed(json) as { seats?: unknown } | null | undefined)?.seats;
-  return Array.isArray(seats) && new Set(seats.map((seat) => seat?.lens)).size === COUNCIL_LENSES && seats.every((seat) => seat?.ready === true);
+  const lenses = lensesOf(seats);
+  if (lenses === undefined || !(seats as ({ ready?: unknown } | null)[]).every((seat) => seat?.ready === true)) return false;
+  if (started === undefined) return lenses.length === COUNCIL_LENSES && new Set(lenses).size === COUNCIL_LENSES;
+  return lenses.length === started.length && lenses.every((lens, i) => lens === started[i]);
 }
 
 const counted = (text: string): number | undefined => (/^\d+$/.test(text) ? Number(text) : undefined);
@@ -58,6 +63,7 @@ interface Council {
   attempt: GateAttempt;
   head: string;
   review: string;
+  seats?: unknown[];
   ready: boolean;
 }
 
@@ -223,11 +229,16 @@ const READS: Record<string, Read> = {
     log.place(n, k, "council", head, machine, ms);
     log.councils.push({ attempt: log.attempt(n), head, review, ready: false });
   }),
+  "council-seats": (log, [kind, k, ...json]) => {
+    const attempt = kind === "review" ? log.of(counted(k ?? "") ?? -1)?.attempt : undefined;
+    const council = attempt && log.council((one) => one.attempt === attempt);
+    if (council) council.seats = lensesOf(parsed(json.join(" ")));
+  },
   "council-ended": numbered(1, (log, [k], json, ms) => {
     const attempt = log.of(k)?.attempt;
     const council = log.council((one) => one.attempt === attempt);
     if (council === undefined) return;
-    council.ready = allReady(json.join(" "));
+    council.ready = allReady(json.join(" "), council.seats);
     if (!council.ready) log.settle(attempt, "council", "failed", ms);
   }),
   "council-saved": (log, [, kind, review, head, , ...json], ms) => {
