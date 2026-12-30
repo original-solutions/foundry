@@ -2236,5 +2236,46 @@ mod an_instructors_comment {
             );
             assert!(first.len() < 21_000, "{}", first.len());
         }
+
+        mod a_cut_one {
+            use super::*;
+
+            fn says_where_to_read(body: &str, id: u64) {
+                let command = format!(
+                    "Read the full text with: gh api repos/{REPO}/issues/comments/{id} --jq .body]"
+                );
+                assert!(body.ends_with(&command), "{}", &body[body.len() - 200..]);
+            }
+
+            #[test]
+            fn names_its_own_id_when_it_starts_the_session() {
+                let mut rig = Rig::new();
+                resumable(&mut rig);
+                let id = tom(&rig, &"x".repeat(20_001), FIRST);
+                clean(&mut rig);
+                resumes_on(&mut rig);
+                let calls = resume_calls(&rig);
+                says_where_to_read(calls[0].body.as_deref().unwrap(), id);
+            }
+
+            #[test]
+            fn names_its_own_id_when_it_is_read_again() {
+                let mut rig = Rig::new();
+                let run = resumable(&mut rig);
+                let id = tom(&rig, &"x".repeat(20_001), FIRST);
+                clean(&mut rig);
+                rig.worker.inner.on_resume_session(Err(gone()));
+                clean(&mut rig);
+                assert_eq!(asker(&rig, &run), Some(id));
+                tom(&rig, "bravo", SECOND);
+                clean(&mut rig);
+                rig.worker.inner.on_resume_session(resumed_for(Some(id)));
+                replacement_runs(&mut rig, 7, SessionState::Idle);
+                clean(&mut rig);
+                clean(&mut rig);
+                let sent = sends_to(&rig, replacement());
+                says_where_to_read(sent[0].0.body.as_deref().unwrap(), id);
+            }
+        }
     }
 }

@@ -205,6 +205,7 @@ mod sent_back_twice_waits_for_a_press {
                 n: round - 1,
                 branch: branch.clone(),
                 items: vec!["resolve-conflicts".into()],
+                left: vec![],
                 message: "Resolve the conflicts.".into(),
             },
         );
