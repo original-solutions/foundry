@@ -2162,23 +2162,28 @@ mod reopening {
 
     #[test]
     fn an_older_shadow_given_a_finding_open_raises_no_other_once_a_newer_one_closed_it() {
-        let mut side = Side::running();
-        side.flow.rig.config.limits.gate_retries = 9;
-        side.reads(finds(&["c1"]));
-        side.live.clear();
-        side.review_gate_sends_back();
-        side.flow.pushes(NEXT);
-        side.asks();
-        side.starts();
-        let older = side.live.remove(0);
-        asked_for(&mut side, MOVED);
-        side.starts();
-        side.reads(passed());
-        assert!(open_in_the_record(&side).is_empty());
-        side.live = vec![older];
-        side.reads(says_of_c1("another fault"));
-        assert!(open_in_the_record(&side).is_empty());
-        assert_eq!(side.flow.count("council-finding "), 1);
+        for restarts in [false, true] {
+            let mut side = Side::running();
+            side.flow.rig.config.limits.gate_retries = 9;
+            side.reads(finds(&["c1"]));
+            side.live.clear();
+            side.review_gate_sends_back();
+            side.flow.pushes(NEXT);
+            side.asks();
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, MOVED);
+            side.starts();
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert!(open_in_the_record(&side).is_empty());
+            assert_eq!(side.flow.count("council-finding "), 1);
+        }
     }
 
     fn kept_words(side: &Side) -> Vec<(String, String)> {
@@ -2202,45 +2207,55 @@ mod reopening {
 
     #[test]
     fn an_older_shadows_new_words_are_kept_when_a_newer_one_already_reopened_the_finding() {
-        let mut side = with_c1_closed();
-        asked_for(&mut side, MOVED);
-        side.starts();
-        let older = side.live.remove(0);
-        asked_for(&mut side, LATER);
-        side.starts();
-        side.reads(super::super::council::holds(&["c1"]));
-        side.live = vec![older];
-        side.reads(says_of_c1("another fault"));
-        assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
-        assert_eq!(kept_words(&side)[1].1, "another fault");
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            side.reads(super::super::council::holds(&["c1"]));
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
+            assert_eq!(kept_words(&side)[1].1, "another fault");
+        }
     }
 
     #[test]
     fn an_older_shadows_new_words_are_kept_when_a_newer_one_saved_the_findings_settle() {
-        let mut side = with_c1_closed();
-        asked_for(&mut side, MOVED);
-        side.starts();
-        let older = side.live.remove(0);
-        asked_for(&mut side, LATER);
-        side.starts();
-        let at = side.flow.after_now();
-        side.flow.says("tom", "User", at, "settle c1: intended");
-        side.reads(passed());
-        let saved = side
-            .flow
-            .steps()
-            .into_iter()
-            .rev()
-            .find_map(|step| match Step::parse(&step) {
-                Step::CouncilSaved { settled, .. } => Some(settled),
-                _ => None,
-            });
-        assert_eq!(saved.unwrap()[0].id, "c1");
-        side.live = vec![older];
-        side.reads(says_of_c1("another fault"));
-        assert_eq!(open_in_the_record(&side), ["c2"]);
-        assert_eq!(kept_words(&side)[1].1, "another fault");
-        assert!(side.comments().pop().unwrap().contains("another fault"));
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            let at = side.flow.after_now();
+            side.flow.says("tom", "User", at, "settle c1: intended");
+            side.reads(passed());
+            let saved =
+                side.flow
+                    .steps()
+                    .into_iter()
+                    .rev()
+                    .find_map(|step| match Step::parse(&step) {
+                        Step::CouncilSaved { settled, .. } => Some(settled),
+                        _ => None,
+                    });
+            assert_eq!(saved.unwrap()[0].id, "c1");
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert_eq!(open_in_the_record(&side), ["c2"]);
+            assert_eq!(kept_words(&side)[1].1, "another fault");
+            assert!(side.comments().pop().unwrap().contains("another fault"));
+        }
     }
 
     #[test]

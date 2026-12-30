@@ -129,6 +129,7 @@ struct Put {
 struct Given {
     base: String,
     open: Vec<String>,
+    closed: Vec<String>,
 }
 
 struct Driver<'a, 'b> {
@@ -221,19 +222,6 @@ fn put(events: &[RunEvent], k: u32) -> Option<Put> {
         }
     }
     last
-}
-
-fn given(kept: Option<&Kept>, events: &[RunEvent], k: u32) -> Option<Given> {
-    match kept {
-        Some(kept) => Some(Given {
-            base: kept.start.base.clone(),
-            open: open_in(&kept.start),
-        }),
-        None => put(events, k).map(|put| Given {
-            base: put.base,
-            open: put.given,
-        }),
-    }
 }
 
 fn open_in(start: &CouncilReviewStart) -> Vec<String> {
@@ -838,6 +826,34 @@ impl Driver<'_, '_> {
         self.archive(shadow)
     }
 
+    fn given(
+        &self,
+        shadow: &Shadow,
+        events: &[RunEvent],
+        kept: Option<&Kept>,
+        pr: u64,
+    ) -> Result<Option<Given>, RunError> {
+        if let Some(kept) = kept {
+            return Ok(Some(Given {
+                base: kept.start.base.clone(),
+                open: open_in(&kept.start),
+                closed: kept.start.closed.clone(),
+            }));
+        }
+        let Some(put) = put(events, shadow.k) else {
+            return Ok(None);
+        };
+        let history = self
+            .ctx
+            .ledger
+            .council_history(self.ctx.repo(), shadow.run.issue())?;
+        Ok(Some(Given {
+            base: put.base,
+            open: put.given,
+            closed: council::closed_when_shadow_asked(&history, &shadow.run, pr, shadow.k),
+        }))
+    }
+
     fn complete(
         &self,
         shadow: &Shadow,
@@ -853,7 +869,7 @@ impl Driver<'_, '_> {
         let pr = self.pull_request(&seen)?;
         let tip = self.tip(&seen)?;
         let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
-        let given = given(kept, events, shadow.k);
+        let given = self.given(shadow, events, kept, pr)?;
         let steps = council::complete(
             &record,
             &council::Completed {
@@ -862,9 +878,9 @@ impl Driver<'_, '_> {
                 base: given
                     .as_ref()
                     .map_or_else(String::new, |given| given.base.clone()),
-                given_open: given
+                given_closed: given
                     .as_ref()
-                    .map_or_else(|| record.open(), |given| given.open.clone()),
+                    .map_or_else(|| record.closed(), |given| given.closed.clone()),
                 next_free: done.next_free,
                 passed_in_turn_one: done.clean_pass,
                 turn_one: said.turn_one,

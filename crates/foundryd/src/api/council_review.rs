@@ -3267,7 +3267,7 @@ mod tests {
                     review: 2,
                     head: start.head,
                     base: start.base,
-                    given_open: before.open(),
+                    given_closed: before.closed(),
                     next_free: before.next_free(),
                     passed_in_turn_one: done.clean_pass,
                     turn_one: Vec::new(),

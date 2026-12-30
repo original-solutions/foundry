@@ -940,7 +940,7 @@ impl Gate<'_, '_> {
             review: council.review,
             head: req.sha.clone(),
             base: council.base.clone(),
-            given_open: record.open_before_settles(),
+            given_closed: record.closed_before_settles(),
             next_free: done.next_free,
             passed_in_turn_one: done.clean_pass,
             turn_one: said.turn_one,

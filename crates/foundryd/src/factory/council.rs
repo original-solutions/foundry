@@ -802,16 +802,12 @@ impl Record {
         self.in_state(State::Closed)
     }
 
-    pub fn open_before_settles(&self) -> Vec<String> {
+    pub fn closed_before_settles(&self) -> Vec<String> {
         self.held
             .iter()
-            .filter(|(n, held)| self.state_before_settles(**n, held) == State::Open)
+            .filter(|(n, held)| *self.before_settle.get(n).unwrap_or(&held.state) == State::Closed)
             .map(|(_, held)| held.id.clone())
             .collect()
-    }
-
-    fn state_before_settles(&self, n: u64, held: &Held) -> State {
-        self.before_settle.get(&n).copied().unwrap_or(held.state)
     }
 
     fn in_state(&self, state: State) -> Vec<String> {
@@ -892,12 +888,32 @@ pub fn open_at_stop((events, settles): &CouncilHistory, run: &RunId, pr: u64) ->
         .collect()
 }
 
+pub fn closed_when_shadow_asked(
+    (events, _): &CouncilHistory,
+    run: &RunId,
+    pr: u64,
+    shadow: u32,
+) -> Vec<String> {
+    let mut saved = Record::new(pr, CouncilKind::Shadow);
+    let mut closed = Vec::new();
+    for event in events {
+        let Some(step) = Step::of(event) else {
+            continue;
+        };
+        saved.fold(&step, event.ms);
+        if matches!(step, Step::CouncilShadowAsked { k, .. } if k == shadow) && event.run == *run {
+            closed = saved.closed();
+        }
+    }
+    closed
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completed {
     pub review: u32,
     pub head: String,
     pub base: String,
-    pub given_open: Vec<String>,
+    pub given_closed: Vec<String>,
     pub next_free: u64,
     pub passed_in_turn_one: bool,
     pub turn_one: Vec<Finding>,
@@ -929,9 +945,7 @@ fn said_under_a_closed_id<'a>(record: &Record, review: &'a Completed) -> Vec<(u6
     let mut said: BTreeMap<u64, &Finding> = BTreeMap::new();
     for (n, found) in named {
         let adds = record.held.get(&n).is_some_and(|held| {
-            let before = record.state_before_settles(n, held);
-            matches!(before, State::Open | State::Closed)
-                && !review.given_open.contains(&held.id)
+            review.given_closed.contains(&held.id)
                 && (held.site != found.site || held.text != found.text)
         });
         if adds {
@@ -2999,7 +3013,7 @@ mod tests {
                     review: 1,
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
-                    given_open: first.open(),
+                    given_closed: first.closed(),
                     next_free: first.next_free(),
                     passed_in_turn_one: false,
                     turn_one: Vec::new(),
@@ -3034,7 +3048,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
-                    given_open: second.open(),
+                    given_closed: second.closed(),
                     next_free: second.next_free(),
                     passed_in_turn_one: false,
                     turn_one: Vec::new(),
@@ -3120,7 +3134,7 @@ mod tests {
                     review: 2,
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
-                    given_open: record.open(),
+                    given_closed: record.closed(),
                     next_free: record.next_free(),
                     passed_in_turn_one: true,
                     turn_one: Vec::new(),
@@ -3172,7 +3186,7 @@ mod tests {
                 review,
                 head: NEXT.to_owned(),
                 base: BASE.to_owned(),
-                given_open: Vec::new(),
+                given_closed: Vec::new(),
                 next_free: 1,
                 passed_in_turn_one,
                 turn_one: Vec::new(),
@@ -3238,7 +3252,7 @@ mod tests {
                 verdict(vec![found("c5", "a new one")], Some(&[])),
             ];
             let review = Completed {
-                given_open: record.open(),
+                given_closed: record.closed(),
                 ..completed(2, false, seats)
             };
             let steps = complete(&record, &review);
@@ -3491,7 +3505,7 @@ mod tests {
                         review: 3,
                         head: NEXT.to_owned(),
                         base: BASE.to_owned(),
-                        given_open: record.open(),
+                        given_closed: record.closed(),
                         next_free: record.next_free(),
                         passed_in_turn_one: false,
                         turn_one: Vec::new(),
@@ -3527,7 +3541,7 @@ mod tests {
                 review: 3,
                 head: NEXT.to_owned(),
                 base: BASE.to_owned(),
-                given_open: owned(&["c1", "c2"]),
+                given_closed: owned(&["c3"]),
                 next_free: record.next_free(),
                 passed_in_turn_one: false,
                 turn_one: Vec::new(),
@@ -3765,10 +3779,10 @@ mod tests {
                 };
                 let now = settling();
                 let completed = Completed {
-                    given_open: now.open_before_settles(),
+                    given_closed: now.closed_before_settles(),
                     ..said
                 };
-                assert_eq!(completed.given_open, owned(&["c1", "c2"]));
+                assert_eq!(completed.given_closed, owned(&["c3"]));
                 let steps = complete(&now, &completed);
                 assert_eq!(new_ones(&steps), new);
                 let after = now.after(&steps);
@@ -3826,7 +3840,7 @@ mod tests {
             );
             let record = read(&ledger, CouncilKind::Review);
             let completed = Completed {
-                given_open: owned(&["c1"]),
+                given_closed: owned(&["c2", "c3"]),
                 ..ended(
                     &record,
                     [
@@ -3861,7 +3875,7 @@ mod tests {
             let steps = complete(
                 &record,
                 &Completed {
-                    given_open: owned(&["c1", "c2", "c3"]),
+                    given_closed: Vec::new(),
                     ..ended(&record, [says_c3, says_c3, says_c3])
                 },
             );
@@ -3923,7 +3937,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
-                    given_open: record.open(),
+                    given_closed: record.closed(),
                     next_free: record.next_free(),
                     passed_in_turn_one: true,
                     turn_one: Vec::new(),
@@ -4271,7 +4285,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
-                    given_open: record.open(),
+                    given_closed: record.closed(),
                     next_free: record.next_free(),
                     passed_in_turn_one: false,
                     turn_one: Vec::new(),
