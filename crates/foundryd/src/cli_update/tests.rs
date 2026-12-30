@@ -688,6 +688,28 @@ mod an_update {
     }
 
     #[tokio::test]
+    async fn that_ends_before_the_next_record_is_made_is_still_running_in_it() {
+        let vendors = Vendors::new().await;
+        let updates = updates(&vendors, no_commands());
+        offered(&vendors, &updates).await;
+        for _ in ["a first try", "a retry that fails in the same words"] {
+            updates.start(Provider::Codex).await.unwrap();
+            ended(&updates, Provider::Codex).await;
+
+            let first = updates.note(HOUR / 2, codex(at("0.179.0"))).updates;
+            assert_eq!(
+                first,
+                [CliUpdate {
+                    running: true,
+                    ..offer("0.179.0", "0.180.0")
+                }]
+            );
+            let next = updates.note(HOUR / 2, codex(at("0.179.0"))).updates;
+            assert!(!next[0].running && next[0].failed.is_some());
+        }
+    }
+
+    #[tokio::test]
     async fn waits_for_a_version_it_can_read_before_it_says_the_update_changed_nothing() {
         let unread = Seen {
             unread: true,
