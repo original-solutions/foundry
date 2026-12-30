@@ -921,18 +921,7 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         && on_limit == &b.on_limit
 }
 
-fn same_settings_with_seens(
-    a: &SharedSettings,
-    b: &SharedSettings,
-    family_seens: &BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]>,
-    side: usize,
-) -> bool {
-    if Family::ALL
-        .into_iter()
-        .all(|family| a.seen_of(family) == &family_seens[&family][side])
-    {
-        return same_settings(a, b);
-    }
+fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
     let SharedSettings {
         seq: _,
         machines,
@@ -996,89 +985,26 @@ fn same_settings_with_seens(
         && dismissed == &b.dismissed
         && council == &b.council
         && away == &b.away
+}
+
+fn same_settings_with_seens(
+    a: &SharedSettings,
+    b: &SharedSettings,
+    family_seens: &BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]>,
+    side: usize,
+) -> bool {
+    same_payload(a, b)
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
 }
 
+#[cfg(test)]
 pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
-    let SharedSettings {
-        seq: _,
-        machines,
-        priority,
-        projects,
-        limits,
-        stamps,
-        seen,
-        overwritten,
-        numbered,
-        factory,
-        pool_stamp,
-        project_factory,
-        factory_seen,
-        host,
-        project_host,
-        host_seen,
-        schedules,
-        schedule_seen,
-        skills,
-        skill_seen,
-        lessons,
-        lesson_seen,
-        accounts,
-        account_seen,
-        director,
-        director_seen,
-        learnings,
-        learning_seen,
-        paused,
-        pause_seen,
-        dismissed,
-        dismissed_seen,
-        council,
-        council_seen,
-        away,
-        away_seen,
-        codex_seen,
-        queue_seen,
-    } = a;
-    machines == &b.machines
-        && priority == &b.priority
-        && projects == &b.projects
-        && limits == &b.limits
-        && stamps == &b.stamps
-        && seen == &b.seen
-        && overwritten == &b.overwritten
-        && numbered == &b.numbered
-        && factory == &b.factory
-        && pool_stamp == &b.pool_stamp
-        && project_factory == &b.project_factory
-        && factory_seen == &b.factory_seen
-        && host == &b.host
-        && project_host == &b.project_host
-        && host_seen == &b.host_seen
-        && schedules == &b.schedules
-        && schedule_seen == &b.schedule_seen
-        && skills == &b.skills
-        && skill_seen == &b.skill_seen
-        && lessons == &b.lessons
-        && lesson_seen == &b.lesson_seen
-        && accounts == &b.accounts
-        && account_seen == &b.account_seen
-        && director == &b.director
-        && director_seen == &b.director_seen
-        && learnings == &b.learnings
-        && learning_seen == &b.learning_seen
-        && paused == &b.paused
-        && dismissed == &b.dismissed
-        && pause_seen == &b.pause_seen
-        && dismissed_seen == &b.dismissed_seen
-        && council == &b.council
-        && away == &b.away
-        && council_seen == &b.council_seen
-        && away_seen == &b.away_seen
-        && codex_seen == &b.codex_seen
-        && queue_seen == &b.queue_seen
+    same_payload(a, b)
+        && Family::ALL
+            .into_iter()
+            .all(|family| a.seen_of(family) == b.seen_of(family))
 }
 
 fn higher_of_each(
