@@ -4230,6 +4230,58 @@ mod gate_session_issue_body {
             assert!(only_body(&rig).ends_with("\n\nThe page is the home page."));
         }
 
+        fn edited_since_the_snapshot(live: &str, edited_at: &str) -> (Rig, RunId, Arc<Hub>) {
+            let (mut rig, run, hub) = on_with(live);
+            snapshot_of(&mut rig, DETAILED);
+            let (author, typename, at, text) = HOME;
+            rig.sim.comment_typed(author, typename, at, text);
+            rig.sim
+                .set_approval(approval_answer(LABELED_AT, "tom", &[(edited_at, "tom")]));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            (rig, run, hub)
+        }
+
+        #[test]
+        fn a_body_edited_since_the_snapshot_is_the_one_shown_with_them() {
+            let edited = DETAILED.replace("hello again", "welcome back");
+            for (edited_at, quoted) in [
+                ("2026-10-04T13:00:00Z", true),
+                ("2026-10-04T11:00:00Z", false),
+            ] {
+                let (rig, run, _hub) = edited_since_the_snapshot(&edited, edited_at);
+                assert_eq!(go(&rig, &run), GateStep::Running);
+                let body = only_body(&rig);
+                assert!(body.contains(&edited), "{body}");
+                assert!(!body.contains("hello again"), "{body}");
+                assert_eq!(
+                    body.contains(&format!(
+                        "An instructor last edited the issue body at {edited_at}."
+                    )),
+                    quoted,
+                    "{body}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_criterion_edited_since_the_snapshot_starts_no_session() {
+            let (rig, run, _hub) = edited_since_the_snapshot(RENAMED, "2026-10-04T13:00:00Z");
+            assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+            assert!(starts(&rig).is_empty(), "{:?}", starts(&rig));
+            assert_eq!(step_count(&rig, &run, CHANGED), 1, "{:?}", rig.steps(&run));
+        }
+
+        #[test]
+        fn a_live_body_read_that_fails_starts_no_session_until_the_body_is_read() {
+            let edited = DETAILED.replace("hello again", "welcome back");
+            let (rig, run, _hub) = edited_since_the_snapshot(&edited, "2026-10-04T13:00:00Z");
+            rig.sim.fail("issue view", 1);
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+            assert!(starts(&rig).is_empty(), "{:?}", starts(&rig));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(only_body(&rig).contains(&edited));
+        }
+
         #[test]
         fn a_body_and_comments_over_the_limit_each_keep_about_half_the_room() {
             let plain = body_with(DETAILED, &[]);
