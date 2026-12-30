@@ -476,6 +476,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::QueueHeld { .. }
         | Step::QueueCleared { .. }
         | Step::CouncilSaved { .. }
+        | Step::CouncilSeats { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }
         | Step::CouncilShadowStarted { .. }

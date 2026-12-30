@@ -8,7 +8,7 @@ use foundry_proto::factory::{
     ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, GROK_SEATS_OPEN, Provider,
 };
 use foundry_proto::settings::{
-    CouncilLens, CouncilSeat, CouncilSettings, Edit, SeatAgent, is_effort,
+    CouncilLens, CouncilSeat, CouncilSettings, Edit, LensSeat, SeatAgent, is_effort,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -70,12 +70,11 @@ fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
 }
 
 fn read_seat(
-    lens: CouncilLens,
+    name: &str,
     sent: &Value,
     stored: &CouncilSeat,
     open: SeatsOpen,
 ) -> Result<CouncilSeat, ApiError> {
-    let name = lens.as_str();
     let Value::Object(seat) = sent else {
         return Err(unprocessable(format!(
             "a council seat is an object of model and effort; {name} sends {sent}"
@@ -223,15 +222,76 @@ fn on_one_agent(
     Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
-async fn save(
-    State(held): State<Arc<Held>>,
-    Body(sent): Body<Value>,
-) -> Result<Response, ApiError> {
-    let Value::Object(sent) = sent else {
-        return Err(unprocessable(
-            "the council settings are an object of three seats".to_owned(),
+fn read_lens(name: &str, sent: Option<&Value>) -> Result<CouncilLens, ApiError> {
+    CouncilLens::ALL
+        .into_iter()
+        .find(|lens| sent.and_then(Value::as_str) == Some(lens.as_str()))
+        .ok_or_else(|| {
+            unprocessable_field(
+                "A seat's lens is one of correctness, shipping_risk or intent.".to_owned(),
+                &format!("{name}_lens"),
+            )
+        })
+}
+
+fn read_list(
+    sent: &Value,
+    stored: &CouncilSettings,
+    open: SeatsOpen,
+) -> Result<CouncilSettings, ApiError> {
+    let Value::Array(entries) = sent else {
+        return Err(unprocessable_field(
+            "seats is a list of council seats".to_owned(),
+            "seats",
         ));
     };
+    if entries.is_empty() {
+        return Err(unprocessable_field(
+            "The council needs at least one seat.".to_owned(),
+            "seats",
+        ));
+    }
+    let mut held: Vec<&LensSeat> = stored.seats().iter().collect();
+    let mut seats = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let name = format!("seats_{at}");
+        let Value::Object(entry) = entry else {
+            return Err(unprocessable(format!(
+                "a council seat is an object of lens, model and effort; {name} sends {entry}"
+            )));
+        };
+        let mut entry = entry.clone();
+        let lens = read_lens(&name, entry.remove("lens").as_ref())?;
+        for whole in ["agent", "codex"] {
+            entry.entry(whole).or_insert(Value::Null);
+        }
+        let entry = Value::Object(entry);
+        let seat = match read_seat(&name, &entry, &CouncilSeat::default(), open) {
+            Ok(seat) => seat,
+            Err(refused) => {
+                let kept = held.iter().enumerate().find_map(|(at, held)| {
+                    (held.lens == lens)
+                        .then(|| read_seat(&name, &entry, &held.seat, open).ok())
+                        .flatten()
+                        .map(|seat| (at, seat))
+                });
+                let Some((at, seat)) = kept else {
+                    return Err(refused);
+                };
+                held.remove(at);
+                seat
+            }
+        };
+        seats.push(LensSeat { lens, seat });
+    }
+    Ok(CouncilSettings::of(seats))
+}
+
+fn read_each_lens(
+    sent: &Map<String, Value>,
+    stored: &CouncilSettings,
+    open: SeatsOpen,
+) -> Result<CouncilSettings, ApiError> {
     for lens in CouncilLens::ALL {
         if !sent.contains_key(lens.as_str()) {
             return Err(unprocessable(format!(
@@ -240,10 +300,35 @@ async fn save(
             )));
         }
     }
-    if let Some(key) = sent.keys().find(|key| {
-        !CouncilLens::ALL
+    let none = CouncilSeat::default();
+    let mut seats = Vec::new();
+    for lens in CouncilLens::ALL {
+        let held = stored
+            .seats()
             .iter()
-            .any(|lens| lens.as_str() == key.as_str())
+            .find(|held| held.lens == lens)
+            .map_or(&none, |held| &held.seat);
+        let seat = read_seat(lens.as_str(), &sent[lens.as_str()], held, open)?;
+        seats.push(LensSeat { lens, seat });
+    }
+    Ok(CouncilSettings::of(seats))
+}
+
+async fn save(
+    State(held): State<Arc<Held>>,
+    Body(sent): Body<Value>,
+) -> Result<Response, ApiError> {
+    let Value::Object(sent) = sent else {
+        return Err(unprocessable(
+            "the council settings are an object of seats".to_owned(),
+        ));
+    };
+    let list = sent.get("seats");
+    if let Some(key) = sent.keys().find(|key| match list {
+        Some(_) => *key != "seats",
+        None => !CouncilLens::ALL
+            .iter()
+            .any(|lens| lens.as_str() == key.as_str()),
     }) {
         return Err(unprocessable(format!(
             "the council settings have no seat \"{key}\""
@@ -252,18 +337,9 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let seat = |lens: CouncilLens| {
-        read_seat(
-            lens,
-            &sent[lens.as_str()],
-            stored.seat(lens),
-            SeatsOpen::BUILT,
-        )
-    };
-    let settings = CouncilSettings {
-        correctness: seat(CouncilLens::Correctness)?,
-        shipping_risk: seat(CouncilLens::ShippingRisk)?,
-        intent: seat(CouncilLens::Intent)?,
+    let settings = match list {
+        Some(list) => read_list(list, &stored, SeatsOpen::BUILT)?,
+        None => read_each_lens(&sent, &stored, SeatsOpen::BUILT)?,
     };
     match held
         .coordinator
@@ -440,21 +516,29 @@ mod tests {
             let after = served.settings();
             assert_eq!(
                 after.council,
-                CouncilSettings {
-                    correctness: CouncilSeat {
-                        agent: None,
-                        codex: None,
-                        model: Some("opus".into()),
-                        effort: Some("xhigh".into()),
-                    },
-                    shipping_risk: CouncilSeat {
-                        agent: None,
-                        codex: None,
-                        model: None,
-                        effort: Some("low".into()),
-                    },
-                    intent: CouncilSeat::default(),
-                }
+                CouncilSettings::default()
+                    .with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        CouncilSeat {
+                            agent: None,
+                            codex: None,
+                            model: Some("opus".into()),
+                            effort: Some("xhigh".into()),
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        CouncilSeat {
+                            agent: None,
+                            codex: None,
+                            model: None,
+                            effort: Some("low".into()),
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        CouncilSeat::default()
+                    )
             );
             assert!(after.seq > before.seq);
             assert!(after.stamps.keys().any(|key| key.setting().is_council()));
@@ -463,15 +547,15 @@ mod tests {
         #[tokio::test]
         async fn a_save_of_three_empty_seats_puts_the_council_back_to_the_factory_s_values() {
             let served = Served::new().await;
-            served.hold(CouncilSettings {
-                intent: CouncilSeat {
+            served.hold(CouncilSettings::default().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                CouncilSeat {
                     agent: None,
                     codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
-                ..CouncilSettings::default()
-            });
+            ));
             let (status, answer) = served.post(&whole()).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer, serde_json::json!({ "settings": {} }));
@@ -521,16 +605,16 @@ mod tests {
         #[tokio::test]
         async fn a_save_with_no_codex_keeps_the_seats_stored_one_and_null_clears_it() {
             let served = Served::new().await;
-            served.hold(CouncilSettings {
-                intent: on_codex(),
-                ..CouncilSettings::default()
-            });
+            served.hold(
+                CouncilSettings::default()
+                    .with(foundry_proto::settings::CouncilLens::Intent, on_codex()),
+            );
             let mut body = whole();
             body["intent"] = serde_json::json!({ "model": "sonnet" });
             let (status, answer) = served.post(&body).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(
-                served.settings().council.intent,
+                served.settings().council.seats()[2].seat,
                 CouncilSeat {
                     model: Some("sonnet".into()),
                     ..on_codex()
@@ -541,7 +625,7 @@ mod tests {
             let (status, answer) = served.post(&body).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(
-                served.settings().council.intent,
+                served.settings().council.seats()[2].seat,
                 CouncilSeat {
                     agent: None,
                     codex: None,
@@ -566,7 +650,7 @@ mod tests {
             let stored = CouncilSeat::default();
             let read = |codex: Value, open: bool| {
                 let sent = serde_json::json!({ "effort": "low", "codex": codex });
-                read_seat(CouncilLens::Intent, &sent, &stored, codex_open(open))
+                read_seat("intent", &sent, &stored, codex_open(open))
             };
             for codex in [
                 serde_json::json!({}),
@@ -646,15 +730,15 @@ mod tests {
         #[tokio::test]
         async fn a_null_model_and_effort_save_as_unset() {
             let served = Served::new().await;
-            served.hold(CouncilSettings {
-                intent: CouncilSeat {
+            served.hold(CouncilSettings::default().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                CouncilSeat {
                     agent: None,
                     codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
                 },
-                ..CouncilSettings::default()
-            });
+            ));
             let mut body = whole();
             body["intent"] = serde_json::json!({ "model": null, "effort": null });
             body["correctness"] = serde_json::json!({ "model": "sonnet", "effort": null });
@@ -666,15 +750,15 @@ mod tests {
             );
             assert_eq!(
                 served.settings().council,
-                CouncilSettings {
-                    correctness: CouncilSeat {
+                CouncilSettings::default().with(
+                    foundry_proto::settings::CouncilLens::Correctness,
+                    CouncilSeat {
                         agent: None,
                         codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
-                    },
-                    ..CouncilSettings::default()
-                }
+                    }
+                )
             );
         }
 
@@ -687,7 +771,7 @@ mod tests {
                 serde_json::json!(null),
             ] {
                 let (error, field) = served.refused(body).await;
-                assert_eq!(error, "the council settings are an object of three seats");
+                assert_eq!(error, "the council settings are an object of seats");
                 assert_eq!(field, Value::Null);
             }
             for lens in ["correctness", "shipping_risk", "intent"] {
@@ -721,32 +805,182 @@ mod tests {
         #[tokio::test]
         async fn a_stored_legacy_effort_sent_back_unchanged_saves_and_a_change_to_one_does_not() {
             let served = Served::new().await;
-            served.hold(CouncilSettings {
-                intent: CouncilSeat {
+            served.hold(CouncilSettings::default().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                CouncilSeat {
                     agent: None,
                     codex: None,
                     model: None,
                     effort: Some("ultra".into()),
                 },
-                ..CouncilSettings::default()
-            });
+            ));
             let mut body = whole();
             body["intent"] = serde_json::json!({ "effort": "ultra" });
             body["correctness"] = serde_json::json!({ "model": "opus" });
             let (status, answer) = served.post(&body).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(
-                served.settings().council.intent.effort.as_deref(),
+                served.settings().council.seats()[2].seat.effort.as_deref(),
                 Some("ultra")
             );
             assert_eq!(
-                served.settings().council.correctness.model.as_deref(),
+                served.settings().council.seats()[0].seat.model.as_deref(),
                 Some("opus")
             );
 
             body["intent"] = serde_json::json!({ "effort": "mega" });
             let (_, field) = served.refused(body).await;
             assert_eq!(field, "intent_effort");
+        }
+    }
+
+    mod council_list {
+        use foundry_proto::settings::{CouncilLens, LensSeat};
+
+        use super::*;
+
+        fn seat(lens: CouncilLens, seat: CouncilSeat) -> LensSeat {
+            LensSeat { lens, seat }
+        }
+
+        fn grok() -> CouncilSeat {
+            CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider: Provider::Grok,
+                    model: "grok-4.5".into(),
+                    effort: Some("high".into()),
+                }),
+                ..CouncilSeat::default()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_list_of_any_length_is_saved_whole_and_in_order() {
+            let served = Served::new().await;
+            let five = serde_json::json!([
+                { "lens": "correctness", "model": "opus", "effort": "xhigh" },
+                { "lens": "correctness" },
+                { "lens": "shipping_risk", "effort": "low" },
+                { "lens": "intent" },
+                { "lens": "intent", "model": "sonnet" },
+            ]);
+            let twenty = std::iter::repeat_n(five.as_array().unwrap().clone(), 4)
+                .flatten()
+                .collect();
+            for list in [five, Value::Array(twenty)] {
+                let (status, answer) = served.post(&serde_json::json!({ "seats": list })).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["settings"]["seats"], list);
+                assert_eq!(
+                    serde_json::to_value(served.settings().council).unwrap()["seats"],
+                    list
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_empty_list_is_refused() {
+            let served = Served::new().await;
+            let (error, field) = served.refused(serde_json::json!({ "seats": [] })).await;
+            assert_eq!(error, "The council needs at least one seat.");
+            assert_eq!(field, "seats");
+        }
+
+        #[tokio::test]
+        async fn a_list_beside_a_seat_per_lens_is_refused() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["seats"] = serde_json::json!([{ "lens": "intent" }]);
+            served.refused(body).await;
+        }
+
+        #[tokio::test]
+        async fn a_refusal_names_the_entry_and_the_field_not_the_lens() {
+            let served = Served::new().await;
+            for (entry, field) in [
+                (serde_json::json!({ "lens": "speed" }), "seats_1_lens"),
+                (serde_json::json!({}), "seats_1_lens"),
+                (
+                    serde_json::json!({ "lens": "correctness", "model": "two words" }),
+                    "seats_1_model",
+                ),
+                (
+                    serde_json::json!({ "lens": "correctness", "effort": "huge" }),
+                    "seats_1_effort",
+                ),
+                (
+                    serde_json::json!({ "lens": "correctness", "agent": { "provider": "gpt" } }),
+                    "seats_1_agent",
+                ),
+            ] {
+                let body = serde_json::json!({ "seats": [{ "lens": "correctness" }, entry] });
+                let (error, named) = served.refused(body.clone()).await;
+                assert_eq!(named, field, "{body}: {error}");
+            }
+        }
+
+        #[tokio::test]
+        async fn every_entry_of_a_lens_is_held_to_its_agents_flag() {
+            let served = Served::new().await;
+            for (agent, message) in [
+                (
+                    serde_json::json!({ "provider": "grok", "model": "g", "effort": "high" }),
+                    "This build cannot run Grok seats yet.",
+                ),
+                (
+                    serde_json::json!({ "provider": "codex", "model": "g", "effort": "high" }),
+                    "This build cannot run Codex yet.",
+                ),
+            ] {
+                let body = serde_json::json!({ "seats": [
+                    { "lens": "intent" },
+                    { "lens": "intent" },
+                    { "lens": "intent", "agent": agent },
+                ]});
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, message);
+                assert_eq!(field, "seats_2_agent");
+            }
+        }
+
+        #[test]
+        fn a_stored_seat_on_a_shut_agent_is_kept_once_and_not_copied_to_a_second() {
+            let stored = CouncilSettings::of(vec![
+                seat(CouncilLens::Correctness, CouncilSeat::default()),
+                seat(CouncilLens::Correctness, grok()),
+            ]);
+            let on_grok = serde_json::json!({
+                "lens": "correctness",
+                "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" },
+            });
+            let plain = serde_json::json!({ "lens": "correctness" });
+
+            let moved = serde_json::json!([on_grok, plain]);
+            let read = read_list(&moved, &stored, SHUT).ok().unwrap();
+            assert_eq!(read.seats()[0].seat, grok());
+            assert_eq!(read.seats()[1].seat, CouncilSeat::default());
+
+            let copied = serde_json::json!([on_grok, on_grok]);
+            match read_list(&copied, &stored, SHUT) {
+                Err(ApiError::Refused { field, .. }) => {
+                    assert_eq!(field.as_deref(), Some("seats_1_agent"));
+                }
+                _ => panic!("a second Grok seat was taken"),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_seat_sent_with_no_agent_leaves_the_one_the_lens_held() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings::default().with(CouncilLens::Intent, grok()));
+            let body = serde_json::json!({ "seats": [
+                { "lens": "correctness" },
+                { "lens": "shipping_risk" },
+                { "lens": "intent" },
+            ]});
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(served.settings().council.is_default());
         }
     }
 
@@ -801,7 +1035,7 @@ mod tests {
         }
 
         fn read(sent: &Value, stored: &CouncilSeat, open: SeatsOpen) -> CouncilSeat {
-            match read_seat(CouncilLens::Intent, sent, stored, open) {
+            match read_seat("intent", sent, stored, open) {
                 Ok(seat) => seat,
                 Err(ApiError::Refused { message, .. } | ApiError::Rejected(_, message)) => {
                     panic!("{sent} is refused: {message}")
@@ -811,7 +1045,7 @@ mod tests {
         }
 
         fn refusal(sent: &Value, stored: &CouncilSeat, open: SeatsOpen) -> (String, String) {
-            match read_seat(CouncilLens::Intent, sent, stored, open) {
+            match read_seat("intent", sent, stored, open) {
                 Err(ApiError::Refused { message, field, .. }) => {
                     (message, field.unwrap_or_default())
                 }
@@ -1052,10 +1286,10 @@ mod tests {
         #[tokio::test]
         async fn a_save_with_no_agent_keeps_the_seats_stored_one_and_null_clears_it() {
             let served = Served::new().await;
-            served.hold(CouncilSettings {
-                intent: on_grok(),
-                ..CouncilSettings::default()
-            });
+            served.hold(
+                CouncilSettings::default()
+                    .with(foundry_proto::settings::CouncilLens::Intent, on_grok()),
+            );
             let mut body = whole();
             for (sent, held) in [
                 (serde_json::json!({}), on_grok()),
@@ -1066,7 +1300,7 @@ mod tests {
                 body["intent"] = sent;
                 let (status, answer) = served.post(&body).await;
                 assert_eq!(status, 200, "{answer}");
-                assert_eq!(served.settings().council.intent, held, "{body}");
+                assert_eq!(served.settings().council.seats()[2].seat, held, "{body}");
             }
         }
 

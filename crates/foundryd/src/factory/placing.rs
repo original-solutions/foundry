@@ -35,7 +35,7 @@ use foundry_proto::messages::{
     SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
-use foundry_proto::settings::{CouncilLens, Limits, SharedSettings};
+use foundry_proto::settings::{Limits, SharedSettings};
 
 use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
@@ -158,8 +158,10 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        let seats =
-            CouncilLens::ALL.map(|lens| CouncilStart::for_seat(project, lens, settings).provider);
+        let seats: Vec<Provider> = CouncilStart::for_seats(project, settings)
+            .into_iter()
+            .map(|seat| seat.provider)
+            .collect();
         For {
             allowed,
             ..For::any(login)
@@ -3505,24 +3507,24 @@ mod tests {
             view.build()
         }
 
-        pub(super) fn seat_of(
+        pub(super) fn set_seat(
             settings: &mut SharedSettings,
             lens: CouncilLens,
-        ) -> &mut CouncilSeat {
-            let council = &mut settings.council;
-            match lens {
-                CouncilLens::Correctness => &mut council.correctness,
-                CouncilLens::ShippingRisk => &mut council.shipping_risk,
-                CouncilLens::Intent => &mut council.intent,
-            }
+            seat: CouncilSeat,
+        ) {
+            settings.council = settings.council.clone().with(lens, seat);
         }
 
         fn on_codex(mut settings: SharedSettings, lenses: &[CouncilLens]) -> SharedSettings {
             for lens in lenses {
-                seat_of(&mut settings, *lens).codex = Some(AgentModel {
-                    model: "gpt-5.5-codex".into(),
-                    effort: "high".into(),
-                });
+                let seat = CouncilSeat {
+                    codex: Some(AgentModel {
+                        model: "gpt-5.5-codex".into(),
+                        effort: "high".into(),
+                    }),
+                    ..CouncilSeat::default()
+                };
+                set_seat(&mut settings, *lens, seat);
             }
             settings
         }
@@ -3795,7 +3797,7 @@ mod tests {
         };
         use foundry_proto::settings::{CouncilLens, CouncilSeat, SeatAgent};
 
-        use super::codex_seats::{able, key, named, seat_of, view};
+        use super::codex_seats::{able, key, named, set_seat, view};
         use super::*;
         use crate::sessions::factory::CouncilStart;
 
@@ -3875,7 +3877,7 @@ mod tests {
             let (b, c) = (MachineId::random(), MachineId::random());
             for lens in CouncilLens::ALL {
                 let mut settings = named(two().2, &[(b, "b"), (c, "c")]);
-                *seat_of(&mut settings, lens) = seat_on(Provider::Grok);
+                set_seat(&mut settings, lens, seat_on(Provider::Grok));
                 let who = For::project(LOGIN, &settings, ProjectId::random());
                 for (first, second) in [(b, c), (c, b)] {
                     let view = view(
@@ -3902,6 +3904,36 @@ mod tests {
                     }
                     assert_eq!(seats_wait(&view, &who, first).as_deref(), Some("no"));
                     assert_eq!(seats_wait(&view, &who, second), None);
+                }
+            }
+        }
+
+        mod council_list {
+            use foundry_proto::settings::{CouncilSettings, LensSeat};
+
+            use super::*;
+
+            #[test]
+            fn the_last_of_several_seats_on_a_lens_picks_the_machine_too() {
+                let (b, c) = (MachineId::random(), MachineId::random());
+                for lens in CouncilLens::ALL {
+                    let mut settings = named(two().2, &[(b, "b"), (c, "c")]);
+                    let on = |seat| LensSeat { lens, seat };
+                    settings.council = CouncilSettings::of(vec![
+                        on(CouncilSeat::default()),
+                        on(CouncilSeat::default()),
+                        on(seat_on(Provider::Grok)),
+                    ]);
+                    let who = For::project(LOGIN, &settings, ProjectId::random());
+                    let view = view(
+                        &[
+                            (b, held(vec![agent(Provider::Grok, unable("no"))])),
+                            (c, held(vec![agent(Provider::Grok, able())])),
+                        ],
+                        [],
+                    );
+                    assert_eq!(seats_wait(&view, &who, b).as_deref(), Some("no"));
+                    assert_eq!(seats_wait(&view, &who, c), None);
                 }
             }
         }
@@ -3937,7 +3969,7 @@ mod tests {
             ] {
                 let mut settings = two().2;
                 for lens in CouncilLens::ALL {
-                    *seat_of(&mut settings, lens) = seat.clone();
+                    set_seat(&mut settings, lens, seat.clone());
                 }
                 let start = CouncilStart::for_seat(project, CouncilLens::Intent, &settings);
                 assert_eq!(start.provider, provider, "{seat:?}");

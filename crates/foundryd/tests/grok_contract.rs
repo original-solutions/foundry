@@ -3191,6 +3191,7 @@ mod seat {
                 provider: Provider::Grok,
                 project: ProjectId::random(),
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 model: STAND_IN.into(),
                 effort: EFFORT.into(),
             };

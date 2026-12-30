@@ -9167,6 +9167,7 @@ mod council_seat {
             provider: foundry_proto::factory::Provider::Claude,
             project,
             lens: foundry_proto::settings::CouncilLens::Correctness,
+            label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
         };
@@ -9255,6 +9256,7 @@ mod council_seat {
             let start = crate::sessions::factory::CouncilStart {
                 project,
                 lens,
+                label: lens.as_str().into(),
                 model: MODEL.into(),
                 effort: "high".into(),
                 provider: foundry_proto::factory::Provider::Claude,

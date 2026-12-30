@@ -7628,7 +7628,7 @@ mod codex_sessions {
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
-        use crate::factory::council::{FOLLOW_UP_LINE, SEAT_LINE};
+        use crate::factory::council::{SEAT_LINE, follow_up_line};
         use crate::factory::messages::Message;
         use crate::sessions::factory::CouncilStart;
 
@@ -7654,6 +7654,7 @@ mod codex_sessions {
                 provider: Provider::Codex,
                 project: ProjectId::random(),
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 model: MODEL.into(),
                 effort: "high".into(),
             };
@@ -7792,7 +7793,7 @@ mod codex_sessions {
             })
             .await;
 
-            let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
+            let next = Message::new(follow_up_line(3), "the second turn".to_owned());
             let sent_after = c.f.sessions.send_factory(id, next, None).await.unwrap();
             assert_eq!(sent_after, 1, "sent before the first prompt was taken");
 
@@ -7812,7 +7813,7 @@ mod codex_sessions {
                 .unwrap();
             assert_eq!(
                 typed,
-                FOLLOW_UP_LINE.replace("{body}", &sent.to_string_lossy())
+                follow_up_line(3).replace("{body}", &sent.to_string_lossy())
             );
         }
 
@@ -19153,6 +19154,7 @@ mod grok_sessions {
                     provider: Provider::Grok,
                     project: self.project,
                     lens: CouncilLens::Correctness,
+                    label: "correctness".into(),
                     model: MODEL.into(),
                     effort: "high".into(),
                 };

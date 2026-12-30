@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::factory::council::{Risk, Win};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
+use crate::factory::worker::CouncilSeatStart;
 use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -763,6 +764,11 @@ pub enum Step {
         target: String,
         workspace: String,
         review: u32,
+    },
+    CouncilSeats {
+        kind: CouncilKind,
+        k: u32,
+        seats: Vec<CouncilSeatStart>,
     },
     CouncilBase {
         k: u32,
@@ -2072,6 +2078,19 @@ fn parse_gate(text: &str) -> Option<Step> {
                 review: canonical::<u32>(review).filter(|review| *review > 0)?,
             })
         }
+        ("council-seats", Some(rest)) => {
+            let (kind, rest) = rest.split_once(' ')?;
+            let (k, json) = rest.split_once(' ')?;
+            let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
+            if seats.is_empty() {
+                return None;
+            }
+            Some(Step::CouncilSeats {
+                kind: CouncilKind::parse(kind)?,
+                k: canonical(k)?,
+                seats,
+            })
+        }
         ("council-base", Some(rest)) => {
             let (k, base) = rest.split_once(' ')?;
             if !is_commit_id(base) {
@@ -2912,6 +2931,10 @@ impl fmt::Display for Step {
                 f,
                 "council-requested {attempt} {k} {head} {target} {workspace} {review}"
             ),
+            Step::CouncilSeats { kind, k, seats } => {
+                let json = serde_json::to_string(seats).map_err(|_| fmt::Error)?;
+                write!(f, "council-seats {kind} {k} {json}")
+            }
             Step::CouncilBase { k, base } => write!(f, "council-base {k} {base}"),
             Step::CouncilStarted { k } => write!(f, "council-started {k}"),
             Step::CouncilEnded { k, end } => {
@@ -3248,6 +3271,7 @@ mod tests {
                 Step::CouncilFinding { .. } => "CouncilFinding",
                 Step::CouncilSaved { .. } => "CouncilSaved",
                 Step::CouncilRequested { .. } => "CouncilRequested",
+                Step::CouncilSeats { .. } => "CouncilSeats",
                 Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
@@ -3286,7 +3310,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 138);
+            assert_eq!(distinct.len(), 139);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3413,6 +3437,24 @@ mod tests {
                     target: "machine".into(),
                     workspace: "workspace".into(),
                     review: 4,
+                },
+                Step::CouncilSeats {
+                    kind: CouncilKind::Review,
+                    k: 2,
+                    seats: vec![
+                        crate::factory::worker::CouncilSeatStart {
+                            lens: CouncilLens::Correctness,
+                            provider: Provider::Claude,
+                            model: "opus".into(),
+                            effort: "high".into(),
+                        },
+                        crate::factory::worker::CouncilSeatStart {
+                            lens: CouncilLens::Correctness,
+                            provider: Provider::Codex,
+                            model: "gpt-6".into(),
+                            effort: String::new(),
+                        },
+                    ],
                 },
                 Step::CouncilBase {
                     k: 3,
@@ -3992,7 +4034,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 138);
+            assert_eq!(named.len(), 139);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4973,6 +5015,7 @@ mod tests {
                         Step::CouncilFinding { .. }
                             | Step::CouncilSaved { .. }
                             | Step::CouncilRequested { .. }
+                            | Step::CouncilSeats { .. }
                             | Step::CouncilBase { .. }
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
@@ -6819,6 +6862,7 @@ pub(crate) mod council_forms {
         "CouncilFinding",
         "CouncilSaved",
         "CouncilRequested",
+        "CouncilSeats",
         "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
@@ -6850,6 +6894,14 @@ pub(crate) mod council_forms {
         (
             "CouncilRequested",
             r#"council-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats review 2 [{"lens":"correctness","model":"opus","effort":"high"},{"lens":"correctness","provider":"codex","model":"gpt-6","effort":""}]"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats shadow 1 [{"lens":"intent","model":"opus","effort":"high"}]"#,
         ),
         (
             "CouncilBase",
@@ -7021,6 +7073,23 @@ pub(crate) mod council_forms {
         (
             "CouncilStarted",
             r#"council-started 2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        ("CouncilSeats", r#"council-seats review 2 []"#),
+        (
+            "CouncilSeats",
+            r#"council-seats 2 [{"lens":"intent","model":"opus","effort":"high"}]"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats gate 2 [{"lens":"intent","model":"opus","effort":"high"}]"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats review 02 [{"lens":"intent","model":"opus","effort":"high"}]"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats review 2 [{"lens":"style","model":"opus","effort":"high"}]"#,
         ),
         ("CouncilBase", r#"council-base 2"#),
         ("CouncilBase", r#"council-base 2 main"#),

@@ -148,7 +148,7 @@ use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
-    CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1161,14 +1161,8 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "run is not a review run of the repo, such as 9-1-a1".to_owned(),
         ));
     }
-    let each_lens = ask.seats.len() == CouncilLens::ALL.len()
-        && CouncilLens::ALL
-            .iter()
-            .all(|lens| ask.seats.iter().filter(|seat| seat.lens == *lens).count() == 1);
-    if !each_lens {
-        return Err(unprocessable(
-            "seats is not one seat for each lens".to_owned(),
-        ));
+    if ask.seats.is_empty() {
+        return Err(unprocessable("seats holds no seat".to_owned()));
     }
     for seat in &ask.seats {
         check_seat(seat, SeatsOpen::BUILT)?;
@@ -17004,10 +16998,6 @@ mod council_review_routes {
             Box::new(|body| body["run"] = "9-1".into()),
             Box::new(|body| body["run"] = "9-1-g1".into()),
             Box::new(|body| body["seats"] = serde_json::json!([])),
-            Box::new(|body| {
-                body["seats"][2] =
-                    serde_json::json!({"lens": "correctness", "model": "opus", "effort": "high"})
-            }),
             Box::new(|body| body["seats"][0]["effort"] = "two words".into()),
             Box::new(|body| body["seats"][1]["model"] = "".into()),
             Box::new(|body| body["next_free"] = 0.into()),
@@ -17024,6 +17014,34 @@ mod council_review_routes {
         )
         .await;
         assert!(status.is_client_error());
+    }
+
+    mod council_list {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_start_with_any_number_of_seats_and_several_on_a_lens_is_taken() {
+            for lenses in [
+                vec!["correctness"],
+                vec!["correctness", "correctness", "intent"],
+                vec!["intent"; 12],
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (api, id) = parked(dir.path());
+                let seats: Vec<Value> = lenses
+                    .iter()
+                    .map(
+                        |lens| serde_json::json!({"lens": lens, "model": "opus", "effort": "high"}),
+                    )
+                    .collect();
+                let body = council(|body| body["seats"] = seats.into());
+
+                let (status, said) = answer(&api, Worker::Council(id), body).await;
+
+                assert_eq!(status, StatusCode::ACCEPTED, "{lenses:?}: {said}");
+                assert!(api.councils.has(id, "9-1-a1", HEAD));
+            }
+        }
     }
 
     #[tokio::test]

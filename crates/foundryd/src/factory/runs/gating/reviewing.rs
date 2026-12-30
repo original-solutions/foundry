@@ -9,7 +9,7 @@ use std::time::Duration;
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
-use foundry_proto::settings::{CouncilLens, SharedSettings};
+use foundry_proto::settings::SharedSettings;
 
 use crate::factory::config;
 use crate::factory::council;
@@ -45,6 +45,7 @@ pub(in crate::factory::runs) struct CouncilOf {
     pub base: String,
     pub head: String,
     pub next_free: u64,
+    pub seats: Vec<CouncilSeatStart>,
 }
 
 const NO_FACTS_SENT: &str = "the worker sent no diff facts";
@@ -740,6 +741,7 @@ impl Gate<'_, '_> {
             Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
             Err(error) => return Err(error),
         };
+        self.record_seats(req, &start)?;
         if req
             .council
             .as_ref()
@@ -816,10 +818,31 @@ impl Gate<'_, '_> {
             }
             Err(error) => return Err(error),
         };
+        self.record_seats(req, &start)?;
         match self.ctx.worker()?.start_council(workspace, start) {
             Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Waiting { reason }),
             Err(error) => could_not(&self.ctx.council_refused(error)),
         }
+    }
+
+    fn record_seats(&self, req: &Req, start: &CouncilReviewStart) -> Result<(), RunError> {
+        if req
+            .council
+            .as_ref()
+            .is_some_and(|council| council.seats.is_some())
+        {
+            return Ok(());
+        }
+        self.write(
+            &Step::CouncilSeats {
+                kind: CouncilKind::Review,
+                k: req.k,
+                seats: start.seats.clone(),
+            },
+            "council-seats",
+            Some(req.attempt),
+        )
+        .map(drop)
     }
 
     fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
@@ -848,8 +871,13 @@ impl Gate<'_, '_> {
             base,
             head: req.sha.clone(),
             next_free: record.next_free(),
+            seats: req
+                .council
+                .as_ref()
+                .and_then(|council| council.seats.clone())
+                .unwrap_or_else(|| ctx.council_seats(self.shared)),
         };
-        ctx.council_start(self.shared, of, &record).map(Ok)
+        ctx.council_start(of, &record).map(Ok)
     }
 
     fn read_council(
@@ -902,6 +930,9 @@ impl Gate<'_, '_> {
         let Some((seats, verdicts)) = self.ctx.council_said(done.seats)? else {
             return could_not(SEAT_SILENT);
         };
+        if !council::all_answered(council.seats.as_deref(), &seats) {
+            return could_not(SEAT_SILENT);
+        }
         let record = match self.council_record() {
             Ok(record) => record,
             Err(RunError::Tracker(error)) => {
@@ -2043,7 +2074,6 @@ impl RunContext<'_> {
 
     pub(in crate::factory::runs) fn council_start(
         &self,
-        shared: &SharedSettings,
         of: CouncilOf,
         record: &council::Record,
     ) -> Result<CouncilReviewStart, RunError> {
@@ -2062,7 +2092,7 @@ impl RunContext<'_> {
             pull_request_body,
             findings: record.standing(),
             next_free: of.next_free,
-            seats: self.council_seats(shared),
+            seats: of.seats,
         })
     }
 
@@ -2095,16 +2125,13 @@ impl RunContext<'_> {
         &self,
         shared: &SharedSettings,
     ) -> Vec<CouncilSeatStart> {
-        CouncilLens::ALL
+        CouncilStart::for_seats(self.project.id, shared)
             .into_iter()
-            .map(|lens| {
-                let seat = CouncilStart::for_seat(self.project.id, lens, shared);
-                CouncilSeatStart {
-                    provider: seat.provider,
-                    lens,
-                    model: seat.model,
-                    effort: seat.effort,
-                }
+            .map(|seat| CouncilSeatStart {
+                provider: seat.provider,
+                lens: seat.lens,
+                model: seat.model,
+                effort: seat.effort,
             })
             .collect()
     }
