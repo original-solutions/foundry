@@ -80,7 +80,7 @@ Read-only sessions review each pull request on their own, one per seat, and must
 - **Shipping risk**: what breaks if it is wrong, and how hard is it to undo?
 - **Intent**: does the change do what the issue asked, and nothing else?
 
-**Add seat** adds a seat on correctness, with Factory's model and effort. Set its **Lens** to what you want: several seats can share one, and those read `Correctness 1`, `Correctness 2` in list order. **Remove seat** takes a seat out. The last seat cannot be removed. Adding, removing and changing a seat all go through the bar, and **Discard** brings a removed seat back. A review that is already running keeps the seats it started with.
+**Add seat** adds a seat on correctness, with Factory's model and effort. Set its **Lens** to what you want: several seats can share one, and those read `Correctness 1`, `Correctness 2` in list order. **Remove seat** takes a seat out. The last seat cannot be removed. Adding, removing and changing a seat all go through the bar, and **Discard** brings a removed seat back. A review that is already running keeps the seats it started with. A review that waits to start takes the seats Settings names when it starts again.
 
 Each seat you add costs its own model calls on every review, and is one more chance to hold a change up, because a single seat that says no, or that gives no answer, stops the pass. There is no upper limit.
 
