@@ -142,6 +142,19 @@ fn steps() -> Vec<Step> {
             workspace: "w1".into(),
             review: 8,
         },
+        Step::CouncilSeats {
+            kind: CouncilKind::Review,
+            k: 18,
+            seats: CouncilLens::ALL
+                .into_iter()
+                .map(|lens| crate::factory::worker::CouncilSeatStart {
+                    provider: foundry_proto::factory::Provider::Claude,
+                    lens,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                })
+                .collect(),
+        },
         Step::CouncilEnded {
             k: 18,
             end: CouncilEnd {
@@ -198,6 +211,11 @@ fn steps() -> Vec<Step> {
             head: head(),
         },
         waiting(5),
+        Step::ReviewCarried {
+            attempt: 5,
+            reviewed: head(),
+            head: next(),
+        },
         Step::GateReadyMarked { attempt: 5 },
     ]
 }

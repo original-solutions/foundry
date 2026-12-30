@@ -376,6 +376,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::GateSessionStarted { .. }
         | Step::GateSessionRetried { .. } => Some(RunActivity::GateSession),
         Step::CiWaiting { .. }
+        | Step::ReviewCarried { .. }
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
         | Step::ChecksSpent { .. }
@@ -434,6 +435,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReconcileLeft { .. }
         | Step::FeedbackRead { .. }
         | Step::ConflictsAsked
+        | Step::ConflictsRound { .. }
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
         | Step::ResumeByComment
@@ -476,6 +478,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::QueueHeld { .. }
         | Step::QueueCleared { .. }
         | Step::CouncilSaved { .. }
+        | Step::CouncilSeats { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }
         | Step::CouncilShadowStarted { .. }

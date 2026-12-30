@@ -6,7 +6,7 @@ import { offlineCount, rankedMachines, waitingCliUpdates, type MachineView } fro
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
-import { FACTORYS, seatNamed } from "./settingSpots";
+import { councilSeats, FACTORYS, seatNamed } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
@@ -110,7 +110,7 @@ function webhookSummary(machines: MachineView[], held: NavInput["held"]): string
 }
 
 export function councilSummary(council: SharedSettings["council"]): string {
-  const seats = [council?.correctness, council?.shipping_risk, council?.intent].map((seat) => {
+  const seats = councilSeats(council).map(({ seat }) => {
     const agent = seatNamed(seat);
     return agent ? `${providerLabel(agent.provider)} ${agent.model}` : seat?.model;
   });

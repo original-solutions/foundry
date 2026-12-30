@@ -454,11 +454,14 @@ pub(super) async fn holds_result(
     path: &str,
     ours: impl FnOnce(&str) -> bool,
 ) -> bool {
-    read_plain(worktree, path, WHOLE)
+    read_text(worktree, path)
         .await
-        .ok()
-        .and_then(|plain| String::from_utf8(plain.head).ok())
         .is_some_and(|text| ours(&text))
+}
+
+pub(super) async fn read_text(worktree: &Path, path: &str) -> Option<String> {
+    let plain = read_plain(worktree, path, WHOLE).await.ok()?;
+    String::from_utf8(plain.head).ok()
 }
 
 pub(super) fn head_line(head: &str) -> String {

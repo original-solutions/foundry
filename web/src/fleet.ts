@@ -179,6 +179,7 @@ export interface ShellView {
 export interface EndedSession {
   model: string;
   state: SessionState;
+  named?: string;
   since?: number;
 }
 
@@ -186,8 +187,8 @@ const providerOf = (s: { provider?: Provider }): { provider?: Provider } => (s.p
 
 const ranOf = (s: { ran_model?: string }): { ranModel?: string } => (s.ran_model ? { ranModel: s.ran_model } : {});
 
-function endedOf(s: { model: string; ran_model?: string; provider?: Provider; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
-  return s ? { ended: { model: modelName(s), state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
+function endedOf(s: { name?: string | null; model: string; ran_model?: string; provider?: Provider; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
+  return s ? { ended: { model: modelName(s), state: s.state, ...(s.name && { named: s.name }), ...(s.since == null ? {} : { since: s.since }) } } : {};
 }
 
 export const SETTLED_FOR = 7 * 24 * 60 * 60 * 1000;

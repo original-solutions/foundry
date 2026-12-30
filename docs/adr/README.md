@@ -176,3 +176,7 @@
 - [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
 - [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)
 - [176. Each agent CLI updates itself when a person asks](0176-each-agent-cli-updates-itself-when-a-person-asks.md)
+- [177. The merge queue merges the passed head without testing the combination](0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)
+- [178. A review is carried through a round that only resolved a conflict](0178-a-review-is-carried-through-a-round-that-only-resolved-a-conflict.md)
+- [179. A machine's setup does not install sccache](0179-a-machine-setup-does-not-install-sccache.md)
+- [180. A council review keeps the seats it started with](0180-a-council-review-keeps-the-seats-it-started-with.md)

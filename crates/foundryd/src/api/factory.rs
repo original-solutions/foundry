@@ -190,7 +190,7 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
+    CouncilFindingHeld, CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart,
     CouncilSeatStart, DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard,
     LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
@@ -1124,7 +1124,7 @@ async fn release_manager_stop(api: &Api, id: WorkspaceId) -> Result<Response, Ap
 }
 
 const COUNCIL_FIELDS: &str = "project, repo, pull_request, run, review, base, head, \
-     issue_body, title, pull_request_body, findings, next_free and seats";
+     issue_body, title, pull_request_body, findings, closed, next_free and seats";
 
 async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     let me = api.peers.me();
@@ -1138,6 +1138,11 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
 }
 
 fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
+    if seat.lens == CouncilLens::Unknown {
+        return Err(unprocessable(
+            "a council seat names a lens this build does not know".to_owned(),
+        ));
+    }
     if let Some(why) = open.shut(seat.provider) {
         return Err(unprocessable(why.to_owned()));
     }
@@ -1162,14 +1167,8 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "run is not a review run of the repo, such as 9-1-a1".to_owned(),
         ));
     }
-    let each_lens = ask.seats.len() == CouncilLens::ALL.len()
-        && CouncilLens::ALL
-            .iter()
-            .all(|lens| ask.seats.iter().filter(|seat| seat.lens == *lens).count() == 1);
-    if !each_lens {
-        return Err(unprocessable(
-            "seats is not one seat for each lens".to_owned(),
-        ));
+    if ask.seats.is_empty() {
+        return Err(unprocessable("seats holds no seat".to_owned()));
     }
     for seat in &ask.seats {
         check_seat(seat, SeatsOpen::BUILT)?;
@@ -1203,13 +1202,36 @@ async fn council_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
     } else if let Some(read) = api.councils.remembered(id, &ask.run, &ask.commit) {
         read
     } else {
-        result_in_worktree(api, id, FactoryFile::CouncilResult, &ask.commit)
+        let file = FactoryFile::CouncilResult;
+        let found = result_in_worktree(api, id, file, &ask.commit)
             .await?
-            .and_then(|found| found.text)
-            .and_then(|text| super::council_review::read_result(&text, &ask.run, &ask.commit))
-            .unwrap_or(CouncilReviewRead::Lost)
+            .unwrap_or_default();
+        if found.too_large.iter().any(|path| path == file.path()) {
+            result_too_large()
+        } else {
+            found
+                .text
+                .and_then(|text| super::council_review::read_result(&text, &ask.run, &ask.commit))
+                .unwrap_or(CouncilReviewRead::Lost)
+        }
     };
-    hidden_state(api, read.redacted(), "the council review").await
+    hidden_state(api, carried_whole(read.redacted()), "the council review").await
+}
+
+fn result_too_large() -> CouncilReviewRead {
+    CouncilReviewRead::CouldNotRun {
+        kind: CouncilNoRun::Unprepared,
+        reason: "the council's result is too large to read back".to_owned(),
+        turn: None,
+    }
+}
+
+fn carried_whole(read: CouncilReviewRead) -> CouncilReviewRead {
+    let size = serde_json::to_vec(&read).map_or(usize::MAX, |bytes| bytes.len());
+    if size > super::carry::CARRIED_FILE {
+        return result_too_large();
+    }
+    read
 }
 
 async fn council_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
@@ -1228,16 +1250,7 @@ async fn result_in_worktree(
     let found = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(
-                file_read(
-                    &Git::new(),
-                    &worktree,
-                    file,
-                    &commit,
-                    super::carry::CARRIED_FILE,
-                )
-                .await,
-            )
+            Ok::<_, ApiError>(file_read(&Git::new(), &worktree, file, &commit, usize::MAX).await)
         })
         .await;
     match found {
@@ -2169,6 +2182,7 @@ fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiE
     Ok(Some(answering::Desk {
         me: view.peers.me(),
         store: view.store.clone(),
+        online: view.peers.online(),
         leases: view.leases.clone(),
         hide: view.ledger_hide(),
         answering,
@@ -10950,7 +10964,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
                 fn merged_hold(
                     &self,
@@ -11010,7 +11024,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn issue_labels(
                 &self,
@@ -11786,7 +11800,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -12283,7 +12297,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs, instructor_words);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs, instructor_words);
 
                 fn retry_stuck(
                     &self,
@@ -14608,7 +14622,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -15358,7 +15372,45 @@ mod view_tests {
         async fn waiting_with(director: &str) -> Vec<Served> {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(director)).await;
             unsure(&fleet[0]);
+            reviews(&fleet[0]);
             fleet
+        }
+
+        fn reviews(machine: &Served) {
+            reviews_as(machine, machine.me);
+        }
+
+        fn reviews_as(machine: &Served, owner: MachineId) {
+            use foundry_proto::factory::MachineHeld;
+            use foundry_proto::record::{AnyRecord, MachineSample, Record};
+            let mut store = machine.store.lock().unwrap();
+            let (version, held_version) = if owner == machine.me {
+                (
+                    store.own_next_version().unwrap(),
+                    store.own_next_factory_version().unwrap(),
+                )
+            } else {
+                (1, 1)
+            };
+            let sample = AnyRecord::MachineSample(Record {
+                owner,
+                version,
+                deleted: false,
+                body: MachineSample::fixture(),
+            });
+            store.apply(&sample, owner).unwrap();
+            let held = FactoryRecord {
+                owner,
+                version: held_version,
+                body: FactoryBody::Held(MachineHeld {
+                    logins: vec!["softfac-bot".into()],
+                    skill: true,
+                    review: true,
+                    sandbox: Some(true),
+                    ..Default::default()
+                }),
+            };
+            store.apply_factory(&held, owner).unwrap();
         }
 
         async fn waiting() -> Vec<Served> {
@@ -15766,9 +15818,9 @@ mod view_tests {
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn with_no_way_to_post_it_says_why_and_gives_the_lines_and_stores_nothing() {
-            for (director, login) in [("", Some(DIRECTOR)), (DIRECTOR, None)] {
+            for director in ["", DIRECTOR] {
                 let fleet = waiting_with(director).await;
-                fleet[0].hub.set_director(login);
+                fleet[0].hub.set_director(None);
                 let (_, shown) = show(&fleet[0]).await;
                 let why = shown["cannot_post"].as_str().unwrap_or_default().to_owned();
                 assert!(!why.is_empty(), "{director:?}: {shown}");
@@ -15783,6 +15835,60 @@ mod view_tests {
                 assert!(posts(&fleet[0]).is_empty());
                 assert_eq!(resumes(&fleet[0]), 0);
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_blank_director_with_a_usable_connection_posts_the_boards_answer() {
+            let fleet = waiting_with("").await;
+            fleet[0].hub.set_director(Some(DIRECTOR));
+            let (_, shown) = show(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert!(stored(&fleet[0]));
+            let posted = posts(&fleet[0]);
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(
+                posted[0].contains("settle F1: Keep the change as it is."),
+                "{posted:?}"
+            );
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_blank_director_board_can_not_post_once_its_only_reader_has_been_gone_too_long() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed("")).await;
+            let served = &fleet[0];
+            unsure(served);
+            served.hub.set_director(Some(DIRECTOR));
+            let reader = MachineId::random();
+            reviews_as(served, reader);
+            {
+                let mut store = served.store.lock().unwrap();
+                store
+                    .note_factory_link(reader, foundry_proto::messages::REVIEW_SETTLES_SINCE)
+                    .unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: reader,
+                    name: "reader".into(),
+                    address: String::new(),
+                    key: Hex::default(),
+                });
+                store.apply_settings(settings).unwrap();
+            }
+            let gone = crate::factory::gate::MACHINE_GONE_AFTER;
+            let offline_for = |span| served.leases.found_unreachable([(reader, span)].into());
+            offline_for(gone - Duration::from_secs(1));
+            let (_, shown) = show(served).await;
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            offline_for(gone);
+            let (_, shown) = show(served).await;
+            let why = shown["cannot_post"].as_str().unwrap_or_default();
+            assert!(why.contains("REVIEW_SETTLES_SINCE"), "{shown}");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -16867,6 +16973,26 @@ mod council_review_routes {
         }
     }
 
+    mod unknown_lens {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_council_with_a_seat_of_a_lens_this_build_does_not_know_is_not_begun() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+
+            let later = council(|body| body["seats"][1]["lens"] = "performance".into());
+            let (status, said) = answer(&api, Worker::Council(id), later).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                said.contains("a council seat names a lens this build does not know"),
+                "{said}"
+            );
+            assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        }
+    }
+
     mod grok_seat {
         use super::*;
 
@@ -17000,10 +17126,6 @@ mod council_review_routes {
             Box::new(|body| body["run"] = "9-1".into()),
             Box::new(|body| body["run"] = "9-1-g1".into()),
             Box::new(|body| body["seats"] = serde_json::json!([])),
-            Box::new(|body| {
-                body["seats"][2] =
-                    serde_json::json!({"lens": "correctness", "model": "opus", "effort": "high"})
-            }),
             Box::new(|body| body["seats"][0]["effort"] = "two words".into()),
             Box::new(|body| body["seats"][1]["model"] = "".into()),
             Box::new(|body| body["next_free"] = 0.into()),
@@ -17020,6 +17142,141 @@ mod council_review_routes {
         )
         .await;
         assert!(status.is_client_error());
+    }
+
+    mod council_list {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_start_with_any_number_of_seats_and_several_on_a_lens_is_taken() {
+            for lenses in [
+                vec!["correctness"],
+                vec!["correctness", "correctness", "intent"],
+                vec!["intent"; 12],
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (api, id) = parked(dir.path());
+                let seats: Vec<Value> = lenses
+                    .iter()
+                    .map(
+                        |lens| serde_json::json!({"lens": lens, "model": "opus", "effort": "high"}),
+                    )
+                    .collect();
+                let body = council(|body| body["seats"] = seats.into());
+
+                let (status, said) = answer(&api, Worker::Council(id), body).await;
+
+                assert_eq!(status, StatusCode::ACCEPTED, "{lenses:?}: {said}");
+                assert!(api.councils.has(id, "9-1-a1", HEAD));
+            }
+        }
+
+        fn a_result_of(seats: usize, words: usize) -> Value {
+            let verdict = |seat: usize| {
+                let findings: Vec<Value> = (0..20)
+                    .map(|n| {
+                        serde_json::json!({
+                            "id": format!("c{}", seat * 20 + n + 1), "text": "x".repeat(words)
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "ready": false, "win": "high", "risk": "low", "findings": findings
+                })
+            };
+            let seats: Vec<Value> = (0..seats)
+                .map(|seat| {
+                    serde_json::json!({
+                        "lens": "correctness", "model": "opus", "effort": "high",
+                        "turn_one": verdict(seat).to_string(),
+                        "turn_two": verdict(seat).to_string(),
+                        "verdicts": [verdict(seat), verdict(seat)]
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "state": "done", "clean_pass": false, "seats": seats, "next_free": 241
+            })
+        }
+
+        async fn read_back(outcome: &Value) -> (usize, Value) {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+            let (worktree, head) = a_repo_in(&api, id).await;
+            std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+            let text = format!("head {head}\nrun 9-1-a1\n{outcome}\n");
+            std::fs::write(worktree.join(RESULT), &text).unwrap();
+            let (status, said) =
+                answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            (text.len(), serde_json::from_str(&said).unwrap())
+        }
+
+        #[tokio::test]
+        async fn a_result_of_many_seats_at_the_finding_limit_is_read_back_whole() {
+            for (seats, over) in [(12, 256 * 1024), (60, 2 * 1024 * 1024)] {
+                let (size, said) = read_back(&a_result_of(seats, 500)).await;
+
+                assert!(size > over, "{size}");
+                assert_eq!(said["state"], "done", "{seats}");
+                assert_eq!(said["seats"].as_array().unwrap().len(), seats);
+            }
+        }
+
+        #[test]
+        fn a_kept_result_over_the_carry_limit_could_not_run_and_a_smaller_one_is_unchanged() {
+            let saying = |bytes: usize| CouncilReviewRead::CouldNotRun {
+                kind: CouncilNoRun::NoVerdict,
+                reason: "x".repeat(bytes),
+                turn: Some(1),
+            };
+            let limit = crate::api::carry::CARRIED_FILE;
+
+            assert_eq!(carried_whole(saying(limit - 200)), saying(limit - 200));
+            assert_eq!(carried_whole(saying(limit)), result_too_large());
+        }
+
+        #[tokio::test]
+        async fn a_result_too_large_to_read_back_could_not_run_and_is_not_lost() {
+            let (_, said) = read_back(&a_result_of(2, 256 * 1024)).await;
+
+            assert_eq!(
+                said,
+                serde_json::json!({
+                    "state": "could_not_run", "kind": "unprepared",
+                    "reason": "the council's result is too large to read back"
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_result_kept_in_memory_is_held_to_the_same_size() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = parked(dir.path());
+            let read = async |outcome: Value| {
+                let size = outcome.to_string().len();
+                let kept = serde_json::from_value(outcome).unwrap();
+                api.councils.hold(id, "9-1-a1", HEAD, kept);
+                let (status, said) =
+                    answer(&api, Worker::CouncilState(id), state("9-1-a1", HEAD)).await;
+                assert_eq!(status, StatusCode::OK);
+                (size, serde_json::from_str::<Value>(&said).unwrap())
+            };
+
+            let (size, said) = read(a_result_of(1, 500)).await;
+            assert!(size < crate::api::carry::CARRIED_FILE, "{size}");
+            assert_eq!(said["state"], "done");
+
+            let (size, said) = read(a_result_of(1, 64 * 1024)).await;
+            assert!(size > crate::api::carry::CARRIED_FILE, "{size}");
+            assert_eq!(
+                said,
+                serde_json::json!({
+                    "state": "could_not_run", "kind": "unprepared",
+                    "reason": "the council's result is too large to read back"
+                })
+            );
+        }
     }
 
     #[tokio::test]

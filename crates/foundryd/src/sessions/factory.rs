@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{CouncilLens, SharedSettings};
+use foundry_proto::settings::{CouncilLens, LensSeat, SharedSettings};
 use foundry_proto::state::SessionState;
 use futures::future::BoxFuture;
 
@@ -127,31 +127,49 @@ pub struct CouncilStart {
     pub provider: Provider,
     pub project: ProjectId,
     pub lens: CouncilLens,
+    pub label: String,
     pub model: String,
     pub effort: String,
 }
 
 impl CouncilStart {
+    pub fn for_seats(project: ProjectId, settings: &SharedSettings) -> Vec<Self> {
+        let factory = settings.factory.clone().unwrap_or_default();
+        settings
+            .council
+            .seats()
+            .iter()
+            .zip(settings.council.labels())
+            .map(|(LensSeat { lens, seat }, label)| {
+                let (provider, model, effort) = match seat.resolved_agent() {
+                    Some((provider, model, effort)) => (
+                        provider,
+                        model.to_owned(),
+                        effort.unwrap_or_default().to_owned(),
+                    ),
+                    None => {
+                        let (model, effort) = seat.model_and_effort(&factory);
+                        (Provider::Claude, model, effort)
+                    }
+                };
+                Self {
+                    provider,
+                    project,
+                    lens: *lens,
+                    label,
+                    model,
+                    effort,
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
-        let (provider, model, effort) = match settings.council.seat(lens).resolved_agent() {
-            Some((provider, model, effort)) => (
-                provider,
-                model.to_owned(),
-                effort.unwrap_or_default().to_owned(),
-            ),
-            None => {
-                let factory = settings.factory.clone().unwrap_or_default();
-                let (model, effort) = settings.council.model_and_effort(lens, &factory);
-                (Provider::Claude, model, effort)
-            }
-        };
-        Self {
-            provider,
-            project,
-            lens,
-            model,
-            effort,
-        }
+        Self::for_seats(project, settings)
+            .into_iter()
+            .find(|start| start.lens == lens)
+            .expect("a seat on the lens")
     }
 }
 
@@ -1920,7 +1938,7 @@ impl Sessions {
         start: CouncilStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        let name = start.lens.as_str().replace('_', " ");
+        let name = start.label.replace('_', " ");
         let provider = start.provider;
         let start = GateStart {
             project: start.project,
@@ -2961,7 +2979,7 @@ exec "$agent" "$@""#;
         async fn with_prefix(script: &str, prefix: &str) -> Fx {
             let data = tempfile::Builder::new()
                 .prefix(prefix)
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let script_path = data.path().join("script.yaml");
             std::fs::write(&script_path, script).unwrap();
@@ -8385,6 +8403,7 @@ exec "$agent" "$@""#;
                         provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
+                        label: "correctness".into(),
                         model: "opus".into(),
                         effort: EFFORT.into(),
                     },
@@ -8598,6 +8617,7 @@ exec "$agent" "$@""#;
                         provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
+                        label: "correctness".into(),
                         model: "opus".into(),
                         effort: EFFORT.into(),
                     },
@@ -9121,6 +9141,7 @@ exec "$agent" "$@""#;
                 provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Intent,
+                label: "intent".into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),
             }
@@ -10914,6 +10935,7 @@ exec "$agent" "$@""#;
                         provider: Provider::Claude,
                         project,
                         lens: CouncilLens::Correctness,
+                        label: "correctness".into(),
                         model: MODEL.into(),
                         effort: EFFORT.into(),
                     };
@@ -11800,12 +11822,15 @@ exec "$agent" "$@""#;
 
             fn settings(codex: Option<AgentModel>) -> SharedSettings {
                 let mut settings = SharedSettings::default();
-                settings.council.intent = CouncilSeat {
-                    agent: None,
-                    model: Some("sonnet".into()),
-                    effort: Some("low".into()),
-                    codex,
-                };
+                settings.council = settings.council.clone().with(
+                    foundry_proto::settings::CouncilLens::Intent,
+                    CouncilSeat {
+                        agent: None,
+                        model: Some("sonnet".into()),
+                        effort: Some("low".into()),
+                        codex,
+                    },
+                );
                 settings
             }
 
@@ -12321,6 +12346,7 @@ exec cat
                 provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 model: SEAT_MODEL.into(),
                 effort: EFFORT.into(),
             }
@@ -12858,18 +12884,64 @@ exec cat
         }
 
         #[test]
+        fn every_seat_of_the_list_starts_on_its_own_agent_under_its_own_name() {
+            use foundry_proto::settings::{CouncilSettings, LensSeat, SeatAgent};
+            let on = |lens, provider| LensSeat {
+                lens,
+                seat: CouncilSeat {
+                    agent: Some(SeatAgent {
+                        provider,
+                        model: "a-model".into(),
+                        effort: Some("low".into()),
+                    }),
+                    ..CouncilSeat::default()
+                },
+            };
+            let settings = SharedSettings {
+                factory: Some(factory_settings("opus", "high")),
+                council: CouncilSettings::of(vec![
+                    on(CouncilLens::ShippingRisk, Provider::Grok),
+                    LensSeat {
+                        lens: CouncilLens::Intent,
+                        seat: CouncilSeat::default(),
+                    },
+                    on(CouncilLens::ShippingRisk, Provider::Codex),
+                ]),
+                ..SharedSettings::default()
+            };
+
+            let starts = CouncilStart::for_seats(ProjectId::random(), &settings);
+            let said: Vec<_> = starts
+                .iter()
+                .map(|start| (start.label.as_str(), start.provider, start.model.as_str()))
+                .collect();
+
+            assert_eq!(
+                said,
+                [
+                    ("shipping_risk 1", Provider::Grok, "a-model"),
+                    ("intent", Provider::Claude, "opus"),
+                    ("shipping_risk 2", Provider::Codex, "a-model"),
+                ]
+            );
+        }
+
+        #[test]
         fn a_seat_with_its_model_and_effort_set_runs_on_both() {
             let project = ProjectId::random();
             let mut settings = SharedSettings {
                 factory: Some(factory_settings("opus", "high")),
                 ..SharedSettings::default()
             };
-            settings.council.shipping_risk = CouncilSeat {
-                agent: None,
-                codex: None,
-                model: Some("sonnet".into()),
-                effort: Some("low".into()),
-            };
+            settings.council = settings.council.clone().with(
+                foundry_proto::settings::CouncilLens::ShippingRisk,
+                CouncilSeat {
+                    agent: None,
+                    codex: None,
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                },
+            );
 
             let start = CouncilStart::for_seat(project, CouncilLens::ShippingRisk, &settings);
 
@@ -12887,12 +12959,15 @@ exec cat
                 factory: Some(factory_settings("opus", "medium")),
                 ..SharedSettings::default()
             };
-            settings.council.intent = CouncilSeat {
-                agent: None,
-                codex: None,
-                model: Some("sonnet".into()),
-                effort: None,
-            };
+            settings.council = settings.council.clone().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                CouncilSeat {
+                    agent: None,
+                    codex: None,
+                    model: Some("sonnet".into()),
+                    effort: None,
+                },
+            );
 
             let start = CouncilStart::for_seat(ProjectId::random(), CouncilLens::Intent, &settings);
 
@@ -12909,12 +12984,15 @@ exec cat
                 factory: Some(factory_settings("haiku", "max")),
                 ..SharedSettings::default()
             };
-            settings.council.shipping_risk = CouncilSeat {
-                agent: None,
-                codex: None,
-                model: Some("sonnet".into()),
-                effort: Some("low".into()),
-            };
+            settings.council = settings.council.clone().with(
+                foundry_proto::settings::CouncilLens::ShippingRisk,
+                CouncilSeat {
+                    agent: None,
+                    codex: None,
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                },
+            );
 
             let set =
                 CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
@@ -12947,6 +13025,7 @@ exec cat
             let start = CouncilStart {
                 project: ProjectId::random(),
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 provider: Provider::Claude,
                 model: MODEL.into(),
                 effort: EFFORT.into(),

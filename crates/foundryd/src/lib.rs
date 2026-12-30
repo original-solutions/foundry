@@ -59,6 +59,8 @@ mod test_env;
 mod test_holder;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod test_temp;
 pub mod update;
 pub mod usage;
 pub mod wall;

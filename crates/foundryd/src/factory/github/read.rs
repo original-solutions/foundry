@@ -2670,10 +2670,11 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 6] = [
+const MARKER_PREFIXES: [&str; 7] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
+    "<!-- foundry-arbiter ",
     "<!-- foundry-council",
     "<!-- foundry-merged",
     crate::factory::decision::MARKER_PREFIX,
@@ -4522,6 +4523,31 @@ pub fn commit_shape<G: Gh + ?Sized>(
         tree: row.tree,
         parents: row.parents,
     })
+}
+
+const LINKS_ROW: &str =
+    r#"{truncated, links: [.tree[] | select(.mode == "120000" or .mode == "160000") | .path]}"#;
+
+#[derive(serde::Deserialize)]
+struct RawLinks {
+    truncated: bool,
+    links: BTreeSet<String>,
+}
+
+pub fn tree_links<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<Option<BTreeSet<String>>, TrackerError> {
+    full_id(sha)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/git/trees/{sha}?recursive=1"),
+        "--jq".into(),
+        LINKS_ROW.into(),
+    ];
+    let raw: RawLinks = gh_json(gh, &args, "JSON of the links in a tree")?;
+    Ok((!raw.truncated).then_some(raw.links))
 }
 
 pub const MAX_COMPARED_FILES: usize = 300;
@@ -10458,6 +10484,59 @@ mod tests {
         }
     }
 
+    mod a_ruling_comment {
+        use super::*;
+        use crate::factory::arbiter::{Ruling, Verdict, comment};
+
+        fn posted() -> String {
+            let run = foundry_proto::factory::RunId::new("owner/repo", 6, 1).unwrap();
+            comment(
+                &run,
+                1,
+                &"a".repeat(40),
+                &[Ruling {
+                    id: "F1".into(),
+                    verdict: Verdict::Wrong,
+                    reason: "the case is covered".into(),
+                }],
+            )
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_issue_s_feedback() {
+            let fake = answering(&[
+                rest_reply(&[
+                    rest_node(7, Some("tom"), "2026-10-04T10:01:00Z", &posted()),
+                    rest_node(
+                        8,
+                        Some("tom"),
+                        "2026-10-04T10:02:00Z",
+                        "settle F1: the foundry-arbiter ruling is right",
+                    ),
+                ]),
+                activity_body_reply("b", None),
+            ]);
+            assert_eq!(ids_of(&activity_of(&fake, &["tom"])), vec!["8"]);
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_pull_request_s_feedback() {
+            let body = posted();
+            let got = read_feedback(&feedback_reply(
+                &[review_node(
+                    11,
+                    "COMMENTED",
+                    &body,
+                    Some("2026-10-04T11:00:00Z"),
+                    "rawphp",
+                    &[],
+                )],
+                &[pr_comment_node(21, &body, "2026-10-04T11:00:00Z", "rawphp")],
+            ));
+            assert_eq!(got, vec![]);
+        }
+    }
+
     #[test]
     fn activity_ignores_deleted_authors_and_lists_the_comments_oldest_first() {
         let fake = answering(&[
@@ -15135,6 +15214,39 @@ mod merge_queue {
         }
     }
 
+    #[test]
+    fn the_links_in_a_tree_are_read_as_their_paths_in_one_call() {
+        let gh = FakeTracker::answering([Answer::ok(
+            r#"{"truncated":false,"links":["src/link","vendor/lib"]}"#,
+        )]);
+        assert_eq!(
+            gh.tree_links(REPO, SHA),
+            Ok(Some(BTreeSet::from([
+                "src/link".to_owned(),
+                "vendor/lib".to_owned()
+            ])))
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                &format!("repos/rawphp/softfac/git/trees/{SHA}?recursive=1"),
+                "--jq",
+                r#"{truncated, links: [.tree[] | select(.mode == "120000" or .mode == "160000") | .path]}"#,
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_tree_github_cut_short_does_not_say_which_links_it_holds() {
+        let gh = FakeTracker::answering([Answer::ok(r#"{"truncated":true,"links":["a"]}"#)]);
+        assert_eq!(gh.tree_links(REPO, SHA), Ok(None));
+        for row in [r#"{"links":[]}"#, r#"{"truncated":false}"#, "[]"] {
+            let gh = FakeTracker::answering([Answer::ok(row)]);
+            assert!(is_kind(gh.tree_links(REPO, SHA), OtherKind::Parse), "{row}");
+        }
+    }
+
     fn compared(merge_base: &str, files: serde_json::Value) -> Answer {
         Answer::ok(serde_json::json!({"merge_base": merge_base, "files": files}).to_string())
     }
@@ -15313,6 +15425,7 @@ mod merge_queue {
                 gh.commit_shape(REPO, id),
                 OtherKind::InvalidArgument
             ));
+            assert!(is_kind(gh.tree_links(REPO, id), OtherKind::InvalidArgument));
             assert!(is_kind(
                 gh.compare_commits(REPO, id, SHA),
                 OtherKind::InvalidArgument

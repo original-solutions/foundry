@@ -20,24 +20,22 @@ use crate::factory::worker::AlwaysHeld;
 
 mod asking;
 mod board_lines;
-mod building;
+mod carried_reviews;
 mod cleaning;
+mod direct;
 mod failing;
 mod from_end_to_end;
 mod histories;
-mod holding_the_tip;
 mod holds;
 mod joining;
-mod landed_untested;
-mod landing;
 mod merging;
+mod older_build;
 mod older_machine;
 mod order;
 mod ordering;
 mod restarting;
 mod sending_back;
 mod turning_off;
-mod unanswered;
 
 const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MOVED: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -75,7 +73,7 @@ struct Queue {
     runs: AtomicU64,
     heads: RefCell<BTreeMap<u64, String>>,
     pulls: RefCell<BTreeSet<u64>>,
-    only_tests: Cell<bool>,
+    turned_off: Cell<bool>,
     settings_change: Cell<Option<fn(&mut SharedSettings)>>,
     manager: ordering::Scripted,
 }
@@ -113,7 +111,7 @@ impl Queue {
             runs: AtomicU64::new(100),
             heads: RefCell::default(),
             pulls: RefCell::default(),
-            only_tests: Cell::new(false),
+            turned_off: Cell::new(false),
             settings_change: Cell::new(None),
             manager: ordering::Scripted::default(),
         };
@@ -332,6 +330,27 @@ impl Queue {
         self.rig.write(run, event);
     }
 
+    fn step(&self, pr: u64, text: &str) {
+        assert!(!matches!(Step::parse(text), Step::Unknown(_)), "{text}");
+        self.rig.step(&self.run(pr), text);
+    }
+
+    fn built_by_an_older_build(&self, pr: u64, k: u32) -> String {
+        let head = self.head(pr);
+        let commit = format!("{:0>40x}", pr * 100 + u64::from(k));
+        let tree = "d".repeat(40);
+        self.step(pr, &format!("queue-joined {head} itself"));
+        self.step(pr, &format!("queue-building {head} {k}"));
+        self.step(pr, &format!("queue-built {head} {k} {commit} {tree} {TIP}"));
+        self.has_branch(&format!("foundry-queue/{pr}-{k}"), &commit);
+        commit
+    }
+
+    fn has_branch(&self, branch: &str, commit: &str) {
+        self.rig.fake.set_tip(REPO, branch, commit);
+        assert!(self.refs().contains(&branch.to_owned()), "{branch}");
+    }
+
     fn ends(&self, run: &RunId) {
         self.rig.write(
             run,
@@ -366,10 +385,10 @@ impl Queue {
         done
     }
 
-    fn tests_only(&self, run: impl FnOnce()) {
-        self.only_tests.set(true);
+    fn turned_off_since(&self, run: impl FnOnce()) {
+        self.turned_off.set(true);
         run();
-        self.only_tests.set(false);
+        self.turned_off.set(false);
     }
 
     fn pass(&self) -> Board {
@@ -408,14 +427,6 @@ impl Queue {
         self.passed(pr, last.attempt() + 1)
     }
 
-    fn fails_on_the_tip(&self, pr: u64) {
-        self.pass();
-        self.candidate_says(pr, "failure");
-        self.pass();
-        self.candidate_says(pr, "failure");
-        self.passes(2);
-    }
-
     fn steps(&self, pr: u64) -> Vec<String> {
         self.steps_of(&self.run(pr))
     }
@@ -437,32 +448,6 @@ impl Queue {
             .clone()
     }
 
-    fn built(&self, pr: u64) -> Option<(u32, String, String, String)> {
-        self.rig
-            .events(&self.run(pr))
-            .iter()
-            .filter_map(Step::of)
-            .filter_map(|step| match step {
-                Step::QueueBuilt {
-                    k,
-                    commit,
-                    tree,
-                    on,
-                    ..
-                } => Some((k, commit, tree, on)),
-                _ => None,
-            })
-            .next_back()
-    }
-
-    fn candidate_says(&self, pr: u64, conclusion: &str) -> String {
-        let (k, commit, ..) = self
-            .built(pr)
-            .unwrap_or_else(|| panic!("#{pr} has no candidate: {:?}", self.steps(pr)));
-        self.run_said(&commit, &candidate::branch(pr, k), conclusion);
-        commit
-    }
-
     fn calls(&self, op: Op) -> Vec<String> {
         self.rig
             .fake
@@ -479,13 +464,6 @@ impl Queue {
 
     fn later(&self, ms: u64) {
         self.now.fetch_add(ms, Ordering::SeqCst);
-    }
-
-    fn main_carries(&self, pr: u64) -> String {
-        let landed = self.merges_at_its_candidate(pr);
-        self.main_says(&landed, "success");
-        self.ends(&run_of(pr, 1));
-        landed
     }
 
     fn restart(&mut self) {
@@ -510,7 +488,7 @@ impl Queue {
     fn newest(&self) -> Arc<SharedSettings> {
         let mut shared = self.shared.clone();
         if let Some(factory) = shared.project_factory.get_mut(&project_id()) {
-            factory.merge_queue = match self.only_tests.get() {
+            factory.merge_queue = match self.turned_off.get() {
                 true => MergeQueue::Off,
                 false => self.rig.settings.project.merge_queue,
             };
@@ -526,23 +504,6 @@ impl Queue {
             let pull = self.rig.fake.pull_to_merge(REPO, pr).ok()?;
             pull.merged.then_some(pull.merge_commit_sha).flatten()
         })
-    }
-
-    fn merges_at_its_candidate(&self, pr: u64) -> String {
-        use crate::factory::github::SquashMerge;
-        if let Some(sha) = self.landed_as(pr) {
-            return sha;
-        }
-        let merged = self
-            .rig
-            .fake
-            .squash_merge(REPO, pr, &head(pr), "m")
-            .unwrap();
-        let SquashMerge::Merged { sha } = merged else {
-            panic!("{merged:?}")
-        };
-        self.config_at(&sha, CONFIG);
-        sha
     }
 }
 

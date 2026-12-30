@@ -6,10 +6,12 @@ use super::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
-use foundry_proto::settings::{CouncilLens, SharedSettings};
+use foundry_proto::messages::{
+    COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE,
+};
+use foundry_proto::settings::SharedSettings;
 
 use crate::factory::config;
 use crate::factory::council;
@@ -30,8 +32,8 @@ use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, question, ruling, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart,
-    FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CouncilDone, CouncilFindingGiven, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone,
+    CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;
@@ -45,6 +47,7 @@ pub(in crate::factory::runs) struct CouncilOf {
     pub base: String,
     pub head: String,
     pub next_free: u64,
+    pub seats: Vec<CouncilSeatStart>,
 }
 
 const NO_FACTS_SENT: &str = "the worker sent no diff facts";
@@ -270,6 +273,9 @@ impl Gate<'_, '_> {
                 }
                 Err(error) => Err(error),
             };
+        }
+        if self.carry_review(attempt, sha, log)? {
+            return Ok(GateStep::ChecksPending);
         }
         if log.reviews.reqs.iter().any(|req| {
             req.attempt == attempt
@@ -523,6 +529,9 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn review_passed(&self, log: &Log, attempt: u32, sha: &str) -> bool {
+        if log.carried(attempt, sha).is_some() {
+            return true;
+        }
         if self.council() {
             log.council_passed(attempt, sha)
         } else {
@@ -570,7 +579,11 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_waits(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
+    fn council_waits(
+        &self,
+        req: &Req,
+        seats: &[CouncilSeatStart],
+    ) -> Result<Option<GateStep>, RunError> {
         let Some(machine) = req.machine_id() else {
             return Ok(None);
         };
@@ -590,9 +603,7 @@ impl Gate<'_, '_> {
                 ),
             }));
         }
-        let project = self.ctx.project;
-        let seats = placing::For::project(&project.fleet_login, self.shared, project.id);
-        if let Some(reason) = placing::seats_wait(self.ctx.view, &seats, machine) {
+        if let Some(reason) = self.seats_wait(machine, seats) {
             return Ok(Some(GateStep::Waiting {
                 reason: format!(
                     "waiting for its machine: {}: {reason}",
@@ -601,6 +612,18 @@ impl Gate<'_, '_> {
             }));
         }
         self.waits_to_hear(machine)
+    }
+
+    fn seats_wait(&self, machine: MachineId, seats: &[CouncilSeatStart]) -> Option<String> {
+        let project = self.ctx.project;
+        let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+        let seats = placing::For::project(&project.fleet_login, self.shared, project.id)
+            .seats_on(self.shared, &providers);
+        placing::seats_wait(self.ctx.view, &seats, machine)
+    }
+
+    fn seats_on_record(req: &Req) -> Option<&Vec<CouncilSeatStart>> {
+        req.council.as_ref()?.seats.as_ref()
     }
 
     pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
@@ -630,6 +653,7 @@ impl Gate<'_, '_> {
                 since: Some(since),
                 now: self.ctx.ledger.now_ms(),
                 provider: self.provider,
+                floor: placing::Floor::Any,
             });
         }
         Ok(Some(GateStep::Waiting {
@@ -663,7 +687,8 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_waits(gate_req)?
+            && let Some(step) =
+                self.council_waits(gate_req, &self.ctx.council_seats(self.shared))?
         {
             return Ok(step);
         }
@@ -728,18 +753,22 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(req)? {
+        let seats = Self::seats_on_record(req)
+            .cloned()
+            .unwrap_or_else(|| ctx.council_seats(self.shared));
+        if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
         }
-        let start = match self.council_start(req) {
+        let start = match self.council_start(req, seats) {
             Ok(Ok(start)) => start,
             Ok(Err(why)) => return could_not(&why),
             Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
             Err(error) => return Err(error),
         };
+        self.record_seats(req, &start)?;
         if req
             .council
             .as_ref()
@@ -755,7 +784,10 @@ impl Gate<'_, '_> {
             )?;
         }
         self.keep_council_start();
-        match ctx.worker()?.start_council(workspace, start) {
+        match ctx
+            .worker()?
+            .start_council(workspace, ctx.council_start_for(req.machine_id(), start))
+        {
             Ok(()) => {
                 self.write(
                     &Step::CouncilStarted { k: req.k },
@@ -790,7 +822,8 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(req)? {
+        let seats = self.ctx.council_seats(self.shared);
+        if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -804,7 +837,7 @@ impl Gate<'_, '_> {
             });
         }
         self.keep_council_start();
-        let start = match self.council_start(req) {
+        let start = match self.council_start(req, seats) {
             Ok(Ok(start)) => start,
             Ok(Err(why)) => return could_not(&why),
             Err(RunError::Tracker(error)) => {
@@ -816,13 +849,36 @@ impl Gate<'_, '_> {
             }
             Err(error) => return Err(error),
         };
-        match self.ctx.worker()?.start_council(workspace, start) {
+        self.record_seats(req, &start)?;
+        match self.ctx.worker()?.start_council(
+            workspace,
+            self.ctx.council_start_for(req.machine_id(), start),
+        ) {
             Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Waiting { reason }),
             Err(error) => could_not(&self.ctx.council_refused(error)),
         }
     }
 
-    fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
+    fn record_seats(&self, req: &Req, start: &CouncilReviewStart) -> Result<(), RunError> {
+        if Self::seats_on_record(req) == Some(&start.seats) {
+            return Ok(());
+        }
+        self.write(
+            &Step::CouncilSeats {
+                kind: CouncilKind::Review,
+                k: req.k,
+                seats: start.seats.clone(),
+            },
+            "council-seats",
+            Some(req.attempt),
+        )
+    }
+
+    fn council_start(
+        &self,
+        req: &Req,
+        seats: Vec<CouncilSeatStart>,
+    ) -> Result<Result<CouncilReviewStart, String>, RunError> {
         let ctx = self.ctx;
         if let Err(why) = ctx.council_poster()? {
             return Ok(Err(why));
@@ -848,8 +904,9 @@ impl Gate<'_, '_> {
             base,
             head: req.sha.clone(),
             next_free: record.next_free(),
+            seats,
         };
-        ctx.council_start(self.shared, of, &record).map(Ok)
+        ctx.council_start(of, &record).map(Ok)
     }
 
     fn read_council(
@@ -899,9 +956,12 @@ impl Gate<'_, '_> {
         else {
             return could_not("the council's base commit is not on record");
         };
-        let Some((seats, verdicts)) = self.ctx.council_said(done.seats)? else {
+        let Some(said) = self.ctx.council_said(done.seats)? else {
             return could_not(SEAT_SILENT);
         };
+        if !council::all_answered(council.seats.as_deref(), &said.seats) {
+            return could_not(SEAT_SILENT);
+        }
         let record = match self.council_record() {
             Ok(record) => record,
             Err(RunError::Tracker(error)) => {
@@ -915,7 +975,7 @@ impl Gate<'_, '_> {
         let ended = Step::council_ended(
             req.k,
             CouncilEnd {
-                seats,
+                seats: said.seats,
                 clean: done.clean_pass,
                 diff_facts: done.diff_facts,
                 diff_facts_failed: done.diff_facts_failed,
@@ -931,8 +991,11 @@ impl Gate<'_, '_> {
             review: council.review,
             head: req.sha.clone(),
             base: council.base.clone(),
+            given_closed: record.closed_before_settles(),
+            next_free: done.next_free,
             passed_in_turn_one: done.clean_pass,
-            seats: verdicts,
+            turn_one: said.turn_one,
+            seats: said.verdicts,
         };
         for step in council::complete(&record, &completed) {
             let label = match step {
@@ -1554,7 +1617,7 @@ impl Gate<'_, '_> {
     }
 
     fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
-        let mut owed = self.settles_owed(req)?;
+        let mut owed = self.settles_owed(req.k)?;
         if let Some(chosen) = log.settles_sent.get(&req.k) {
             let chosen = finding_ids(chosen);
             owed.retain(|settle| chosen.holds(&settle.id));
@@ -1571,15 +1634,14 @@ impl Gate<'_, '_> {
         }))
     }
 
-    fn settles_owed(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
+    pub(super) fn settles_owed(&self, k: u32) -> Result<Vec<ReviewSettle>, RunError> {
         let ctx = self.ctx;
         let director = &ctx.settings.project.director;
-        let mut settles: Vec<ReviewSettle> =
-            ruling::owed_rulings(&ctx.ledger.read(self.run)?, req.k)
-                .into_iter()
-                .map(|settle| question::credited(director, settle))
-                .collect();
-        settles.extend(question::kept_settles(ctx, self.run, self.pr, req.k)?);
+        let mut settles: Vec<ReviewSettle> = ruling::owed_rulings(&ctx.ledger.read(self.run)?, k)
+            .into_iter()
+            .map(|settle| question::credited(director, settle))
+            .collect();
+        settles.extend(question::kept_settles(ctx, self.run, self.pr, k)?);
         Ok(settles)
     }
 
@@ -1971,7 +2033,11 @@ impl Gate<'_, '_> {
     }
 }
 
-pub(in crate::factory::runs) type SeatsSaid = (Vec<CouncilSeatEnd>, Vec<council::Verdict>);
+pub(in crate::factory::runs) struct SeatsSaid {
+    pub seats: Vec<CouncilSeatEnd>,
+    pub turn_one: Vec<council::Finding>,
+    pub verdicts: Vec<council::Verdict>,
+}
 
 pub(in crate::factory::runs) struct Reviewed {
     pub k: u32,
@@ -2043,7 +2109,6 @@ impl RunContext<'_> {
 
     pub(in crate::factory::runs) fn council_start(
         &self,
-        shared: &SharedSettings,
         of: CouncilOf,
         record: &council::Record,
     ) -> Result<CouncilReviewStart, RunError> {
@@ -2061,9 +2126,24 @@ impl RunContext<'_> {
             title,
             pull_request_body,
             findings: record.standing(),
+            closed: record.closed(),
             next_free: of.next_free,
-            seats: self.council_seats(shared),
+            seats: of.seats,
         })
+    }
+
+    pub(in crate::factory::runs) fn council_start_for(
+        &self,
+        machine: Option<MachineId>,
+        mut start: CouncilReviewStart,
+    ) -> CouncilReviewStart {
+        let reopens = machine
+            .and_then(|machine| self.view.protocol(Target::Machine(machine)))
+            .is_some_and(|speaks| speaks >= COUNCIL_REOPENS_SINCE);
+        if !reopens {
+            start.closed.clear();
+        }
+        start
     }
 
     pub(in crate::factory::runs) fn council_record(
@@ -2095,16 +2175,13 @@ impl RunContext<'_> {
         &self,
         shared: &SharedSettings,
     ) -> Vec<CouncilSeatStart> {
-        CouncilLens::ALL
+        CouncilStart::for_seats(self.project.id, shared)
             .into_iter()
-            .map(|lens| {
-                let seat = CouncilStart::for_seat(self.project.id, lens, shared);
-                CouncilSeatStart {
-                    provider: seat.provider,
-                    lens,
-                    model: seat.model,
-                    effort: seat.effort,
-                }
+            .map(|seat| CouncilSeatStart {
+                provider: seat.provider,
+                lens: seat.lens,
+                model: seat.model,
+                effort: seat.effort,
             })
             .collect()
     }
@@ -2113,12 +2190,23 @@ impl RunContext<'_> {
         &self,
         done: Vec<CouncilSeatDone>,
     ) -> Result<Option<SeatsSaid>, RunError> {
+        let finding = |found: CouncilFindingGiven| -> Result<council::Finding, RunError> {
+            Ok(council::Finding {
+                id: council::FindingId::Known(found.id),
+                site: council::site_of(found.site.as_ref()),
+                text: self.hidden(&found.text, REVIEW_VERDICT)?,
+            })
+        };
         let mut seats = Vec::new();
+        let mut turn_one = Vec::new();
         let mut verdicts = Vec::new();
-        for seat in done {
-            let Some(last) = seat.verdicts.into_iter().last() else {
+        for mut seat in done {
+            let Some(last) = seat.verdicts.pop() else {
                 return Ok(None);
             };
+            for found in seat.verdicts.into_iter().flat_map(|said| said.findings) {
+                turn_one.push(finding(found)?);
+            }
             seats.push(CouncilSeatEnd {
                 lens: seat.lens,
                 model: seat.model,
@@ -2134,18 +2222,16 @@ impl RunContext<'_> {
                 findings: last
                     .findings
                     .into_iter()
-                    .map(|found| {
-                        Ok(council::Finding {
-                            id: council::FindingId::Known(found.id),
-                            site: council::site_of(found.site.as_ref()),
-                            text: self.hidden(&found.text, REVIEW_VERDICT)?,
-                        })
-                    })
+                    .map(finding)
                     .collect::<Result<_, RunError>>()?,
                 still_open: last.still_open,
             });
         }
-        Ok(Some((seats, verdicts)))
+        Ok(Some(SeatsSaid {
+            seats,
+            turn_one,
+            verdicts,
+        }))
     }
 }
 

@@ -151,7 +151,12 @@ pub enum ClaimOutcome {
 }
 
 /// Claims `issue`, to be built at `target`. See the module's words for the order.
-pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
+pub fn claim(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    issue: u64,
+    target: Target,
+) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
     let tracker = ctx.tracker()?;
     let detail = tracker.issue(repo, issue)?;
@@ -207,7 +212,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             },
         };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
-    let answered = match question::hold(ctx, issue)? {
+    let answered = match question::hold(ctx, shared, issue)? {
         Hold::Free => None,
         Hold::Waits(outcome) => return Ok(outcome),
         Hold::Answered(step) => Some(step),

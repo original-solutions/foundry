@@ -71,38 +71,24 @@ pub(super) struct Waited {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Told {
     waiting: Heads,
-    others: Heads,
     pub(super) changed: bool,
 }
 
 impl Told {
-    pub(super) fn of(waiting: Heads, others: Heads) -> Told {
+    pub(super) fn of(waiting: Heads) -> Told {
         Told {
             waiting,
-            others,
             changed: false,
         }
     }
 
-    pub(super) fn note(&mut self, waiting: Heads, others: Heads) {
-        let was = |run: &RunId, head: &String| {
-            self.waiting.get(run) == Some(head) || self.others.get(run) == Some(head)
-        };
-        let is = |run: &RunId, head: &String| {
-            waiting.get(run) == Some(head) || others.get(run) == Some(head)
-        };
-        let came = waiting.iter().any(|(run, head)| !was(run, head));
-        let went = self.waiting.iter().any(|(run, head)| !is(run, head));
-        let known = others
-            .iter()
-            .filter(|(run, head)| was(run, head))
-            .map(|(run, head)| (run.clone(), head.clone()))
-            .collect();
-        *self = Told {
-            changed: self.changed || came || went,
-            waiting,
-            others: known,
-        };
+    pub(super) fn note(&mut self, waiting: Heads) {
+        self.changed |= self.waiting != waiting;
+        self.waiting = waiting;
+    }
+
+    pub(super) fn merged(&mut self, run: &RunId) {
+        self.waiting.remove(run);
     }
 }
 
@@ -164,69 +150,34 @@ mod tests {
             .collect()
     }
 
-    fn after(told: &Told, waiting: &[(&str, &str)], others: &[(&str, &str)]) -> bool {
-        let mut told = told.clone();
-        told.note(heads(waiting), heads(others));
-        told.changed
+    #[test]
+    fn only_joining_leaving_or_a_new_head_is_a_reason_to_ask() {
+        for (what, waiting, reason) in [
+            ("nothing", &[("a", "1"), ("b", "1")][..], false),
+            ("one joined", &[("a", "1"), ("b", "1"), ("c", "1")], true),
+            ("one left", &[("a", "1")], true),
+            ("a new head", &[("a", "2"), ("b", "1")], true),
+        ] {
+            let mut told = Told::of(heads(&[("a", "1"), ("b", "1")]));
+            told.note(heads(waiting));
+            assert_eq!(told.changed, reason, "{what}");
+        }
     }
 
     #[test]
-    fn only_joining_leaving_or_a_new_head_is_a_reason_to_ask() {
-        let told = Told::of(heads(&[("a", "1"), ("b", "1")]), heads(&[("t", "1")]));
-        let same: &[(&str, &str)] = &[("a", "1"), ("b", "1")];
-        for (what, waiting, others, reason) in [
-            ("nothing", same, &[("t", "1")][..], false),
-            ("one tested has merged", same, &[], false),
-            (
-                "one moved into the window",
-                &[("b", "1")],
-                &[("a", "1")],
-                false,
-            ),
-            (
-                "one tested waits again",
-                &[("a", "1"), ("b", "1"), ("t", "1")],
-                &[],
-                false,
-            ),
-            (
-                "one joined",
-                &[("a", "1"), ("b", "1"), ("c", "1")],
-                &[("t", "1")],
-                true,
-            ),
-            ("one left", &[("a", "1")], &[("t", "1")], true),
-            ("a new head", &[("a", "2"), ("b", "1")], &[("t", "1")], true),
-        ] {
-            assert_eq!(after(&told, waiting, others), reason, "{what}");
-        }
+    fn one_that_merged_is_no_reason_to_ask() {
+        let mut told = Told::of(heads(&[("a", "1"), ("b", "1")]));
+        told.merged(&RunId::new("rawphp/softfac", u64::from(b'a'), 1).unwrap());
+        told.note(heads(&[("b", "1")]));
+        assert!(!told.changed);
     }
 
     #[test]
     fn a_reason_to_ask_lasts_until_the_next_question() {
-        let mut told = Told::of(heads(&[("a", "1")]), Heads::new());
-        told.note(heads(&[("a", "1"), ("b", "1")]), Heads::new());
-        told.note(heads(&[("a", "1")]), heads(&[("b", "1")]));
+        let mut told = Told::of(heads(&[("a", "1")]));
+        told.note(heads(&[("a", "1"), ("b", "1")]));
+        told.note(heads(&[("a", "1"), ("b", "1")]));
         assert!(told.changed);
-    }
-
-    #[test]
-    fn one_that_joined_or_changed_in_the_window_is_a_reason_once_it_waits() {
-        for (tested, waits) in [(&[][..], ("t", "1")), (&[("t", "1")], ("t", "2"))] {
-            let mut told = Told::of(heads(&[("a", "1")]), heads(tested));
-            told.note(heads(&[("a", "1")]), heads(&[waits]));
-            assert!(!told.changed, "{waits:?} is tested");
-            told.note(heads(&[("a", "1"), waits]), Heads::new());
-            assert!(told.changed, "{waits:?} waits");
-        }
-    }
-
-    #[test]
-    fn one_that_moved_into_the_window_and_merged_is_no_reason() {
-        let mut told = Told::of(heads(&[("a", "1"), ("b", "1")]), Heads::new());
-        told.note(heads(&[("b", "1")]), heads(&[("a", "1")]));
-        told.note(heads(&[("b", "1")]), Heads::new());
-        assert!(!told.changed);
     }
 
     #[test]

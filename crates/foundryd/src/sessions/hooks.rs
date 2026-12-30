@@ -4054,7 +4054,7 @@ mod tool_check {
     }
 
     pub(super) fn tree() -> Tree {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let (home, data) = (root.join("home"), root.join("data"));
         let clone = data.join("clones/p.git");

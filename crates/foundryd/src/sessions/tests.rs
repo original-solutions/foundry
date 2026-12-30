@@ -76,9 +76,6 @@ impl Fixture {
         Self::with_prefix(script, "fs").await
     }
 
-    /// `prefix` starts the data directory's name. A Unix socket path is at most about 100
-    /// bytes, which the system's own temporary folder on macOS would take most of, so the
-    /// folder is made under `/tmp`.
     async fn with_prefix(script: &str, prefix: &str) -> Self {
         Self::build(script, prefix, true).await
     }
@@ -115,7 +112,14 @@ impl Fixture {
         with_key: bool,
         seen: impl FnOnce(Arc<Kept<Arc<MemorySecrets>>>) -> Arc<dyn Secrets>,
     ) -> Self {
-        Self::build_in(script, prefix, with_key, seen, Path::new("/tmp")).await
+        Self::build_in(
+            script,
+            prefix,
+            with_key,
+            seen,
+            &crate::test_temp::test_temp_root(),
+        )
+        .await
     }
 
     async fn in_dir(script: &str, parent: &Path) -> Self {
@@ -7869,7 +7873,7 @@ mod codex_sessions {
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
-        use crate::factory::council::{FOLLOW_UP_LINE, SEAT_LINE};
+        use crate::factory::council::{SEAT_LINE, follow_up_line};
         use crate::factory::messages::Message;
         use crate::sessions::factory::CouncilStart;
 
@@ -7895,6 +7899,7 @@ mod codex_sessions {
                 provider: Provider::Codex,
                 project: ProjectId::random(),
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 model: MODEL.into(),
                 effort: "high".into(),
             };
@@ -8033,7 +8038,7 @@ mod codex_sessions {
             })
             .await;
 
-            let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
+            let next = Message::new(follow_up_line(3), "the second turn".to_owned());
             let sent_after = c.f.sessions.send_factory(id, next, None).await.unwrap();
             assert_eq!(sent_after, 1, "sent before the first prompt was taken");
 
@@ -8053,7 +8058,7 @@ mod codex_sessions {
                 .unwrap();
             assert_eq!(
                 typed,
-                FOLLOW_UP_LINE.replace("{body}", &sent.to_string_lossy())
+                follow_up_line(3).replace("{body}", &sent.to_string_lossy())
             );
         }
 
@@ -11500,7 +11505,7 @@ mod skills_hub {
          {
             let parent = tempfile::Builder::new()
                 .prefix("fl")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             std::fs::create_dir(parent.path().join("real")).unwrap();
             std::os::unix::fs::symlink(parent.path().join("real"), parent.path().join("l"))
@@ -19394,6 +19399,7 @@ mod grok_sessions {
                     provider: Provider::Grok,
                     project: self.project,
                     lens: CouncilLens::Correctness,
+                    label: "correctness".into(),
                     model: MODEL.into(),
                     effort: "high".into(),
                 };
