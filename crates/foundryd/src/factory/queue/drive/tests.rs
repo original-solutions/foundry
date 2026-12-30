@@ -22,6 +22,7 @@ mod asking;
 mod board_lines;
 mod building;
 mod cleaning;
+mod direct;
 mod failing;
 mod from_end_to_end;
 mod histories;
