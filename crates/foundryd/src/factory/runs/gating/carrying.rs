@@ -85,10 +85,6 @@ fn newest_round(events: &[RunEvent]) -> Option<(u32, usize)> {
     Some((newest, first))
 }
 
-pub(super) fn before_the_round(events: &[RunEvent]) -> Option<&[RunEvent]> {
-    newest_round(events).map(|(_, first)| &events[..first])
-}
-
 fn conflict_round(events: &[RunEvent]) -> Option<ConflictRound<'_>> {
     let (round, first) = newest_round(events)?;
     let (before, since) = events.split_at(first);

@@ -5,12 +5,12 @@ use crate::factory::config::Review;
 use crate::factory::github::fake::{FakeIssue, Op, approval_history};
 use crate::factory::github::read::{
     BranchRules, CheckState, CheckStatus, ChecksRule, LatestReview, MergedPull, RulesetView,
-    RunPull, Word, WordsRead, WorkflowRun,
+    RunPull, WorkflowRun,
 };
 use crate::factory::github::{FakeGitHub, Tracker};
 use crate::factory::ledger::steps::{Ruled, Ruling};
 use crate::factory::merged_hold::{self, Judged};
-use crate::factory::queue::entry::{Answer, Asked, Facts, Mode, Press, judge, project, read};
+use crate::factory::queue::entry::{Answer, Asked, Facts, Mode, judge, project, read};
 use crate::factory::worker::ReviewState;
 
 const PR: u64 = 12;
@@ -18,7 +18,6 @@ const RULESET: u64 = 7;
 const LINT: &str = "https://github.com/rawphp/softfac/actions/runs/1/job/1";
 const TEST: &str = "https://github.com/rawphp/softfac/actions/runs/2/job/2";
 const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
-const NO_FILES: &str = "unrecorded:files";
 
 fn config(more: &str) -> String {
     format!(
@@ -100,7 +99,7 @@ fn councilled() -> Flow {
 fn facts(rig: &Rig, run: &RunId) -> Facts {
     let ctx = rig.ctx();
     let project = project(&*rig.fake, REPO).unwrap();
-    let issue = rig.ledger.issue_events(REPO, run.issue()).unwrap();
+    let events = rig.ledger.read(run).unwrap();
     read(
         &*rig.fake,
         &project,
@@ -110,7 +109,7 @@ fn facts(rig: &Rig, run: &RunId) -> Facts {
             repo: REPO,
             pr: PR,
             run,
-            issue_events: &issue,
+            events: &events,
         },
     )
 }
@@ -129,23 +128,6 @@ fn keys(answer: Answer) -> Vec<String> {
         Answer::Held { holds } => holds.into_iter().map(|hold| hold.key).collect(),
         Answer::Out { why } => panic!("out: {why}"),
     }
-}
-
-fn wrote(flow: &Flow, words: &[(&str, &str)]) {
-    flow.rig.fake.put_instructor_words(
-        REPO,
-        PR,
-        WordsRead {
-            words: words
-                .iter()
-                .map(|(key, text)| Word {
-                    key: (*key).into(),
-                    text: (*text).into(),
-                })
-                .collect(),
-            ready_shown: true,
-        },
-    );
 }
 
 #[test]
@@ -184,10 +166,7 @@ fn a_head_review_gate_passed_is_read_with_a_shadow_and_without_one() {
     for review in ["review-gate", "shadow"] {
         on_github(&flow.rig.fake, review);
         let found = facts(&flow.rig, &flow.run);
-        let held = keys(judge(&found, Mode::Auto, None));
-        assert_eq!(held.len(), 2, "{review}: {held:?}");
-        assert!(held[0].starts_with("criterion:"), "{review}: {held:?}");
-        assert_eq!(held[1], NO_FILES, "{review}");
+        assert_eq!(judge(&found, Mode::Auto, None), Answer::In, "{review}");
     }
     on_file(&flow.rig.fake, "  review: council\n");
     assert_eq!(
@@ -226,20 +205,7 @@ fn what_github_says_of_the_pull_request_now_puts_it_out() {
         ),
         (
             |fake| fake.fail(Op::ReviewState, 1),
-            "the pull request's review threads could not be read",
-        ),
-        (
-            |fake| {
-                fake.put_review_state(
-                    REPO,
-                    PR,
-                    crate::factory::github::read::ReviewState {
-                        threads: vec![true, false],
-                        reviews: Vec::<LatestReview>::new(),
-                    },
-                );
-            },
-            "the pull request has an unresolved review thread",
+            "the pull request's reviews could not be read",
         ),
         (
             |fake| {
@@ -257,10 +223,6 @@ fn what_github_says_of_the_pull_request_now_puts_it_out() {
             },
             "a review requests changes",
         ),
-        (
-            |fake| fake.fail(Op::InstructorWords, 1),
-            "what the instructors wrote could not be read",
-        ),
     ];
     for (change, why) in cases {
         let flow = councilled();
@@ -276,7 +238,6 @@ fn the_first_read_github_fails_is_kept_beside_the_facts() {
         Op::PullToMerge,
         Op::Issue,
         Op::ReviewState,
-        Op::InstructorWords,
     ] {
         let flow = councilled();
         assert_eq!(facts(&flow.rig, &flow.run).fault(), None);
@@ -305,56 +266,7 @@ fn a_head_pushed_after_the_gate_is_out() {
 }
 
 #[test]
-fn a_ruling_in_an_earlier_run_of_the_same_pull_request_holds_it() {
-    let flow = begin(Review::Council);
-    let ruling = Step::RulingSaved {
-        k: 1,
-        comment: Some("1".into()),
-        rulings: vec![Ruling {
-            id: "c1".into(),
-            ruling: Ruled::Wrong,
-            reason: "not a bug".into(),
-        }],
-    };
-    flow.rig.step(&flow.run, &ruling.to_string());
-    let first = flow.run.clone();
-    let mut flow = flow.second_run(HEAD);
-    assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
-    on_github(&flow.rig.fake, "council");
-    let key = format!("ruling:{first}:1:c1");
-    assert_eq!(keys(auto(&flow)), std::slice::from_ref(&key));
-    let found = facts(&flow.rig, &flow.run);
-    let press = Press {
-        head: HEAD.into(),
-        waives: vec![key],
-    };
-    assert_eq!(judge(&found, Mode::Auto, Some(&press)), Answer::In);
-}
-
-#[test]
-fn a_decision_and_a_body_edit_hold_the_pull_request_each_with_its_own_key() {
-    let flow = councilled();
-    wrote(
-        &flow,
-        &[
-            ("comment:5@one", "A decision was posted."),
-            ("body:8@two", "An instructor edited the issue."),
-        ],
-    );
-    assert_eq!(keys(auto(&flow)), ["comment:5@one", "body:8@two"]);
-    let asked: Vec<_> = flow
-        .rig
-        .fake
-        .calls()
-        .into_iter()
-        .filter(|(op, _)| *op == Op::InstructorWords)
-        .collect();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].1, format!("{ISSUE} {PR} foundry-director"));
-}
-
-#[test]
-fn the_next_pull_request_of_an_issue_an_instructor_edited_after_the_first_merged_is_held() {
+fn the_next_pull_request_of_an_issue_an_instructor_edited_after_the_first_merged_is_in() {
     const EARLIER: u64 = 11;
     const FIRST_READY: &str = "2026-10-04T10:00:00Z";
     const MERGED: &str = "2026-10-04T11:00:00Z";
@@ -397,28 +309,138 @@ fn the_next_pull_request_of_an_issue_an_instructor_edited_after_the_first_merged
 
     history(&[(EDITED, "foundry-director")]);
     assert_eq!(merged_hold(), Judged::Clear);
-    let key = format!("body:{ISSUE}@{EDITED}");
-    assert_eq!(keys(auto(&flow)), std::slice::from_ref(&key));
-    let press = Press {
-        head: HEAD.into(),
-        waives: vec![key],
-    };
-    let found = facts(&flow.rig, &flow.run);
-    assert_eq!(judge(&found, Mode::Auto, Some(&press)), Answer::In);
+    assert_eq!(auto(&flow), Answer::In);
 }
 
-#[test]
-fn a_merge_block_with_a_problem_and_a_protected_path_of_the_project_hold_it() {
-    let flow = councilled();
-    on_file(
-        &flow.rig.fake,
-        "  review: council\n  merge: { protected: [src] }\n",
-    );
-    assert_eq!(keys(auto(&flow)), ["path:src/lib.rs"]);
-    on_file(&flow.rig.fake, "  review: council\n  merge: 5\n");
-    let held = keys(auto(&flow));
-    assert_eq!(held.len(), 1);
-    assert!(held[0].starts_with("merge-block:"), "{held:?}");
+mod what_no_longer_waits_for_a_person {
+    use super::*;
+    use crate::factory::github::read::{Feedback, FeedbackKind};
+
+    const TOLD: &str = "foundry-director";
+    const READY: &str = "2026-10-04T10:00:00Z";
+    const LATER: &str = "2026-10-04T12:00:00Z";
+
+    type Change = fn(&Flow);
+
+    fn wrote(kind: FeedbackKind, id: &str, body: &str) -> Feedback {
+        Feedback {
+            id: id.into(),
+            author: TOLD.into(),
+            kind,
+            created_at: LATER.into(),
+            body: body.into(),
+            inline: vec![],
+            inline_unread: 0,
+        }
+    }
+
+    fn decision() -> Feedback {
+        let body = "<!-- foundry-decision 8-1 -->\nThe finding does not stand.";
+        wrote(FeedbackKind::PrComment, "pr-comment:4", body)
+    }
+
+    const CHANGES: [(&str, Change); 10] = [
+        ("a person's decision", |flow| {
+            flow.rig.fake.set_feedback(REPO, PR, vec![decision()]);
+        }),
+        (
+            "an instructor's comments and review, and a decision",
+            |flow| {
+                let approved = FeedbackKind::Review {
+                    state: "APPROVED".into(),
+                };
+                let written = vec![
+                    wrote(FeedbackKind::PrComment, "pr-comment:1", "Looks odd."),
+                    wrote(approved, "review:2", "Read it."),
+                    wrote(
+                        FeedbackKind::IssueComment,
+                        "issue-comment:3",
+                        "One more thing.",
+                    ),
+                    decision(),
+                ];
+                flow.rig.fake.set_feedback(REPO, PR, written);
+            },
+        ),
+        ("edits of the issue after its first ready", |flow| {
+            let edits = [(LATER, TOLD), ("2026-10-04T13:00:00Z", TOLD)];
+            let history = approval_history(READY, "tom", &edits);
+            flow.rig.fake.set_history(REPO, ISSUE, history);
+        }),
+        ("a history with no first ready", |flow| {
+            let mut history = approval_history(READY, "tom", &[]);
+            history.timeline_items.total_count = 0;
+            history.timeline_items.nodes.clear();
+            flow.rig.fake.set_history(REPO, ISSUE, history);
+        }),
+        ("a protected path", |flow| {
+            let protects = "  review: council\n  merge: { protected: [src] }\n";
+            on_file(&flow.rig.fake, protects);
+        }),
+        ("a problem in the merge block", |flow| {
+            on_file(&flow.rig.fake, "  review: council\n  merge: 5\n");
+        }),
+        ("a criterion that needs a person", |flow| {
+            let needs = r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person opens the page"}]"#;
+            flow.rig.step(&flow.run, needs);
+        }),
+        ("a receipt that cannot be read", |flow| {
+            flow.rig
+                .step(&flow.run, "gate-receipt-needs-person 1 not json");
+        }),
+        ("a finding a ruling settled", |flow| {
+            let ruling = Step::RulingSaved {
+                k: 1,
+                comment: Some("1".into()),
+                rulings: vec![Ruling {
+                    id: "c1".into(),
+                    ruling: Ruled::Wrong,
+                    reason: "not a bug".into(),
+                }],
+            };
+            flow.rig.step(&flow.run, &ruling.to_string());
+        }),
+        ("open review threads", |flow| {
+            flow.rig.fake.put_review_state(
+                REPO,
+                PR,
+                crate::factory::github::read::ReviewState {
+                    threads: vec![true, false],
+                    reviews: Vec::new(),
+                },
+            );
+        }),
+    ];
+
+    #[test]
+    fn each_alone_leaves_it_in() {
+        for (what, change) in CHANGES {
+            let flow = councilled();
+            change(&flow);
+            assert_eq!(auto(&flow), Answer::In, "{what}");
+        }
+    }
+
+    #[test]
+    fn all_together_leave_it_in_and_under_press_it_waits_only_for_the_press() {
+        let flow = councilled();
+        for (_, change) in CHANGES {
+            change(&flow);
+        }
+        assert_eq!(auto(&flow), Answer::In);
+        let found = facts(&flow.rig, &flow.run);
+        assert_eq!(keys(judge(&found, Mode::Press, None)), ["press"]);
+    }
+
+    #[test]
+    fn a_ruling_in_an_earlier_run_of_the_same_pull_request_leaves_it_in() {
+        let flow = begin(Review::Council);
+        CHANGES[8].1(&flow);
+        let mut flow = flow.second_run(HEAD);
+        assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+        on_github(&flow.rig.fake, "council");
+        assert_eq!(auto(&flow), Answer::In);
+    }
 }
 
 #[test]

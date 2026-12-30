@@ -3,7 +3,7 @@ use super::*;
 use crate::factory::github::fake::FakeMerge;
 use crate::factory::github::read::{IssueSnapshot, SnapshotIssue};
 
-const FACTS: [Op; 3] = [Op::ReviewState, Op::InstructorWords, Op::PullToMerge];
+const FACTS: [Op; 2] = [Op::ReviewState, Op::PullToMerge];
 
 fn asked(queue: &Queue) -> Vec<usize> {
     FACTS.iter().map(|op| queue.calls(*op).len()).collect()

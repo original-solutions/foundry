@@ -198,10 +198,6 @@ pub struct ReviewRead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff_facts: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub diff_facts_failed: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted: Option<bool>,
 }
 
@@ -210,8 +206,6 @@ impl From<ReviewState> for ReviewRead {
         Self {
             state,
             why: None,
-            diff_facts: None,
-            diff_facts_failed: String::new(),
             posted: None,
         }
     }
@@ -5487,56 +5481,23 @@ mod tests {
                 );
             }
 
-            mod review_facts {
+            mod posted {
                 use super::*;
 
                 #[test]
-                fn a_read_carries_its_facts_or_the_reason_and_an_older_answer_has_neither() {
-                    let kept = ReviewRead {
-                        diff_facts: Some(String::new()),
-                        ..ReviewRead::from(ReviewState::Done)
-                    };
-                    assert_eq!(
-                        serde_json::to_value(&kept).unwrap(),
-                        serde_json::json!({"state": "done", "diff_facts": ""})
-                    );
-                    let failed = ReviewRead {
-                        diff_facts_failed: "the copy is shallow".into(),
-                        ..ReviewRead::from(ReviewState::Done)
-                    };
-                    assert_eq!(
-                        serde_json::to_value(&failed).unwrap(),
+                fn an_older_workers_answer_with_its_diff_facts_is_read_without_them() {
+                    for older in [
+                        serde_json::json!({"state": "done", "diff_facts": "3a00"}),
                         serde_json::json!({
                             "state": "done",
                             "diff_facts_failed": "the copy is shallow"
-                        })
-                    );
-                    for read in [kept, failed] {
-                        let sent = serde_json::to_value(&read).unwrap();
-                        assert_eq!(serde_json::from_value::<ReviewRead>(sent).unwrap(), read);
+                        }),
+                    ] {
+                        assert_eq!(
+                            serde_json::from_value::<ReviewRead>(older).unwrap(),
+                            ReviewRead::from(ReviewState::Done)
+                        );
                     }
-                    let older: ReviewRead =
-                        serde_json::from_value(serde_json::json!({"state": "done"})).unwrap();
-                    assert_eq!(older.diff_facts, None);
-                    assert_eq!(older.diff_facts_failed, "");
-                }
-
-                #[test]
-                fn a_running_read_says_when_its_round_has_posted_and_an_older_answer_does_not() {
-                    let posted = ReviewRead {
-                        posted: Some(true),
-                        ..ReviewRead::from(ReviewState::Running)
-                    };
-                    let sent = serde_json::to_value(&posted).unwrap();
-                    assert_eq!(
-                        sent,
-                        serde_json::json!({"state": "running", "posted": true})
-                    );
-                    assert_eq!(serde_json::from_value::<ReviewRead>(sent).unwrap(), posted);
-                    let older = serde_json::json!({"state": "running"});
-                    let read: ReviewRead = serde_json::from_value(older.clone()).unwrap();
-                    assert_eq!(read.posted, None);
-                    assert_eq!(serde_json::to_value(&read).unwrap(), older);
                 }
 
                 #[test]

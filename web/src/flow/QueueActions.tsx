@@ -20,6 +20,15 @@ const placed = (place: number | undefined) => (place === undefined ? undefined :
 
 const withReason = (words: string, why: string | undefined, by: string) => (why ? `${words}${by}${why}` : words);
 
+const besidePress = (holds: QueueHold[]) => holds.filter((hold) => hold.key !== "press");
+
+const textOf = (holds: QueueHold[]) => holds.map((hold) => hold.text).join(" ");
+
+function personLine(holds: QueueHold[]): string {
+  const others = besidePress(holds);
+  return holds.length > 0 && others.length === 0 ? textOf(holds) : withReason("Waits for you", textOf(others), ": ");
+}
+
 function lineOf(queue: RunQueue): string {
   switch (queue.state) {
     case "testing":
@@ -27,7 +36,7 @@ function lineOf(queue: RunQueue): string {
     case "waiting":
       return withReason(placed(queue.place) ?? "In the queue", queue.why, " · ");
     case "person":
-      return withReason("Waits for you", (queue.holds ?? []).map((hold) => hold.text).join(" "), ": ");
+      return personLine(queue.holds ?? []);
     case "out":
       return withReason("Not in the queue", queue.why, ": ");
     case "unknown":
@@ -67,6 +76,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, conflict = fals
     forgetNow(client, mutationKey);
     send.mutate({ act, seen });
   };
+  const through = besidePress(asking?.holds ?? []);
   const marked = queue.next === true || did("next");
   return (
     <div className="flex flex-col gap-1 pt-1">
@@ -111,9 +121,9 @@ export function QueueActions({ run, queue, url, pr, title, peek, conflict = fals
       {resolves && <ResolveRefusal run={run} />}
       {asking && (
         <Modal open onOpenChange={(open) => !open && setAsking(undefined)} title={`Add PR #${pr} to the queue?`} description={title} wide>
-          {asking.holds.length > 0 && (
+          {through.length > 0 && (
             <ul aria-label="What this lets through" className="mt-3 flex list-disc flex-col gap-1 pl-5 text-sm wrap-anywhere text-neutral-200">
-              {asking.holds.map((hold) => (
+              {through.map((hold) => (
                 <li key={hold.key}>{hold.text}</li>
               ))}
             </ul>

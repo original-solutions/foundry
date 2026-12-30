@@ -123,11 +123,11 @@ The same run also hung when it kept its database inside the worktree, and nobody
 
 ## Beside the merge queue
 
-The merge queue spec is #2227. The council has not voted on this section.
+The merge queue spec is #2227. The council has not voted on this section. Since [ADR 0181](../adr/0181-a-merge-queue-on-automatic-asks-nobody.md), a ruling, a **Continue** and an edit of the issue hold no pull request in the queue, in either mode.
 
-- **B3 relies on a hold.** B3 makes `wrong` rulings more common. Today [council.md](council.md) CN8, 4 keeps the factory from merging a pull request with a settled finding, and the queue's `auto` drops that condition. So under `auto`, a pull request with a finding a ruling settled waits for a person's press. No project turns `auto` on without that hold.
-- **Continue is a person's words.** A named Director login may not be an instructor (director.md, D10), so a hold that looks for an instructor's words would miss it. The queue reads B2a's marker, and the pull request waits for a press.
-- **B6.** The body edit that reopens an issue also holds its pull request (ADR 0148), so each one waits for a press. That is intended.
+- **B3 has no hold in the queue.** B3 makes `wrong` rulings more common. [council.md](council.md) CN8, 4 keeps `autonomy: merge` from merging a pull request with a settled finding. The queue does not read rulings, so under `auto` a pull request with a finding a ruling settled merges with no press (ADR 0181). A project that wants a person before each merge uses `press`.
+- **Continue is a person's words.** The queue reads no one's words and not B2a's marker, so a **Continue** does not make the pull request wait for a press (ADR 0181).
+- **B6.** The body edit that reopens an issue holds its pull request under `autonomy: merge` only (ADR 0148). In the queue it holds nothing (ADR 0181).
 - **B1.** A retry is a new run on the same pull request. The queue sends a pull request back for every conflict and keeps no count ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)), so a retry changes nothing there.
 - **A1 picks the reviewer only.** Automatic merging goes through the queue, not `autonomy: merge`.
 - **A2.** A required check that runs only on pull requests is enough for the queue, which merges on the checks of the pull request's own head ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)).
@@ -164,7 +164,7 @@ The merge queue spec is #2227. The council has not voted on this section.
 
 ## Risks
 
-- **A `wrong` ruling settles something that mattered.** The reason is on the pull request, the new head is still reviewed, and the hold above keeps a person before the merge under `auto`.
+- **A `wrong` ruling settles something that mattered.** The reason is on the pull request, the new head is still reviewed, and a project that wants a person before each merge sets the queue to `press`. Under `auto` nothing about the ruling waits for a person (ADR 0181).
 - **B2 improves nothing the main measure sees.** An answered question is a person touching the issue. That is why questions have their own measure.
 - **Allowed machines hides work.** An issue that waits is not stuck. The unclaimed count is there for it.
 - **B6 stops a second build somebody wanted.** One had only comments and no body edit. It would now need one edit, and the comment says so.

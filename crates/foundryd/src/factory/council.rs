@@ -2059,13 +2059,19 @@ fn condition_10(facts: &MergeFacts) -> Condition {
     reviews_condition(facts.unresolved_threads, facts.changes_requested)
 }
 
-pub fn reviews_condition(threads: Option<u32>, changes_requested: Option<u32>) -> Condition {
-    match (threads, changes_requested) {
-        (None, _) => unread(WHAT_THREADS),
-        (Some(threads), _) if threads > 0 => fail(UNRESOLVED_THREAD),
-        (_, None) => unread(WHAT_REVIEWS),
-        (_, Some(reviews)) if reviews > 0 => fail(CHANGES_REQUESTED),
-        _ => Condition::Holds,
+fn reviews_condition(threads: Option<u32>, changes_requested: Option<u32>) -> Condition {
+    match threads {
+        None => unread(WHAT_THREADS),
+        Some(threads) if threads > 0 => fail(UNRESOLVED_THREAD),
+        Some(_) => changes_condition(changes_requested),
+    }
+}
+
+pub fn changes_condition(changes_requested: Option<u32>) -> Condition {
+    match changes_requested {
+        None => unread(WHAT_REVIEWS),
+        Some(reviews) if reviews > 0 => fail(CHANGES_REQUESTED),
+        Some(_) => Condition::Holds,
     }
 }
 
@@ -2160,12 +2166,12 @@ pub fn decide(facts: &MergeFacts) -> Decision {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Touch {
+enum Touch {
     Path(String),
     Link(String),
 }
 
-pub fn is_protected_path(path: &str, prefixes: &[String]) -> bool {
+fn is_protected_path(path: &str, prefixes: &[String]) -> bool {
     let lower = path.to_lowercase();
     let segments: Vec<&str> = lower.split('/').collect();
     if segments
@@ -2187,7 +2193,7 @@ fn is_link_mode(mode: &str) -> bool {
     mode == "120000" || mode == "160000"
 }
 
-pub fn touched(files: &[FileFact], prefixes: &[String]) -> Vec<Touch> {
+fn touched(files: &[FileFact], prefixes: &[String]) -> Vec<Touch> {
     let mut found = Vec::new();
     for file in files {
         let old = Some(&file.old_path).filter(|old| **old != file.new_path);

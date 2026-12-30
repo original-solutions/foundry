@@ -9,7 +9,6 @@ use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
 
-use super::diff_facts::{self, FACTS_LIMIT};
 use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
@@ -366,25 +365,15 @@ impl Phase {
 struct Progress {
     phase: Phase,
     why: Option<String>,
-    facts: Option<Result<String, String>>,
-    posted: Option<bool>,
+    unposted: bool,
 }
 
 impl Progress {
     fn read(&self) -> ReviewRead {
-        let (diff_facts, failed) = match self.facts.clone() {
-            Some(Ok(facts)) => (Some(facts), None),
-            Some(Err(why)) => (None, Some(why)),
-            None => (None, None),
-        };
         ReviewRead {
             state: self.phase.state(),
             why: self.why.clone(),
-            diff_facts,
-            diff_facts_failed: failed.unwrap_or_default(),
-            posted: self
-                .posted
-                .filter(|posted| !posted || self.phase != Phase::Done),
+            posted: self.unposted.then_some(false),
         }
     }
 }
@@ -397,7 +386,6 @@ pub(crate) struct Rounds {
     limit: Duration,
     nudge_every: Duration,
     look_every: Duration,
-    facts_limit: usize,
 }
 
 impl Rounds {
@@ -409,7 +397,6 @@ impl Rounds {
             limit: REVIEW_LIMIT,
             nudge_every: NUDGE_EVERY,
             look_every: LOOK_EVERY,
-            facts_limit: FACTS_LIMIT,
         }
     }
 
@@ -453,8 +440,7 @@ impl Rounds {
         let progress = Arc::new(Mutex::new(Progress {
             phase: Phase::Preparing,
             why: None,
-            facts: None,
-            posted: None,
+            unposted: false,
         }));
         let held = progress.clone();
         self.jobs.begin(workspace, key, held, |stopped| {
@@ -471,7 +457,6 @@ impl Rounds {
                 limit: self.limit,
                 nudge_every: self.nudge_every,
                 look_every: self.look_every,
-                facts_limit: self.facts_limit,
             }))
         });
     }
@@ -490,7 +475,6 @@ struct Job {
     limit: Duration,
     nudge_every: Duration,
     look_every: Duration,
-    facts_limit: usize,
 }
 
 impl Job {
@@ -498,27 +482,14 @@ impl Job {
         lock(&self.progress).phase = phase;
     }
 
-    fn posted(&self, posted: bool) {
-        lock(&self.progress).posted = Some(posted);
+    fn unposted(&self) {
+        lock(&self.progress).unposted = true;
     }
 
     fn ends(&self, phase: Phase, why: &str) {
         let mut progress = lock(&self.progress);
         progress.phase = phase;
         progress.why = Some(why.to_owned());
-        progress.facts = None;
-    }
-
-    async fn reviewed(&self, folder: &Folder, worktree: &Path) {
-        let (base, head) = (&self.review.base_sha, &self.review.head);
-        if !base.is_empty()
-            && has_verdict(plain_file(worktree, REVIEW_RESULT, SEEN_CAP).ok().as_ref())
-        {
-            let copy = folder.facts();
-            let facts = diff_facts::of(&copy, worktree, base, head, self.facts_limit).await;
-            lock(&self.progress).facts = Some(facts);
-        }
-        self.set(Phase::Done);
     }
 }
 
@@ -593,13 +564,12 @@ async fn run(job: Job) {
     let wrote = wrote_its_result(prepared);
     if prepared != Some(0) && !(wrote && has_verdict(result.as_ref())) {
         if result.is_some() && !wrote {
-            job.posted(false);
+            job.unposted();
         }
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     if result.is_some() {
-        job.posted(true);
-        return job.reviewed(&folder, &worktree).await;
+        return job.set(Phase::Done);
     }
     let pinned = match Pinned::read(&worktree).await {
         Ok(pinned) => pinned,
@@ -683,8 +653,10 @@ async fn run(job: Job) {
     }
     job.set(Phase::Posting);
     let post = child(&program, "post", &worktree, tree, &env).await;
-    job.posted(wrote_its_result(post));
-    job.reviewed(&folder, &worktree).await;
+    if !wrote_its_result(post) {
+        job.unposted();
+    }
+    job.set(Phase::Done);
 }
 
 async fn sweep(reviews: PathBuf) {
@@ -711,10 +683,6 @@ impl Folder {
 
     fn tree(&self) -> PathBuf {
         self.0.join("tree")
-    }
-
-    fn facts(&self) -> PathBuf {
-        self.0.join("facts")
     }
 }
 
@@ -916,7 +884,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-pub(super) mod tests {
+mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -2120,7 +2088,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::api) mod review_facts {
+    mod posted {
         use super::*;
         use crate::factory::worker::ReviewRead;
 
@@ -2184,68 +2152,16 @@ pub(super) mod tests {
             ended(rig, head).await
         }
 
-        pub(in crate::api) async fn of_a_passed_round(
-            repo: &Path,
-            base: &str,
-            head: &str,
-        ) -> ReviewRead {
-            let rig = Rig::new(0);
-            let from = repo.to_str().unwrap();
-            git(&rig.host.worktree, &["clone", "-q", from, "."]);
-            reviewed(&rig, base, head, Some(&verdict("done", head))).await
-        }
-
-        fn failed(why: &str) -> ReviewRead {
-            ReviewRead {
-                diff_facts_failed: why.to_owned(),
-                ..ReviewRead::from(ReviewState::Done)
-            }
-        }
-
-        fn paths(read: &ReviewRead) -> Vec<String> {
-            assert_eq!(read.diff_facts_failed, "");
-            let raw = foundry_proto::hex::decode(read.diff_facts.as_deref().unwrap()).unwrap();
-            crate::factory::council::diff_facts(&raw)
-                .unwrap()
-                .into_iter()
-                .map(|fact| fact.new_path)
-                .collect()
-        }
-
         #[tokio::test]
-        async fn a_round_that_ends_with_a_verdict_answers_the_facts_of_the_diff_it_reviewed() {
+        async fn a_round_that_ends_with_a_verdict_answers_that_it_is_done_and_no_more() {
             for status in ["done", "open"] {
                 let rig = Rig::new(0);
                 let (base, head) = committed(&rig);
-                let read = reviewed(&rig, &base, &head, Some(&verdict(status, &head))).await;
-                assert_eq!(read.state, ReviewState::Done);
-                assert_eq!(read.why, None);
-                assert_eq!(paths(&read), ["b.rs"], "{status}");
-            }
-        }
-
-        #[tokio::test]
-        async fn a_round_that_prepare_ends_with_a_verdict_answers_its_facts_too() {
-            for exit in [0, 14] {
-                let rig = Rig::new(exit);
-                let (base, head) = committed(&rig);
-                rig.write(REVIEW_RESULT, &verdict("done", &head));
-                begin(&rig, &base, &head);
-                assert_eq!(paths(&ended(&rig, &head).await), ["b.rs"], "{exit}");
-                assert_eq!(rig.log().len(), 1);
-            }
-        }
-
-        async fn read_as_posted_before_done(rig: &Rig, head: &str) -> bool {
-            let mut posted = false;
-            loop {
-                let read = rig.rounds.read(rig.workspace, head);
-                match read.state {
-                    ReviewState::Running => posted |= read.posted == Some(true),
-                    ReviewState::Done => return posted,
-                    other => panic!("the round ended {other:?}"),
-                }
-                tokio::task::yield_now().await;
+                assert_eq!(
+                    reviewed(&rig, &base, &head, Some(&verdict(status, &head))).await,
+                    ReviewRead::from(ReviewState::Done),
+                    "{status}"
+                );
             }
         }
 
@@ -2316,7 +2232,7 @@ pub(super) mod tests {
         }
 
         #[tokio::test]
-        async fn a_verdict_the_session_writes_while_review_runs_is_not_read_as_posted() {
+        async fn a_verdict_the_session_writes_while_review_runs_leaves_the_round_running() {
             let rig = Rig::new(0);
             let (base, head) = committed(&rig);
             begin(&rig, &base, &head);
@@ -2328,34 +2244,6 @@ pub(super) mod tests {
             );
             rig.release();
             ended(&rig, &head).await;
-        }
-
-        #[tokio::test]
-        async fn a_round_is_read_as_posted_while_its_facts_are_read_only_when_post_wrote_the_result()
-         {
-            for (code, posted) in [(0, true), (10, true), (15, true), (2, false), (9, false)] {
-                let rig = Rig::new(0);
-                post_exits(&rig, code);
-                let (base, head) = committed(&rig);
-                begin(&rig, &base, &head);
-                rig.until_reviewing().await;
-                rig.write(REVIEW_RESULT, &verdict("done", &head));
-                rig.release();
-                assert_eq!(
-                    read_as_posted_before_done(&rig, &head).await,
-                    posted,
-                    "post exited {code}"
-                );
-            }
-        }
-
-        #[tokio::test]
-        async fn a_round_that_prepare_found_posted_is_read_as_posted_while_its_facts_are_read() {
-            let rig = Rig::new(0);
-            let (base, head) = committed(&rig);
-            rig.write(REVIEW_RESULT, &verdict("done", &head));
-            begin(&rig, &base, &head);
-            assert!(read_as_posted_before_done(&rig, &head).await);
         }
 
         fn prepare_ends(rig: &Rig, last: &str) {
@@ -2420,7 +2308,7 @@ pub(super) mod tests {
         }
 
         #[tokio::test]
-        async fn a_failing_round_that_prepare_replayed_is_read_as_posted() {
+        async fn a_failing_round_that_prepare_replayed_says_nothing_about_posting() {
             let rig = Rig::new(0);
             prepare_ends(&rig, "exit 14");
             let (base, head) = committed(&rig);
@@ -2428,11 +2316,10 @@ pub(super) mod tests {
             begin(&rig, &base, &head);
             let read = ended(&rig, &head).await;
             assert_eq!((read.why, read.posted), (None, None));
-            assert!(read.diff_facts.is_some());
         }
 
         #[tokio::test]
-        async fn a_round_with_no_verdict_answers_neither_facts_nor_a_reason() {
+        async fn a_round_with_no_verdict_answers_that_it_is_done_and_no_more() {
             for result in [None, Some(format!("commit: {HEAD}\nexit: 9\n"))] {
                 let rig = Rig::new(0);
                 let (base, head) = committed(&rig);
@@ -2441,55 +2328,6 @@ pub(super) mod tests {
                     ReviewRead::from(ReviewState::Done)
                 );
             }
-        }
-
-        #[tokio::test]
-        async fn a_round_whose_facts_cannot_be_read_is_still_done_and_says_why() {
-            let rig = Rig::new(0);
-            let (_, head) = committed(&rig);
-            let text = verdict("done", &head);
-            assert_eq!(
-                reviewed(&rig, OTHER, &head, Some(&text)).await,
-                failed("the copy's git fetch failed")
-            );
-        }
-
-        #[tokio::test]
-        async fn a_round_with_no_base_commit_has_no_diff_so_it_answers_neither() {
-            let rig = Rig::new(0);
-            let (_, head) = committed(&rig);
-            assert_eq!(
-                reviewed(&rig, "", &head, Some(&verdict("done", &head))).await,
-                ReviewRead::from(ReviewState::Done)
-            );
-        }
-
-        #[tokio::test]
-        async fn facts_over_the_limit_are_a_reason_and_the_round_is_still_done() {
-            let mut rig = Rig::new(0);
-            rig.rounds.facts_limit = 8;
-            let (base, head) = committed(&rig);
-            let text = verdict("done", &head);
-            assert_eq!(
-                reviewed(&rig, &base, &head, Some(&text)).await,
-                failed("the diff facts are over 0 KiB")
-            );
-        }
-
-        #[tokio::test]
-        async fn the_private_copy_goes_with_the_rounds_folder() {
-            let rig = Rig::new(0);
-            let (base, head) = committed(&rig);
-            let read = reviewed(&rig, &base, &head, Some(&verdict("done", &head))).await;
-            assert_eq!(paths(&read), ["b.rs"]);
-            let mine = rig.host.reviews.join(rig.workspace.to_string());
-            for _ in 0..1_000 {
-                if std::fs::read_dir(&mine).unwrap().next().is_none() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            panic!("the round's folder was never removed");
         }
     }
 

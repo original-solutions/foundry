@@ -878,7 +878,7 @@ function MergeQueueBlock({
           <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Merge queue</h4>
           <Row
             label="Mode"
-            help="When I press: only a person's press adds a pull request to the queue. Automatic: a ready pull request joins by itself."
+            help="When I press: only a person's press adds a pull request to the queue. Automatic: a pull request that passed its gate and its review joins by itself."
             htmlFor={`${id}-mode`}
             {...marksOf(modeKey)}
             note={
@@ -887,7 +887,7 @@ function MergeQueueBlock({
                 {gate.refused !== "" && <p className="mt-1 text-xs text-amber-300">{gate.refused}</p>}
                 {mode === "auto" && (
                   <p className="mt-1 text-xs text-neutral-400">
-                    Still waits for a person: a protected path, a criterion that needs a person, an instructor&apos;s words, and a finding settled by a ruling.
+                    Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.
                   </p>
                 )}
                 {noteFor(modeKey)}

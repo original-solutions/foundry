@@ -9,7 +9,7 @@ use super::*;
 use crate::factory::council;
 use crate::factory::github::fake::{FakeGitHub, Stopped};
 use crate::factory::github::read::Mergeable;
-use crate::factory::github::{Actor, LatestReview, ReviewState, SquashMerge, Word, WordsRead};
+use crate::factory::github::{Actor, LatestReview, ReviewState, SquashMerge};
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
 use crate::factory::queue_records::OUT_LABEL;
@@ -151,7 +151,7 @@ fn pull_becomes(fake: &FakeGitHub, pr: u64, change: fn(&mut FakePull)) {
     fake.put_pull(REPO, pull);
 }
 
-const CONDITIONS: [(&str, Op, Change); 23] = [
+const CONDITIONS: [(&str, Op, Change); 20] = [
     ("the default branch", Op::DefaultBranch, |fake, _| {
         fake.put_file(REPO, CONFIG_PATH, MOVED, CONFIG);
         fake.set_tip(REPO, "trunk", MOVED);
@@ -208,24 +208,6 @@ const CONDITIONS: [(&str, Op, Change); 23] = [
             url: Some(lint(pr)),
         };
         fake.put_actions_checks(REPO, &head(pr), vec![failed]);
-    }),
-    ("its review threads", Op::ReviewState, |fake, pr| {
-        let open = ReviewState {
-            threads: vec![false],
-            reviews: Vec::new(),
-        };
-        fake.put_review_state(REPO, pr, open);
-    }),
-    ("an instructor's words", Op::InstructorWords, |fake, pr| {
-        let word = Word {
-            key: "comment:1".into(),
-            text: "An instructor commented on it.".into(),
-        };
-        let words = WordsRead {
-            words: vec![word],
-            ready_shown: true,
-        };
-        fake.put_instructor_words(REPO, pr, words);
     }),
     ("its issue", Op::Issue, |fake, pr| {
         fake.set_closed(REPO, issue_of(pr), true);
@@ -287,17 +269,6 @@ const CONDITIONS: [(&str, Op, Change); 23] = [
         };
         fake.put_review_state(REPO, pr, asks);
     }),
-    (
-        "whether its words can be dated",
-        Op::InstructorWords,
-        |fake, pr| {
-            let words = WordsRead {
-                words: Vec::new(),
-                ready_shown: false,
-            };
-            fake.put_instructor_words(REPO, pr, words);
-        },
-    ),
 ];
 
 const FRONTS: [(fn() -> Queue, u64); 3] = [(alone, 12), (first, 12), (second, 13)];
@@ -422,7 +393,7 @@ fn step(text: impl Into<String>) -> Event {
     Event::StepChanged { step: text.into() }
 }
 
-const RECORDED: [(&str, RunChange, &str); 9] = [
+const RECORDED: [(&str, RunChange, &str); 5] = [
     (
         "the run is building again",
         |_| Event::StateChanged {
@@ -462,39 +433,6 @@ const RECORDED: [(&str, RunChange, &str); 9] = [
         },
         "the project's review has not passed the head",
     ),
-    (
-        "its reviewed files cannot be read",
-        |_| {
-            step(format!(
-                "council-ended 2 {}",
-                COUNCIL.replacen("3a31", "3a", 1)
-            ))
-        },
-        "The files its review read could not be read.",
-    ),
-    (
-        "a criterion needs a person",
-        |_| {
-            step(
-                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person opens the page"}]"#,
-            )
-        },
-        "The criterion \"It works.\" needs a person: a person opens the page",
-    ),
-    (
-        "its criteria cannot be read",
-        |_| step("gate-receipt-needs-person 1 not json"),
-        "The criteria that need a person could not be read.",
-    ),
-    (
-        "a ruling settled a finding",
-        |_| {
-            step(
-                r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
-            )
-        },
-        "Ruling 1 of attempt 1 settled the finding F1.",
-    ),
 ];
 
 #[test]
@@ -514,6 +452,51 @@ fn a_run_record_that_changes_just_before_it_is_read_again_stops_the_send() {
             let steps = queue.steps(pr);
             assert!(steps.contains(&left), "{what}: {steps:?}");
         }
+    }
+}
+
+#[test]
+fn what_no_longer_holds_a_pull_request_does_not_stop_its_send_either() {
+    let settled: [(&str, RunChange); 4] = [
+        ("its reviewed files cannot be read", |_| {
+            step(format!(
+                "council-ended 2 {}",
+                COUNCIL.replacen("3a31", "3a", 1)
+            ))
+        }),
+        ("a criterion needs a person", |_| {
+            step(
+                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person opens the page"}]"#,
+            )
+        }),
+        ("its criteria cannot be read", |_| {
+            step("gate-receipt-needs-person 1 not json")
+        }),
+        ("a ruling settled a finding", |_| {
+            step(
+                r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
+            )
+        }),
+    ];
+    for (opens, pr) in FRONTS {
+        for (what, change) in settled {
+            let queue = changed_with_the_queue(opens, pr, Op::HasPullLabel, |queue| {
+                let ledger = queue.rig.ledger.clone();
+                move |_: &FakeGitHub| {
+                    let cause = Cause::new(CauseStep::Start, "test");
+                    ledger.write(&run_of(pr, 1), &change(pr), &cause).unwrap();
+                }
+            });
+            assert_eq!(sent(&queue, pr).len(), 1, "#{pr}, {what}");
+        }
+        let queue = changed_before_its_last_read(opens, pr, Op::ReviewState, move |fake| {
+            let open = ReviewState {
+                threads: vec![false],
+                reviews: Vec::new(),
+            };
+            fake.put_review_state(REPO, pr, open);
+        });
+        assert_eq!(sent(&queue, pr).len(), 1, "#{pr}, an open review thread");
     }
 }
 

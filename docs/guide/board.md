@@ -118,10 +118,11 @@ Right-click a card, or press and hold it on a touch screen, for its menu: its wo
 A project can [merge through a queue](factory.md#merge-through-a-queue). In **Ready for merge**, a line on each of its cards says where the pull request stands, and the buttons that move it take the place of **Merge**:
 
 - `4 in the queue`. It waits for its turn. The reason it has that place follows when there is one, such as `4 in the queue · it blocks two issues`. **Merge next** puts it before the others that wait, and then reads `Marked to merge next`.
-- `Waits for you: ` and what a person must decide, such as `It changes the protected file docs/adr/0001.md.` **Add to queue** asks `Add PR #N to the queue?` first, with a list of what your press lets through and what to know before you merge.
-- `Not in the queue: ` and what it waits for. Some reasons clear by themselves, such as `the required check lint has not finished`. Others need you to act on GitHub, such as `the pull request has an unresolved review thread` or `a review requests changes`: Foundry never resolves a thread or dismisses a review.
+- `Ready. Add it to the queue to merge it.` It passed its gate and its review, and the project's queue takes only what a person adds. **Add to queue** asks `Add PR #N to the queue?` first, with what to know before you merge.
+- `Waits for you: ` and what a person must decide, such as `GitHub refused the merge: Protected branch rules not met.` **Add to queue** asks the same, and lists what your press lets through.
+- `Not in the queue: ` and what it waits for. Some reasons clear by themselves, such as `the required check lint has not finished`. Others need you to act on GitHub, such as `a review requests changes`: Foundry never dismisses a review.
 
-When the pull request conflicts with its base, a card that reads `Waits for you` or `Not in the queue` also has **Resolve conflicts**, which asks the run's session to resolve them, as it does on a card with no queue.
+When the pull request conflicts with its base, a card that reads `Ready. Add it to the queue to merge it.`, `Waits for you` or `Not in the queue` also has **Resolve conflicts**, which asks the run's session to resolve them, as it does on a card with no queue.
 
 The cards of a queue stand in its order: the ones in the queue, the ones that wait for you, then the rest.
 
