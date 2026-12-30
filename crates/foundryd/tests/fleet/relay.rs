@@ -2,7 +2,6 @@
 //! carries a terminal machine B owns over a relay link from A to B.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,28 +28,13 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{self, Message};
 
+use crate::test_holders::{built, close_holders};
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// `cargo test --workspace` builds the holder beside the test binary's `deps` folder.
-fn holder() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("foundry-holder");
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
-}
 
 /// One machine's terminals, under a data directory short enough for a socket path. Dropping
 /// it closes every holder left there, so no test leaves a process behind.
@@ -68,7 +52,12 @@ impl Held {
             .prefix("fr")
             .tempdir_in("/tmp")
             .unwrap();
-        let terminals = Arc::new(Terminals::new(me, store, data.path(), holder()));
+        let terminals = Arc::new(Terminals::new(
+            me,
+            store,
+            data.path(),
+            built("foundry-holder"),
+        ));
         Self {
             terminals,
             data,
@@ -93,18 +82,8 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        use std::io::Write as _;
-        let terminals = self.data.path().join("terminals");
-        for dir in [terminals.clone(), terminals.join("held")] {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                    let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-                }
-            }
-        }
+        close_holders(&self.data, "terminals");
+        close_holders(&self.data, "terminals/held");
     }
 }
 

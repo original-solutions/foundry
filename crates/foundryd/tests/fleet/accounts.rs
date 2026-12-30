@@ -22,6 +22,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+pub(crate) use crate::test_holders::built;
+use crate::test_holders::close_holders;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -48,17 +50,6 @@ here=$(dirname "$0")
 { printf 'GROK RUN %s\n' "$(printf '%s' "$*" | tr '\n' ' ')"; env; } >> "$here/grok-env"
 exec 'AGENT' grok --script "$here/../grok.yaml" "$@"
 "#;
-
-pub(crate) fn built(name: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().and_then(Path::parent).unwrap().join(name);
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
-}
 
 fn status(email: &str) -> String {
     serde_json::json!({
@@ -88,18 +79,10 @@ pub(crate) struct Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        use std::io::Write as _;
         self.server.abort();
         self.hooks.abort();
         self.marking.abort();
-        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals").join("held")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-            }
-        }
+        close_holders(&self.data, "terminals/held");
     }
 }
 

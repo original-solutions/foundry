@@ -17,6 +17,7 @@ mod hub_lessons {
     use std::net::SocketAddr;
 
     use super::WAIT;
+    use crate::test_holders::{built, close_holders};
     use crate::*;
 
     const SKILL: &str = "weekly-deps";
@@ -56,17 +57,6 @@ mod hub_lessons {
         }
     }
 
-    fn built(name: &str) -> PathBuf {
-        let exe = std::env::current_exe().unwrap();
-        let path = exe.parent().and_then(Path::parent).unwrap().join(name);
-        assert!(
-            path.exists(),
-            "{} is not built: run `cargo test --workspace`",
-            path.display()
-        );
-        path
-    }
-
     fn appending_claude(dir: &Path) -> PathBuf {
         let claude = dir.join("claude");
         std::fs::write(
@@ -81,30 +71,29 @@ mod hub_lessons {
         claude
     }
 
-    fn close_holders(data: &Path) {
-        use std::io::Write as _;
-        let Ok(entries) = std::fs::read_dir(data.join("terminals")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-            }
-        }
-    }
-
     struct Harvest {
         id: foundry_proto::ids::SessionId,
-        data: tempfile::TempDir,
-        queued: tokio::task::JoinHandle<()>,
-        server: tokio::task::JoinHandle<()>,
+        running: Running,
     }
 
     impl Harvest {
         fn stop(self) {
+            drop(self.running);
+        }
+    }
+
+    struct Running {
+        data: tempfile::TempDir,
+        worktree: tempfile::TempDir,
+        queued: tokio::task::JoinHandle<()>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
             self.queued.abort();
             self.server.abort();
-            close_holders(self.data.path());
+            close_holders(&self.data, "terminals");
         }
     }
 
@@ -160,6 +149,7 @@ mod hub_lessons {
             .with_lessons(queue.sender()),
         );
         let router = sessions.router();
+        let worktree = tempfile::tempdir().unwrap();
         let server = tokio::spawn(async move {
             axum::serve(
                 hooks,
@@ -169,6 +159,12 @@ mod hub_lessons {
             .unwrap();
         });
         let queued = tokio::spawn(queue.run(b.coordinator()));
+        let running = Running {
+            data,
+            worktree,
+            queued,
+            server,
+        };
         until(WAIT, "every machine hears b", || {
             fleet
                 .daemons
@@ -178,23 +174,17 @@ mod hub_lessons {
         })
         .await;
 
-        let worktree = tempfile::tempdir().unwrap();
         let id = sessions
-            .start(WorkspaceId::random(), worktree.path(), "opus")
+            .start(WorkspaceId::random(), running.worktree.path(), "opus")
             .await
             .unwrap();
-        let folder = foundryd::skills::folder(data.path(), id);
+        let folder = foundryd::skills::folder(running.data.path(), id);
         until(WAIT, "the lessons file holds the bullet", || {
             std::fs::read_to_string(folder.join("lessons").join(format!("{SKILL}.md")))
                 .is_ok_and(|text| text.contains(BULLET))
         })
         .await;
-        Harvest {
-            id,
-            data,
-            queued,
-            server,
-        }
+        Harvest { id, running }
     }
 
     fn home_with_the_hub_skill(git: bool) -> (tempfile::TempDir, PathBuf) {
@@ -337,9 +327,12 @@ mod hub_lessons {
             let (server, server_ended) = running();
             let harvest = Harvest {
                 id: SessionId::random(),
-                data,
-                queued,
-                server,
+                running: Running {
+                    data,
+                    worktree: tempfile::tempdir().unwrap(),
+                    queued,
+                    server,
+                },
             };
             (harvest, [queued_ended, server_ended])
         }

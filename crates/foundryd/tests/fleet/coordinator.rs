@@ -1,7 +1,7 @@
 //! Fleet tests of the coordinator role moving between machines, and of shared settings edits:
 //! numbered by the acting machine, forwarded to it, and merged when a split heals.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use futures::StreamExt as _;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::test_holders::built;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -131,22 +132,6 @@ async fn split(fleet: &Fleet) {
 
 // --- the role ---
 
-/// `cargo test --workspace` builds the holder beside the test binary's `deps` folder.
-fn holder() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("foundry-holder");
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
-}
-
 /// Acceptance 8: the coordinator stops, the next machine in the order takes the role within
 /// 15 seconds, and a terminal on another machine prints all the while.
 #[tokio::test]
@@ -165,7 +150,7 @@ async fn stopping_the_coordinator_moves_the_role_in_time_while_a_session_elsewhe
         fleet.daemons[2].id,
         fleet.daemons[2].store.clone(),
         data.path(),
-        holder(),
+        built("foundry-holder"),
     );
     let argv: Vec<String> = ["sh", "-c", "while :; do echo tick; sleep 0.1; done"]
         .iter()
