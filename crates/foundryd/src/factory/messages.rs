@@ -27,7 +27,7 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
-use super::text::{code_block, code_span, command_line, sanitize, short_sha, tail};
+use super::text::{code_block, code_span, command_line, digits, sanitize, short_sha, tail};
 use super::worker::Target;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::tail::tail_bytes;
@@ -280,7 +280,7 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
 }
 
 pub fn asking_comment(repo: &str, comment_id: u64, body: &str) -> String {
-    instruction_text(body, read_comment(repo, &comment_id.to_string()).as_deref())
+    instruction_text(body, Some(&read_comment(repo, comment_id)))
 }
 
 const RESUME_FAILED: &str = "Resume failed (";
@@ -600,11 +600,7 @@ pub fn directed_launch(
 }
 
 /// The note that ends feedback cut to fit the body when even its fixed words do not.
-fn feedback_cut_note(pr_url: &str) -> String {
-    format!(
-        "[The factory cut this feedback to fit its message. Read all of it on the pull request {pr_url} and on its issue.]"
-    )
-}
+const FEEDBACK_CUT_NOTE: &str = "[The factory cut this feedback to fit its message.]";
 
 /// The first message of a feedback round on the pull request at `pr_url`, whose branch is
 /// `branch`: the resumed launch, the words to end with, then the feedback. Feedback that would
@@ -672,7 +668,6 @@ fn feedback_within(
     let room = limit.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
     if text.len() > room {
-        // The text only grows with the limit: the largest limit that fits, by halving the range.
         let (mut fits, mut over) = (0, INSTRUCTION_LIMIT);
         while over - fits > 1 {
             let mid = fits + (over - fits) / 2;
@@ -685,9 +680,9 @@ fn feedback_within(
         text = feedback_text_at(pr_url, items, fits);
     }
     if text.len() > room {
-        let note = feedback_cut_note(pr_url);
-        let kept = head_bytes(&text, room.saturating_sub(note.len() + 2));
-        text = format!("{kept}\n\n{note}");
+        let kept = head_bytes(&text, room.saturating_sub(FEEDBACK_CUT_NOTE.len() + 2));
+        let whole_lines = kept.rfind('\n').map_or(kept, |end| &kept[..end]);
+        text = format!("{whole_lines}\n\n{FEEDBACK_CUT_NOTE}");
     }
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
@@ -866,9 +861,12 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-fn read_comment(repo: &str, id: &str) -> Option<String> {
-    let numeric = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
-    numeric.then(|| format!("gh api repos/{repo}/issues/comments/{id} --jq .body"))
+fn read_comment(repo: &str, id: u64) -> String {
+    format!("gh api repos/{repo}/issues/comments/{id} --jq .body")
+}
+
+fn read_issue_body(repo: &str, issue: u64) -> String {
+    format!("gh issue view {issue} --repo {repo} --json body --jq .body")
 }
 
 fn instruction_text(text: &str, full_text: Option<&str>) -> String {
@@ -896,7 +894,12 @@ pub fn comment_text(repo: &str, issue: u64, comment_id: &str, author: &str, body
     format!(
         "Forwarded instructor comment on {repo}#{issue} from {}. Apply it at your next step boundary.\n\n{}",
         login_text(author),
-        instruction_text(body, read_comment(repo, comment_id).as_deref())
+        instruction_text(
+            body,
+            digits(comment_id)
+                .map(|id| read_comment(repo, id))
+                .as_deref()
+        )
     )
 }
 
@@ -906,12 +909,7 @@ pub fn body_edit_text(repo: &str, issue: u64, editor: &str, body: &str) -> Strin
     format!(
         "The body of {repo}#{issue} was edited by {}. Go back to your Contract step and work from the new body:\n\n{}",
         login_text(editor),
-        instruction_text(
-            body,
-            Some(&format!(
-                "gh issue view {issue} --repo {repo} --json body --jq .body"
-            ))
-        )
+        instruction_text(body, Some(&read_issue_body(repo, issue)))
     )
 }
 
@@ -1193,13 +1191,31 @@ pub struct Feedback {
 }
 
 pub fn feedback_commands(
-    _repo: &str,
-    _issue: u64,
-    _pr: u64,
-    _kind: &FeedbackKind,
-    _id: &str,
+    repo: &str,
+    issue: u64,
+    pr: u64,
+    kind: &FeedbackKind,
+    id: &str,
 ) -> Vec<String> {
-    Vec::new()
+    let number = id.split_once(':').and_then(|(_, n)| digits::<u64>(n));
+    match (kind, number) {
+        (FeedbackKind::IssueBody, _) => vec![read_issue_body(repo, issue)],
+        (FeedbackKind::PrComment | FeedbackKind::IssueComment, Some(comment)) => {
+            vec![read_comment(repo, comment)]
+        }
+        (FeedbackKind::Review { .. }, Some(review)) => {
+            let path = format!("repos/{repo}/pulls/{pr}/reviews/{review}");
+            vec![
+                format!("gh api {path} --jq .body"),
+                format!("gh api --paginate {path}/comments --jq '.[] | {{path, diff_hunk, body}}'"),
+            ]
+        }
+        (FeedbackKind::Conflict | FeedbackKind::QueueChecks, _)
+        | (
+            FeedbackKind::PrComment | FeedbackKind::IssueComment | FeedbackKind::Review { .. },
+            None,
+        ) => Vec::new(),
+    }
 }
 
 /// The words for the kind of a piece of feedback in its block.
@@ -1236,17 +1252,17 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
     let mut cut = false;
     // `raw` cleaned and fenced, `(none)` when empty, `(cut)` when the budget is spent, else cut
     // to what is left.
-    let mut budgeted = |raw: &str| -> String {
+    let mut budgeted = |raw: &str, cut: &mut bool| -> String {
         let text = sanitize(&trimmed(raw), true);
         if text.is_empty() {
             return "(none)".to_string();
         }
         if left == 0 {
-            cut = true;
+            *cut = true;
             return "(cut)".to_string();
         }
         let shown = head_chars(&text, left);
-        cut |= shown.len() < text.len();
+        *cut |= shown.len() < text.len();
         left -= shown.chars().count();
         code_block(shown)
     };
@@ -1255,12 +1271,13 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
         "The factory forwards new feedback from instructors on the pull request {pr_url} and its issue. Address every item, then push to the same branch."
     )];
     for (i, item) in items.iter().enumerate() {
+        let mut item_cut = false;
         let mut block = format!(
             "Feedback {} of {total}\nAuthor: {}\nKind: {}\nText:\n{}",
             i + 1,
             login_text(&item.author),
             feedback_kind(&item.kind),
-            budgeted(&item.body)
+            budgeted(&item.body, &mut item_cut)
         );
         for comment in &item.inline {
             // Cut with no `…`: the runner's case pins `<path>:<line>` at 200 characters.
@@ -1272,23 +1289,28 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
             };
             block.push_str(&format!(
                 "\nInline comment: {place}\n{}",
-                budgeted(&comment.body)
+                budgeted(&comment.body, &mut item_cut)
             ));
         }
         match item.inline_unread {
             0 => {}
-            1 => block.push_str(&format!(
-                "\n[1 inline comment of this review was not read by the factory. Read the review on GitHub, on the pull request {pr_url}.]"
-            )),
+            1 => block.push_str("\n[1 inline comment of this review was not read by the factory.]"),
             n => block.push_str(&format!(
-                "\n[{n} inline comments of this review were not read by the factory. Read the review on GitHub, on the pull request {pr_url}.]"
+                "\n[{n} inline comments of this review were not read by the factory.]"
             )),
         }
+        if (item_cut || item.inline_unread > 0) && !item.read_with.is_empty() {
+            block.push_str(&format!(
+                "\n[Read all of this item with: {}]",
+                item.read_with.join(" && ")
+            ));
+        }
+        cut |= item_cut;
         blocks.push(block);
     }
     if cut {
         blocks.push(format!(
-            "[The factory cut this feedback at {limit} characters. Read all of it on the pull request {pr_url} and on its issue.]"
+            "[The factory cut this feedback at {limit} characters.]"
         ));
     }
     blocks.join("\n\n")
@@ -3768,9 +3790,7 @@ mod tests {
             assert!(text.starts_with(&opening()), "{}", &text[..80]);
             assert!(text.contains(&format!("\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n")));
             assert!(text.contains("\n\nFeedback 1 of 1000\n"));
-            assert!(text.ends_with(&format!(
-                "\n\n[The factory cut this feedback to fit its message.]"
-            )));
+            assert!(text.ends_with("\n\n[The factory cut this feedback to fit its message.]"));
         }
 
         #[test]
@@ -4342,7 +4362,7 @@ mod tests {
             }
 
             fn too_many() -> Vec<Feedback> {
-                (0..450)
+                (0..1000)
                     .map(|n| item(FeedbackKind::PrComment, &format!("pr-comment:{n}"), "aa"))
                     .collect()
             }

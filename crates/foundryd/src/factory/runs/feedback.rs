@@ -1535,7 +1535,11 @@ fn read_and_decide(
         });
         ids.push(CONFLICTS_ITEM.into());
     }
-    converted.extend(items.iter().map(to_message));
+    converted.extend(
+        items
+            .iter()
+            .map(|item| to_message(ctx.repo(), issue, last.pr, item)),
+    );
     ids.extend(items.iter().map(|item| item.id.clone()));
     let first = messages::reviewed_feedback(
         ctx.repo(),
@@ -1777,17 +1781,19 @@ fn forward_may_have_typed(seen: &Seen, outgoing: &Outgoing<'_>) -> bool {
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
-fn to_message(item: &Item) -> messages::Feedback {
+fn to_message(repo: &str, issue: u64, pr: u64, item: &Item) -> messages::Feedback {
+    let kind = match &item.kind {
+        ItemKind::Review { state } => messages::FeedbackKind::Review {
+            state: state.clone(),
+        },
+        ItemKind::PrComment => messages::FeedbackKind::PrComment,
+        ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+        ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
+    };
     messages::Feedback {
         author: item.author.clone(),
-        kind: match &item.kind {
-            ItemKind::Review { state } => messages::FeedbackKind::Review {
-                state: state.clone(),
-            },
-            ItemKind::PrComment => messages::FeedbackKind::PrComment,
-            ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
-            ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
-        },
+        read_with: messages::feedback_commands(repo, issue, pr, &kind, &item.id),
+        kind,
         body: item.body.clone(),
         inline: item
             .inline
@@ -1799,7 +1805,6 @@ fn to_message(item: &Item) -> messages::Feedback {
             })
             .collect(),
         inline_unread: usize::try_from(item.inline_unread).unwrap_or(usize::MAX),
-        read_with: vec![],
     }
 }
 
