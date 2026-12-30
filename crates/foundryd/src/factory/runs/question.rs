@@ -444,7 +444,6 @@ fn paragraph(ctx: &RunContext<'_>, answered: &Answered) -> String {
     let settles = answered.settled(&ctx.settings.project.director);
     let settled: Vec<&str> = settles.iter().map(|settle| settle.id.as_str()).collect();
     messages::answered_paragraph(
-        ctx.repo(),
         run,
         &messages::Answered {
             url: &asked.url,

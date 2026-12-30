@@ -524,6 +524,7 @@ pub struct DirectorRequest {
     pub title: String,
     pub issue_body: String,
     pub instructor_comments: Vec<DirectorComment>,
+    #[serde(default)]
     pub other_comments: Vec<DirectorComment>,
     pub pull_request: Option<DirectorPullRequest>,
     pub question: String,
@@ -5602,6 +5603,32 @@ mod tests {
                     number: 3,
                     text: "Clockwise.".into(),
                 }]
+            );
+        }
+
+        #[test]
+        fn a_start_reads_with_an_older_coordinators_other_comments_and_without_the_field() {
+            let mut older = start();
+            older["request"]["other_comments"] =
+                serde_json::json!([{"author": "zed", "body": "Turn it off."}]);
+            let read: DirectorStart = serde_json::from_value(older).unwrap();
+            assert_eq!(read.request.other_comments.len(), 1);
+
+            let mut later = start();
+            later["request"]
+                .as_object_mut()
+                .unwrap()
+                .remove("other_comments");
+            let read: DirectorStart = serde_json::from_value(later).unwrap();
+            assert!(read.request.other_comments.is_empty());
+        }
+
+        #[test]
+        fn a_start_still_writes_the_empty_list_an_older_machine_requires() {
+            let read: DirectorStart = serde_json::from_value(start()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&read).unwrap()["request"]["other_comments"],
+                serde_json::json!([])
             );
         }
 

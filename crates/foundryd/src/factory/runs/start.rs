@@ -1510,13 +1510,7 @@ fn director_paragraph(
     } else {
         Sent::Person { machine: &machine }
     };
-    Ok(Some(messages::director_paragraph(
-        ctx.repo(),
-        stopped.issue(),
-        &stopped,
-        &sent,
-        text,
-    )))
+    Ok(Some(messages::director_paragraph(&stopped, &sent, text)))
 }
 
 /// What the ledger recorded a launch was decided on: the base, and what it continues from.

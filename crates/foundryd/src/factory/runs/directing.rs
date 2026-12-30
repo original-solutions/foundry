@@ -1331,30 +1331,21 @@ impl Drafter<'_> {
                 return None;
             }
         };
-        let mut instructor_comments = Vec::new();
-        let mut other_comments = Vec::new();
-        for comment in comments {
-            if is_factory_comment(&comment.body) {
-                continue;
-            }
-            let author = comment.author.unwrap_or_default();
-            let instructor = crate::secrets::lists_login(self.instructors, &author);
-            let made = DirectorComment {
-                author,
+        let instructor_comments = comments
+            .into_iter()
+            .filter(|comment| !is_factory_comment(&comment.body))
+            .map(|comment| DirectorComment {
+                author: comment.author.unwrap_or_default(),
                 body: comment.body,
-            };
-            if instructor {
-                instructor_comments.push(made);
-            } else {
-                other_comments.push(made);
-            }
-        }
+            })
+            .filter(|comment| crate::secrets::lists_login(self.instructors, &comment.author))
+            .collect();
         Some(DirectorRequest {
             issue,
             title: detail.title,
             issue_body: detail.body,
             instructor_comments,
-            other_comments,
+            other_comments: Vec::new(),
             pull_request,
             question: seen.questions.clone().unwrap_or_default(),
             learnings: self

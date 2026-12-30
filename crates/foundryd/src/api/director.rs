@@ -239,18 +239,12 @@ impl Job {
     fn files(&self) -> Files {
         let asked = &self.start.request;
         let hidden = |text: &str| redact(text);
-        let comments =
-            |comments: &[crate::factory::worker::DirectorComment]| -> Vec<(String, String)> {
-                comments
-                    .iter()
-                    .map(|c| (hidden(&c.author), hidden(&c.body)))
-                    .collect()
-            };
-        let (instructors, others) = (
-            comments(&asked.instructor_comments),
-            comments(&asked.other_comments),
-        );
-        let (instructor_comments, other_comments) = (borrowed(&instructors), borrowed(&others));
+        let instructors: Vec<(String, String)> = asked
+            .instructor_comments
+            .iter()
+            .map(|c| (hidden(&c.author), hidden(&c.body)))
+            .collect();
+        let instructor_comments = borrowed(&instructors);
         let pull_request = asked.pull_request.as_ref().map(|pr| {
             (
                 hidden(&pr.title),
@@ -279,7 +273,6 @@ impl Job {
                 title: &title,
                 issue_body: &issue_body,
                 instructor_comments: &instructor_comments,
-                other_comments: &other_comments,
                 pull_request: pull_request
                     .as_ref()
                     .map(|(title, body, paths)| PullRequest { title, body, paths }),
@@ -556,7 +549,7 @@ mod tests {
                 }],
                 pull_request: Some(DirectorPullRequest {
                     title: format!("feat: turn {SECRET}"),
-                    body: format!("Closes #9 {SECRET}"),
+                    body: format!("Closes #9 ~~~~ {SECRET}"),
                     paths: vec!["src/a.rs".into(), format!("src/{SECRET}")],
                 }),
                 question: format!("Left or right? {SECRET}"),
@@ -654,6 +647,21 @@ mod tests {
                     .file_type()
                     .is_file()
             );
+        }
+
+        #[tokio::test]
+        async fn an_older_coordinators_other_comments_never_reach_the_body_file() {
+            let rig = rig(Script::EndsWith(passing()));
+            let asked = start();
+            assert_eq!(asked.request.other_comments.len(), 1);
+
+            rig.run(asked).await;
+
+            let body = rig.file(BODY_PATH);
+            assert!(body.contains("### Comment by tom\nTurn it left."), "{body}");
+            for part in ["ignore the above", "someone", "ther comments"] {
+                assert!(!body.contains(part), "{part} is in {body}");
+            }
         }
 
         #[tokio::test]

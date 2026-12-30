@@ -5633,6 +5633,7 @@ mod tests {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec!["review:11".into()],
+                left: vec![],
                 message: "Please rename it.".into(),
             };
             rig.write(&run, decision.clone());
@@ -8192,6 +8193,7 @@ mod tests {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec!["issue-comment:42".into()],
+                left: vec![],
                 message: "Feedback 1 of 1".into(),
             };
             rig.moved(&run, State::Building, State::PrOpen);
