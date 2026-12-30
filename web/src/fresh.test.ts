@@ -23,7 +23,7 @@ describe("reloadIfStale", () => {
     vi.stubGlobal("fetch", read);
     const reload = vi.fn();
 
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(true);
 
     expect(read).toHaveBeenCalledWith("/", { cache: "no-store" });
     expect(reload).toHaveBeenCalledOnce();
@@ -34,7 +34,7 @@ describe("reloadIfStale", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(page("/assets/index-same.js"), { status: 200 })));
     const reload = vi.fn();
 
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
 
     expect(reload).not.toHaveBeenCalled();
   });
@@ -43,17 +43,17 @@ describe("reloadIfStale", () => {
     const reload = vi.fn();
     loadedFrom("/assets/index-old.js");
     vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "down" })));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("<html></html>", { status: 200 })));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
 
     document.head.innerHTML = "";
     const read = vi.fn();
     vi.stubGlobal("fetch", read);
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     expect(read).not.toHaveBeenCalled();
   });
 });

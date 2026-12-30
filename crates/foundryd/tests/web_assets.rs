@@ -22,3 +22,35 @@ fn the_built_web_ui_is_embedded() {
         "the script index.html loads, {script}, is embedded"
     );
 }
+
+#[test]
+fn the_settings_page_is_not_in_the_script_the_page_opens_with() {
+    const ONLY_IN_SETTINGS_ACCOUNTS: &str = "Preferred where signed in, top to bottom";
+
+    let index = WebAssets::get("index.html").expect("index.html is embedded");
+    let html = String::from_utf8_lossy(&index.data);
+    let entry = html
+        .split("src=\"/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("index.html loads a script");
+
+    let holders: Vec<String> = WebAssets::iter()
+        .filter(|name| name.ends_with(".js"))
+        .filter(|name| {
+            let file = WebAssets::get(name).expect("a listed file is embedded");
+            String::from_utf8_lossy(&file.data).contains(ONLY_IN_SETTINGS_ACCOUNTS)
+        })
+        .map(|name| name.into_owned())
+        .collect();
+
+    assert!(
+        !holders.iter().any(|name| name == entry),
+        "the entry script {entry} holds the Settings page"
+    );
+    assert_eq!(
+        holders.len(),
+        1,
+        "one other script holds it, found {holders:?}"
+    );
+}
