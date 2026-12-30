@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { SettingsMachines } from "./SettingsMachines";
+import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
@@ -11,6 +12,7 @@ import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 afterEach(() => {
   vi.unstubAllGlobals();
   forgetInstalls();
+  forgetCliUpdates();
 });
 
 const laptopFirst = settings({
@@ -68,6 +70,15 @@ describe("SettingsMachines", () => {
     await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1)]);
     const checklist = screen.getByRole("region", { name: "Install the waiting release" });
     expect(within(checklist).getByRole("checkbox", { name: "studio v0.9.1" })).toBeDefined();
+  });
+
+  it("holds the agent CLI updates right under the update checklist", async () => {
+    const held: Record<string, MachineHeld> = { [OTHER]: { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] } };
+    const machines = fleet(records, laptopFirst, {}, [ME, OTHER]);
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, held }, machines, here: ME })} />);
+    const titles = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(titles.slice(titles.indexOf("Install the waiting release"))).toEqual(["Install the waiting release", "Update agent CLIs"]);
+    expect(within(screen.getByRole("region", { name: "Update agent CLIs" })).getByRole("listitem", { name: "laptop Codex" })).toBeDefined();
   });
 
   describe("the coordinator order", () => {

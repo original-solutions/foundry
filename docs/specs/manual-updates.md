@@ -105,7 +105,7 @@ Each machine also checks whether a newer version of each agent CLI installed on 
 
 What is checked:
 
-- A machine reads the latest version of a CLI when it first knows which version of it is installed, and then once an hour. It makes no request for a CLI that is not installed. The addresses are constants (`LATEST` in `cli_install.rs`), and no setting, environment variable or message names another ([ADR 175](../adr/0175-each-agent-cli-updates-itself-when-a-person-asks.md)):
+- A machine reads the latest version of a CLI when it first knows which version of it is installed, and then once an hour. It makes no request for a CLI that is not installed. The addresses are constants (`LATEST` in `cli_install.rs`), and no setting, environment variable or message names another ([ADR 176](../adr/0176-each-agent-cli-updates-itself-when-a-person-asks.md)):
 
 | CLI | Address | Answer |
 |---|---|---|
@@ -116,7 +116,7 @@ What is checked:
 
 - A read that fails, takes more than 10 seconds, or answers something that is not a version keeps the last known latest version. It logs one warning each time the cause changes, and is tried again at the next hourly check. The four reads do not wait for each other, and the rest of the machine's record does not wait for them.
 
-What the record says: `MachineHeld.cli_updates` has an entry for a CLI only while the latest version is above the installed one, compared as numbers, or while its update runs. `{"provider":"codex","installed":"0.179.0","latest":"0.180.0"}` has an update to offer. `running: true` is there while the update runs, and `failed` says why the last one did not reach the latest version. The field is left out when it is empty.
+What the record says: `MachineHeld.cli_updates` has an entry for a CLI only while the latest version is above the installed one, compared as numbers, or while its update runs. `{"provider":"codex","installed":"0.179.0","latest":"0.180.0"}` has an update to offer. `running: true` is there from the `202` until the installed version has been read again, so also for an update that ends at once, and `failed` says why the last one did not reach the latest version. The field is left out when it is empty.
 
 `POST /api/machines/{id}/cli-update` with `{"provider":"codex"}`:
 
