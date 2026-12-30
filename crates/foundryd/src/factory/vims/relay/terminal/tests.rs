@@ -543,7 +543,7 @@ mod driving {
         assert!(holder_ready(), "build foundry-holder first");
         let data = tempfile::Builder::new()
             .prefix("ft")
-            .tempdir_in("/tmp")
+            .tempdir_in(crate::test_temp::test_temp_root())
             .unwrap();
         let store = Arc::new(Mutex::new(
             Store::open(data.path().join("foundry.db")).unwrap(),

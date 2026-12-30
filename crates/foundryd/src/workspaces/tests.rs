@@ -265,7 +265,7 @@ impl Setup {
         // folder on macOS would take most of.
         let data = tempfile::Builder::new()
             .prefix("fw")
-            .tempdir_in("/tmp")
+            .tempdir_in(crate::test_temp::test_temp_root())
             .unwrap();
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
@@ -6621,7 +6621,7 @@ async fn a_retry_of_a_tag_whose_setup_never_started_runs_the_first_creates_setup
     // A holder that is not there yet, so the first create makes the workspace and no setup.
     let dir = tempfile::Builder::new()
         .prefix("fh")
-        .tempdir_in("/tmp")
+        .tempdir_in(crate::test_temp::test_temp_root())
         .unwrap();
     let at = dir.path().join("foundry-holder");
     let setup = Setup::with(at.clone(), GIT_WITHIN);

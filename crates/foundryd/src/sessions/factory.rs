@@ -2739,7 +2739,7 @@ exec "$agent" "$@""#;
         async fn with_prefix(script: &str, prefix: &str) -> Fx {
             let data = tempfile::Builder::new()
                 .prefix(prefix)
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let script_path = data.path().join("script.yaml");
             std::fs::write(&script_path, script).unwrap();

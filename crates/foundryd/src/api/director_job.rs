@@ -671,7 +671,7 @@ mod director_thread {
         async fn over(script: &str, holder: PathBuf) -> Fx {
             let data = tempfile::Builder::new()
                 .prefix("dj")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let file = data.path().join("script.yaml");
             let transcript = data.path().join("t.jsonl");

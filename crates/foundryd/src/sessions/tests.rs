@@ -76,9 +76,6 @@ impl Fixture {
         Self::with_prefix(script, "fs").await
     }
 
-    /// `prefix` starts the data directory's name. A Unix socket path is at most about 100
-    /// bytes, which the system's own temporary folder on macOS would take most of, so the
-    /// folder is made under `/tmp`.
     async fn with_prefix(script: &str, prefix: &str) -> Self {
         Self::build(script, prefix, true).await
     }
@@ -115,7 +112,14 @@ impl Fixture {
         with_key: bool,
         seen: impl FnOnce(Arc<Kept<Arc<MemorySecrets>>>) -> Arc<dyn Secrets>,
     ) -> Self {
-        Self::build_in(script, prefix, with_key, seen, Path::new("/tmp")).await
+        Self::build_in(
+            script,
+            prefix,
+            with_key,
+            seen,
+            &crate::test_temp::test_temp_root(),
+        )
+        .await
     }
 
     async fn in_dir(script: &str, parent: &Path) -> Self {
@@ -11259,7 +11263,7 @@ mod skills_hub {
          {
             let parent = tempfile::Builder::new()
                 .prefix("fl")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             std::fs::create_dir(parent.path().join("real")).unwrap();
             std::os::unix::fs::symlink(parent.path().join("real"), parent.path().join("l"))

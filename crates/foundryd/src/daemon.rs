@@ -2556,9 +2556,9 @@ chmod 755 "$bin/grok"
         }
 
         fn machine_with_a_bare_home(installs: &str) -> TempDir {
-            let named = |parent: &Path| tempfile::Builder::new().prefix("fd").tempdir_in(parent);
-            let root = named(Path::new("/tmp"))
-                .or_else(|_| named(&std::env::temp_dir()))
+            let root = tempfile::Builder::new()
+                .prefix("fd")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let at = |name: &str| root.path().join(name);
             let tests = std::env::current_exe().unwrap();
@@ -2702,7 +2702,7 @@ chmod 755 "$bin/grok"
 
         #[tokio::test]
         async fn a_sign_in_and_the_login_check_share_one_default_location() {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let seams = Seams {
                 user_home: Some(dir.path().to_path_buf()),
@@ -2717,12 +2717,12 @@ chmod 755 "$bin/grok"
 
         #[tokio::test]
         async fn the_codex_command_is_codex_unless_a_seam_names_another() {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
             assert_runs_codex_as(&node, &["codex".to_owned()]);
 
-            let other = tempfile::tempdir_in("/tmp").unwrap();
+            let other = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
             let named = vec!["fake-codex".to_owned(), "--script".to_owned()];
             let seams = Seams {
@@ -3163,12 +3163,12 @@ chmod 755 "$bin/grok"
 
         #[tokio::test]
         async fn the_agy_command_is_agy_unless_a_seam_names_another() {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
             assert_eq!(node.sessions.agy(), ["agy".to_owned()]);
 
-            let other = tempfile::tempdir_in("/tmp").unwrap();
+            let other = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
             let named = vec!["fake-agy".to_owned(), "--script".to_owned()];
             let seams = Seams {
@@ -3182,12 +3182,12 @@ chmod 755 "$bin/grok"
 
         #[tokio::test]
         async fn the_grok_command_is_grok_unless_a_seam_names_another() {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
             assert_eq!(node.sessions.grok(), ["grok".to_owned()]);
 
-            let other = tempfile::tempdir_in("/tmp").unwrap();
+            let other = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
             let named = vec!["fake-grok".to_owned(), "--script".to_owned()];
             let seams = Seams {
@@ -3203,7 +3203,7 @@ chmod 755 "$bin/grok"
         async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
             use std::os::unix::fs::PermissionsExt as _;
 
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             let home = dir.path();
             make_home(&home.join("data")).unwrap();
             let skill = home.join(".claude/skills/factory-build");
@@ -3310,7 +3310,7 @@ chmod 755 "$bin/grok"
 
         #[tokio::test]
         async fn a_node_run_through_current_puts_the_link_in_an_agy_sessions_commands() {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             let home = dir.path();
             make_home(&home.join("data")).unwrap();
             let exe = installed(&home.join("data"));

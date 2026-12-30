@@ -1,7 +1,12 @@
 use std::path::PathBuf;
 
+const MACOS_USER_TEMP: &str = "/var/folders";
+
 pub(crate) fn test_temp_root() -> PathBuf {
-    PathBuf::from("/tmp")
+    match std::env::var_os("TMPDIR").map(PathBuf::from) {
+        Some(root) if !root.as_os_str().is_empty() && !root.starts_with(MACOS_USER_TEMP) => root,
+        _ => PathBuf::from("/tmp"),
+    }
 }
 
 #[cfg(test)]
