@@ -421,6 +421,39 @@ describe("away", () => {
         expect(posted(calls).map((c) => c.body)).toEqual([mine, { ...answered, zone: "Europe/London" }]);
       });
 
+      it("measures an edit made again during a save from the value that save landed", async () => {
+        let answer: (response: Response) => void = () => {};
+        await acting(new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        fireEvent.change(time(), { target: { value: "09:00" } });
+        await act(async () => answer(json(200, { settings: { ...SAVED, digest_at: "08:16" } })));
+        expect(change("Morning digest at")).toContain("08:16 → 09:00");
+        expect(saveButton().disabled).toBe(false);
+      });
+
+      it("drops an edit put back during a save that is then refused, so a later change elsewhere shows", async () => {
+        let answer: (response: Response) => void = () => {};
+        const { speaks } = await acting(new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        fireEvent.change(time(), { target: { value: "06:45" } });
+        await act(async () => answer(json(422, { error: "not a time", field: "digest_at" })));
+        await speaks(AWAY_SINCE, { ...SAVED, digest_at: "09:00" });
+        expect(time().value).toBe("09:00");
+        expect(bar()).toBeNull();
+      });
+
+      it("clears a refusal from its field when the same edit is saved again", async () => {
+        await acting(json(422, { error: "not a time", field: "digest_at" }), json(200, { settings: mine }));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        expect(row(time()).textContent).toContain("not a time");
+        await save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(row(time()).textContent).not.toContain("not a time");
+      });
+
       it("keeps a refusal beside its field while locked, and Discard clears it", async () => {
         const { calls, speaks } = await acting(json(422, { error: "not a time", field: "digest_at" }));
         fireEvent.change(time(), { target: { value: "08:15" } });

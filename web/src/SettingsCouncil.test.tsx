@@ -331,7 +331,7 @@ describe("council", () => {
     describe("a coordinator change before Save", () => {
       const THREE: CouncilSettings = { seats: [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "intent" }] };
 
-      async function acting(council: CouncilSettings, ...answers: Response[]) {
+      async function acting(council: CouncilSettings, ...answers: (Response | Promise<Response>)[]) {
         const { calls } = fakeDaemon({ "GET /api/factory": loading }, ...answers);
         let set: (speaks: number) => void = () => {};
         function Page() {
@@ -365,6 +365,18 @@ describe("council", () => {
         await save();
         await waitFor(() => expect(bar()).toBeNull());
         expect(posted(calls).map((c) => c.body)).toEqual([edited]);
+      });
+
+      it("holds the list still while a changed list is being saved, and opens it again when that is refused", async () => {
+        let answer: (response: Response) => void = () => {};
+        await acting(THREE, new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.click(within(seat("Shipping risk")).getByRole("button", { name: /Remove/ }));
+        await save();
+        expect(effort("Intent").matches(":disabled")).toBe(true);
+        await act(async () => answer(json(500, { error: "the disk is full" })));
+        expect(effort("Intent").matches(":disabled")).toBe(false);
+        expect(within(bar()!).getByRole("alert").textContent).toContain("the disk is full");
+        expect(screen.queryByRole("region", { name: "Shipping risk" })).toBeNull();
       });
 
       it("discards a changed list while locked and sends nothing", async () => {

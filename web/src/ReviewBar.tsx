@@ -179,7 +179,6 @@ export function ReviewBar({
       onLook?.();
       return;
     }
-    if (locked) return;
     setSaving(true);
     setEnded("Changes saved.");
     try {
