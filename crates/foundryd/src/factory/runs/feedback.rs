@@ -3260,6 +3260,19 @@ mod tests {
             }
 
             #[test]
+            fn makes_the_next_one_read_from_the_report_before_it() {
+                let mut world = World::reviewed();
+                let reported = second_before(world.seen().pr_open_since.unwrap());
+                world.set_feedback(comments());
+                world.round();
+                back_to_pr_open(&mut world);
+                world.wait(TEN_MINUTES);
+                assert!(reported < second_before(world.seen().pr_open_since.unwrap()));
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                assert_eq!(world.reads(), reads(&reported, &reported));
+            }
+
+            #[test]
             fn does_not_make_the_next_one_send_what_is_never_read_as_feedback() {
                 let world = world_with_items_left();
                 world.wait(TEN_MINUTES);
@@ -3272,11 +3285,21 @@ mod tests {
                 ));
                 items.push(pr_comment(5_001, &at_ms(gated + 5_000), "and this"));
                 world.set_feedback(items);
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("51", &at_ms(gated - 5_000), "before the pass"),
+                        issue_comment("52", &at_ms(gated + 5_000), "after the pass"),
+                    ],
+                    body_edit: None,
+                    dropped: vec![],
+                });
                 assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
                 let last = world.decisions().pop().unwrap();
                 let named = [named(&last, "items"), named(&last, "left")].concat();
                 assert!(!named.contains(&"pr-comment:5000".to_string()));
                 assert!(named.contains(&"pr-comment:5001".to_string()));
+                assert!(!named.contains(&"issue-comment:51".to_string()));
+                assert!(named.contains(&"issue-comment:52".to_string()));
             }
 
             #[test]
