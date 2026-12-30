@@ -118,6 +118,7 @@ A project can have pull requests in the queue, and branches on GitHub, from a bu
 - The old `queue-` steps still parse. A pull request that had joined is still joined, and merges by the rule above.
 - What an old step put aside for a reason that no longer exists, such as a second send-back or a landing tree that never came, no longer holds the pull request. A refused merge and a lost answer still do.
 - A stop recorded for a check that did not run, or for other content, no longer stops the queue.
+- A `Try again` press has nothing to start here. The next pass drops it, so no later coordinator takes it for a new one.
 - A pass deletes a `foundry-queue/` or `foundry-queue-build/` branch when a step in this project's ledgers names it, and cancels the push runs still going on it. Other branches of those names are left alone.
 
 ### State

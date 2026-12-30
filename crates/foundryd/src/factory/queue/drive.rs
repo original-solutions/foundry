@@ -119,7 +119,11 @@ impl Driver<'_, '_> {
             queue.judge_under(self.ctx.ledger.generation());
         }
         let records = self.ctx.ledger.queue_records();
-        let record = match records.adopt(self.ctx.project.id) {
+        let project = self.ctx.project.id;
+        let record = match records
+            .take_try_again(project)
+            .and_then(|_| records.adopt(project))
+        {
             Ok(record) => record,
             Err(error) => {
                 board.line = Some(board::says(NOT_FINISHED));

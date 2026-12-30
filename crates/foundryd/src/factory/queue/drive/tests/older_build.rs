@@ -170,3 +170,23 @@ fn a_stop_an_older_build_recorded_stops_nobody() {
         }
     }
 }
+
+#[test]
+fn a_try_again_press_is_dropped_by_the_next_pass_and_left_to_no_later_build() {
+    let queue = Queue::with(&[12, 13]);
+    let records = || queue.rig.ledger.queue_records();
+    let mut pressed = QueueRecord::new(project_id(), queue.generation - 1);
+    pressed.try_again = true;
+    queue
+        .rig
+        .ledger
+        .lock()
+        .write_own_factory(me(), FactoryBody::Queue(pressed))
+        .unwrap();
+    queue.pass();
+    assert!(!records().read(project_id()).unwrap().unwrap().try_again);
+    assert_eq!(landed(&queue), [12, 13]);
+    records().ask_try_again(project_id()).unwrap();
+    queue.pass();
+    assert!(!records().read(project_id()).unwrap().unwrap().try_again);
+}
