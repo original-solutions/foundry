@@ -1,7 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "./fleet";
-import { fakeDaemon, json, withFleet } from "./test-utils";
 
 const loads = vi.hoisted(() => ({ director: 0, machines: 0, storage: 0, settings: 0, broken: false }));
 
@@ -31,7 +30,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
 
@@ -44,7 +42,7 @@ describe("preloadPages", () => {
   });
 
   it("never rejects or reloads when the pages fail to load, and opening one later loads it again", async () => {
-    fakeDaemon({ "/api/machines": () => json(200, { me: "", machines: [] }) });
+    const { withFleet } = await import("./test-utils");
     const { DirectorRoute, preloadPages } = await import("./pages");
     loads.broken = true;
     await expect(preloadPages()).resolves.toBeUndefined();

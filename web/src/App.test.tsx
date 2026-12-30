@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AWAY_KEY, AWAY_MS } from "./absence";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type FactoryStatus, type HostSession, type UiMessage } from "./api";
 import { router, routeTree } from "./App";
@@ -11,6 +11,7 @@ import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { NOTIFY_KEY } from "./notify";
+import { preloadPages } from "./pages";
 import { ABSENT_AFTER } from "./panes";
 import type { AttentionItem } from "./attention/attention";
 import { STORAGE_SINCE } from "./generated/limits";
@@ -94,6 +95,8 @@ const factoryIs = (overview: FactoryOverview): Routes => ({ "GET /api/factory": 
 const readsOf = (reads: Call[], path: string) => reads.filter((read) => read.url.endsWith(path));
 
 const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
+
+beforeAll(preloadPages);
 
 beforeEach(() => {
   localStorage.clear();

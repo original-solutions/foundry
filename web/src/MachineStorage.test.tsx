@@ -1,11 +1,11 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { emptyState, fleet, type FleetState } from "./fleet";
 import type { CleanupRow, CleanupsAnswer, Measured, StorageAnswer, StoredWorkspace } from "./generated/rest";
 import { STORAGE_SINCE } from "./generated/limits";
 import { MachineStoragePage } from "./MachineStorage";
-import { StorageRoute } from "./pages";
+import { preloadPages, StorageRoute } from "./pages";
 import { ME, OTHER, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet, type Routes } from "./test-utils";
 
@@ -57,6 +57,8 @@ function open(id = ME, { records = [], online = [ME, OTHER], ...over }: Partial<
 
 const section = (name: string) => screen.findByRole("region", { name });
 const texts = (within_: HTMLElement, role: string) => within(within_).getAllByRole(role).map((el) => el.textContent);
+
+beforeAll(preloadPages);
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

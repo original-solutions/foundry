@@ -2,13 +2,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { machineQuery, type UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { routeTree } from "./App";
-import { MachinesRoute, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
+import { MachinesRoute, preloadPages, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
 import { ME, OTHER, sample, settings, terminal, workspace } from "./test-fixtures";
 import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+
+beforeAll(preloadPages);
 
 afterEach(() => {
   vi.unstubAllGlobals();

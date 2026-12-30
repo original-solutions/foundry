@@ -13,9 +13,11 @@ async function servedBundle(): Promise<string | null> {
   }
 }
 
-export async function reloadIfStale(reload: () => void = () => window.location.reload()): Promise<void> {
+export async function reloadIfStale(reload: () => void = () => window.location.reload()): Promise<boolean> {
   const loaded = bundleOf(document);
-  if (!loaded) return;
+  if (!loaded) return false;
   const served = await servedBundle();
-  if (served && served !== loaded) reload();
+  if (!served || served === loaded) return false;
+  reload();
+  return true;
 }
