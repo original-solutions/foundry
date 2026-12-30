@@ -159,6 +159,7 @@ STILL-OPEN: none | <id>, <id>, ...
 ```
 
 - `FINDING` lines are zero to 20. `new` asks for a new finding; `-` marks a finding with no single site. An id repeats a finding the seat still holds.
+- A site that is neither `-` nor `<path>:<positive whole number>` does not make the block malformed. The finding has no site, and its text becomes `<site as written, trimmed>: <text>`, cut as below. An empty site adds nothing to the text. The finding counts as any other does.
 - `STILL-OPEN` is required when the pull request has open findings from an earlier review, listing those the seat finds not fixed, or `none`.
 - Only an id that is open on the pull request, or was given in turn 1 of this review, may appear. Any other id, including a closed or settled one, makes the block malformed. A seat that sees a closed finding come back writes `new`.
 - Only the last block, at the very end of the last message, counts. Anything earlier, including a quoted block, is ignored. Inside that last block, a second `COUNCIL-READY`, `WIN`, `RISK` or `STILL-OPEN` line makes it malformed.
