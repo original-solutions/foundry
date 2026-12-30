@@ -228,7 +228,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 The plan for why runs get stuck was settled with the council on the same day. Its spec, `stuck-runs.md`, is #2228. What each takes from the other:
 
 - Its Director rules `wrong` more often, when all that is left of a finding is not owed. Q3's hold on a ruling is what it relies on for a person to look.
-- Its **Continue** posts a person's decision under the Director login, with a mark. Q3 reads the mark.
+- Its **Continue** posts a person's decision under the Director login or, when that is blank, through the project's own GitHub connection ([arbiter.md](arbiter.md), A12), with a mark. Q3 reads the mark.
 - It lets an issue back in only by an instructor's edit of the body, so under `auto` those pull requests always wait for a press.
 - Its shadow trial decides the reviewer, not automatic merging.
 

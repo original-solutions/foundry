@@ -389,7 +389,14 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
 }
 
 fn assert_claimed_and_continued(rig: &mut Rig) {
-    let second = match start::claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+    let second = match start::claim(
+        &rig.ctx(),
+        &SharedSettings::default(),
+        ISSUE,
+        Target::Machine(rig.machine),
+    )
+    .unwrap()
+    {
         ClaimOutcome::Claimed { run } => run,
         other => panic!("{other:?}"),
     };
@@ -476,7 +483,12 @@ fn is_looked_for_by_the_claim_that_takes_the_place_of_a_run_whose_lookup_failed(
 
         assert!(
             matches!(
-                start::claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)),
+                start::claim(
+                    &rig.ctx(),
+                    &SharedSettings::default(),
+                    ISSUE,
+                    Target::Machine(rig.machine)
+                ),
                 Err(RunError::Tracker(_))
             ),
             "{message}"

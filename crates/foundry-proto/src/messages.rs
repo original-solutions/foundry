@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = GROK_SEATS_OPEN_SINCE;
+pub const PROTOCOL: u16 = RULING_UNNAMED_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -122,6 +122,7 @@ pub const REVIEW_SETTLES_SINCE: u16 = 73;
 pub const CODEX_SEATS_OPEN_SINCE: u16 = 74;
 pub const CLI_UPDATE_SINCE: u16 = 75;
 pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
+pub const RULING_UNNAMED_SINCE: u16 = 77;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2368,8 +2369,19 @@ mod grok_seats_open {
     use super::*;
 
     #[test]
-    fn a_seat_set_to_grok_is_the_newest_thing_this_build_speaks() {
+    fn a_seat_set_to_grok_is_newer_than_an_agent_cli_update() {
         assert_eq!(GROK_SEATS_OPEN_SINCE, CLI_UPDATE_SINCE + 1);
-        assert_eq!(PROTOCOL, GROK_SEATS_OPEN_SINCE);
+        const { assert!(PROTOCOL >= GROK_SEATS_OPEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod ruling_unnamed {
+    use super::*;
+
+    #[test]
+    fn a_ruling_start_that_names_no_login_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(RULING_UNNAMED_SINCE, GROK_SEATS_OPEN_SINCE + 1);
+        assert_eq!(PROTOCOL, RULING_UNNAMED_SINCE);
     }
 }

@@ -685,6 +685,7 @@ mod tests {
             gates: 0,
             all_gates: false,
             unheard: false,
+            reader: crate::factory::placing::Reach::None,
         });
         assert_eq!(
             desk.ask(),

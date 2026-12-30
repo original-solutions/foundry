@@ -55,7 +55,7 @@ These need no Foundry code.
 | # | Step |
 |---|---|
 | A1 | **Shadow council on foundry.** `review: shadow` beside `review_gate: true` ([council.md](council.md), CN11), until 20 distinct pull requests with a completed shadow review have reached `factory:pr-open`. Then it is turned off. Before the first: check that shadow steps are recorded, that every machine that reviews supports it, and that a failed shadow does not stop or slow a run. Write the comparison down first. For each head, sent-back heads included, it holds both reviews' findings, the overlap, missed defects, findings nobody needed, likely stops for a person, cost and time. Tom judges it. A Director's ruling is evidence, never the right answer. It reports how many disputes the sample held, and says so if there were none. If 20 will take over six weeks, Tom is told then |
-| A2 | **A check that waits for a person's label stops failing the build.** On a project whose required checks include one that fails until a person applies a label, make that check required in GitHub on its own first, and confirm it blocks a merge. Only then take it out of what the factory waits for. In the other order, a change nobody approved could merge. Also name a Director login on every project that has `review_gate` on and none, with its token on every machine that can coordinate. Then ready the issues that stuck on either, once |
+| A2 | **A check that waits for a person's label stops failing the build.** On a project whose required checks include one that fails until a person applies a label, make that check required in GitHub on its own first, and confirm it blocks a merge. Only then take it out of what the factory waits for. In the other order, a change nobody approved could merge. A project that has `review_gate` on needs no Director login: with the field blank, rulings post through its own GitHub connection (arbiter.md, A12). One that names a login needs its token on every machine that can coordinate. Then ready the issues that stuck on either, once |
 | A3 | **Re-run failed test jobs once.** A project whose records show flaky tests gets a workflow that re-runs the failed test jobs of a pull request's run, once, on the same commit, and keeps the first failure visible. It acts on pull request runs only. Confirm that `checks_minutes` covers the second attempt. Foundry gets one only when its own records show a flake |
 | A4 | **Time limits.** `limits.minutes: 600` on the projects whose timed-out runs were still working. Waits on a server error are already left out of that clock |
 | A5 | **The iOS project stays out of the factory until B7.** After B7 its machines are set, its limit goes to 600, and its stuck issues are set ready once |
@@ -85,7 +85,7 @@ Before A2 or A5 sets a stuck issue ready, skip any whose factory pull request ha
 - It shows together the finding and its file, the Director's reasoning, the build session's objection and a link to the pull request. The session's report is collapsed. Kept rulings show as already decided.
 - The Director's sentences are the buttons, with **Other** and a text box. **Other** says whether it settles the finding or asks for a fix. Then there is one **Continue**.
 - **Continue** saves the decision, posts it, and then resumes the run. If the resume fails, **Retry** does not ask again. A `settle` choice posts the settle line. A `fix` choice or **Other** reaches the build session as its instruction. Continue never edits the issue.
-- **Continue** posts as the project's Director login. review-gate counts a settle from it, because it is not the login that posts the reviews (P2b, R9). The comment carries a hidden marker, defined in B2a, that says a person decided.
+- **Continue** posts as the project's Director login or, when that is blank, through the project's own GitHub connection (arbiter.md, A12). review-gate counts a settle from a named login, because it is not the login that posts the reviews (P2b, R9). One posted through the connection counts because the factory hands it to the next review. The comment carries a hidden marker, defined in B2a, that says a person decided.
 
 ### B3. A ruling names what is owed
 
@@ -126,7 +126,7 @@ The same run also hung when it kept its database inside the worktree, and nobody
 The merge queue spec is #2227. The council has not voted on this section.
 
 - **B3 relies on a hold.** B3 makes `wrong` rulings more common. Today [council.md](council.md) CN8, 4 keeps the factory from merging a pull request with a settled finding, and the queue's `auto` drops that condition. So under `auto`, a pull request with a finding a ruling settled waits for a person's press. No project turns `auto` on without that hold.
-- **Continue is a person's words.** The Director login may not be an instructor (director.md, D10), so a hold that looks for an instructor's words would miss it. The queue reads B2a's marker, and the pull request waits for a press.
+- **Continue is a person's words.** A named Director login may not be an instructor (director.md, D10), so a hold that looks for an instructor's words would miss it. The queue reads B2a's marker, and the pull request waits for a press.
 - **B6.** The body edit that reopens an issue also holds its pull request (ADR 0148), so each one waits for a press. That is intended.
 - **B1.** A retry is a new run on the same pull request. The queue sends a pull request back for every conflict and keeps no count ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)), so a retry changes nothing there.
 - **A1 picks the reviewer only.** Automatic merging goes through the queue, not `autonomy: merge`.
@@ -154,8 +154,8 @@ The merge queue spec is #2227. The council has not voted on this section.
 
 | Document | Change |
 |---|---|
-| [arbiter.md](arbiter.md) | A27 takes B3's rule. `unsure` carries a question and choices, and certain rulings beside it are kept. The Director login may also settle for a person's decision |
-| [P2b-review-stage.md](P2b-review-stage.md) | The same exception to "no settle by Foundry except the Director login on a ruling" |
+| [arbiter.md](arbiter.md) | A27 takes B3's rule. `unsure` carries a question and choices, and certain rulings beside it are kept. The Director login, or the project's own connection when that is blank, may also settle for a person's decision |
+| [P2b-review-stage.md](P2b-review-stage.md) | The same exception to "no settle by Foundry except on a ruling, under the Director login or, when that is blank, through the project's own connection" |
 | [director.md](director.md) | D2: a server error is retried though the run was last sent back by a review. D9b names the one identity rule |
 | [session-permissions.md](session-permissions.md), ADR 0136 | SP2, with what B8 finds |
 | [council.md](council.md) | With B5, CN5's "After a stop" |

@@ -22332,6 +22332,7 @@ mod which_step_acts {
             since: Some(waited_since + 1),
             now: waited_since + 1,
             provider: foundry_proto::factory::Provider::Claude,
+            floor: crate::factory::placing::Floor::Any,
         });
 
         gate_session_shown(&mut rig, Some(SessionState::Failed));
@@ -23222,6 +23223,7 @@ mod gate_queue {
             since: None,
             now,
             provider: foundry_proto::factory::Provider::Claude,
+            floor: crate::factory::placing::Floor::Any,
         })
     }
 

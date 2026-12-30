@@ -5,7 +5,8 @@ use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd}
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
-    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNSEEN_SINCE,
+    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE,
+    RULING_UNSEEN_SINCE,
 };
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
@@ -26,7 +27,7 @@ use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepared};
-use crate::factory::placing::{self, Slots};
+use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
     CreateWorkspace, RulingStart, RulingState, RulingStop, Target, WorkerError,
@@ -37,6 +38,22 @@ use crate::sessions::result_line::{self, SessionResult};
 use crate::workspaces::{Checkout, FactoryTag, ReviewSettle, Setup};
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
+pub(super) const NO_SETTLES_READER: &str = "the project names no Director login, and no machine that can \
+     take its reviews is known to speak REVIEW_SETTLES_SINCE, so a ruling of wrong would not reach \
+     the next review: update Foundry on a machine that reviews, or name a Director login in \
+     Settings → Projects";
+const NO_UNNAMED_RULER: &str = "a build session of the project can hold the login the ruling would \
+     post as, and no machine that can take the Director speaks RULING_UNNAMED_SINCE, so a comment \
+     the build session wrote could be read as the ruling: update Foundry on a machine that can take \
+     the Director, or name a Director login in Settings → Projects";
+const UNNAMED_RULER_OLD: &str = "a build session of the project can hold the login the ruling would \
+     post as, and the machine it was asked on speaks a protocol below RULING_UNNAMED_SINCE, so a \
+     comment the build session wrote could be read as the ruling: update Foundry on that machine, \
+     or name a Director login in Settings → Projects";
+const SETTLES_READER_AWAY: &str = "waiting for its machine: every machine that can take its \
+     reviews and speaks REVIEW_SETTLES_SINCE is offline";
+const UNNAMED_RULER_AWAY: &str = "waiting for its machine: every machine that can take the \
+                                  Director and speaks RULING_UNNAMED_SINCE is offline";
 const UNSURE_REASON: &str =
     "The Director could not settle every disputed finding, so nothing was settled.";
 const RULED_AGAIN_REASON: &str =
@@ -791,7 +808,7 @@ pub fn advance(
         (Some(ask), _) if ask.is_found() => {
             arbiter.found_owned(&seen, &log, shared, slots, room, &ask)
         }
-        (Some(ask), _) => arbiter.owned(&seen, &log, &ask),
+        (Some(ask), _) => arbiter.owned(&seen, &log, shared, &ask),
         (None, Ruling::Ask(asked)) => arbiter.ask(&seen, &log, shared, slots, room, &asked.ids),
         (None, Ruling::InFlight) => Ok(GateStep::NotReady),
     }
@@ -824,6 +841,7 @@ impl Arbiter<'_, '_> {
         log: &Log,
         room: &dyn placing::GateRoom,
         has_room: bool,
+        floor: Floor,
     ) -> Result<placing::InLine, RunError> {
         let attempt = log.sending.map_or(0, |(attempt, _)| attempt);
         let since = log.queued.map(|(_, ms)| ms);
@@ -836,6 +854,7 @@ impl Arbiter<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
             provider: Provider::Claude,
+            floor,
         });
         let events = self.ctx.ledger.read(self.run)?;
         if since.is_none() || read_progress(&events).clock_runs() {
@@ -867,8 +886,64 @@ impl Arbiter<'_, '_> {
         })
     }
 
-    fn login(&self) -> String {
-        self.ctx.settings.project.director.clone()
+    fn posts_as(&self) -> Result<Option<String>, RunError> {
+        let director = &self.ctx.settings.project.director;
+        if !director.is_empty() {
+            return Ok(Some(director.clone()));
+        }
+        match self.ctx.tracker()?.arbiter_poster() {
+            Ok(poster) => Ok(Some(poster.login)),
+            Err(NoPoster::Never(_) | NoPoster::Missing(_)) => Ok(None),
+            Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
+        }
+    }
+
+    fn settles_reader(&self, shared: &SharedSettings) -> Reach {
+        if !self.ctx.settings.project.director.is_empty() {
+            return Reach::Ready;
+        }
+        placing::settles_reader(
+            self.ctx.view,
+            shared,
+            placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id),
+            placing::Need::of_review(self.ctx.config.review),
+        )
+    }
+
+    fn may_resend(
+        &self,
+        log: &Log,
+        shared: &SharedSettings,
+        ask: &Ask,
+        target: Target,
+    ) -> Result<Option<GateStep>, RunError> {
+        if let Some(why) = refusal(self.ctx) {
+            return self.withheld(log, ask, &why).map(Some);
+        }
+        let too_old = self
+            .ctx
+            .view
+            .protocol(target)
+            .is_some_and(|speaks| speaks < RULING_UNNAMED_SINCE);
+        if too_old
+            && let Some(login) = self.posts_as()?
+            && !self.unforgeable(&login)?
+        {
+            return self.withheld(log, ask, UNNAMED_RULER_OLD).map(Some);
+        }
+        match self.settles_reader(shared) {
+            Reach::Ready => Ok(None),
+            Reach::Away => Ok(Some(GateStep::Running)),
+            Reach::None => self.withheld(log, ask, NO_SETTLES_READER).map(Some),
+        }
+    }
+
+    fn unforgeable(&self, login: &str) -> Result<bool, RunError> {
+        if self.ctx.project.identity().is_own_login(login) {
+            return Ok(false);
+        }
+        let built_as = read_progress(&self.ctx.ledger.read(self.run)?).github_user;
+        Ok(!built_as.is_some_and(|built_as| built_as.eq_ignore_ascii_case(login)))
     }
 
     fn workspace(&self, k: u32) -> Option<foundry_proto::ids::WorkspaceId> {
@@ -1003,30 +1078,51 @@ impl Arbiter<'_, '_> {
         if findings.is_empty() {
             return self.not_on_record();
         }
-        match self.poster(None, log.waiting, log.next_k(), GateStep::NotReady)? {
-            Ok(_) => {}
+        match self.settles_reader(shared) {
+            Reach::Ready => {}
+            Reach::Away => {
+                return Ok(GateStep::Waiting {
+                    reason: SETTLES_READER_AWAY.into(),
+                });
+            }
+            Reach::None => return self.refused(NO_SETTLES_READER),
+        }
+        let poster = match self.poster(None, log.waiting, log.next_k(), GateStep::NotReady)? {
+            Ok(poster) => poster,
             Err(GateStep::NotReady) => {
                 self.tell_waiting(log)?;
                 return Ok(GateStep::NotReady);
             }
             Err(step) => return Ok(step),
-        }
+        };
         if slots.gates_free == 0 {
-            self.queue(log, room, false)?;
+            self.queue(log, room, false, Floor::Any)?;
             return Ok(GateStep::Queued);
         }
         let k = log.next_k() + u32::from(earlier.is_some() && reusing.is_none());
+        let named = self.unforgeable(&poster.login)?;
+        let who = placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id);
+        let floor = if named {
+            Floor::Any
+        } else {
+            Floor::UnnamedRuling
+        };
+        let asked_of = who.clone().above(floor);
+        let could_take = |who: placing::For<'_>| {
+            let paused = placing::paused(shared);
+            !placing::could_take(self.ctx.view, &paused, who, placing::Need::Arbiter).is_empty()
+        };
         let target = match room.place(
             self.ctx.view,
             shared,
-            placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id),
+            asked_of.clone(),
             placing::Need::Arbiter,
             self.run,
             &gate::arbiter_name(self.run, k),
         ) {
             Ok(machine) => Target::Machine(machine),
             Err(refused) if refused.waits() => {
-                let line = self.queue(log, room, true)?;
+                let line = self.queue(log, room, true, floor)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
                         "waiting for room, {} of {} in the gate queue; {}{}",
@@ -1041,7 +1137,20 @@ impl Arbiter<'_, '_> {
                     ),
                 });
             }
-            Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
+            Err(_) => {
+                let reach = if named {
+                    Reach::Ready
+                } else {
+                    placing::unnamed_ruler(self.ctx.view, shared, who.clone())
+                };
+                return match reach {
+                    Reach::Away => Ok(GateStep::Waiting {
+                        reason: UNNAMED_RULER_AWAY.into(),
+                    }),
+                    Reach::None if could_take(who) => self.refused(NO_UNNAMED_RULER),
+                    Reach::Ready | Reach::None => self.could_not_rule(&Failure::NoMachine, None),
+                };
+            }
         };
         let base = self.base_tip(seen)?;
         slots.gates_free -= 1;
@@ -1063,8 +1172,13 @@ impl Arbiter<'_, '_> {
                 .label(&format!("turn {}", self.turn)),
             self.happened(DirectorEventKind::RulingAsked, findings.join("\n"), None),
         )?;
-        let login = self.login();
-        if is_login(&login) {
+        let director = &self.ctx.settings.project.director;
+        let login = if director.is_empty() {
+            poster.login
+        } else {
+            director.clone()
+        };
+        if director.is_empty() || is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
         }
         self.write(
@@ -1091,7 +1205,12 @@ impl Arbiter<'_, '_> {
         head: &str,
         ids: &[String],
     ) -> Result<Option<(String, Vec<arbiter::Ruling>)>, RunError> {
-        let login = self.login();
+        let Some(login) = self.posts_as()? else {
+            return Ok(None);
+        };
+        if !self.unforgeable(&login)? {
+            return Ok(None);
+        }
         let comments = self
             .ctx
             .tracker()?
@@ -1253,11 +1372,16 @@ impl Arbiter<'_, '_> {
         let tracker = self.ctx.tracker()?;
         let issue = tracker.issue(self.ctx.repo(), self.run.issue())?;
         let (title, pull_request_body) = tracker.pull_request_text(self.ctx.repo(), self.pr)?;
+        let login = if self.unforgeable(&poster.login)? {
+            poster.login
+        } else {
+            String::new()
+        };
         let start = RulingStart {
             project: self.ctx.project.id,
             effort: self.ctx.settings.fleet.effort.clone(),
             token: poster.token,
-            login: poster.login,
+            login,
             repo: self.ctx.repo().to_owned(),
             pull_request: self.pr,
             issue_body: issue.body,
@@ -1382,8 +1506,14 @@ impl Arbiter<'_, '_> {
                 }
                 Ok(Err(waits))
             }
-            Err(NoPoster::Never(_)) => {
-                let failure = Failure::TokenMissing;
+            Err(NoPoster::Never(why)) => {
+                let failure = if self.ctx.settings.project.director.is_empty() {
+                    Failure::CannotPost {
+                        why: self.ctx.hide(&why),
+                    }
+                } else {
+                    Failure::TokenMissing
+                };
                 Ok(Err(match asked {
                     Some(log) => self.asked_could_not_rule(log, k, None, &failure, None, None)?,
                     None => self.could_not_rule(&failure, None)?,
@@ -1473,7 +1603,13 @@ impl Arbiter<'_, '_> {
         }
     }
 
-    fn owned(&self, seen: &Seen, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+    fn owned(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        shared: &SharedSettings,
+        ask: &Ask,
+    ) -> Result<GateStep, RunError> {
         if let Some((comment, rulings)) = log.saved.get(&ask.k) {
             let rulings: Vec<arbiter::Ruling> = rulings.iter().map(to_ruling).collect();
             return self.ends(log, ask, comment.as_deref(), &rulings);
@@ -1487,8 +1623,8 @@ impl Arbiter<'_, '_> {
             return self.stopping(log, ask, target, why);
         }
         let Some(workspace) = self.workspace(ask.k) else {
-            if let Some(why) = refusal(self.ctx) {
-                return self.withheld(log, ask, &why);
+            if let Some(step) = self.may_resend(log, shared, ask, target)? {
+                return Ok(step);
             }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
@@ -1511,8 +1647,8 @@ impl Arbiter<'_, '_> {
             .protocol(target)
             .is_some_and(|since| since >= RULING_RESEND_SINCE);
         if resends && !log.started.contains(&ask.k) {
-            if let Some(why) = refusal(self.ctx) {
-                return self.withheld(log, ask, &why);
+            if let Some(step) = self.may_resend(log, shared, ask, target)? {
+                return Ok(step);
             }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
@@ -1842,20 +1978,29 @@ impl Arbiter<'_, '_> {
         })
     }
 
-    fn searched(&self, ask: &Ask) -> Vec<String> {
+    fn searched(&self, ask: &Ask) -> Result<Vec<String>, RunError> {
         let identity = self.ctx.project.identity();
+        let own_posts = self.ctx.settings.project.director.is_empty();
+        let directs = |login: &String| is_login(login) && !identity.is_own_login(login);
+        let asked = ask.login.iter().cloned();
+        let now = self.posts_as()?.filter(|login| own_posts || directs(login));
         let mut logins: Vec<String> = Vec::new();
-        for login in ask.login.iter().cloned().chain([self.login()]) {
-            let fresh = !crate::secrets::lists_login(&logins, &login);
-            if fresh && is_login(&login) && !identity.is_own_login(&login) {
+        for login in asked.chain(now) {
+            if !crate::secrets::lists_login(&logins, &login) {
                 logins.push(login);
             }
         }
-        logins
+        Ok(logins)
     }
 
     fn marked(&self, ask: &Ask) -> Result<(Vec<String>, Option<Marked>), RunError> {
-        let logins = self.searched(ask);
+        let logins = self.searched(ask)?;
+        let mut trusted: Vec<String> = Vec::new();
+        for login in &logins {
+            if self.unforgeable(login)? {
+                trusted.push(login.clone());
+            }
+        }
         let comments = self
             .ctx
             .tracker()?
@@ -1864,7 +2009,7 @@ impl Arbiter<'_, '_> {
             let by_arbiter = comment
                 .author
                 .as_deref()
-                .is_some_and(|author| crate::secrets::lists_login(&logins, author));
+                .is_some_and(|author| crate::secrets::lists_login(&trusted, author));
             if !by_arbiter {
                 return None;
             }

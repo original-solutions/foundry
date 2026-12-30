@@ -281,6 +281,7 @@ fn place(
             since: None,
             now: issue,
             provider: foundry_proto::factory::Provider::Claude,
+            floor: crate::factory::placing::Floor::Any,
         });
     }
     placed
