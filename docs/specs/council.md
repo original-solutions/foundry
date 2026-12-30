@@ -269,6 +269,8 @@ With `shadow`, review-gate stays the review. On every head review-gate reviews, 
 
 Its comment is headed "Shadow council: decides nothing", gives the diff's line count, and says whether the pull request would have merged with `review: council` and `autonomy: merge` assumed on, counting CN8's conditions 1, 2, 4, 5, 6 and 7, with condition 7 judged as if the pull request had been marked ready, and lists conditions 3 and 8 to 12 as they stood. Conditions 3, 8, 10 and 12 are read as a merge reads them, and each shows with its result. A read that fails is tried again on later passes before the comment is posted, and says it could not be read only when it keeps failing.
 
+On a project whose merge queue is on, with `merge_queue` at `press` or `auto` as the comment is written, the comment holds only the heading, the line count, the seats and the open findings. The would-merge part, its verdict and the list of conditions, is left out because it can say nothing useful there: condition 8 needs a ruleset that requires up-to-date branches, the queue refuses to run with one ([merge-queue.md](merge-queue.md)), and the second exit criterion below, which that part serves, does not apply to such a project. The reads that feed only that part are not made, so none of them can hold the comment back. The comment of a shadow review that could not run is the same with the queue on or off.
+
 Two exit criteria, each judged by Tom from the shadow comments:
 
 - **Replacing review-gate:** 20 pull requests have reached `factory:pr-open` with shadow reviews. Tom compares the council's findings with review-gate's, on heads review-gate passed and on heads it sent back.

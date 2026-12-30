@@ -1352,7 +1352,7 @@ mod told {
         side.only_comment()
     }
 
-    fn hides_hunter2(side: &mut Side) {
+    pub(super) fn hides_hunter2(side: &mut Side) {
         let fake = side.flow.rig.fake.clone();
         side.flow.rig.tracker = Hiding::new(
             fake.clone(),
@@ -1741,6 +1741,216 @@ mod told {
              pull request has an unresolved review thread."
         );
         assert!(!text.contains("not read by"), "{text}");
+    }
+}
+
+mod with_the_merge_queue_on {
+    use super::*;
+    use foundry_proto::factory::{MergeQueue, ProjectFactory};
+
+    const ON: [MergeQueue; 2] = [MergeQueue::Press, MergeQueue::Auto];
+    const ONLY_FOR_THE_REMOVED_PART: [Op; 9] = [
+        Op::DefaultBranch,
+        Op::BranchTip,
+        Op::PullHead,
+        Op::BranchRules,
+        Op::Ruleset,
+        Op::ActionsChecks,
+        Op::WorkflowRun,
+        Op::ReviewState,
+        Op::PullRequest,
+    ];
+
+    fn with_queue(mode: MergeQueue) -> Side {
+        let mut side = Side::running();
+        side.flow.settings.project_factory.insert(
+            project_id(),
+            ProjectFactory {
+                on: true,
+                merge_queue: mode,
+                ..ProjectFactory::default()
+            },
+        );
+        side
+    }
+
+    const ALL_READY: &str = "\
+        - correctness (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - shipping_risk (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - intent (model opus): COUNCIL-READY yes, WIN high, RISK low";
+    const ONE_NOT_READY: &str = "\
+        - correctness (model opus): COUNCIL-READY no, WIN high, RISK low\n\
+        - shipping_risk (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+        - intent (model opus): COUNCIL-READY yes, WIN high, RISK low";
+    const NOTHING_OPEN: &str = "No open findings.";
+    const ONE_OPEN: &str = "Open findings:\n\n- c1 | src/lib.rs:4 | the c1 fault";
+
+    fn short(side: &Side, seats: &str, findings: &str) -> String {
+        format!(
+            "Shadow council: decides nothing\n\
+             This change is 4 lines.\n\
+             \n\
+             The seats:\n\
+             \n\
+             {seats}\n\
+             \n\
+             {findings}\n\
+             \n\
+             {}",
+            shadow_marker(&side.flow.run, 2, HEAD)
+        )
+    }
+
+    #[test]
+    fn the_comment_is_the_line_count_the_seats_and_the_findings() {
+        for mode in ON {
+            let mut side = with_queue(mode);
+            side.reads(passed());
+            assert_eq!(side.only_comment(), short(&side, ALL_READY, NOTHING_OPEN));
+            let mut side = with_queue(mode);
+            side.reads(finds(&["c1"]));
+            assert_eq!(side.only_comment(), short(&side, ONE_NOT_READY, ONE_OPEN));
+        }
+    }
+
+    #[test]
+    fn a_queue_that_is_off_or_a_project_with_no_record_keeps_the_whole_comment() {
+        for (recorded, switch) in [(true, "on"), (false, "off")] {
+            let mut side = with_queue(MergeQueue::Off);
+            if !recorded {
+                side.flow.settings.project_factory.clear();
+            }
+            side.reads(passed());
+            assert_eq!(
+                side.only_comment(),
+                format!(
+                    "Shadow council: decides nothing\n\
+                     This change is 4 lines.\n\
+                     Would merge with review: council and autonomy: merge: yes.\n\
+                     As they stood:\n\
+                     - 3. Gated in CI: yes. Required checks: lint passed, test passed. \
+                     Built on Vims: no. The checks' workflow runs: not from this pull request \
+                     for lint, test. It fails: the required check lint is not from a workflow \
+                     run of this pull request.\n\
+                     - 8. The default branch is still the reviewed base: yes. Its rulesets \
+                     require checks and up-to-date branches: no. Whether the merging login can \
+                     bypass them: there is no ruleset. It fails: the default branch has no \
+                     ruleset requiring checks and up-to-date branches.\n\
+                     - 9. Mergeable: yes.\n\
+                     - 10. Unresolved review threads: 0. Reviews that request changes: 0. It \
+                     holds.\n\
+                     - 11. The factory pause: off. The project's Factory switch: {switch}. The \
+                     pause on this machine: off.\n\
+                     - 12. Acceptance criteria that need a person: 0. It holds.\n\
+                     \n\
+                     The seats:\n\
+                     \n\
+                     {ALL_READY}\n\
+                     \n\
+                     {NOTHING_OPEN}\n\
+                     \n\
+                     {}",
+                    shadow_marker(&side.flow.run, 2, HEAD)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_comment_is_posted_on_the_first_pass_without_the_reads_of_the_removed_part() {
+        for mode in ON {
+            let mut side = with_queue(mode);
+            for op in ONLY_FOR_THE_REMOVED_PART {
+                side.flow.rig.fake.fail(op, 100);
+            }
+            let before = side.flow.rig.fake.calls().len();
+            side.reads(finds(&["c1"]));
+            assert_eq!(side.only_comment(), short(&side, ONE_NOT_READY, ONE_OPEN));
+            let calls = side.flow.rig.fake.calls().split_off(before);
+            assert!(
+                !calls
+                    .iter()
+                    .any(|(op, _)| ONLY_FOR_THE_REMOVED_PART.contains(op)),
+                "{calls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_review_writes_the_same_steps_and_archives_its_workspace() {
+        let ended = |mode| {
+            let mut side = with_queue(mode);
+            side.reads(finds(&["c1", "c2"]));
+            assert_eq!(side.comments().len(), 1);
+            assert_eq!(side.archives(), [shadow_ws(2)]);
+            side.shadow_steps()
+        };
+        let off = ended(MergeQueue::Off);
+        let kinds: Vec<&str> = off
+            .iter()
+            .filter_map(|step| step.split(' ').next())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "council-finding",
+                "council-finding",
+                "council-saved",
+                "council-shadow"
+            ]
+        );
+        for mode in ON {
+            assert_eq!(ended(mode), off);
+        }
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_says_the_same_as_with_the_queue_off() {
+        for mode in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
+            let mut side = with_queue(mode);
+            side.reads(CouncilReviewRead::Lost);
+            side.incomplete("the council review ended with no result for this commit");
+            assert_eq!(side.archives(), [shadow_ws(2)]);
+        }
+    }
+
+    #[test]
+    fn a_line_count_that_cannot_be_read_is_said() {
+        let mut side = with_queue(MergeQueue::Press);
+        let CouncilReviewRead::Done(mut done) = passed() else {
+            panic!("not done");
+        };
+        done.diff_facts = None;
+        side.reads(CouncilReviewRead::Done(done));
+        let whole = short(&side, ALL_READY, NOTHING_OPEN);
+        assert_eq!(
+            side.only_comment(),
+            whole.replace(
+                "This change is 4 lines.",
+                "This change's line count could not be read."
+            )
+        );
+    }
+
+    #[test]
+    fn a_secret_in_a_seats_model_or_a_findings_site_or_text_is_hidden() {
+        let mut side = with_queue(MergeQueue::Press);
+        told::hides_hunter2(&mut side);
+        let CouncilReviewRead::Done(mut done) = finds(&["c1"]) else {
+            panic!("not done");
+        };
+        done.seats[0].model = "opus-hunter2".into();
+        let found = &mut done.seats[0].verdicts[0].findings[0];
+        found.site.as_mut().unwrap().path = "src/hunter2.rs".into();
+        found.text = "the fault prints hunter2".into();
+        side.reads(CouncilReviewRead::Done(done));
+        let comment = side.only_comment();
+        assert!(comment.contains("(model opus-[hidden])"), "{comment}");
+        assert!(
+            comment.contains("| src/[hidden].rs:4 | the fault prints [hidden]"),
+            "{comment}"
+        );
+        assert!(!comment.contains("hunter2"), "{comment}");
     }
 }
 
