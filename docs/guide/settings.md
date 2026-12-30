@@ -84,7 +84,7 @@ Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat w
 
 **Agent** sets what a seat runs on: **Claude**, or **Codex**. A seat on Codex has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` The seat keeps its Claude model and effort for when you set it back. A seat runs on Codex on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
 
-Update every machine in the fleet before you set a seat to Codex. Foundry can accept the setting while a machine still runs an older Foundry that cannot start a Codex seat. If a council is placed on that machine, it does not start there.
+Update every machine in the fleet before you set a seat to Codex. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
 The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
 
