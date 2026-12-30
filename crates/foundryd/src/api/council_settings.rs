@@ -949,25 +949,33 @@ mod tests {
         #[tokio::test]
         async fn every_entry_of_a_lens_is_held_to_its_agents_flag() {
             let served = Served::new().await;
-            for (agent, message) in [
-                (
-                    serde_json::json!({ "provider": "grok", "model": "g", "effort": "high" }),
-                    "This build cannot run Grok seats yet.",
-                ),
-                (
-                    serde_json::json!({ "provider": "antigravity", "model": "gemini-3.6-flash-high" }),
-                    "This build cannot run Antigravity seats yet.",
-                ),
-            ] {
-                let body = serde_json::json!({ "seats": [
+            let third_on = |agent: Value| {
+                serde_json::json!({ "seats": [
                     { "lens": "intent" },
                     { "lens": "intent" },
                     { "lens": "intent", "agent": agent },
-                ]});
-                let (error, field) = served.refused(body).await;
-                assert_eq!(error, message);
-                assert_eq!(field, "seats_2_agent");
-            }
+                ]})
+            };
+            let shut = third_on(
+                serde_json::json!({ "provider": "antigravity", "model": "gemini-3.6-flash-high" }),
+            );
+            let (error, field) = served.refused(shut).await;
+            assert_eq!(error, "This build cannot run Antigravity seats yet.");
+            assert_eq!(field, "seats_2_agent");
+
+            let open = third_on(
+                serde_json::json!({ "provider": "grok", "model": "grok-4.5", "effort": "high" }),
+            );
+            let (status, answer) = served.post(&open).await;
+            assert!(status < 300, "{status}: {answer}");
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings::of(vec![
+                    seat(CouncilLens::Intent, CouncilSeat::default()),
+                    seat(CouncilLens::Intent, CouncilSeat::default()),
+                    seat(CouncilLens::Intent, grok()),
+                ])
+            );
         }
 
         #[test]
@@ -1084,19 +1092,27 @@ mod tests {
         #[tokio::test]
         async fn a_save_that_puts_a_seat_on_a_shut_agent_is_refused_and_stores_nothing() {
             let served = Served::new().await;
-            for (agent, message) in [
-                (grok(), "This build cannot run Grok seats yet."),
-                (
-                    antigravity(),
-                    "This build cannot run Antigravity seats yet.",
-                ),
-            ] {
-                let mut body = whole();
-                body["shipping_risk"] = serde_json::json!({ "agent": agent });
-                let (error, field) = served.refused(body).await;
-                assert_eq!(error, message);
-                assert_eq!(field, "shipping_risk_agent");
-            }
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "agent": antigravity() });
+            let (error, field) = served.refused(body).await;
+            assert_eq!(error, "This build cannot run Antigravity seats yet.");
+            assert_eq!(field, "shipping_risk_agent");
+        }
+
+        #[tokio::test]
+        async fn a_save_puts_a_seat_on_grok() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "agent": grok() });
+            let (status, answer) = served.post(&body).await;
+            assert!(status < 300, "{status}: {answer}");
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings::default().with(
+                    foundry_proto::settings::CouncilLens::ShippingRisk,
+                    on_grok()
+                )
+            );
         }
 
         #[tokio::test]

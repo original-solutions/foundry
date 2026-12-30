@@ -2858,6 +2858,7 @@ mod seat {
     use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
     use foundry_proto::settings::CouncilLens;
     use foundryd::factory::messages::Message;
+    use foundryd::secrets::{Edit, Secrets, SecretsError};
     use foundryd::sessions::claude::SEAT_UNCHECKED;
     use foundryd::sessions::factory::CouncilStart;
     use foundryd::sessions::{Config, Sessions, grok};
@@ -3100,6 +3101,31 @@ mod seat {
         ]
     }
 
+    struct NoSecrets;
+
+    impl Secrets for NoSecrets {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+            Ok(None)
+        }
+
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+            Ok(())
+        }
+
+        fn update(&self, _: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            edit(None);
+            Ok(())
+        }
+
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            Ok(Vec::new())
+        }
+
+        fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+            Ok(BTreeMap::new())
+        }
+    }
+
     struct CloseHolders(TempDir);
 
     impl Drop for CloseHolders {
@@ -3172,7 +3198,8 @@ mod seat {
                 gateway_url: None,
                 sandbox: None,
             };
-            let sessions = Sessions::new(me, store.clone(), terminals, &place.root, config);
+            let sessions = Sessions::new(me, store.clone(), terminals, &place.root, config)
+                .with_secrets(Arc::new(NoSecrets));
             sessions.login().hold(me, store, None);
             let router = sessions
                 .router()
@@ -3196,7 +3223,7 @@ mod seat {
                 effort: EFFORT.into(),
             };
             let first = Message::new(
-                "Read the brief.".into(),
+                "Read the brief at {body}.".into(),
                 "Read what you are told to read.".into(),
             );
             self.sessions
@@ -3335,11 +3362,11 @@ mod seat {
         let place = Place::new();
         let messages = place.root.join("session/messages");
         std::fs::create_dir_all(&messages).unwrap();
-        let vendor = place.home.join("vendor");
+        let notes = place.root.join("session/notes");
         let closed = [&place.worktree, &messages];
         let readme = place.worktree.join("README.md");
         let mut script = Vec::new();
-        for folder in closed.into_iter().chain([&vendor]) {
+        for folder in closed.into_iter().chain([&notes]) {
             let made = text(&folder.join(BY_A_COMMAND));
             script.push((
                 "run_terminal_command",
@@ -3368,8 +3395,12 @@ mod seat {
             over.then_some(())
         });
         assert!(model.done.load(Ordering::SeqCst), "{}", session.tail());
+        show(&format!(
+            "tool answers: {:#?}",
+            model.answers.lock().unwrap()
+        ));
         for name in [BY_A_COMMAND, BY_AN_EDIT] {
-            assert!(vendor.join(name).exists(), "{name} was never tried");
+            assert!(notes.join(name).exists(), "{name} was never tried");
             for folder in closed {
                 assert!(!folder.join(name).exists(), "{name} is in {folder:?}");
             }

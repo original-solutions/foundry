@@ -49,6 +49,7 @@ pub(super) struct Queued {
     pub(super) login: String,
     pub(super) provider: Provider,
     pub(super) since: u64,
+    pub(super) floor: placing::Floor,
     pass: Option<u64>,
     seen: BTreeMap<ProjectId, u32>,
 }
@@ -300,6 +301,7 @@ impl placing::GateRoom for Queueing<'_> {
             login: wait.login.to_owned(),
             provider: wait.provider,
             since,
+            floor: wait.floor,
             pass: Some(self.pass),
             seen: BTreeMap::new(),
         });
@@ -541,7 +543,8 @@ impl BookState {
             gates += 1;
             let who = placing::For::project(&entry.login, settings, entry.project)
                 .heard_in(entry.project)
-                .run_on(settings, entry.provider);
+                .run_on(settings, entry.provider)
+                .above(entry.floor);
             machines.extend(placing::could_take(view, paused, who, entry.need));
         }
         placing::ForGates { machines, gates }
@@ -569,6 +572,7 @@ impl BookState {
                 login: waited.login.clone(),
                 provider: waited.provider,
                 since: waited.ms,
+                floor: placing::Floor::Any,
                 pass: None,
                 seen: BTreeMap::new(),
             });
@@ -1300,6 +1304,7 @@ mod codex_builds {
                 since: None,
                 now: 5,
                 provider,
+                floor: placing::Floor::Any,
             });
             assert_eq!(kept(&book.lock(), &view), machines, "{provider:?}");
         }
@@ -1414,6 +1419,7 @@ mod director_thread {
             attempt: 1,
             need: placing::Need::Gate,
             room,
+            floor: placing::Floor::Any,
             login: "tom".to_owned(),
             since: 1,
             pass: Some(1),
@@ -1601,5 +1607,96 @@ mod director_thread {
         assert_eq!(book.thread_slots(), 1);
         book.thread_ended(session);
         assert_eq!(on(&before), None);
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod protocol_floor {
+    use foundry_proto::factory::MachineHeld;
+    use foundry_proto::messages::{REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE};
+    use foundry_proto::record::{MachineSample, Record};
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::placing::{Floor, GateRoom as _, Need};
+    use crate::factory::worker::StoreView;
+
+    fn speaking(fleet: [(MachineId, u16); 2]) -> StoreView {
+        let mut view = StoreView::builder();
+        for (machine, protocol) in fleet {
+            view = view
+                .sample(Record {
+                    owner: machine,
+                    version: 1,
+                    deleted: false,
+                    body: MachineSample {
+                        load_per_core: 0.1,
+                        free_memory: Bytes(8_000_000_000),
+                        free_data_volume: Bytes(100_000_000_000),
+                        sessions: 0,
+                        ..MachineSample::fixture()
+                    },
+                })
+                .held(
+                    machine,
+                    MachineHeld {
+                        logins: vec!["tom".to_owned()],
+                        skill: true,
+                        review: true,
+                        sandbox: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .online(machine)
+                .speaks(machine, protocol);
+        }
+        view.build()
+    }
+
+    fn kept(view: &StoreView, need: Need, floors: &[Floor]) -> BTreeSet<MachineId> {
+        let book = Book::default();
+        let ticket = book.ticket(ProjectId::random());
+        assert!(book.begin(ticket, Held::default()));
+        for floor in floors {
+            Queueing {
+                book: &book,
+                ticket,
+                pass: 1,
+            }
+            .wait(placing::GateWait {
+                run: &RunId::new("o/r", 8, 1).unwrap(),
+                attempt: 1,
+                need,
+                room: true,
+                login: "tom",
+                since: None,
+                now: 5,
+                provider: Provider::Claude,
+                floor: *floor,
+            });
+        }
+        let settings = SharedSettings::default();
+        let paused = BTreeSet::new();
+        book.lock()
+            .for_gates(view, &settings, &paused, None, None, need)
+            .machines
+    }
+
+    #[test]
+    fn a_waiting_gate_keeps_only_the_machines_its_own_placement_would_take() {
+        let (newer, older) = (MachineId::random(), MachineId::random());
+        for (need, floor, since) in [
+            (Need::Gate, Floor::Settles, REVIEW_SETTLES_SINCE),
+            (Need::Arbiter, Floor::UnnamedRuling, RULING_UNNAMED_SINCE),
+        ] {
+            let view = speaking([(newer, since), (older, since - 1)]);
+            let both = BTreeSet::from([newer, older]);
+            assert_eq!(kept(&view, need, &[Floor::Any]), both, "{need:?}");
+            let one = BTreeSet::from([newer]);
+            assert_eq!(kept(&view, need, &[floor]), one, "{need:?}");
+            assert_eq!(kept(&view, need, &[floor, Floor::Any]), both, "{need:?}");
+            assert_eq!(kept(&view, need, &[Floor::Any, floor]), one, "{need:?}");
+        }
     }
 }

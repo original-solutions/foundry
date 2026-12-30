@@ -19193,13 +19193,22 @@ mod grok_sessions {
                 old
             }
 
+            fn refusals(&self, id: SessionId) -> PathBuf {
+                self.messages(id)
+                    .with_file_name("notes")
+                    .join("council-refused")
+            }
+
             fn profile(&self, id: SessionId, home: &Path, first: Option<SessionId>) -> toml::Value {
                 let text = |path: &Path| toml::Value::from(path.to_string_lossy().into_owned());
                 let worktree = self.grok.f.worktree.path().canonicalize().unwrap();
                 let mut read = vec![text(&worktree), text(&self.folder(id))];
                 read.extend(first.map(|first| text(&self.messages(first))));
                 let home = home.canonicalize().unwrap();
-                let write = vec![text(&home.join("vendor"))];
+                let write = vec![
+                    text(&home.join("vendor")),
+                    text(&self.messages(id).with_file_name("notes")),
+                ];
                 toml::toml! {
                     [profiles.foundry-seat]
                     extends = "strict"
@@ -19278,8 +19287,7 @@ mod grok_sessions {
                     printed("FOUNDRY_HOOK_CONFIG="),
                     text(&folder.join("hook.curl"))
                 );
-                let refusals =
-                    Self::kept(&home.canonicalize().unwrap(), id).join("council-refused");
+                let refusals = self.refusals(id);
                 assert_eq!(printed("FOUNDRY_SEAT="), text(&refusals));
                 assert_eq!(std::fs::read(&refusals).unwrap(), b"");
                 for name in TOKENS.iter().chain(&NEVER_SET) {
@@ -19718,14 +19726,13 @@ mod grok_sessions {
         #[tokio::test]
         async fn a_refusal_the_check_itself_noted_is_in_the_seats_count() {
             let seats = Seats::new(PROMPTED).await;
-            let record = seats.grok.account("work", AccountStatus::Ready);
+            seats.grok.account("work", AccountStatus::Ready);
             let id = seats.try_start().await.unwrap();
             let f = &seats.grok.f;
             let cwd = seats.messages(id);
             let payload = read(&cwd, "read_file", Path::new("/etc/passwd"));
             checked(f, id, &payload, true).await;
-            let home = Path::new(&record.directory).canonicalize().unwrap();
-            let noted = Seats::kept(&home, id).join("council-refused");
+            let noted = seats.refusals(id);
 
             std::fs::write(&noted, "refused\nrefused\n").unwrap();
             assert_eq!(f.sessions.seat_reads_refused(id), 3);
@@ -19736,17 +19743,15 @@ mod grok_sessions {
 
         #[tokio::test]
         async fn a_seats_reply_is_its_turns_text() {
-            let seats = Seats::new(PROMPTED).await;
+            let seats = Seats::new(
+                "- wait_prompt\n- stop: {last_assistant_message: the review}\n- wait_line: never\n",
+            )
+            .await;
             seats.grok.account("work", AccountStatus::Ready);
             let id = seats.try_start().await.unwrap();
             let f = &seats.grok.f;
-            let prompt = event("UserPromptSubmit", "conv-a", json!({"prompt": SEAT_LINE}));
-            let stop = json!({"reason": "end_turn", "last_assistant_message": "the review"});
-            let stop = event("Stop", "conv-a", stop);
-            for payload in [prompt, stop] {
-                let (status, _) = checked(f, id, &payload, false).await;
-                assert_eq!(status, StatusCode::NO_CONTENT);
-            }
+            let turn = crate::sessions::turns::turn_file(&seats.folder(id), 1);
+            until("the turn's file", || turn.is_file()).await;
 
             let said = f.sessions.turn_text(id, 1).await.unwrap();
             assert_eq!(said.message, "the review");

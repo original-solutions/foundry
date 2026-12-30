@@ -22,11 +22,11 @@ fn codex(effort: &str) -> CouncilSeat {
     }
 }
 
-fn grok(effort: &str) -> CouncilSeat {
+fn antigravity(effort: &str) -> CouncilSeat {
     CouncilSeat {
         agent: Some(SeatAgent {
-            provider: Provider::Grok,
-            model: "grok-4.5".into(),
+            provider: Provider::Antigravity,
+            model: "gemini-3.6-flash-high".into(),
             effort: Some(effort.into()),
         }),
         ..CouncilSeat::default()
@@ -52,24 +52,24 @@ fn stored(council: CouncilSettings) -> SharedSettings {
 }
 
 fn setting_codex_beside_an_agent() -> Vec<(CouncilSettings, Edit)> {
-    let both = seats(codex("high"), grok("high"));
+    let both = seats(codex("high"), antigravity("high"));
     vec![
         (CouncilSettings::default(), set(both.clone())),
-        (seats(claude(), grok("high")), set(both.clone())),
+        (seats(claude(), antigravity("high")), set(both.clone())),
         (
             seats(codex("high"), claude()),
-            set(seats(codex("low"), grok("high"))),
+            set(seats(codex("low"), antigravity("high"))),
         ),
-        (both.clone(), set(seats(codex("low"), grok("high")))),
-        (both, set(seats(codex("low"), grok("low")))),
+        (both.clone(), set(seats(codex("low"), antigravity("high")))),
+        (both, set(seats(codex("low"), antigravity("low")))),
     ]
 }
 
 fn keeping_codex_beside_an_agent() -> Vec<(CouncilSettings, Edit)> {
-    let both = seats(codex("high"), grok("high"));
+    let both = seats(codex("high"), antigravity("high"));
     vec![
         (seats(codex("high"), claude()), set(both.clone())),
-        (both.clone(), set(seats(codex("high"), grok("low")))),
+        (both.clone(), set(seats(codex("high"), antigravity("low")))),
         (
             both.clone(),
             set(both.clone().with(
@@ -80,7 +80,7 @@ fn keeping_codex_beside_an_agent() -> Vec<(CouncilSettings, Edit)> {
                 },
             )),
         ),
-        (both, set(seats(claude(), grok("high")))),
+        (both, set(seats(claude(), antigravity("high")))),
     ]
 }
 
@@ -146,7 +146,7 @@ async fn a_machine_is_listed_only_at_the_highest_constant_that_applies() {
     for (council, factory, needs) in [
         (seats(codex("high"), claude()), None, CODEX_SEATS_OPEN_SINCE),
         (
-            seats(codex("high"), grok("high")),
+            seats(codex("high"), antigravity("high")),
             None,
             CODEX_SEATS_OPEN_SINCE,
         ),
@@ -156,12 +156,12 @@ async fn a_machine_is_listed_only_at_the_highest_constant_that_applies() {
             CODEX_SEATS_OPEN_SINCE,
         ),
         (
-            seats(codex("high"), grok("high")),
+            seats(codex("high"), antigravity("high")),
             builds.clone(),
             CODEX_SEATS_OPEN_SINCE,
         ),
         (
-            seats(claude(), grok("high")),
+            seats(claude(), antigravity("high")),
             builds.clone(),
             MULTI_PROVIDER_SEATS_SINCE,
         ),

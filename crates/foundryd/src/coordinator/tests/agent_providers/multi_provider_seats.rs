@@ -1,11 +1,20 @@
 use foundry_proto::messages::{
-    CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+    CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, GROK_SEATS_OPEN_SINCE, MULTI_PROVIDER_SEATS_SINCE,
 };
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SeatAgent};
 
 use super::*;
+use crate::coordinator::edit_rules::agent_name;
 
 const BELOW_AGENTS: u16 = MULTI_PROVIDER_SEATS_SINCE - 1;
+const GROK_SHUT: u16 = GROK_SEATS_OPEN_SINCE - 1;
+
+fn needs(agent: &str) -> u16 {
+    match agent {
+        "Grok" => GROK_SEATS_OPEN_SINCE,
+        _ => MULTI_PROVIDER_SEATS_SINCE,
+    }
+}
 
 fn older(agent: &str) -> String {
     format!(
@@ -66,15 +75,21 @@ fn one(seat: CouncilSeat) -> CouncilSettings {
 }
 
 fn taken_at(council: &CouncilSettings) -> u16 {
-    if council
+    council
         .seats()
         .iter()
-        .any(|entry| entry.seat.codex.is_some())
-    {
-        CODEX_SEATS_OPEN_SINCE
-    } else {
-        MULTI_PROVIDER_SEATS_SINCE
-    }
+        .flat_map(|entry| {
+            let agent = entry
+                .seat
+                .agent
+                .as_ref()
+                .map(|agent| needs(agent_name(agent.provider)));
+            let codex = entry.seat.codex.as_ref().map(|_| CODEX_SEATS_OPEN_SINCE);
+            [agent, codex]
+        })
+        .flatten()
+        .max()
+        .unwrap()
 }
 
 fn taken_from(edit: &Edit) -> u16 {
@@ -84,18 +99,37 @@ fn taken_from(edit: &Edit) -> u16 {
     }
 }
 
+fn codex_at(edit: &Edit) -> u16 {
+    match edit {
+        Edit::SetCouncil { settings }
+            if settings
+                .seats()
+                .iter()
+                .any(|entry| entry.seat.codex.is_some()) =>
+        {
+            CODEX_SEATS_OPEN_SINCE
+        }
+        _ => 0,
+    }
+}
+
 fn stored(council: CouncilSettings) -> SharedSettings {
     SharedSettings { council, ..base() }
 }
 
-fn setting() -> Vec<(Edit, &'static str)> {
+fn setting() -> Vec<(Edit, &'static str, u16)> {
     vec![
-        (set(one(grok())), "Grok"),
-        (set(one(antigravity())), "Antigravity"),
+        (set(one(grok())), "Grok", MULTI_PROVIDER_SEATS_SINCE),
+        (
+            set(one(antigravity())),
+            "Antigravity",
+            MULTI_PROVIDER_SEATS_SINCE,
+        ),
         (
             set(CouncilSettings::default()
                 .with(foundry_proto::settings::CouncilLens::Correctness, grok())),
             "Grok",
+            GROK_SEATS_OPEN_SINCE,
         ),
         (
             set(one(codex()).with(
@@ -103,6 +137,7 @@ fn setting() -> Vec<(Edit, &'static str)> {
                 antigravity(),
             )),
             "Antigravity",
+            MULTI_PROVIDER_SEATS_SINCE,
         ),
     ]
 }
@@ -127,8 +162,9 @@ fn clearing() -> Vec<Edit> {
 
 #[tokio::test]
 async fn a_seat_is_not_set_to_an_agent_while_a_machine_cannot_run_that_seat() {
-    for (edit, agent) in setting() {
+    for (edit, agent, _) in setting() {
         for (other, sentence) in [
+            (Some(needs(agent) - 1), older(agent)),
             (Some(BELOW_AGENTS), older(agent)),
             (Some(CODEX_SEATS_SINCE), older(agent)),
             (Some(BELOW), older(agent)),
@@ -152,9 +188,11 @@ async fn a_seat_is_not_set_to_an_agent_while_a_machine_cannot_run_that_seat() {
 #[tokio::test]
 async fn a_seats_agent_is_not_changed_while_a_machine_cannot_run_that_seat() {
     for edit in changing() {
-        let (_dir, coordinator) = acting_here(stored(one(grok())), Some(BELOW_AGENTS));
-        let answer = said(made(&coordinator, None, edit.clone()).await);
-        assert_eq!(answer, older("Grok"), "{edit:?}");
+        for other in [BELOW_AGENTS, GROK_SHUT] {
+            let (_dir, coordinator) = acting_here(stored(one(grok())), Some(other));
+            let answer = said(made(&coordinator, None, edit.clone()).await);
+            assert_eq!(answer, older("Grok"), "{edit:?}");
+        }
     }
 }
 
@@ -180,11 +218,15 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
     let kept = set(one(grok()).with(foundry_proto::settings::CouncilLens::Correctness, claude()));
     let edits = setting()
         .into_iter()
-        .chain(changing().into_iter().map(|edit| (edit, "Grok")))
-        .chain([(kept, "Grok")]);
-    for (edit, agent) in edits {
+        .chain([(kept, "Grok", MULTI_PROVIDER_SEATS_SINCE)])
+        .chain(
+            changing()
+                .into_iter()
+                .map(|edit| (edit, "Grok", GROK_SEATS_OPEN_SINCE)),
+        );
+    for (edit, agent, since) in edits {
         let held = Held::of(&settings, &edit);
-        for speaks in [BELOW, CODEX_SEATS_SINCE, BELOW_AGENTS] {
+        for speaks in [BELOW, CODEX_SEATS_SINCE, BELOW_AGENTS, since - 1] {
             lock(&coordinator.speaks).insert(id(B), speaks);
             assert_eq!(
                 coordinator.uncarried(id(B), &edit, held),
@@ -196,7 +238,7 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
                 assert_eq!(said(Err(error)), older(agent), "{edit:?}");
             }
         }
-        lock(&coordinator.speaks).insert(id(B), taken_from(&edit));
+        lock(&coordinator.speaks).insert(id(B), since.max(codex_at(&edit)));
         assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
     }
     lock(&coordinator.speaks).insert(id(B), BELOW);
@@ -208,20 +250,29 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
 
 #[tokio::test]
 async fn a_machine_below_is_not_listed_while_a_seat_has_an_agent() {
-    for council in [
-        one(grok()),
-        one(antigravity()),
-        CouncilSettings::default().with(
-            foundry_proto::settings::CouncilLens::Correctness,
-            antigravity(),
+    for (council, needs) in [
+        (one(grok()), GROK_SEATS_OPEN_SINCE),
+        (one(antigravity()), MULTI_PROVIDER_SEATS_SINCE),
+        (
+            CouncilSettings::default().with(
+                foundry_proto::settings::CouncilLens::Correctness,
+                antigravity(),
+            ),
+            MULTI_PROVIDER_SEATS_SINCE,
         ),
-        one(codex()).with(foundry_proto::settings::CouncilLens::ShippingRisk, grok()),
+        (
+            one(codex()).with(foundry_proto::settings::CouncilLens::ShippingRisk, grok()),
+            GROK_SEATS_OPEN_SINCE,
+        ),
+        (
+            one(antigravity()).with(foundry_proto::settings::CouncilLens::Correctness, grok()),
+            GROK_SEATS_OPEN_SINCE,
+        ),
     ] {
-        for protocol in [Some(BELOW_AGENTS), Some(CODEX_SEATS_SINCE), None] {
+        for protocol in [Some(needs - 1), Some(CODEX_SEATS_SINCE), None] {
             let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
             assert!(!lists(&coordinator, protocol).await, "{council:?}");
         }
-        let needs = taken_at(&council);
         let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
         assert!(lists(&coordinator, Some(needs)).await);
     }
@@ -376,4 +427,19 @@ mod council_list {
         let answer = said(made(&coordinator, None, edit).await);
         assert!(answer.contains("Codex"), "{answer}");
     }
+}
+
+#[tokio::test]
+async fn a_grok_seat_set_beside_another_agent_still_waits_for_every_machine_to_open_grok_seats() {
+    let both =
+        set(one(antigravity()).with(foundry_proto::settings::CouncilLens::Correctness, grok()));
+    let (_dir, coordinator) = acting_here(stored(CouncilSettings::default()), Some(GROK_SHUT));
+    let answer = said(made(&coordinator, None, both.clone()).await);
+    assert_eq!(answer, older("Grok"));
+    let settings = stored(CouncilSettings::default());
+    lock(&coordinator.speaks).insert(id(B), GROK_SHUT);
+    assert_eq!(
+        coordinator.uncarried(id(B), &both, Held::of(&settings, &both)),
+        Some(GROK_SHUT)
+    );
 }

@@ -154,7 +154,7 @@ The Director is on in J3, as [The Director](../../guide/factory.md#the-director)
 3. **Send the draft.** The run's card in **Need you** shows the Director's answer, headed `DIRECTOR · DRAFT ANSWER`, with `not sent` ([When something needs you](../../guide/board.md#when-something-needs-you)). Read it, then click **Send answer**. The line under the buttons reads "Answer sent. The Director comments on the issue and sets factory:ready."
 4. **Check the answer's login.** `gh issue view <n> --repo <owner>/<repo> --comments` shows the answer posted by `<login>`, the login the project's own `**Factory status:**` comments post under, and the issue's label is `factory:ready` again. The issue's card in **Up next** reads `Director answered` until the next run claims it.
 
-Passes when: when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). Only a ruling on a disputed review finding needs the Director login and its token; while that token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](../../specs/one-director.md), M6; built in #1916)
+Passes when: when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). A ruling on a disputed review finding posts the same way unless the project names a Director login; while a named login's token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](../../specs/one-director.md), M6; built in #1916)
 
 Record: the minutes from the stop to the draft, and the login the answer posted under.
 

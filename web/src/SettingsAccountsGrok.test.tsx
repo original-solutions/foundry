@@ -27,7 +27,7 @@ afterEach(async () => {
   opened.grok = true;
 });
 
-const HELP = "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared.";
+const HELP = "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared.";
 const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
 const holds = (...agents: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
