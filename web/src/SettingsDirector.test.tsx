@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import { DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE } from "./generated/limits";
@@ -804,6 +805,98 @@ describe("director setting access", () => {
     await screen.findByRole("heading", { name: "Director" });
     return calls;
   }
+
+  describe("a coordinator change before Save", () => {
+    async function acting(...answers: (Response | Promise<Response>)[]) {
+      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts }, ...answers);
+      let set: (speaks: number) => void = () => {};
+      function Page() {
+        const [speaks, setSpeaks] = useState(DIRECTOR_SETTINGS_SINCE);
+        useEffect(() => {
+          set = setSpeaks;
+        }, []);
+        const [held] = useState(() => settings({ director: { ...defaults, paused: true } }));
+        const state = { ...emptyState, synced: true, settings: held, protocol: 33, protocols: { [PEER]: speaks } };
+        return <SettingsDirector {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
+      }
+      await renderApp(<Page />);
+      await screen.findByRole("heading", { name: "Director" });
+      return { calls, speaks: (speaks: number) => act(async () => set(speaks)) };
+    }
+    const unsent = "The acting coordinator is too old, so the edit was not sent.";
+    const press = (name: RegExp) => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name })));
+
+    it("keeps the edit but cannot save it while the coordinator is too old, and saves it once when support is back", async () => {
+      const mine: DirectorSettings = { ...defaults, answers_per_issue: 2, paused: true };
+      const { calls, speaks } = await acting(json(200, { settings: mine }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      await speaks(DIRECTOR_SETTINGS_SINCE - 1);
+      expect(answers().value).toBe("2");
+      expect(answers().matches(":disabled")).toBe(true);
+      expect(within(bar()!).getByText(reason)).toBeDefined();
+      await press(/^Save/);
+      expect(posted(calls)).toEqual([]);
+
+      await speaks(DIRECTOR_SETTINGS_SINCE);
+      expect(screen.queryByText(reason)).toBeNull();
+      await press(/^Save/);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(posted(calls).map((c) => c.body)).toEqual([{ ...mine, loaded: { ...defaults, paused: true } }]);
+      expect(answers().value).toBe("2");
+    });
+
+    it("discards the edit while locked and sends nothing", async () => {
+      const { calls, speaks } = await acting();
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      await speaks(DIRECTOR_SETTINGS_SINCE - 1);
+      await press(/^Discard$/);
+      expect(bar()).toBeNull();
+      expect(answers().value).toBe("1");
+      expect(posted(calls)).toEqual([]);
+    });
+
+    it("does not send a Save that was waiting for Pause when the lock came, and saves it once when support is back", async () => {
+      const mine: DirectorSettings = { ...defaults, answers_per_issue: 2 };
+      let answer: (response: Response) => void = () => {};
+      const { calls, speaks } = await acting(new Promise<Response>((resolve) => (answer = resolve)), json(200, { settings: mine }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      fireEvent.click(running());
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      await press(/^Save/);
+      await speaks(DIRECTOR_SETTINGS_SINCE - 1);
+      await act(async () => answer(json(200, { settings: defaults })));
+      expect(posted(calls)).toHaveLength(1);
+      expect(running().checked).toBe(true);
+      expect(answers().value).toBe("2");
+      expect(within(bar()!).getByText(reason)).toBeDefined();
+      expect(within(bar()!).getByRole("alert").textContent).toBe(unsent);
+
+      await speaks(DIRECTOR_SETTINGS_SINCE);
+      await press(/^Save/);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(posted(calls).map((c) => c.body)).toEqual([
+        { ...defaults, loaded: { ...defaults, paused: true } },
+        { ...mine, loaded: defaults },
+      ]);
+    });
+
+    it("does not send a Pause that was waiting for a Save when the lock came, and says so on its row", async () => {
+      const mine: DirectorSettings = { ...defaults, answers_per_issue: 2, paused: true };
+      let answer: (response: Response) => void = () => {};
+      const { calls, speaks } = await acting(new Promise<Response>((resolve) => (answer = resolve)));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      await press(/^Save/);
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      fireEvent.click(running());
+      await speaks(DIRECTOR_SETTINGS_SINCE - 1);
+      await act(async () => answer(json(200, { settings: mine })));
+      expect(posted(calls)).toHaveLength(1);
+      expect(bar()).toBeNull();
+      expect(answers().value).toBe("2");
+      expect(running().checked).toBe(false);
+      expect(within(row(running())).getByRole("alert").textContent).toBe(unsent);
+    });
+  });
 
   it("disables Run the Director and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
     const calls = await behind(DIRECTOR_SETTINGS_SINCE - 1);

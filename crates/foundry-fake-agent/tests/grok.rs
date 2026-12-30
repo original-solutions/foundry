@@ -6,10 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
+#[path = "support/screen.rs"]
+mod screen;
+
+use screen::{Screen, WAIT};
+
 const AGENT: &str = env!("CARGO_BIN_EXE_foundry-fake-agent");
 const PAGE: &str = include_str!("../../../docs/grok-contract.md");
 const FOUNDRY_HOOKS: &str = include_str!("../../foundryd/tests/fixtures/grok/hooks/foundry.json");
-const WAIT: Duration = Duration::from_secs(20);
 const HELD: &str = "a process that grok left still holds its output";
 const ID: &str = "11111111-2222-3333-4444-555555555555";
 const BYPASS: [&str; 3] = ["--trust", "--permission-mode", "bypassPermissions"];
@@ -1237,80 +1241,6 @@ mod hooks {
 
 mod terminal {
     use super::*;
-    use nix::sys::termios::{self, LocalFlags};
-    use std::fs::File;
-    use std::sync::mpsc;
-
-    struct Screen {
-        master: File,
-        terminal: std::os::fd::OwnedFd,
-        chunks: mpsc::Receiver<Vec<u8>>,
-        seen: Vec<u8>,
-    }
-
-    impl Screen {
-        fn start(command: &mut Command) -> (Self, Child) {
-            let pty = nix::pty::openpty(None, None).unwrap();
-            let terminal = pty.slave.try_clone().unwrap();
-            let child = command
-                .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
-                .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
-                .stderr(Stdio::from(pty.slave))
-                .spawn()
-                .unwrap();
-            let master = File::from(pty.master);
-            let mut reader = master.try_clone().unwrap();
-            let (tx, chunks) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n @ 1..) = reader.read(&mut buf) {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            });
-            let screen = Screen {
-                master,
-                terminal,
-                chunks,
-                seen: Vec::new(),
-            };
-            (screen, child)
-        }
-
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.seen).into_owned()
-        }
-
-        #[track_caller]
-        fn until(&mut self, wanted: &str) {
-            let deadline = Instant::now() + WAIT;
-            while !self.text().contains(wanted) {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match self.chunks.recv_timeout(left) {
-                    Ok(bytes) => self.seen.extend(bytes),
-                    Err(e) => panic!("{wanted:?} never came ({e}): {:?}", self.text()),
-                }
-            }
-        }
-
-        #[track_caller]
-        fn type_when_raw(&mut self, keys: &str) {
-            let cooked = LocalFlags::ECHO | LocalFlags::ICANON;
-            let deadline = Instant::now() + WAIT;
-            while termios::tcgetattr(&self.terminal)
-                .unwrap()
-                .local_flags
-                .intersects(cooked)
-            {
-                assert!(Instant::now() < deadline, "not raw: {:?}", self.text());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let mut master = self.master.try_clone().unwrap();
-            let keys = keys.to_string();
-            std::thread::spawn(move || master.write_all(keys.as_bytes()));
-        }
-    }
 
     #[test]
     fn a_paste_and_the_answers_are_read_whole_and_not_echoed() {

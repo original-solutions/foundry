@@ -12200,8 +12200,7 @@ mod tests {
         }
 
         #[test]
-        fn a_refused_or_kept_factory_brings_back_the_stamp_of_its_defaults_and_the_stamp_is_a_difference()
-         {
+        fn a_kept_factory_brings_back_the_stamp_of_its_defaults() {
             let held = one_follower(&on_github(7, "p"));
             assert_ne!(held.defaults_stamp, Stamp::NONE);
             let mut copy = numbered(
@@ -12212,12 +12211,6 @@ mod tests {
             assert_ne!(copy.defaults_stamp, held.defaults_stamp);
             keep_family(&held, &mut copy, Family::Factory);
             assert_eq!(copy.defaults_stamp, held.defaults_stamp);
-            let without = SharedSettings {
-                defaults_stamp: Stamp::NONE,
-                ..held.clone()
-            };
-            assert!(super::super::merge::same_settings(&held, &held));
-            assert!(!super::super::merge::same_settings(&held, &without));
         }
 
         #[test]

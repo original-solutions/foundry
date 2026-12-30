@@ -330,5 +330,142 @@ describe("away", () => {
       expect(screen.queryByText(reason)).toBeNull();
       for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(false);
     });
+
+    describe("a coordinator change before Save", () => {
+      const TOO_OLD = AWAY_SINCE - 1;
+      const mine: AwaySettings = { ...SAVED, digest_at: "08:15" };
+      const saveButton = () => within(bar()!).getByRole("button", { name: "Save 1 change" }) as HTMLButtonElement;
+
+      async function acting(...answers: (Response | Promise<Response>)[]) {
+        const { calls } = fakeDaemon({}, ...answers);
+        let set: (next: { speaks: number; away: AwaySettings }) => void = () => {};
+        function Page() {
+          const [now, setNow] = useState({ speaks: AWAY_SINCE, away: SAVED });
+          useEffect(() => {
+            set = setNow;
+          }, []);
+          const [seq] = useState(1);
+          const state = { ...emptyState, synced: true, settings: { ...settings({ away: now.away }), seq }, protocol: AWAY_SINCE, protocols: { [PEER]: now.speaks } };
+          return <SettingsAway {...pageProps({ state, machines: [machine("machine-1", { rank: 1 }), machine(PEER, { rank: 2, acting: true })], here: "machine-1" })} holds={() => undefined} />;
+        }
+        await renderApp(<Page />);
+        await screen.findByRole("heading", { name: "When nobody is watching" });
+        return { calls, speaks: (speaks: number, away = SAVED) => act(async () => set({ speaks, away })) };
+      }
+
+      it("keeps the edit but cannot save it while the coordinator is too old, and saves it once when support is back", async () => {
+        const { calls, speaks } = await acting(json(200, { settings: mine }));
+        const input = time();
+        fireEvent.change(input, { target: { value: "08:15" } });
+        await speaks(TOO_OLD);
+        expect(time()).toBe(input);
+        expect(input.value).toBe("08:15");
+        for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(true);
+        expect(change("Morning digest at")).toContain("06:45 → 08:15");
+        expect(within(bar()!).getByText(reason)).toBeDefined();
+        expect(saveButton().disabled).toBe(true);
+        await save();
+        expect(posted(calls)).toEqual([]);
+
+        await speaks(AWAY_SINCE);
+        expect(screen.queryByText(reason)).toBeNull();
+        expect(time().value).toBe("08:15");
+        await save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(posted(calls).map((c) => c.body)).toEqual([mine]);
+        expect(time().value).toBe("08:15");
+      });
+
+      it("discards the edit while locked and sends nothing, then or later", async () => {
+        const { calls, speaks } = await acting();
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await speaks(TOO_OLD);
+        await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" })));
+        expect(bar()).toBeNull();
+        expect(time().value).toBe("06:45");
+        expect(time().matches(":disabled")).toBe(true);
+        await speaks(AWAY_SINCE);
+        expect(bar()).toBeNull();
+        expect(time().value).toBe("06:45");
+        expect(posted(calls)).toEqual([]);
+      });
+
+      it("still asks before leaving while the edit is locked", async () => {
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        const { speaks } = await acting();
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await speaks(TOO_OLD);
+        fireEvent.click(screen.getByRole("link", { name: "machine-1: unknown" }));
+        await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        expect(time().value).toBe("08:15");
+        confirm.mockRestore();
+      });
+
+      it("settles a save that was in flight when the lock came, and keeps the edit made meanwhile", async () => {
+        let answer: (response: Response) => void = () => {};
+        const answered: AwaySettings = { ...SAVED, digest_at: "08:16" };
+        const { calls, speaks } = await acting(new Promise<Response>((resolve) => (answer = resolve)), json(200, { settings: { ...answered, zone: "Europe/London" } }));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        fireEvent.change(zone(), { target: { value: "Europe/London" } });
+        await speaks(TOO_OLD);
+        await act(async () => answer(json(200, { settings: answered })));
+        expect(time().value).toBe("08:16");
+        expect(zone().value).toBe("Europe/London");
+        expect(within(bar()!).getAllByRole("listitem")).toHaveLength(1);
+        expect(saveButton().disabled).toBe(true);
+
+        await speaks(AWAY_SINCE);
+        await save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(posted(calls).map((c) => c.body)).toEqual([mine, { ...answered, zone: "Europe/London" }]);
+      });
+
+      it("measures an edit made again during a save from the value that save landed", async () => {
+        let answer: (response: Response) => void = () => {};
+        await acting(new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        fireEvent.change(time(), { target: { value: "09:00" } });
+        await act(async () => answer(json(200, { settings: { ...SAVED, digest_at: "08:16" } })));
+        expect(change("Morning digest at")).toContain("08:16 → 09:00");
+        expect(saveButton().disabled).toBe(false);
+      });
+
+      it("drops an edit put back during a save that is then refused, so a later change elsewhere shows", async () => {
+        let answer: (response: Response) => void = () => {};
+        const { speaks } = await acting(new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        fireEvent.change(time(), { target: { value: "06:45" } });
+        await act(async () => answer(json(422, { error: "not a time", field: "digest_at" })));
+        await speaks(AWAY_SINCE, { ...SAVED, digest_at: "09:00" });
+        expect(time().value).toBe("09:00");
+        expect(bar()).toBeNull();
+      });
+
+      it("clears a refusal from its field when the same edit is saved again", async () => {
+        await acting(json(422, { error: "not a time", field: "digest_at" }), json(200, { settings: mine }));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        expect(row(time()).textContent).toContain("not a time");
+        await save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(row(time()).textContent).not.toContain("not a time");
+      });
+
+      it("keeps a refusal beside its field while locked, and Discard clears it", async () => {
+        const { calls, speaks } = await acting(json(422, { error: "not a time", field: "digest_at" }));
+        fireEvent.change(time(), { target: { value: "08:15" } });
+        await save();
+        expect(row(time()).textContent).toContain("not a time");
+        await speaks(TOO_OLD);
+        expect(row(time()).textContent).toContain("not a time");
+        expect(within(bar()!).getByRole("alert").textContent).toContain("not a time");
+        await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" })));
+        expect(row(time()).textContent).not.toContain("not a time");
+        expect(posted(calls)).toHaveLength(1);
+      });
+    });
   });
 });
