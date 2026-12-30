@@ -670,8 +670,9 @@ describe("placement", () => {
       expect(found).toMatchObject({ kind: "manual", column: "need", reasons: ["workspace_idle:w1"] });
     });
 
-    it.each(["starting", "working"] as SessionState[])("is in Building with a %s session and an open pull request", (state) => {
-      expect(card(build({ records: left(state), prs }), "w1").column).toBe("building");
+    it.each(["starting", "working"] as SessionState[])("is in Building with a %s session and an open pull request, and in Need you, not Ready for merge, once that session finishes", (state) => {
+      const columns = [state, "finished" as const].map((now) => card(build({ records: left(now), prs }), "w1").column);
+      expect(columns).toEqual(["building", "need"]);
     });
 
     it("is off the board with no session and an open pull request", () => {
