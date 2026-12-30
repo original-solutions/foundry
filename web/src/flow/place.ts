@@ -33,7 +33,7 @@ export interface FlowInput {
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
 
 export type FlowTerminal =
-  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; provider?: Provider; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string }
+  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; provider?: Provider; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string; council?: string }
   | { kind: "shell"; terminal: string; state: TerminalState; exitCode: number | null; machine?: MachineView; workspace: string };
 
 export interface FlowWorkspace {
@@ -50,7 +50,7 @@ export interface FlowShadow {
   top: FlowSession;
 }
 
-export type FlowEnded = EndedSession & { workspace: string };
+export type FlowEnded = Omit<EndedSession, "named"> & { workspace: string; council?: string };
 
 export interface FlowCard {
   key: string;
@@ -148,6 +148,10 @@ function seatRank(seat: FlowSession): [number, number] {
   return [at < 0 ? SEATS.length : at, Number(number)];
 }
 
+function councilSeat(workspace: string, named: string | undefined): { council?: string } {
+  return named !== undefined && gateWorkspace(workspace) && SEATS.includes(named.replace(/ \d+$/, "")) ? { council: named } : {};
+}
+
 function shadowsOf(workspaces: FlowWorkspace[], versions: Map<string, number>): { shadows?: FlowShadow[] } {
   const shadows = workspaces.flatMap((at): FlowShadow[] => {
     const number = shadowWorkspace(at.workspace.name)?.shadow;
@@ -174,6 +178,7 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
           machine,
           workspace: workspace.id,
           ...(shadowWorkspace(workspace.name) && { seat: s.named || "seat" }),
+          ...councilSeat(workspace.name, s.named),
         }),
       ),
     ),
@@ -192,7 +197,9 @@ export function newestGate(workspaces: FlowWorkspace[]): FlowWorkspace | undefin
 
 function endedGate(workspaces: FlowWorkspace[]): { ended?: FlowEnded } {
   const gate = newestGate(workspaces)?.workspace;
-  return gate?.ended === undefined || gate.sessions.length > 0 ? {} : { ended: { ...gate.ended, workspace: gate.id } };
+  if (gate?.ended === undefined || gate.sessions.length > 0) return {};
+  const { named, ...ended } = gate.ended;
+  return { ended: { ...ended, workspace: gate.id, ...councilSeat(gate.name, named) } };
 }
 
 function settledRows(machines: MachineView[], run: string): FlowTerminal[] {
