@@ -1853,6 +1853,10 @@ impl FakeGitHub {
         self.edit_issue(repo, issue, |known| known.closed = closed);
     }
 
+    pub fn set_body(&self, repo: &str, issue: u64, body: &str) {
+        self.edit_issue(repo, issue, |known| body.clone_into(&mut known.body));
+    }
+
     pub fn set_labels(&self, repo: &str, issue: u64, labels: &[&str]) {
         self.edit_issue(repo, issue, |known| {
             known.labels = labels.iter().map(|label| (*label).to_owned()).collect();

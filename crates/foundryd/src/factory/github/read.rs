@@ -3064,6 +3064,7 @@ fn read_history<G: Gh + ?Sized>(
 
 #[derive(serde::Deserialize)]
 struct TypedCommentRow {
+    id: u64,
     #[serde(default)]
     node_id: Option<String>,
     #[serde(default)]
@@ -3130,49 +3131,16 @@ pub fn instructor_comments<G: Gh + ?Sized>(
     let args = super::write::comments_call(repo, issue);
     let rows: Vec<TypedCommentRow> =
         gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
-    let mut written: Vec<(&TypedCommentRow, &str, &str)> = rows
-        .iter()
-        .filter_map(|row| {
-            let user = row.user.as_ref()?;
-            let body = row.body.as_deref().unwrap_or_default();
-            is_instructor_comment(&user.login, &user.typename, body, instructors).then_some((
-                row,
-                user.login.as_str(),
-                body,
-            ))
+    let comments: Vec<InstructorComment> = judged_comments(gh, &args, &rows, instructors)?
+        .into_iter()
+        .filter(|judged| matches!(judged.verdict, EditVerdict::Instructors))
+        .map(|judged| InstructorComment {
+            author: judged.author.to_owned(),
+            written_at: judged.row.created_at.clone(),
+            edited_at: judged.edited_at,
+            body: judged.body.to_owned(),
         })
         .collect();
-    for (row, ..) in &written {
-        require_utc_second(&args, "created_at", &row.created_at)?;
-    }
-    written.sort_by_key(|(row, ..)| row.created_at.as_str());
-    let edited = |row: &TypedCommentRow| row.updated_at.as_deref() != Some(row.created_at.as_str());
-    let edited_ids: Vec<&str> = written
-        .iter()
-        .filter(|(row, ..)| edited(row))
-        .filter_map(|(row, ..)| row.node_id.as_deref())
-        .collect();
-    let editors = comment_editors(gh, &edited_ids)?;
-    let mut comments = Vec::new();
-    for (row, author, body) in written {
-        let mut edited_at = None;
-        if edited(row) {
-            let node = row.node_id.as_deref().and_then(|id| editors.get(id));
-            if !matches!(check_edits(node, instructors), EditVerdict::Instructors) {
-                continue;
-            }
-            edited_at = node.and_then(|node| node.last_edited_at.clone());
-            if let Some(at) = &edited_at {
-                require_utc_second(&args, "lastEditedAt", at)?;
-            }
-        }
-        comments.push(InstructorComment {
-            author: author.to_owned(),
-            written_at: row.created_at.clone(),
-            edited_at,
-            body: body.to_owned(),
-        });
-    }
     let Some(oldest) = comments.first() else {
         return Ok(InstructorComments::default());
     };
@@ -3193,6 +3161,69 @@ pub fn instructor_comments<G: Gh + ?Sized>(
         comments,
         body_edited_at,
     })
+}
+
+struct JudgedComment<'a> {
+    row: &'a TypedCommentRow,
+    author: &'a str,
+    body: &'a str,
+    edited_at: Option<String>,
+    verdict: EditVerdict,
+}
+
+fn judged_comments<'a, G: Gh + ?Sized>(
+    gh: &G,
+    args: &[String],
+    rows: impl IntoIterator<Item = &'a TypedCommentRow>,
+    instructors: &[String],
+) -> Result<Vec<JudgedComment<'a>>, TrackerError> {
+    let mut written: Vec<(&TypedCommentRow, &str, &str)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let user = row.user.as_ref()?;
+            let body = row.body.as_deref().unwrap_or_default();
+            is_instructor_comment(&user.login, &user.typename, body, instructors).then_some((
+                row,
+                user.login.as_str(),
+                body,
+            ))
+        })
+        .collect();
+    for (row, ..) in &written {
+        require_utc_second(args, "created_at", &row.created_at)?;
+    }
+    written.sort_by_key(|(row, ..)| row.created_at.as_str());
+    let edited = |row: &TypedCommentRow| row.updated_at.as_deref() != Some(row.created_at.as_str());
+    let edited_ids: Vec<&str> = written
+        .iter()
+        .filter(|(row, ..)| edited(row))
+        .filter_map(|(row, ..)| row.node_id.as_deref())
+        .collect();
+    let editors = comment_editors(gh, &edited_ids)?;
+    written
+        .into_iter()
+        .map(|(row, author, body)| {
+            let (verdict, edited_at) = if edited(row) {
+                let node = row.node_id.as_deref().and_then(|id| editors.get(id));
+                (
+                    check_edits(node, instructors),
+                    node.and_then(|node| node.last_edited_at.clone()),
+                )
+            } else {
+                (EditVerdict::Instructors, None)
+            };
+            if let Some(at) = &edited_at {
+                require_utc_second(args, "lastEditedAt", at)?;
+            }
+            Ok(JudgedComment {
+                row,
+                author,
+                body,
+                edited_at,
+                verdict,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn is_instructor_comment(
@@ -3286,22 +3317,6 @@ fn text_is_instructors(
                     .iter()
                     .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors))
         })
-}
-
-/// One comment of the REST listing. `user` is null for a deleted account.
-#[derive(serde::Deserialize)]
-struct ActivityRow {
-    id: u64,
-    #[serde(default)]
-    node_id: Option<String>,
-    #[serde(default)]
-    user: Option<RestUser>,
-    #[serde(default)]
-    created_at: Option<String>,
-    #[serde(default)]
-    updated_at: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -3901,91 +3916,53 @@ pub fn activity_since<G: Gh + ?Sized>(
         "`since`",
         since,
     )?;
-    let listed: Vec<ActivityRow> = gh_pages(
-        gh,
-        &[
-            "api".to_string(),
-            format!("{comments_path}?since={since}&per_page=100"),
-            "--paginate".to_string(),
-        ],
-        "JSON arrays of comments",
-    )?;
-    let mut written: Vec<&ActivityRow> = listed
-        .iter()
-        .filter(|c| c.created_at.as_deref().is_some_and(|at| at > since))
-        .filter(|c| is_instructor(c.user.as_ref().map(|u| u.login.as_str()), instructors))
-        .filter(|c| !is_factory_comment(c.body.as_deref().unwrap_or_default()))
-        .collect();
-    // Stable, so comments of the same second keep the order they were read in.
-    written.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-    let edited = |c: &ActivityRow| c.updated_at != c.created_at;
-    // Who edited the edited ones, in one call for each 100 of them.
-    let edited_ids: Vec<&str> = written
-        .iter()
-        .filter(|c| edited(c))
-        .filter_map(|c| c.node_id.as_deref())
-        .collect();
-    let editors = comment_editors(gh, &edited_ids)?;
+    let args = [
+        "api".to_string(),
+        format!("{comments_path}?since={since}&per_page=100"),
+        "--paginate".to_string(),
+    ];
+    let listed: Vec<TypedCommentRow> =
+        gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
+    let after = listed.iter().filter(|row| row.created_at.as_str() > since);
     let mut comments = Vec::new();
     let mut dropped = Vec::new();
-    for c in written {
-        if edited(c) {
-            let node = c.node_id.as_deref().and_then(|id| editors.get(id));
-            let reason = match check_edits(node, instructors) {
-                EditVerdict::Instructors => None,
-                EditVerdict::Other => Some(DropReason::EditedByOther),
-                EditVerdict::Unverifiable => Some(DropReason::Unverifiable),
-                // Not forwardable and not reported: there is nothing to point a notice at.
-                EditVerdict::Gone => continue,
-            };
-            if let Some(reason) = reason {
-                dropped.push(Dropped {
-                    id: c.id.to_string(),
-                    reason,
-                });
-                continue;
-            }
+    for judged in judged_comments(gh, &args, after, instructors)? {
+        let id = judged.row.id.to_string();
+        match judged.verdict {
+            EditVerdict::Instructors => comments.push(Comment {
+                id,
+                author: judged.author.to_owned(),
+                created_at: judged.row.created_at.clone(),
+                body: judged.body.to_owned(),
+            }),
+            EditVerdict::Other => dropped.push(Dropped {
+                id,
+                reason: DropReason::EditedByOther,
+            }),
+            EditVerdict::Unverifiable => dropped.push(Dropped {
+                id,
+                reason: DropReason::Unverifiable,
+            }),
+            EditVerdict::Gone => {}
         }
-        comments.push(Comment {
-            id: c.id.to_string(),
-            author: c.user.as_ref().map(|u| u.login.clone()).unwrap_or_default(),
-            created_at: c.created_at.clone().unwrap_or_default(),
-            body: c.body.clone().unwrap_or_default(),
-        });
     }
 
     let answer: ActivityAnswer = gh_json(gh, &query, "a GraphQL response with the issue")?;
     let found = answer.data.repository.issue;
-    // The history comes newest first, so a page that is full or short of the total may be
-    // missing the latest edits, and a newest entry that is not the latest edit means the same:
-    // fail closed. The creation entry is before `since` for an issue that existed before the
-    // run.
-    let only_instructors = edits_whole(
+    let body_edit = instructors_body_edit(
         &found.user_content_edits,
         found.last_edited_at.as_deref(),
         found.editor.as_ref(),
-    ) && found
-        .user_content_edits
-        .nodes
-        .iter()
-        // The same second counts as after, as in `text_changes_since`: a stranger's edit in the
-        // second of `since` may have come after the last read.
-        .filter(|edit| edit.edited_at.as_str() >= since)
-        .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors));
-    let body_edit = match (&found.last_edited_at, &found.editor) {
-        (Some(edited_at), Some(editor))
-            if only_instructors
-                && edited_at.as_str() > since
-                && is_human_instructor(Some(editor), instructors) =>
-        {
-            Some(BodyEdit {
-                edited_at: edited_at.clone(),
-                editor: editor.login.clone(),
-                body: found.body.clone().unwrap_or_default(),
-            })
-        }
-        _ => None,
-    };
+        since,
+        instructors,
+    )
+    .filter(|at| at.as_str() > since)
+    .zip(found.editor)
+    .map(|(edited_at, editor)| BodyEdit {
+        edited_at,
+        editor: editor.login,
+        body: found.body.unwrap_or_default(),
+    });
     Ok(Activity {
         comments,
         body_edit,
@@ -10075,7 +10052,7 @@ mod tests {
     fn rest_node(id: u64, author: Option<&str>, at: &str, body: &str) -> Value {
         json!({
             "id": id,
-            "user": author.map(|login| json!({"login": login})),
+            "user": author.map(|login| json!({"login": login, "type": "User"})),
             "node_id": format!("IC_{id}"),
             "created_at": at,
             "updated_at": at,
@@ -10204,7 +10181,7 @@ mod tests {
 
     #[test]
     fn activity_reads_the_real_shapes_and_makes_both_calls() {
-        let real_rest = r#"[{"id":5978910929,"user":{"login":"rawphp","id":1},"created_at":"2026-10-04T10:13:16Z","updated_at":"2026-10-04T10:13:16Z","body":"please use serde"}]"#;
+        let real_rest = r#"[{"id":5978910929,"user":{"login":"rawphp","id":1,"type":"User"},"created_at":"2026-10-04T10:13:16Z","updated_at":"2026-10-04T10:13:16Z","body":"please use serde"}]"#;
         let real_graphql = r#"{"data":{"repository":{"issue":{"body":"Outcome text","lastEditedAt":null,"editor":null,"userContentEdits":{"totalCount":1,"nodes":[{"editedAt":"2026-10-04T09:50:06Z","editor":{"__typename":"User","login":"rawphp"}}]}}}}}"#;
         let fake = answering(&[real_rest.into(), real_graphql.into()]);
         assert_eq!(
@@ -10226,7 +10203,7 @@ mod tests {
     #[test]
     fn activity_returns_the_comment_and_the_body_edit_of_an_instructor_with_the_exact_calls() {
         let fake = answering(&[
-            r#"[{"id":5,"node_id":"IC_5","user":{"login":"rawphp"},"created_at":"2026-10-04T10:13:17Z","updated_at":"2026-10-04T10:13:17Z","body":"hi"}]"#.into(),
+            r#"[{"id":5,"node_id":"IC_5","user":{"login":"rawphp","type":"User"},"created_at":"2026-10-04T10:13:17Z","updated_at":"2026-10-04T10:13:17Z","body":"hi"}]"#.into(),
             r#"{"data":{"repository":{"issue":{"body":"b","lastEditedAt":"2026-10-04T10:13:18Z","editor":{"__typename":"User","login":"rawphp"},"userContentEdits":{"totalCount":2,"nodes":[{"editedAt":"2026-10-04T10:13:18Z","editor":{"__typename":"User","login":"rawphp"}},{"editedAt":"2026-10-04T10:00:00Z","editor":{"__typename":"User","login":"rawphp"}}]}}}}}"#.into(),
         ]);
         let activity = fake
@@ -11038,7 +11015,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_edit_history_that_may_be_cut_off_or_whose_newest_entry_is_not_the_latest_edit_is_not_forwarded()
+    fn a_body_edit_history_that_may_hide_an_edit_after_since_or_whose_newest_entry_is_not_the_latest_edit_is_not_forwarded()
      {
         let last = e("2026-10-04T10:05:00Z", "tom");
         let body_edit =
@@ -11046,16 +11023,22 @@ mod tests {
         // A total one above the page: one edit is hidden.
         let nodes = [last, e(CREATED, "tom")];
         assert!(body_edit(body_reply_raw("b", Some(last), &nodes, 2)).is_some());
-        assert!(body_edit(body_reply_raw("b", Some(last), &nodes, 3)).is_none());
-        // A full page, even when only its newest entry is after since.
+        assert!(body_edit(body_reply_raw("b", Some(last), &[last], 2)).is_none());
+        assert!(body_edit(body_reply_raw("b", Some(last), &nodes, 3)).is_some());
         let older: Vec<String> = (0..99)
             .map(|i| format!("2026-10-04T09:{}:{}Z", pad(i / 60), pad(i % 60)))
             .collect();
         let mut page = vec![last];
         page.extend(older.iter().rev().map(|t| e(t, "tom")));
         assert_eq!(page.len(), 100);
-        assert!(body_edit(body_reply_raw("b", Some(last), &page, 100)).is_none());
+        assert!(body_edit(body_reply_raw("b", Some(last), &page, 100)).is_some());
+        assert!(body_edit(body_reply_raw("b", Some(last), &page, 150)).is_some());
         assert!(body_edit(body_reply_raw("b", Some(last), &page[..99], 99)).is_some());
+        page.pop();
+        page.insert(1, e(ACT_SINCE, "stranger"));
+        assert!(body_edit(body_reply_raw("b", Some(last), &page, 150)).is_none());
+        let since_only = [last, e(ACT_SINCE, "tom")];
+        assert!(body_edit(body_reply_raw("b", Some(last), &since_only, 150)).is_none());
         // The newest entry is not the latest edit.
         assert!(
             body_edit(body_reply_raw(
@@ -11970,6 +11953,84 @@ mod tests {
                 edited_at(mine, &[made, stranger_early, mine], 3).as_deref(),
                 Some(EDIT_AT)
             );
+        }
+
+        #[test]
+        fn the_build_session_s_read_trusts_the_same_comments_and_body_edits() {
+            let changed = |id: u64, author: &str| {
+                typed(
+                    edited_rest_node(id, author, WRITTEN, EDIT_AT, &format!("Edited {id}.")),
+                    "User",
+                )
+            };
+            let comments = rest_reply(&[
+                by(1, "tom", WRITTEN, "Plain."),
+                typed(rest_node(2, Some("tom"), WRITTEN, "A bot."), "Bot"),
+                by(3, "tom", WRITTEN, " \r\n"),
+                by(4, "stranger", WRITTEN, "Not asked."),
+                by(5, "tom", WRITTEN, &format!("state\n\n{STATUS_MARKER}")),
+                rest_node(6, None, WRITTEN, "Gone."),
+                changed(7, "tom"),
+                changed(8, "tom"),
+                changed(9, "tom"),
+                changed(10, "tom"),
+            ]);
+            let mine = e(EDIT_AT, "tom");
+            let history = [mine, e(CREATED, "tom")];
+            let editors = editors_reply(&[
+                editor_reply_raw(Some(mine), &history, 2, "IC_7"),
+                editor_reply_raw(Some(e(EDIT_AT, "stranger")), &history, 2, "IC_8"),
+                editor_reply_raw(Some(mine), &history, 150, "IC_9"),
+            ]);
+            let theirs = e(EDIT_AT, "stranger");
+            for (why, body, trusted) in [
+                (
+                    "the whole history",
+                    body_reply_raw("b", Some(mine), &history, 2),
+                    true,
+                ),
+                (
+                    "a cut-off history that reaches back",
+                    body_reply_raw("b", Some(mine), &history, 150),
+                    true,
+                ),
+                (
+                    "a cut-off history that does not",
+                    body_reply_raw("b", Some(mine), &[mine], 150),
+                    false,
+                ),
+                (
+                    "a stranger's edit",
+                    body_reply_raw("b", Some(theirs), &[theirs, e(CREATED, "tom")], 2),
+                    false,
+                ),
+            ] {
+                let replies = [comments.clone(), editors.clone(), body];
+                let reviewers = instructor_comments(
+                    &answering(&replies),
+                    "rawphp/softfac",
+                    6,
+                    &ids(&["tom", "rawphp"]),
+                )
+                .unwrap();
+                let build = activity_of(&answering(&replies), &["tom", "rawphp"]);
+                assert_eq!(bodies(&reviewers), ["Plain.", "Edited 7."], "{why}");
+                assert_eq!(
+                    build
+                        .comments
+                        .iter()
+                        .map(|comment| comment.body.as_str())
+                        .collect::<Vec<_>>(),
+                    bodies(&reviewers),
+                    "{why}"
+                );
+                assert_eq!(reviewers.body_edited_at.is_some(), trusted, "{why}");
+                assert_eq!(
+                    build.body_edit.map(|edit| edit.edited_at),
+                    reviewers.body_edited_at,
+                    "{why}"
+                );
+            }
         }
 
         #[test]
@@ -14945,11 +15006,11 @@ mod council {
     #[test]
     fn a_comment_without_a_type_or_with_a_time_that_is_no_utc_second_is_an_error() {
         for row in [
-            r#"[{"user":{"login":"tom"},"created_at":"2026-10-04T10:00:01Z","body":"x"}]"#,
-            r#"[{"user":{"login":"tom","type":"User"},"created_at":"yesterday","body":"x"}]"#,
-            r#"[{"user":{"login":"tom","type":"User"},"created_at":"2026-13-41T10:00:01Z","body":"x"}]"#,
-            r#"[{"user":{"login":"tom","type":"User"},"created_at":"1969-12-31T23:59:59Z","body":"x"}]"#,
-            r#"[{"user":{"login":"tom","type":"User"},"body":"x"}]"#,
+            r#"[{"id":1,"user":{"login":"tom"},"created_at":"2026-10-04T10:00:01Z","body":"x"}]"#,
+            r#"[{"id":1,"user":{"login":"tom","type":"User"},"created_at":"yesterday","body":"x"}]"#,
+            r#"[{"id":1,"user":{"login":"tom","type":"User"},"created_at":"2026-13-41T10:00:01Z","body":"x"}]"#,
+            r#"[{"id":1,"user":{"login":"tom","type":"User"},"created_at":"1969-12-31T23:59:59Z","body":"x"}]"#,
+            r#"[{"id":1,"user":{"login":"tom","type":"User"},"body":"x"}]"#,
         ] {
             read(row).unwrap_err();
         }

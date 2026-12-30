@@ -3589,6 +3589,35 @@ mod instructor_comments_on_the_issue {
     }
 
     #[test]
+    fn a_body_edited_while_the_comments_are_read_is_the_one_the_council_gets() {
+        let mut flow = begin(Review::Council);
+        flow.rig.fake.add_typed_comment(
+            REPO,
+            8,
+            ("tom", "User"),
+            2_000,
+            "The page is the home page.",
+        );
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        let edited = format!("The page says welcome.\n\n{AC}");
+        let body = edited.clone();
+        flow.rig.fake.before(Op::InstructorComments, move |hub| {
+            hub.set_body(REPO, 8, &body);
+        });
+        flow.until("council-started ", 0);
+        let [start] = &flow.starts()[..] else {
+            panic!("expected one council in {:?}", flow.starts());
+        };
+        assert_eq!(
+            start.issue_body,
+            format!(
+                "{edited}{LABEL}\n\n### Comment by tom at 1970-01-01T00:00:02Z\n\nThe page is the home page."
+            )
+        );
+    }
+
+    #[test]
     fn a_read_that_fails_starts_no_council_until_the_comments_are_read() {
         let mut flow = begin(Review::Council);
         flow.rig.fake.add_typed_comment(
