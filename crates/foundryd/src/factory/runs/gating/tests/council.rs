@@ -2686,11 +2686,11 @@ mod unread_github {
         let at = first.after_now();
         first.says("tom", "User", at, "settle c1: intended");
         let mut flow = first.second_run(HEAD);
-        flow.rig.fake.fail(Op::TypedComments, 3);
         flow.k = flow.last_k() + 1;
         flow.rig.worker.on_create(Ok(gate_ws(flow.k)));
         flow.rig.worker.on_start_session(Ok(gsession(flow.k)));
         assert_eq!(flow.go(), GateStep::Running);
+        flow.rig.fake.fail(Op::TypedComments, 3);
         flow.gate_is(SessionState::Idle);
         flow.rig
             .worker

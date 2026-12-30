@@ -915,6 +915,7 @@ impl Gate<'_, '_> {
             if !self.has_the_criteria(&issue_body, &req.criteria)? {
                 return self.session_lost(req, CRITERIA_CHANGED);
             }
+            let comments = ctx.instructor_comments(self.issue)?;
             let start = GateStart {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
@@ -923,7 +924,13 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH, &req.criteria, &issue_body, runs),
+                messages::gate_session_first(
+                    BODY_PATH,
+                    &req.criteria,
+                    &issue_body,
+                    &comments,
+                    runs,
+                ),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {

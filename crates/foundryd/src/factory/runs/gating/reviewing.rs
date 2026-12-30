@@ -15,6 +15,7 @@ use crate::factory::config;
 use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
+use crate::factory::github::read::{is_factory_comment, is_instructor};
 use crate::factory::github::{CouncilPoster, NoPoster};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{CauseStep, Event};
@@ -2057,13 +2058,38 @@ impl RunContext<'_> {
             review: of.review,
             base: of.base,
             head: of.head,
-            issue_body: tracker.issue(self.repo(), of.issue)?.body,
+            issue_body: self.issue_with_instructor_comments(of.issue)?,
             title,
             pull_request_body,
             findings: record.standing(),
             next_free: of.next_free,
             seats: self.council_seats(shared),
         })
+    }
+
+    pub(in crate::factory::runs) fn instructor_comments(
+        &self,
+        issue: u64,
+    ) -> Result<Vec<council::Comment>, RunError> {
+        let mut comments = self.tracker()?.typed_comments(self.repo(), issue)?;
+        comments.retain(|comment| {
+            comment.typename == "User"
+                && is_instructor(comment.author.as_deref(), &self.config.instructors)
+                && !is_factory_comment(&comment.body)
+                && !comment.body.trim().is_empty()
+        });
+        comments.sort_by_key(|comment| comment.at_ms);
+        Ok(comments)
+    }
+
+    pub(in crate::factory::runs) fn issue_with_instructor_comments(
+        &self,
+        issue: u64,
+    ) -> Result<String, RunError> {
+        let body = self.tracker()?.issue(self.repo(), issue)?.body;
+        let comments = self.instructor_comments(issue)?;
+        let section = messages::instructor_comments_section(&comments, messages::BODY_LIMIT);
+        Ok(format!("{body}{section}"))
     }
 
     pub(in crate::factory::runs) fn council_record(
