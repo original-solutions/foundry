@@ -122,6 +122,7 @@ impl Inner {
             "an archived workspace's factory marker could not be removed",
         )
         .await;
+        self.drop_base_merge(id).await;
         let files = self.files(id);
         if let Err(e) = crate::removal::gone(tokio::fs::remove_dir_all(&files).await) {
             tracing::warn!(

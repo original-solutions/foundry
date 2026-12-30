@@ -73,6 +73,10 @@ fn half_merged(error: impl Into<WorkspaceError>) -> WorkspaceError {
     WorkspaceError::HalfMerged(Box::new(error.into()))
 }
 
+fn merge_stem(workspace: WorkspaceId) -> String {
+    format!("merge-{workspace}")
+}
+
 pub(super) fn closed(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or_default();
     CLOSED_FOLDERS.contains(&first.to_ascii_lowercase().as_str())
@@ -164,6 +168,12 @@ impl Inner {
         })
     }
 
+    pub(super) async fn drop_base_merge(&self, workspace: WorkspaceId) {
+        lock(&self.half_merged).remove(&workspace);
+        self.drop_fetch_repo(&self.fetch_path(&merge_stem(workspace)))
+            .await;
+    }
+
     async fn try_merge_base(
         &self,
         project: ProjectId,
@@ -174,7 +184,7 @@ impl Inner {
             return Err(WorkspaceError::BranchRefused(base.to_owned()));
         }
         let body = self.live(workspace).await?;
-        let stem = format!("merge-{workspace}");
+        let stem = merge_stem(workspace);
         let mut merge = Merge {
             inner: self,
             scratch: self.fetch_path(&stem),

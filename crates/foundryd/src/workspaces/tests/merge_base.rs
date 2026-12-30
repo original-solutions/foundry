@@ -1277,6 +1277,19 @@ done;;";
         assert!(m.s.workspaces.inner.half_merged.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn leaves_nothing_behind_once_its_workspace_is_archived() {
+        let (m, _) = conflicting().await;
+        std::fs::create_dir(m.gitdir().join("MERGE_MODE")).unwrap();
+        assert!(m.asked().await.is_err());
+        is_kept(&m);
+
+        m.s.workspaces.archive(m.id, true).await.unwrap();
+
+        assert!(!m.scratch().exists());
+        assert!(m.s.workspaces.inner.half_merged.lock().unwrap().is_empty());
+    }
+
     async fn a_folder_over_an_edited_file() -> Merging {
         let m = Merging::new(&[("src/x", "one\n")]).await;
         m.commit(&[("src/x", "ours\n")]);
