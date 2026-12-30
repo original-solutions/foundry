@@ -867,7 +867,11 @@ impl Driver<'_, '_> {
             return self.incomplete(shadow, &seen, SEAT_SILENT);
         };
         let pr = self.pull_request(&seen)?;
-        let tip = self.tip(&seen)?;
+        let tip = if merging::queued(self.shared, ctx.project.id) {
+            None
+        } else {
+            Some(self.tip(&seen)?)
+        };
         let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
         let given = self.given(shadow, events, kept, pr)?;
         let steps = council::complete(
@@ -889,17 +893,9 @@ impl Driver<'_, '_> {
         );
         let after = record.after(&steps);
         let comment = self.posted(shadow, pr, |hide| {
-            let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
-            let facts = MergeFacts {
-                clean_pass: Some(done.clean_pass),
-                seats: verdicts_given(&said.seats),
-                diff_facts: done
-                    .diff_facts
-                    .and_then(|facts| foundry_proto::hex::decode(&facts)),
-                settled_by_person_or_ruling: Some(settled(&after, events)),
-                base_is_tip: given.as_ref().map(|given| given.base == tip),
-                ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?
-            };
+            let diff_facts = done
+                .diff_facts
+                .and_then(|facts| foundry_proto::hex::decode(&facts));
             let held: Vec<&council::Held> = steps
                 .iter()
                 .filter_map(|step| match step {
@@ -909,6 +905,23 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
+            let Some(tip) = &tip else {
+                return Ok(council::shadow_text_while_queued(
+                    diff_facts.as_deref(),
+                    &said.seats,
+                    &held,
+                    hide,
+                ));
+            };
+            let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
+            let facts = MergeFacts {
+                clean_pass: Some(done.clean_pass),
+                seats: verdicts_given(&said.seats),
+                diff_facts,
+                settled_by_person_or_ruling: Some(settled(&after, events)),
+                base_is_tip: given.as_ref().map(|given| given.base == *tip),
+                ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?
+            };
             Ok(council::shadow_text(&facts, &said.seats, &held, hide))
         })?;
         let written = match given {

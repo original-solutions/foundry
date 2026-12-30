@@ -1320,24 +1320,45 @@ pub fn shadow_text(
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
-    let files = facts
-        .diff_facts
-        .as_deref()
-        .and_then(|raw| diff_facts(raw).ok());
-    let lines = match &files {
-        Some(files) => format!("This change is {} lines.", line_total(files)),
-        None => "This change's line count could not be read.".to_owned(),
-    };
     let passed = !seats.is_empty() && seats.iter().all(|seat| seat.ready) && open.is_empty();
     let mut text = format!(
-        "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
+        "{SHADOW_HEADING}\n{}\n{WOULD_MERGE} {}\nAs they stood:\n{}",
+        shadow_line_count(facts.diff_facts.as_deref()),
         would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
-    seat_lines(&mut text, seats, hide);
-    text.push_str("\n\n");
-    open_lines(&mut text, open, hide);
+    shadow_seats_and_findings(&mut text, seats, open, hide);
     text
+}
+
+pub fn shadow_text_while_queued(
+    raw_diff_facts: Option<&[u8]>,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) -> String {
+    let mut text = format!("{SHADOW_HEADING}\n{}", shadow_line_count(raw_diff_facts));
+    shadow_seats_and_findings(&mut text, seats, open, hide);
+    text
+}
+
+fn shadow_line_count(raw_diff_facts: Option<&[u8]>) -> String {
+    match raw_diff_facts.and_then(|raw| diff_facts(raw).ok()) {
+        Some(files) => format!("This change is {} lines.", line_total(&files)),
+        None => "This change's line count could not be read.".to_owned(),
+    }
+}
+
+fn shadow_seats_and_findings(
+    text: &mut String,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) {
+    text.push_str("\n\nThe seats:\n");
+    seat_lines(text, seats, hide);
+    text.push_str("\n\n");
+    open_lines(text, open, hide);
 }
 
 fn would_merge(facts: &MergeFacts, passed: bool, hide: &dyn Fn(&str) -> String) -> String {
