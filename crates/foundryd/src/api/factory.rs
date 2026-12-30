@@ -6214,6 +6214,37 @@ mod director {
         assert!(!api.directors.has(id, "9-1-d1", HEAD));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_factory_sessions_stops_the_director_before_it_ends_any_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        let sessions = api.sessions.clone();
+        let held = sessions.hold_factory_ends();
+        let end = tokio::spawn({
+            let api = api.clone();
+            async move { answer(&api, Worker::End(id), Bytes::new()).await }
+        });
+        for _ in 0..2000 {
+            if !api.directors.has(id, "9-1-d1", HEAD) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let at_work = api.directors.has(id, "9-1-d1", HEAD);
+        let ended = end.is_finished();
+        drop(held);
+        let (status, said) = end.await.unwrap();
+
+        assert!(!at_work, "the sessions were ended before the director");
+        assert!(!ended, "the end did not wait for the sessions");
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert_eq!(api.sessions.factory_ends(id), 1);
+    }
+
     #[tokio::test]
     async fn archiving_a_workspace_stops_its_director() {
         let dir = tempfile::tempdir().unwrap();

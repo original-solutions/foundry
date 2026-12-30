@@ -2308,6 +2308,11 @@ impl Sessions {
         self.inner.ends_so_far(workspace)
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_factory_ends(&self) -> impl Sized + '_ {
+        lock(&self.inner.factory)
+    }
+
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
         self.end_factory_sessions(workspace, false).await
     }
