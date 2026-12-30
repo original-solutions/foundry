@@ -2632,12 +2632,150 @@ factory:
         fn every_gate_command_runs_in_the_check_workflow() {
             let runs = runs_of(&check_steps());
             for command in parse(CONFIG).unwrap().gate {
-                let partitioned = format!("{command} --partition ");
                 assert!(
-                    runs.iter()
-                        .any(|run| *run == command || run.starts_with(&partitioned)),
+                    runs_the_gate_command(&runs, &command),
                     "no step in check.yml runs the gate command {command}"
                 );
+            }
+        }
+
+        fn runs_the_gate_command(runs: &[String], command: &str) -> bool {
+            let partitioned = format!("{command} --partition ");
+            if runs
+                .iter()
+                .any(|run| run == command || run.starts_with(&partitioned))
+            {
+                return true;
+            }
+            let Some(selection) = command.strip_prefix("cargo nextest run ") else {
+                return false;
+            };
+            let build = format!("cargo nextest archive {selection} --archive-file ");
+            runs.iter()
+                .filter_map(|run| run.strip_prefix(&build))
+                .any(|archive| {
+                    let from_it = format!("cargo nextest run --archive-file {archive} ");
+                    runs.iter().any(|run| run.starts_with(&from_it))
+                })
+        }
+
+        mod the_test_archive {
+            use super::*;
+
+            const COMMAND: &str = "cargo nextest run --workspace --locked";
+            const BUILD: &str =
+                "cargo nextest archive --workspace --locked --archive-file nextest.tar.zst";
+            const RUN: &str = "cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --extract-overwrite --partition hash:${{ matrix.partition }}/4";
+
+            fn steps_of(job: &str) -> Vec<Value> {
+                let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+                tree["jobs"][job]["steps"]
+                    .as_sequence()
+                    .unwrap_or_else(|| panic!("check.yml has a {job} job"))
+                    .clone()
+            }
+
+            fn commands_of(job: &str) -> Vec<String> {
+                runs_of(&steps_of(job))
+                    .into_iter()
+                    .filter(|run| !run.starts_with("echo "))
+                    .collect()
+            }
+
+            fn artifact_step(job: &str, action: &str) -> (usize, Value) {
+                let steps = steps_of(job);
+                let mut found = steps.iter().enumerate().filter(|(_, step)| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with(action))
+                });
+                let (at, step) = found
+                    .next()
+                    .unwrap_or_else(|| panic!("no step of {job} uses {action}"));
+                assert!(found.next().is_none(), "{job} uses {action} twice");
+                (at, step["with"].clone())
+            }
+
+            fn position(job: &str, command: &str) -> usize {
+                steps_of(job)
+                    .iter()
+                    .position(|step| step["run"].as_str() == Some(command))
+                    .unwrap_or_else(|| panic!("no step of {job} runs {command}"))
+            }
+
+            #[test]
+            fn a_gate_command_counts_as_run_whole_split_or_from_an_archive_of_the_same_tests() {
+                let split = format!("{COMMAND} --partition hash:1/4");
+                for runs in [
+                    &[COMMAND][..],
+                    &[split.as_str()][..],
+                    &[BUILD, RUN][..],
+                    &[RUN, BUILD][..],
+                ] {
+                    let runs: Vec<String> = runs.iter().map(ToString::to_string).collect();
+                    assert!(runs_the_gate_command(&runs, COMMAND), "{runs:?}");
+                }
+            }
+
+            #[test]
+            fn a_gate_command_that_no_step_runs_in_either_form_is_missing() {
+                let one_crate =
+                    "cargo nextest archive -p foundryd --locked --archive-file nextest.tar.zst";
+                let other_archive = "cargo nextest run --archive-file other.tar.zst --extract-to .";
+                for runs in [
+                    &[][..],
+                    &["cargo nextest run -p foundryd --locked"][..],
+                    &[BUILD][..],
+                    &[RUN][..],
+                    &[one_crate, RUN][..],
+                    &[BUILD, other_archive][..],
+                ] {
+                    let runs: Vec<String> = runs.iter().map(ToString::to_string).collect();
+                    assert!(!runs_the_gate_command(&runs, COMMAND), "{runs:?}");
+                }
+                let runs = [BUILD.to_string(), RUN.to_string()];
+                assert!(!runs_the_gate_command(
+                    &runs,
+                    "cargo test --workspace --doc --locked"
+                ));
+            }
+
+            #[test]
+            fn is_built_once_and_uploaded_by_test_build() {
+                assert_eq!(commands_of("test-build"), [BUILD]);
+                let built = runs_of(&check_steps())
+                    .into_iter()
+                    .filter(|run| run.contains("cargo nextest archive"))
+                    .count();
+                assert_eq!(built, 1, "steps that build an archive");
+                let (at, upload) = artifact_step("test-build", "actions/upload-artifact@");
+                assert!(at > position("test-build", BUILD), "uploads what it built");
+                assert_eq!(upload["path"].as_str(), Some("nextest.tar.zst"));
+                assert_eq!(upload["if-no-files-found"].as_str(), Some("error"));
+            }
+
+            #[test]
+            fn is_all_that_a_test_partition_runs() {
+                let commands = commands_of("test");
+                assert_eq!(
+                    commands,
+                    ["rustup toolchain install", "mkdir -p target/tmp", RUN]
+                );
+                let (_, upload) = artifact_step("test-build", "actions/upload-artifact@");
+                let (at, download) = artifact_step("test", "actions/download-artifact@");
+                assert!(at < position("test", RUN), "downloads what it runs");
+                assert!(upload["name"].as_str().is_some());
+                assert_eq!(download["name"], upload["name"]);
+                assert!(download.get("path").is_none(), "{download:?}");
+
+                let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+                let partitions = tree["jobs"]["test"]["strategy"]["matrix"]["partition"]
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .collect::<Vec<_>>();
+                assert_eq!(partitions, [1, 2, 3, 4]);
             }
         }
 
@@ -2672,7 +2810,7 @@ factory:
                 .filter(|tool| tool.starts_with("cargo-nextest@"))
                 .map(str::to_string)
                 .collect();
-            assert_eq!(tools.len(), 3, "steps installing cargo-nextest: {tools:?}");
+            assert_eq!(tools.len(), 4, "steps installing cargo-nextest: {tools:?}");
             for tool in tools {
                 assert_eq!(
                     tool,
@@ -2843,8 +2981,9 @@ factory:
 
         const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
         const FLAGS: [&str; 5] = ["rust", "web", "e2e", "release_cfg", "macos"];
-        const JOBS: [(&str, &str); 6] = [
+        const JOBS: [(&str, &str); 7] = [
             ("lint", "rust"),
+            ("test-build", "rust"),
             ("test", "rust"),
             ("release-cfg", "release_cfg"),
             ("e2e", "e2e"),
@@ -3578,7 +3717,11 @@ factory:
             assert_eq!(others, JOBS.iter().map(|(id, _)| *id).collect());
             for (id, flag) in JOBS {
                 let job = &jobs[id];
-                assert_eq!(job["needs"].as_str(), Some("changes"), "{id}");
+                let needs = match id {
+                    "test" => serde_yaml_ng::from_str("[changes, test-build]").unwrap(),
+                    _ => Value::from("changes"),
+                };
+                assert_eq!(job["needs"], needs, "{id}");
                 assert!(job.get("if").is_none(), "{id} would be skipped");
                 let set = format!("needs.changes.outputs.{flag} == 'true'");
                 let unset = format!("needs.changes.outputs.{flag} == 'false'");

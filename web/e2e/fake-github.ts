@@ -247,7 +247,7 @@ export class FakeGithub {
         this.commentsOn(repo, Number(comments[1])).map(({ id, login: by, body, created, updated }) => ({
           id,
           node_id: `IC_${id}`,
-          user: { login: by },
+          user: { login: by, type: "User" },
           body,
           created_at: created,
           updated_at: updated,
