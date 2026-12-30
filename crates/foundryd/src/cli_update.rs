@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,8 +29,11 @@ struct Inner {
     answer_within: Duration,
     update_within: Duration,
     clis: Mutex<BTreeMap<Provider, Cli>>,
+    holds: AtomicUsize,
     woken: AtomicBool,
 }
+
+pub(crate) struct Hold(Option<CliUpdates>);
 
 #[derive(Default)]
 struct Cli {
@@ -49,18 +52,25 @@ struct Update {
     step: Step,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Step {
     Running,
     Ended(Outcome),
     ReadAgain(Outcome),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome {
     Succeeded,
-    Failed,
+    Failed { machine: String },
     TimedOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    Nothing,
+    Running,
+    Held,
 }
 
 struct Failed {
@@ -95,6 +105,7 @@ impl CliUpdates {
             answer_within: ANSWER_WITHIN,
             update_within: UPDATE_WITHIN,
             clis: Mutex::default(),
+            holds: AtomicUsize::new(0),
             woken: AtomicBool::new(false),
         }))
     }
@@ -110,13 +121,11 @@ impl CliUpdates {
         for (provider, seen) in seen {
             let cli = clis.entry(provider).or_default();
             cli.installed.clone_from(&seen.version);
-            let read_again = cli.advance(provider, &seen, &self.0.machine);
+            let read_again = cli.advance(provider, &seen);
             if read_again {
                 noted.read_again.push(provider);
             }
-            noted
-                .updates
-                .extend(cli.entry(provider, seen.reading || read_again));
+            noted.updates.extend(cli.entry(provider));
             if cli.check_due(now)
                 && let Some(url) = self.0.latest.as_ref().and_then(|of| of.of(provider))
             {
@@ -167,21 +176,38 @@ impl CliUpdates {
         self.wake();
     }
 
-    pub(crate) fn start(&self, provider: Provider) -> Result<(), String> {
-        let name = name(provider);
-        let machine = (self.0.machine)();
-        let nothing = || format!("{name} has no update to install on {machine}.");
-        let argv = self.0.commands.get(&provider).ok_or_else(nothing)?;
-        let mut command =
-            command(provider, argv, cli_install::update_vars()).ok_or_else(nothing)?;
+    pub(crate) async fn start(&self, provider: Provider) -> Result<(), String> {
+        let Err(refused) = self.begin(provider) else {
+            return Ok(());
+        };
+        let (name, machine) = (name(provider), self.machine().await);
+        Err(match refused {
+            Refused::Nothing => format!("{name} has no update to install on {machine}."),
+            Refused::Running => format!("{name} is already being updated on {machine}."),
+            Refused::Held => format!(
+                "{machine} is installing a Foundry release. Update {name} once it has restarted."
+            ),
+        })
+    }
+
+    fn begin(&self, provider: Provider) -> Result<(), Refused> {
+        let mut command = self
+            .0
+            .commands
+            .get(&provider)
+            .and_then(|argv| command(provider, argv, cli_install::update_vars()))
+            .ok_or(Refused::Nothing)?;
         {
             let mut clis = lock(&self.0.clis);
-            let cli = clis.get_mut(&provider).ok_or_else(nothing)?;
+            let cli = clis.get_mut(&provider).ok_or(Refused::Nothing)?;
             if cli.update.is_some() {
-                return Err(format!("{name} is already being updated on {machine}."));
+                return Err(Refused::Running);
             }
-            let (installed, latest) = cli.newer().ok_or_else(nothing)?;
-            tracing::info!(%installed, %latest, "updating {name}");
+            let (installed, latest) = cli.newer().ok_or(Refused::Nothing)?;
+            if self.0.holds.load(Ordering::SeqCst) > 0 {
+                return Err(Refused::Held);
+            }
+            tracing::info!(%installed, %latest, "updating {}", name(provider));
             cli.failed = None;
             cli.update = Some(Update {
                 installed,
@@ -193,12 +219,14 @@ impl CliUpdates {
         let updates = self.clone();
         tokio::spawn(async move {
             let ended = exit_code_within(&mut command, updates.0.update_within).await;
+            tracing::info!(?ended, "the update of {} ended", name(provider));
             let outcome = match ended {
                 Ok(0) => Outcome::Succeeded,
                 Err("timed out") => Outcome::TimedOut,
-                Ok(_) | Err(_) => Outcome::Failed,
+                Ok(_) | Err(_) => Outcome::Failed {
+                    machine: updates.machine().await,
+                },
             };
-            tracing::info!(?ended, "the update of {name} ended");
             if let Some(update) = lock(&updates.0.clis)
                 .get_mut(&provider)
                 .and_then(|cli| cli.update.as_mut())
@@ -210,8 +238,54 @@ impl CliUpdates {
         Ok(())
     }
 
+    pub(crate) fn hold(&self) -> Result<Hold, String> {
+        let clis = lock(&self.0.clis);
+        let running: Vec<_> = clis
+            .iter()
+            .filter(|(_, cli)| {
+                cli.update
+                    .as_ref()
+                    .is_some_and(|update| matches!(update.step, Step::Running))
+            })
+            .map(|(provider, _)| name(*provider))
+            .collect();
+        if !running.is_empty() {
+            let (names, are) = (
+                running.join(" and "),
+                if running.len() == 1 { "is" } else { "are" },
+            );
+            return Err(format!(
+                "{names} {are} being updated on this machine. Install the release once that has ended."
+            ));
+        }
+        self.0.holds.fetch_add(1, Ordering::SeqCst);
+        drop(clis);
+        Ok(Hold(Some(self.clone())))
+    }
+
+    async fn machine(&self) -> String {
+        let updates = self.clone();
+        tokio::task::spawn_blocking(move || (updates.0.machine)())
+            .await
+            .unwrap_or_else(|_| "this machine".to_owned())
+    }
+
     fn wake(&self) {
         self.0.woken.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Hold {
+    pub(crate) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(updates) = &self.0 {
+            updates.0.holds.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -226,41 +300,40 @@ impl Cli {
             .then(|| (installed.clone(), latest.clone()))
     }
 
-    fn advance(&mut self, provider: Provider, seen: &Seen, machine: &dyn Fn() -> String) -> bool {
+    fn advance(&mut self, provider: Provider, seen: &Seen) -> bool {
         let Some(update) = &mut self.update else {
             if let Some(installed) = &seen.version {
                 self.failed.take_if(|failed| failed.installed != *installed);
             }
             return false;
         };
-        let outcome = match update.step {
+        let there = seen.version.is_some();
+        let outcome = match &update.step {
             Step::Running => return false,
             Step::Ended(_) if seen.reading => return false,
             Step::Ended(outcome) => {
-                update.step = Step::ReadAgain(outcome);
+                update.step = Step::ReadAgain(outcome.clone());
                 return true;
             }
-            Step::ReadAgain(_) if seen.reading || seen.asked => return false,
+            Step::ReadAgain(_) if seen.reading || (there && seen.asked) => return false,
+            Step::ReadAgain(Outcome::Succeeded) if there && seen.unread => return false,
             Step::ReadAgain(outcome) => outcome,
         };
-        let installed = match (&seen.version, seen.unread) {
-            (Some(installed), false) => installed.clone(),
-            _ if outcome == Outcome::Succeeded => return false,
-            _ => update.installed.clone(),
+        let installed = match &seen.version {
+            Some(installed) if !seen.unread => installed,
+            _ => &update.installed,
         };
-        self.failed = (!at_least(&installed, &update.latest)).then(|| Failed {
-            text: said(provider, outcome, &installed, machine),
-            installed,
+        self.failed = (!at_least(installed, &update.latest)).then(|| Failed {
+            text: said(provider, outcome, installed),
+            installed: installed.clone(),
         });
         self.update = None;
         false
     }
 
-    fn entry(&self, provider: Provider, reading: bool) -> Option<CliUpdate> {
+    fn entry(&self, provider: Provider) -> Option<CliUpdate> {
         if let Some(update) = &self.update {
-            let there = self.installed.is_some() || reading;
-            let running = !matches!(update.step, Step::ReadAgain(_));
-            return (running || there).then(|| CliUpdate {
+            return Some(CliUpdate {
                 provider,
                 installed: update.installed.clone(),
                 latest: update.latest.clone(),
@@ -279,16 +352,10 @@ impl Cli {
     }
 }
 
-fn said(
-    provider: Provider,
-    outcome: Outcome,
-    installed: &str,
-    machine: &dyn Fn() -> String,
-) -> String {
+fn said(provider: Provider, outcome: &Outcome, installed: &str) -> String {
     let word = word(provider);
     match outcome {
-        Outcome::Failed => {
-            let machine = machine();
+        Outcome::Failed { machine } => {
             format!("`{word} update` failed. Run it on {machine} to see why.")
         }
         Outcome::TimedOut => format!("`{word} update` did not finish within 10 minutes."),
@@ -393,4 +460,4 @@ impl CliUpdates {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-mod tests;
+pub(crate) mod tests;

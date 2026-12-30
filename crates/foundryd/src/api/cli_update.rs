@@ -55,7 +55,7 @@ async fn update(
                 .to_owned(),
         ));
     };
-    Ok(match held.updates.start(provider) {
+    Ok(match held.updates.start(provider).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(why) => error(StatusCode::CONFLICT, why),
     })

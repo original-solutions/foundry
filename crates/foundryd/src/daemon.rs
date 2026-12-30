@@ -839,8 +839,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
-    let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe)
-        .merge(api::cli_update::bare(&api, cli_updates.clone()));
+    let machine_update_routes = api::machine_update::bare(
+        api.clone(),
+        home.clone(),
+        stop,
+        exe,
+        Some(cli_updates.clone()),
+    )
+    .merge(api::cli_update::bare(&api, cli_updates.clone()));
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_issues: conversation::Issues = {
@@ -2824,12 +2830,73 @@ chmod 755 "$bin/grok"
             use super::*;
             use crate::accounts::antigravity_sign_in::until;
 
+            struct Case {
+                provider: Provider,
+                prints: &'static str,
+                installed: &'static str,
+                latest: &'static str,
+                answer: &'static str,
+            }
+
             #[tokio::test]
             async fn is_offered_in_the_record_run_by_the_route_and_gone_once_it_is_installed() {
-                let vendor = Router::new().route(
-                    "/codex",
-                    get(|| async { r#"{"tag_name":"rust-v0.180.0"}"# }),
-                );
+                drives(Case {
+                    provider: Provider::Codex,
+                    prints: "codex-cli $(cat installed)",
+                    installed: "0.179.0",
+                    latest: "0.180.0",
+                    answer: r#"{"tag_name":"rust-v0.180.0"}"#,
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_claude_code_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Claude,
+                    prints: "$(cat installed) (Claude Code)",
+                    installed: "2.1.357",
+                    latest: "2.1.358",
+                    answer: "2.1.358\n",
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_antigravity_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Antigravity,
+                    prints: "$(cat installed)",
+                    installed: "1.9.9",
+                    latest: "1.10.0",
+                    answer: r#"{"version":"1.10.0"}"#,
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_grok_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Grok,
+                    prints: "grok $(cat installed) (d45bc0d81417)",
+                    installed: "1.0.121",
+                    latest: "1.0.122",
+                    answer: "1.0.122",
+                })
+                .await;
+            }
+
+            async fn drives(case: Case) {
+                let Case {
+                    provider,
+                    prints,
+                    installed: before,
+                    latest,
+                    answer,
+                } = case;
+                let word = provider.as_str();
+                let vendor =
+                    Router::new().route(&format!("/{word}"), get(move || async move { answer }));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("http://{}", listener.local_addr().unwrap());
                 let vendor =
@@ -2838,26 +2905,35 @@ chmod 755 "$bin/grok"
                 let dir = tempfile::tempdir().unwrap();
                 let home = dir.path();
                 make_home(&home.join("data")).unwrap();
-                let codex = home.join("codex");
+                let cli = home.join("a-cli");
                 let installed = home.join("installed");
-                std::fs::write(&installed, "0.179.0").unwrap();
+                std::fs::write(&installed, before).unwrap();
+                let prints = prints.replace("installed", &installed.display().to_string());
                 std::fs::write(
-                    &codex,
+                    &cli,
                     format!(
                         "#!/bin/sh\ncase \"$1\" in\n\
-                         --version) echo \"codex-cli $(cat {0})\" ;;\n\
-                         update) printf 0.180.0 > {0} ;;\n\
+                         --version) echo \"{prints}\" ;;\n\
+                         update) printf {latest} > {} ;;\n\
                          *) exit 1 ;;\nesac\n",
                         installed.display()
                     ),
                 )
                 .unwrap();
-                std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let command = |of: Provider| {
+                    let cli = if of == provider {
+                        cli.clone()
+                    } else {
+                        home.join("no-cli")
+                    };
+                    Some(vec![cli.display().to_string()])
+                };
                 let seams = Seams {
-                    claude: Some(vec!["false".into()]),
-                    codex: Some(vec![codex.display().to_string()]),
-                    agy: Some(vec![home.join("no-agy").display().to_string()]),
-                    grok: Some(vec![home.join("no-grok").display().to_string()]),
+                    claude: command(Provider::Claude),
+                    codex: command(Provider::Codex),
+                    agy: command(Provider::Antigravity),
+                    grok: command(Provider::Grok),
                     latest: Some(Latest::stand_in(&url)),
                     ..Seams::default()
                 };
@@ -2870,23 +2946,38 @@ chmod 755 "$bin/grok"
                 let watch = tokio::spawn(watch);
                 let holds = |ready: &dyn Fn(&MachineHeld) -> bool| {
                     let held = node.store.lock().unwrap().held(node.me).unwrap();
-                    held.is_some_and(|held| ready(&held))
+                    held.is_some_and(|held| {
+                        assert!(
+                            held.cli_updates
+                                .iter()
+                                .all(|update| update.failed.is_none()),
+                            "{:?}",
+                            held.cli_updates
+                        );
+                        ready(&held)
+                    })
                 };
                 let runs = |held: &MachineHeld, version: &str| {
-                    matches!(held.agents.as_slice(), [agent]
-                        if agent.provider == Provider::Codex
-                            && agent.version.as_deref() == Some(version))
+                    let read = match held.agents.as_slice() {
+                        [agent] if agent.provider == provider => agent.version.as_deref(),
+                        [] if provider == Provider::Claude => held
+                            .claude
+                            .as_ref()
+                            .and_then(|claude| claude.version.as_deref()),
+                        _ => None,
+                    };
+                    read == Some(version)
                 };
                 let offer = CliUpdate {
-                    provider: Provider::Codex,
-                    installed: "0.179.0".to_owned(),
-                    latest: "0.180.0".to_owned(),
+                    provider,
+                    installed: before.to_owned(),
+                    latest: latest.to_owned(),
                     running: false,
                     failed: None,
                 };
                 until("the update is offered", || {
                     holds(&|held| {
-                        held.cli_updates == std::slice::from_ref(&offer) && runs(held, "0.179.0")
+                        held.cli_updates == std::slice::from_ref(&offer) && runs(held, before)
                     })
                 })
                 .await;
@@ -2903,7 +2994,7 @@ chmod 755 "$bin/grok"
                     let mut answer = ureq::post(route)
                         .header("host", format!("localhost:{PORT}"))
                         .header("content-type", "application/json")
-                        .send(r#"{"provider":"codex"}"#)
+                        .send(format!(r#"{{"provider":"{word}"}}"#))
                         .unwrap();
                     let body = answer.body_mut().read_to_string().unwrap();
                     (answer.status().as_u16(), body)
@@ -2914,7 +3005,7 @@ chmod 755 "$bin/grok"
                 assert_eq!(answer, (202, String::new()));
 
                 until("the update is installed", || {
-                    holds(&|held| held.cli_updates.is_empty() && runs(held, "0.180.0"))
+                    holds(&|held| held.cli_updates.is_empty() && runs(held, latest))
                 })
                 .await;
                 watch.abort();

@@ -179,6 +179,29 @@ fn offer(installed: &str, latest: &str) -> CliUpdate {
     }
 }
 
+pub(crate) async fn one_under_way(dir: &Path) -> (CliUpdates, std::path::PathBuf) {
+    let go = dir.join("go");
+    let argv = script(
+        dir,
+        "codex",
+        &format!("while [ ! -e {} ]; do sleep 0.01; done", go.display()),
+    );
+    let vendors = Vendors::new().await;
+    let updates = updates(&vendors, with(Provider::Codex, argv));
+    offered(&vendors, &updates).await;
+    updates.start(Provider::Codex).await.unwrap();
+    (updates, go)
+}
+
+pub(crate) fn held(updates: &CliUpdates) -> bool {
+    updates.0.holds.load(Ordering::SeqCst) > 0
+}
+
+pub(crate) async fn it_ends(updates: &CliUpdates, go: &Path) {
+    std::fs::write(go, "").unwrap();
+    ended(updates, Provider::Codex).await;
+}
+
 mod the_latest_version {
     use super::*;
 
@@ -371,28 +394,119 @@ mod an_update {
     use super::*;
 
     #[test]
-    fn runs_the_configured_command_without_the_names_a_session_is_kept_from() {
+    fn runs_the_configured_command_with_update_added() {
         let argv = ["npx".to_owned(), "codex".to_owned()];
-        for (provider, kept) in [
-            (Provider::Claude, "ANTHROPIC_API_KEY"),
-            (Provider::Codex, "OPENAI_API_KEY"),
-            (Provider::Antigravity, "GEMINI_API_KEY"),
-            (Provider::Grok, "ANTHROPIC_AUTH_TOKEN"),
-        ] {
-            let built = command(provider, &argv, vec![("GROK_BIN_DIR", "/b".into())]).unwrap();
-            let built = built.as_std();
-            assert_eq!(built.get_program(), "npx");
-            assert_eq!(built.get_args().collect::<Vec<_>>(), ["codex", "update"]);
-            let env: BTreeMap<_, _> = built
-                .get_envs()
-                .map(|(name, value)| (name.to_str().unwrap().to_owned(), value))
-                .collect();
-            for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", kept] {
-                assert_eq!(env.get(name), Some(&None), "{provider:?} {name}");
-            }
-            assert_eq!(env["GROK_BIN_DIR"], Some("/b".as_ref()));
-        }
+        let built = command(Provider::Codex, &argv, Vec::new()).unwrap();
+        assert_eq!(built.as_std().get_program(), "npx");
+        assert_eq!(
+            built.as_std().get_args().collect::<Vec<_>>(),
+            ["codex", "update"]
+        );
         assert!(command(Provider::Codex, &[], Vec::new()).is_none());
+    }
+
+    const PROBE: &str = "UPDATE_ENV_PROBE";
+    const HOMES_KEPT: [&str; 3] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME"];
+    const OPENAI_KEPT: [&str; 7] = [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_BASE_URL",
+    ];
+    const GITHUB_KEPT: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+    const CLAUDE_KEPT: [&str; 5] = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "SSH_AUTH_SOCK",
+        "GPG_AGENT_INFO",
+    ];
+    const ANTIGRAVITY_KEPT: [&str; 2] = ["GEMINI_API_KEY", "SSH_CONNECTION"];
+    const GROK_KEPT: [&str; 5] = [
+        "XAI_API_KEY",
+        "GROK_SHARED_DAEMON",
+        "CURSOR_API_KEY",
+        "FOUNDRY_HOOK_CONFIG",
+        "FOUNDRY_SEAT",
+    ];
+
+    fn every_name() -> std::collections::BTreeSet<&'static str> {
+        [
+            HOMES_KEPT.as_slice(),
+            &OPENAI_KEPT,
+            &GITHUB_KEPT,
+            &CLAUDE_KEPT,
+            &ANTIGRAVITY_KEPT,
+            &GROK_KEPT,
+        ]
+        .concat()
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn gets_none_of_the_names_its_providers_sessions_are_kept_from() {
+        let probe = "each_command_prints_the_names_it_was_given_when_probed";
+        let probe = format!("{}::{probe}", module_path!().split_once("::").unwrap().1);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&probe, "--exact", "--test-threads=1"])
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .envs(every_name().into_iter().map(|name| (name, "a-secret")))
+            .envs([
+                ("HOME", "/home/person"),
+                ("GROK_BIN_DIR", "/inherited"),
+                (PROBE, "1"),
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn each_command_prints_the_names_it_was_given_when_probed() {
+        if std::env::var_os(PROBE).is_none() {
+            return;
+        }
+        let argv = ["sh", "-c", "env"].map(str::to_owned);
+        for (provider, kept) in [
+            (Provider::Claude, vec![CLAUDE_KEPT.as_slice()]),
+            (Provider::Codex, vec![OPENAI_KEPT.as_slice()]),
+            (
+                Provider::Antigravity,
+                vec![&OPENAI_KEPT, &ANTIGRAVITY_KEPT, &GITHUB_KEPT],
+            ),
+            (Provider::Grok, vec![&OPENAI_KEPT, &GITHUB_KEPT, &GROK_KEPT]),
+        ] {
+            let mut built = command(provider, &argv, cli_install::update_vars()).unwrap();
+            let out = built.as_std_mut().output().unwrap();
+            let out = String::from_utf8(out.stdout).unwrap();
+            let env: BTreeMap<_, _> = out
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .collect();
+            let mut kept = [HOMES_KEPT.as_slice(), &kept.concat()].concat();
+            kept.sort_unstable();
+            let removed: Vec<_> = built
+                .as_std()
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_str().unwrap())
+                .collect();
+            assert_eq!(removed, kept, "{provider:?}");
+            let given: Vec<_> = kept.iter().filter(|name| env.contains_key(*name)).collect();
+            assert!(given.is_empty(), "{provider:?} was given {given:?}");
+            assert_eq!(env["GROK_BIN_DIR"], "/home/person/.local/bin");
+            assert_eq!(env["CODEX_NON_INTERACTIVE"], "1");
+        }
     }
 
     #[test]
@@ -427,7 +541,7 @@ mod an_update {
         let vendors = Vendors::new().await;
         let updates = updates(&vendors, with(Provider::Codex, argv));
         offered(&vendors, &updates).await;
-        assert_eq!(updates.start(Provider::Codex), Ok(()));
+        assert_eq!(updates.start(Provider::Codex).await, Ok(()));
         assert!(updates.woken());
         let running = CliUpdate {
             running: true,
@@ -439,7 +553,7 @@ mod an_update {
             assert!(noted.read_again.is_empty());
         }
         assert_eq!(
-            updates.start(Provider::Codex),
+            updates.start(Provider::Codex).await,
             Err("Codex is already being updated on bench.".to_owned())
         );
         std::fs::write(&go, "").unwrap();
@@ -465,7 +579,7 @@ mod an_update {
         let noted = updates.note(HOUR / 2, codex(at("0.180.0")));
         assert!(noted.updates.is_empty() && noted.read_again.is_empty());
         assert_eq!(
-            updates.start(Provider::Codex),
+            updates.start(Provider::Codex).await,
             Err("Codex has no update to install on bench.".to_owned())
         );
     }
@@ -488,8 +602,8 @@ mod an_update {
         };
         updates.note(Duration::ZERO, seen());
         checked(&updates).await;
-        assert_eq!(updates.start(Provider::Codex), Ok(()));
-        assert_eq!(updates.start(Provider::Grok), Ok(()));
+        assert_eq!(updates.start(Provider::Codex).await, Ok(()));
+        assert_eq!(updates.start(Provider::Grok).await, Ok(()));
         let noted = updates.note(Duration::ZERO, seen());
         let running: Vec<_> = noted
             .updates
@@ -497,8 +611,8 @@ mod an_update {
             .map(|update| (update.provider, update.running))
             .collect();
         assert_eq!(running, [(Provider::Codex, true), (Provider::Grok, true)]);
-        assert!(updates.start(Provider::Claude).is_err());
-        assert!(updates.start(Provider::Unknown).is_err());
+        assert!(updates.start(Provider::Claude).await.is_err());
+        assert!(updates.start(Provider::Unknown).await.is_err());
     }
 
     async fn settled(body: &str, seen: Seen) -> (CliUpdates, Option<CliUpdate>) {
@@ -511,7 +625,7 @@ mod an_update {
             Duration::from_secs(1),
         );
         offered(&vendors, &updates).await;
-        updates.start(Provider::Codex).unwrap();
+        updates.start(Provider::Codex).await.unwrap();
         ended(&updates, Provider::Codex).await;
         updates.note(HOUR / 2, codex(at("0.179.0")));
         let mut noted = updates.note(HOUR / 2, codex(seen)).updates;
@@ -563,7 +677,7 @@ mod an_update {
         let vendors = Vendors::new().await;
         let updates = updates(&vendors, no_commands());
         offered(&vendors, &updates).await;
-        updates.start(Provider::Codex).unwrap();
+        updates.start(Provider::Codex).await.unwrap();
         ended(&updates, Provider::Codex).await;
         updates.note(HOUR / 2, codex(at("0.179.0")));
         let noted = updates.note(HOUR / 2, codex(at("0.179.0")));
@@ -589,12 +703,45 @@ mod an_update {
     }
 
     #[tokio::test]
+    async fn is_over_once_its_cli_is_gone_or_its_version_is_given_up_on() {
+        let given_up = Seen {
+            unread: true,
+            ..Seen::default()
+        };
+        for (body, failed) in [
+            ("exit 0", "`codex update` ran, and Codex is still 0.179.0."),
+            (
+                "exit 3",
+                "`codex update` failed. Run it on bench to see why.",
+            ),
+        ] {
+            for seen in [gone(), given_up.clone()] {
+                let (updates, noted) = settled(body, seen.clone()).await;
+                assert_eq!(noted, None, "{body} {seen:?}");
+                assert_eq!(
+                    updates.start(Provider::Codex).await,
+                    Err("Codex has no update to install on bench.".to_owned())
+                );
+                let back = |version| updates.note(HOUR / 2, codex(at(version))).updates;
+                assert_eq!(
+                    back("0.179.0"),
+                    [CliUpdate {
+                        failed: Some(failed.to_owned()),
+                        ..offer("0.179.0", "0.180.0")
+                    }]
+                );
+                assert_eq!(back("0.180.0"), []);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn that_failed_is_forgotten_by_a_new_update_and_by_another_version() {
         let (updates, noted) = settled("exit 3", at("0.179.0")).await;
         assert!(noted.unwrap().failed.is_some());
         let again = || updates.note(HOUR / 2, codex(at("0.179.0"))).updates;
         assert!(again()[0].failed.is_some(), "it is kept until then");
-        updates.start(Provider::Codex).unwrap();
+        updates.start(Provider::Codex).await.unwrap();
         assert_eq!(again()[0].failed, None);
         assert!(again()[0].running);
 
@@ -610,7 +757,7 @@ mod an_update {
         let vendors = Vendors::new().await;
         let updates = updates(&vendors, with(Provider::Codex, argv));
         offered(&vendors, &updates).await;
-        updates.start(Provider::Codex).unwrap();
+        updates.start(Provider::Codex).await.unwrap();
         ended(&updates, Provider::Codex).await;
         vendors.codex("0.181.0");
         updates.note(HOUR, codex(at("0.179.0")));
@@ -619,9 +766,98 @@ mod an_update {
         assert_eq!(noted.updates, [offer("0.180.0", "0.181.0")]);
     }
 
+    async fn named(
+        body: &str,
+        dir: &Path,
+        vendors: &Vendors,
+    ) -> (CliUpdates, Arc<Mutex<Vec<std::thread::ThreadId>>>) {
+        let read = Arc::<Mutex<Vec<_>>>::default();
+        let reads = read.clone();
+        let updates = CliUpdates::new(
+            with(Provider::Codex, script(dir, "codex", body)),
+            Some(Latest::stand_in(&vendors.url)),
+            move || {
+                lock(&reads).push(std::thread::current().id());
+                "bench".to_owned()
+            },
+        );
+        offered(vendors, &updates).await;
+        (updates, read)
+    }
+
+    #[tokio::test]
+    async fn reads_the_machines_name_only_for_a_sentence_and_never_on_a_worker() {
+        let worker = std::thread::current().id();
+        let dir = tempfile::tempdir().unwrap();
+        let vendors = Vendors::new().await;
+
+        let (updates, read) = named("exit 0", dir.path(), &vendors).await;
+        updates.start(Provider::Codex).await.unwrap();
+        ended(&updates, Provider::Codex).await;
+        updates.note(HOUR / 2, codex(at("0.179.0")));
+        let noted = updates.note(HOUR / 2, codex(at("0.179.0")));
+        assert!(noted.updates[0].failed.is_some());
+        assert_eq!(lock(&read).len(), 0, "no sentence named the machine");
+
+        assert!(updates.start(Provider::Grok).await.is_err());
+        assert_eq!(lock(&read).len(), 1);
+
+        let (updates, read_by_a_failure) = named("exit 3", dir.path(), &vendors).await;
+        updates.start(Provider::Codex).await.unwrap();
+        ended(&updates, Provider::Codex).await;
+        assert_eq!(lock(&read_by_a_failure).len(), 1);
+
+        for by in [read, read_by_a_failure] {
+            assert!(!lock(&by).contains(&worker));
+        }
+    }
+
+    #[tokio::test]
+    async fn and_a_release_install_never_run_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let argv = script(
+            dir.path(),
+            "codex",
+            &format!("while [ ! -e {} ]; do sleep 0.01; done", go.display()),
+        );
+        let vendors = Vendors::new().await;
+        let updates = updates(&vendors, with(Provider::Codex, argv));
+        offered(&vendors, &updates).await;
+        let held = Err(
+            "bench is installing a Foundry release. Update Codex once it has restarted.".to_owned(),
+        );
+
+        let one = updates.hold().unwrap();
+        let other = updates.hold().unwrap();
+        assert_eq!(updates.start(Provider::Codex).await, held);
+        assert_eq!(
+            updates.note(HOUR / 2, codex(at("0.179.0"))).updates,
+            [offer("0.179.0", "0.180.0")],
+            "nothing was started"
+        );
+        drop(one);
+        assert_eq!(updates.start(Provider::Codex).await, held);
+        drop(other);
+
+        assert_eq!(updates.start(Provider::Codex).await, Ok(()));
+        assert_eq!(
+            updates.hold().err().as_deref(),
+            Some(
+                "Codex is being updated on this machine. Install the release once that has ended."
+            )
+        );
+        std::fs::write(&go, "").unwrap();
+        ended(&updates, Provider::Codex).await;
+        updates.hold().unwrap().keep();
+        updates.note(HOUR / 2, codex(at("0.179.0")));
+        updates.note(HOUR / 2, codex(at("0.179.0")));
+        assert_eq!(updates.start(Provider::Codex).await, held);
+    }
+
     #[test]
     fn is_named_as_a_person_would_type_and_say_it() {
-        let texts = ALL.map(|provider| said(provider, Outcome::Succeeded, "1.0.0", &String::new));
+        let texts = ALL.map(|provider| said(provider, &Outcome::Succeeded, "1.0.0"));
         assert_eq!(
             texts,
             [
