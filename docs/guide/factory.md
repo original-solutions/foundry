@@ -410,7 +410,7 @@ When the Director cannot tell whether a disputed review finding needs a change, 
 
 - If the post or the last step fails, the card says which. Click **Retry**: it goes on from there, does not ask you again and posts nothing twice.
 - If somebody else answered first, the card says so, and nothing more is posted.
-- If Foundry cannot post, because the project's **Director** login is refused or its token is not set, or because that login is blank and the project's own connection cannot post, the card says why and gives the lines to paste instead.
+- If Foundry cannot post, because the project's **Director** login is refused or its token is not set, or because that login is blank and either the project's own connection cannot post or no machine that can review its pull requests takes the Director's settles, the card says why and gives the lines to paste instead.
 - If the card cannot read the question, for example while the acting coordinator runs an older Foundry, it says so and shows what the Director asked. The factory's comment on the issue gives the lines to paste.
 - If the factory is off, no machine is known to coordinate, or the run no longer waits for an answer, the card shows only that reason and **Read it again**.
 - The card's own **Retry** is not there while a question is open. **Resume** still is: it continues the build session without an answer. The session's own page has no **Retry** then either, and links the card.
