@@ -4934,6 +4934,25 @@ mod tests {
         }
     }
 
+    mod instructor_comments_on_the_issue {
+        use super::*;
+
+        #[test]
+        fn a_comment_keeps_its_lines_and_loses_its_carriage_returns_and_end() {
+            let comment = Comment {
+                author: Some("tom".into()),
+                typename: "User".into(),
+                at_ms: 1,
+                body: "First.\r\n\r\n- one\r\n- two\r\n".into(),
+            };
+            let section = instructor_comments_section(&[comment], BODY_LIMIT);
+            assert!(
+                section.ends_with("\n\n### Comment by tom\n\nFirst.\n\n- one\n- two"),
+                "{section:?}"
+            );
+        }
+    }
+
     mod gate_session_issue_body {
         use super::*;
 
