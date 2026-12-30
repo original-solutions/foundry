@@ -967,22 +967,27 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         (
             "the logins and skill this machine holds",
             Box::pin(crate::factory::held::run(
-                store.clone(),
-                me,
-                secrets.clone(),
-                gateway_url,
-                session_keys,
-                gateway_reader.clone(),
-                sandbox,
-                sessions.link_check(),
-                sessions.build_sources(),
-                claude,
-                codex,
-                agy_watch,
-                grok,
-                cli_updates,
-                home.clone(),
-                freshness.clone(),
+                crate::factory::held::HeldConfig {
+                    store: store.clone(),
+                    me,
+                    secrets: secrets.clone(),
+                    install: gateway_url,
+                    keys: session_keys,
+                    reader: gateway_reader.clone(),
+                    hub: crate::skills::hub::path(std::env::var_os("HOME")),
+                    review: crate::factory::held::review_check(std::env::var_os("HOME")),
+                    sandbox,
+                    links: Some(sessions.link_check()),
+                    claude,
+                    codex,
+                    agy: agy_watch,
+                    grok,
+                    updates: cli_updates,
+                    data: Some(home.clone()),
+                    builds: Some(sessions.build_sources()),
+                    clock: clock::system(),
+                    freshness: Some(freshness.clone()),
+                },
             )),
         ),
         (
@@ -2476,7 +2481,10 @@ chmod 755 "$bin/grok"
             fn on(root: &Path, port: u16) -> Self {
                 let child = Command::new(root.join("bin/foundryd"))
                     .args([CHILD, "--exact", "--nocapture", "--test-threads=1"])
-                    .env("PATH", "/usr/bin:/bin")
+                    .env(
+                        "PATH",
+                        format!("{}:/usr/bin:/bin", root.join("tools").display()),
+                    )
                     .env("HOME", root.join("home"))
                     .env("SHELL", "/bin/sh")
                     .env(KEPT[0].1, root.join("data"))
@@ -2587,6 +2595,51 @@ chmod 755 "$bin/grok"
             let held = state["held"].get(machine)?;
             let agents = held["agents"].as_array().cloned().unwrap_or_default();
             Some(agents.iter().any(|agent| agent["provider"] == provider))
+        }
+
+        #[test]
+        fn reports_the_skills_and_the_review_gate_under_its_own_home() {
+            let root = machine_with_a_bare_home("exit 1\n");
+            let at = |name: &str| root.path().join(name);
+            for folder in [
+                "tools",
+                "home/.claude/skills",
+                "checkout/review_gate",
+                "checkout/skills/review-gate",
+            ] {
+                std::fs::create_dir_all(at(folder)).unwrap();
+            }
+            std::fs::write(at("checkout/review_gate/__main__.py"), "").unwrap();
+            std::fs::write(
+                at("checkout/skills/review-gate/SKILL.md"),
+                "---\nname: review-gate\ndescription: Reviews a branch.\n---\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                at("checkout/skills/review-gate"),
+                at("home/.claude/skills/review-gate"),
+            )
+            .unwrap();
+            std::fs::write(
+                at("tools/python3"),
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'Python 3.11.4' || echo --poster\n",
+            )
+            .unwrap();
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(at("tools/python3"), runs).unwrap();
+
+            let service = Service::started(root.path());
+            let me = service.call("GET", "/api/machines", None).unwrap();
+            let machine = me["me"].as_str().unwrap().to_owned();
+            let held = wait_for("the machine to report that it can review", || {
+                let held = service.state()["held"].get(&machine).cloned()?;
+                (held["review"] == true).then_some(held)
+            });
+            assert_eq!(
+                held["hub"],
+                json!([{"name": "review-gate", "description": "Reviews a branch."}]),
+                "{held}"
+            );
         }
 
         #[test]
