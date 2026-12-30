@@ -9,6 +9,10 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::CUT_SHORT_COMMENT;
 use crate::factory::worker::Lost;
 
+fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
+    super::claim(ctx, &SharedSettings::default(), issue, target)
+}
+
 fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
     super::advance(ctx, run, &SharedSettings::default())
 }
@@ -1492,7 +1496,7 @@ mod the_launch {
 
     use super::super::super::testing::*;
     use super::super::*;
-    use super::advance;
+    use super::{advance, claim};
     use crate::factory::ledger::events::Event;
     use crate::factory::lifecycle::approval::Refusal;
     use crate::factory::messages::{
@@ -4731,7 +4735,7 @@ mod the_launch {
 
         #[test]
         fn a_kept_wrong_ruling_is_not_posted_by_a_login_the_director_may_not_share() {
-            for (login, words) in [("tom", "instructor"), ("", "names no Director login")] {
+            for (login, words) in [("tom", "instructor"), ("softfac-app[bot]", "[bot]")] {
                 let (mut rig, posted) = directed_rig();
                 rig.settings.project.director = login.into();
                 stop(&rig, &asked(&["F1"], &[("F2", false)]));
@@ -4744,6 +4748,109 @@ mod the_launch {
                 }
                 assert!(posted.lock().unwrap().is_empty(), "{login}");
                 assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty(), "{login}");
+            }
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_posted_by_the_project_connection_when_no_director_is_named() {
+            let (mut rig, posted) = directed_rig();
+            rig.settings.project.director = String::new();
+            reviewed_by(&mut rig, foundry_proto::messages::REVIEW_SETTLES_SINCE);
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+            let posted = posted.lock().unwrap();
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(posted[0].contains("F2"), "{posted:?}");
+        }
+
+        fn reviewed_by(rig: &mut Rig, speaks: u16) {
+            use foundry_proto::factory::MachineHeld;
+            use foundry_proto::record::{MachineSample, Record};
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .sample(Record {
+                    owner: rig.machine,
+                    version: 1,
+                    deleted: false,
+                    body: MachineSample::fixture(),
+                })
+                .held(
+                    rig.machine,
+                    MachineHeld {
+                        logins: vec![rig.project.fleet_login.clone()],
+                        skill: true,
+                        review: true,
+                        sandbox: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .speaks(rig.machine, speaks)
+                .build();
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_starts_no_run_when_no_machine_would_hand_it_to_the_next_review() {
+            let (mut rig, posted) = directed_rig();
+            rig.settings.project.director = String::new();
+            reviewed_by(&mut rig, foundry_proto::messages::REVIEW_SETTLES_SINCE - 1);
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            let ClaimOutcome::Skipped { reason } = ready(&rig) else {
+                panic!("the run was claimed");
+            };
+            assert!(reason.contains("REVIEW_SETTLES_SINCE"), "{reason}");
+            assert!(posted.lock().unwrap().is_empty());
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_starts_no_run_when_the_projects_own_machines_would_not_hand_it_on() {
+            use crate::factory::runs::testing::named_machine;
+            use foundry_proto::factory::ProjectFactory;
+            use foundry_proto::ids::MachineId;
+            let other = MachineId(uuid::Uuid::from_u128(0x77));
+            for (allows_reader, claims) in [(false, false), (true, true)] {
+                let (mut rig, posted) = directed_rig();
+                rig.settings.project.director = String::new();
+                reviewed_by(&mut rig, foundry_proto::messages::REVIEW_SETTLES_SINCE);
+                stop(&rig, &asked(&["F1"], &[("F2", false)]));
+                rig.sim.comment_as("tom", "settle F1: Keep it.");
+                rig.sim.set_labels(&["factory:ready"]);
+                rig.sim.set_assignees(&[]);
+                let mut shared = SharedSettings {
+                    machines: vec![
+                        named_machine(rig.machine, "mac"),
+                        named_machine(other, "vps"),
+                    ],
+                    ..SharedSettings::default()
+                };
+                let allowed = if allows_reader { rig.machine } else { other };
+                shared.project_factory.insert(
+                    rig.project.id,
+                    ProjectFactory {
+                        machines: [allowed].into(),
+                        ..ProjectFactory::default()
+                    },
+                );
+                let outcome = super::super::super::claim(
+                    &rig.ctx(),
+                    &shared,
+                    ISSUE,
+                    Target::Machine(rig.machine),
+                )
+                .unwrap();
+                match outcome {
+                    ClaimOutcome::Skipped { reason } if !claims => {
+                        assert!(reason.contains("REVIEW_SETTLES_SINCE"), "{reason}");
+                        assert!(posted.lock().unwrap().is_empty());
+                        assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+                    }
+                    ClaimOutcome::Claimed { .. } if claims => {
+                        assert_eq!(posted.lock().unwrap().len(), 1);
+                    }
+                    other => panic!("{allows_reader}: {other:?}"),
+                }
             }
         }
 
@@ -5811,7 +5918,7 @@ mod the_launch {
         }
 
         fn paragraph(sent: &Sent, text: &str) -> String {
-            messages::director_paragraph(REPO, ISSUE, &stopped(), sent, text)
+            messages::director_paragraph(&stopped(), sent, text)
         }
 
         fn directed(from: Option<&ResumeFrom>, paragraph: &str) -> Message {
@@ -10560,7 +10667,7 @@ mod guarding_a_resumed_run {
 
     use super::super::super::testing::*;
     use super::super::*;
-    use super::advance;
+    use super::{advance, claim};
     use crate::factory::ledger::events::{Event, ResumedFrom};
     use crate::factory::ledger::testing::put_resume_ask;
     use crate::factory::lifecycle::State;

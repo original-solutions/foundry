@@ -151,7 +151,12 @@ pub enum ClaimOutcome {
 }
 
 /// Claims `issue`, to be built at `target`. See the module's words for the order.
-pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
+pub fn claim(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    issue: u64,
+    target: Target,
+) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
     let tracker = ctx.tracker()?;
     let detail = tracker.issue(repo, issue)?;
@@ -207,7 +212,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             },
         };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
-    let answered = match question::hold(ctx, issue)? {
+    let answered = match question::hold(ctx, shared, issue)? {
         Hold::Free => None,
         Hold::Waits(outcome) => return Ok(outcome),
         Hold::Answered(step) => Some(step),
@@ -1505,13 +1510,7 @@ fn director_paragraph(
     } else {
         Sent::Person { machine: &machine }
     };
-    Ok(Some(messages::director_paragraph(
-        ctx.repo(),
-        stopped.issue(),
-        &stopped,
-        &sent,
-        text,
-    )))
+    Ok(Some(messages::director_paragraph(&stopped, &sent, text)))
 }
 
 /// What the ledger recorded a launch was decided on: the base, and what it continues from.

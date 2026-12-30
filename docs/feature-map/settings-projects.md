@@ -1,6 +1,6 @@
 # Settings → Projects
 
-A user lists, adds and removes projects at `/settings/projects`, and sets each project's factory switch, GitHub logins, priority, Director login, allowed machines and merge queue. Rulings have no field of their own: the Director's rulings post under the Director login.
+A user lists, adds and removes projects at `/settings/projects`, and sets each project's factory switch, GitHub logins, priority, Director login, allowed machines and merge queue. Rulings have no field of their own: the Director's rulings post under the Director login or, when that is blank, through the project's own GitHub connection.
 
 Source: web/src/SettingsProjects.tsx, web/src/Projects.tsx, web/src/projectApi.ts
 

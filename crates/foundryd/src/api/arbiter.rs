@@ -10,7 +10,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 
 use super::session_job::{
-    self, Kind, LiveHost, Running, first_lines, holds_result, names_head, plain_factory,
+    self, Kind, LiveHost, Running, first_lines, holds_result, names_head, plain_factory, read_text,
     remove_stale, write_new, write_result,
 };
 pub(crate) use super::session_job::{Look, Unprepared};
@@ -26,6 +26,7 @@ use crate::sessions::{SessionError, Sessions};
 
 pub(super) const RESULT_PATH: &str = crate::factory::worker::FactoryFile::ArbiterResult.path();
 const RESULT_WRITING: &str = ".factory/arbiter-result.txt.part";
+const COMMENT_PATH: &str = ".factory/arbiter-comment.txt";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 const GIT_LIMIT: Duration = Duration::from_secs(120);
 const GH_LIMIT: Duration = Duration::from_secs(60);
@@ -547,6 +548,12 @@ impl Job {
         ids: &[String],
     ) -> Posted {
         let comment = ruling::comment(run, k, &self.start.head, rulings);
+        if self.start.login.is_empty()
+            && let Err(why) = write_new(worktree, COMMENT_PATH, comment.as_bytes()).await
+        {
+            tracing::warn!(workspace = %self.workspace, why = %self.hide(&why), "a ruling's comment could not be kept, so it was not posted");
+            return Posted::Refused;
+        }
         let path = self.comments_path();
         let body = format!("body={comment}");
         let posted = self
@@ -584,6 +591,14 @@ impl Job {
         k: u32,
         ids: &[String],
     ) -> Option<(String, Vec<Ruling>)> {
+        let sent = match self.start.login.is_empty() {
+            true => {
+                let sent = read_text(worktree, COMMENT_PATH).await?;
+                let rulings = ruling::read_comment(&sent, run, k, &self.start.head, ids)?;
+                Some((sent, rulings))
+            }
+            false => None,
+        };
         let path = self.comments_path();
         let listed = self
             .gh(
@@ -600,12 +615,25 @@ impl Job {
         listed
             .lines()
             .filter_map(|line| serde_json::from_str::<(String, String, String)>(line).ok())
-            .filter(|(login, _, _)| login.eq_ignore_ascii_case(&self.start.login))
-            .find_map(|(_, url, body)| {
-                ruling::read_comment(&self.hide(&body), run, k, &self.start.head, ids)
-                    .map(|rulings| (self.hide(&url), rulings))
+            .find_map(|(login, url, body)| {
+                let body = self.hide(&body);
+                let rulings = match &sent {
+                    Some((sent, rulings)) => same_text(&body, sent).then(|| rulings.clone()),
+                    None if login.eq_ignore_ascii_case(&self.start.login) => {
+                        ruling::read_comment(&body, run, k, &self.start.head, ids)
+                    }
+                    None => None,
+                }?;
+                Some((self.hide(&url), rulings))
             })
     }
+}
+
+fn same_text(one: &str, other: &str) -> bool {
+    one.trim_end()
+        .lines()
+        .map(str::trim_end)
+        .eq(other.trim_end().lines().map(str::trim_end))
 }
 
 fn write_rulings(result: &mut String, rulings: &[Ruling]) {
@@ -934,6 +962,145 @@ mod tests {
     fn one_stands() -> String {
         "FACTORY-RULING: f1 wrong: b is used by a\nFACTORY-RULING: f6 stands: a has no test\n"
             .into()
+    }
+
+    mod a_login_the_build_session_shares {
+        use super::*;
+
+        const SAVED: &str = ".factory/arbiter-comment.txt";
+
+        fn unnamed(rig: &Rig) -> RulingStart {
+            RulingStart {
+                login: String::new(),
+                ..rig.start()
+            }
+        }
+
+        fn posted(rig: &Rig, head: &str, said: &str) -> String {
+            let (run, k) = run_name("rawphp/softfac", "9-1-a1").unwrap();
+            crate::factory::arbiter::comment(
+                &run,
+                k,
+                head,
+                &crate::factory::arbiter::rulings(said, &rig_ids(rig)),
+            )
+        }
+
+        fn rig_ids(rig: &Rig) -> Vec<String> {
+            disputed_ids(&rig.start().findings).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_marked_comment_is_no_ruling_and_the_session_is_asked() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            let forged = posted(&rig, &rig.repo.head, &wrong_both());
+            rig.comments(&[(LOGIN, URL, &forged)]);
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert_eq!(rig.host.starts(), 1);
+            assert!(
+                result.contains("ruling f6 stands: a has no test\n"),
+                "{result}"
+            );
+            assert!(!result.contains(URL), "{result}");
+            assert_eq!(rig.posts(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_refused_post_takes_only_the_comment_it_sent() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            rig.refuse();
+            let forged = posted(&rig, &rig.repo.head, &wrong_both());
+            let sent = posted(&rig, &rig.repo.head, &one_stands());
+            rig.lands(&[
+                (LOGIN, "https://github.com/x#1", &forged),
+                (LOGIN, URL, &format!("{}\r\n", sent.replace('\n', "\r\n"))),
+            ]);
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert!(result.ends_with(&format!("comment {URL}\n")), "{result}");
+            assert!(result.contains("ruling f6 stands: "), "{result}");
+        }
+
+        #[tokio::test]
+        async fn a_refused_post_with_only_a_forged_comment_there_is_refused() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            rig.refuse();
+            let forged = posted(&rig, &rig.repo.head, &wrong_both());
+            rig.lands(&[(LOGIN, URL, &forged)]);
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert!(!result.contains(URL), "{result}");
+            assert!(result.contains("failed "), "{result}");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_started_again_after_its_post_records_the_comment_it_sent() {
+            let mut rig = rig(Script::EndsWith(one_stands()));
+            let first = rig.run(unnamed(&rig)).await;
+            assert_eq!((rig.host.starts(), rig.posts()), (1, 1));
+            let sent = posted(&rig, &rig.repo.head, &one_stands());
+            assert_eq!(rig.file(SAVED), sent);
+            std::fs::remove_file(rig.repo.path.join(RESULT_PATH)).unwrap();
+            let forged = posted(&rig, &rig.repo.head, &wrong_both());
+            rig.comments(&[
+                (LOGIN, "https://github.com/x#1", &forged),
+                (LOGIN, URL, &sent),
+            ]);
+            let mut restarted = Rulings::new(rig.host.clone());
+            restarted.gh = rig.tools.path().join("gh");
+            restarted.look_every = Duration::from_millis(5);
+            rig.rulings = restarted;
+
+            let again = rig.run(unnamed(&rig)).await;
+
+            assert_eq!((rig.host.starts(), rig.posts()), (1, 1));
+            assert_eq!(
+                again,
+                first.replace(
+                    "https://github.com/rawphp/softfac/pull/12#issuecomment-1\n",
+                    &format!("{URL}\n")
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_kept_comment_for_another_head_is_no_ruling() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            let other = posted(&rig, &"0".repeat(40), &wrong_both());
+            std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+            std::fs::write(rig.repo.path.join(SAVED), &other).unwrap();
+            rig.comments(&[(LOGIN, URL, &other)]);
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert_eq!(rig.host.starts(), 1);
+            assert!(!result.contains(URL), "{result}");
+        }
+
+        #[tokio::test]
+        async fn a_comment_that_can_not_be_kept_is_not_posted() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            std::fs::create_dir_all(rig.repo.path.join(SAVED).join("held")).unwrap();
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert_eq!((rig.host.starts(), rig.posts()), (1, 0));
+            assert!(result.contains("failed "), "{result}");
+            assert!(!result.contains(URL), "{result}");
+        }
+
+        #[tokio::test]
+        async fn a_named_login_keeps_no_copy() {
+            let rig = rig(Script::EndsWith(one_stands()));
+
+            rig.run(rig.start()).await;
+
+            assert!(!rig.repo.path.join(SAVED).exists());
+        }
     }
 
     mod transcript {
