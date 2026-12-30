@@ -2886,67 +2886,170 @@ chmod 755 "$bin/grok"
                 .await;
             }
 
-            async fn drives(case: Case) {
-                let Case {
-                    provider,
-                    prints,
-                    installed: before,
-                    latest,
-                    answer,
-                } = case;
-                let word = provider.as_str();
-                let vendor =
-                    Router::new().route(&format!("/{word}"), get(move || async move { answer }));
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let url = format!("http://{}", listener.local_addr().unwrap());
-                let vendor =
-                    tokio::spawn(async move { axum::serve(listener, vendor).await.unwrap() });
-
+            #[tokio::test]
+            async fn keeps_the_built_daemon_from_installing_a_release_until_it_ends() {
                 let dir = tempfile::tempdir().unwrap();
                 let home = dir.path();
-                make_home(&home.join("data")).unwrap();
-                let cli = home.join("a-cli");
-                let installed = home.join("installed");
-                std::fs::write(&installed, before).unwrap();
-                let prints = prints.replace("installed", &installed.display().to_string());
-                std::fs::write(
-                    &cli,
-                    format!(
-                        "#!/bin/sh\ncase \"$1\" in\n\
-                         --version) echo \"{prints}\" ;;\n\
-                         update) printf {latest} > {} ;;\n\
-                         *) exit 1 ;;\nesac\n",
-                        installed.display()
-                    ),
+                let go = home.join("go");
+                let machine = Machine::on(
+                    home,
+                    &Case {
+                        provider: Provider::Codex,
+                        prints: "codex-cli $(cat installed)",
+                        installed: "0.179.0",
+                        latest: "0.180.0",
+                        answer: r#"{"tag_name":"rust-v0.180.0"}"#,
+                    },
+                    &format!("while [ ! -e {} ]; do sleep 0.01; done; ", go.display()),
                 )
-                .unwrap();
-                std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-                let command = |of: Provider| {
-                    let cli = if of == provider {
-                        cli.clone()
-                    } else {
-                        home.join("no-cli")
-                    };
-                    Some(vec![cli.display().to_string()])
-                };
-                let seams = Seams {
-                    claude: command(Provider::Claude),
-                    codex: command(Provider::Codex),
-                    agy: command(Provider::Antigravity),
-                    grok: command(Provider::Grok),
-                    latest: Some(Latest::stand_in(&url)),
-                    ..Seams::default()
-                };
-                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
-                let (_, watch) = node
-                    .services
-                    .into_iter()
-                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                .await;
+                until("the update is offered", || {
+                    machine
+                        .held()
+                        .is_some_and(|held| !held.cli_updates.is_empty())
+                })
+                .await;
+
+                let started = machine.posts("cli-update", r#"{"provider":"codex"}"#).await;
+                assert_eq!(started, (202, String::new()));
+                let (status, body) = machine.posts("update", r#"{"tag":"v9.9.9"}"#).await;
+                assert_eq!(status, 409, "{body}");
+                assert!(
+                    body.contains("Codex is being updated on this machine."),
+                    "{body}"
+                );
+
+                std::fs::write(&go, "").unwrap();
+                until("the update is installed", || {
+                    machine
+                        .held()
+                        .is_some_and(|held| held.cli_updates.is_empty())
+                })
+                .await;
+                let (status, body) = machine.posts("update", r#"{"tag":"v9.9.9"}"#).await;
+                assert_eq!(status, 409, "{body}");
+                assert!(!body.contains("being updated"), "{body}");
+            }
+
+            struct Machine {
+                me: MachineId,
+                store: Arc<Mutex<Store>>,
+                addr: SocketAddr,
+                tasks: Vec<tokio::task::JoinHandle<()>>,
+            }
+
+            impl Drop for Machine {
+                fn drop(&mut self) {
+                    self.tasks.iter().for_each(|task| task.abort());
+                }
+            }
+
+            impl Machine {
+                async fn on(home: &Path, case: &Case, before_it_installs: &str) -> Self {
+                    let Case {
+                        provider,
+                        prints,
+                        installed: before,
+                        latest,
+                        answer,
+                    } = *case;
+                    let vendor = Router::new().route(
+                        &format!("/{}", provider.as_str()),
+                        get(move || async move { answer }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}", listener.local_addr().unwrap());
+                    let vendor =
+                        tokio::spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+
+                    make_home(&home.join("data")).unwrap();
+                    let cli = home.join("a-cli");
+                    let installed = home.join("installed");
+                    std::fs::write(&installed, before).unwrap();
+                    let prints = prints.replace("installed", &installed.display().to_string());
+                    std::fs::write(
+                        &cli,
+                        format!(
+                            "#!/bin/sh\ncase \"$1\" in\n\
+                             --version) echo \"{prints}\" ;;\n\
+                             update) {before_it_installs}printf {latest} > {} ;;\n\
+                             *) exit 1 ;;\nesac\n",
+                            installed.display()
+                        ),
+                    )
                     .unwrap();
-                let watch = tokio::spawn(watch);
+                    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    let command = |of: Provider| {
+                        let cli = if of == provider {
+                            cli.clone()
+                        } else {
+                            home.join("no-cli")
+                        };
+                        Some(vec![cli.display().to_string()])
+                    };
+                    let seams = Seams {
+                        claude: command(Provider::Claude),
+                        codex: command(Provider::Codex),
+                        agy: command(Provider::Antigravity),
+                        grok: command(Provider::Grok),
+                        latest: Some(Latest::stand_in(&url)),
+                        stop: Some(Stop::new(|| {})),
+                        ..Seams::default()
+                    };
+                    let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                    let (_, watch) = node
+                        .services
+                        .into_iter()
+                        .find(|(name, _)| *name == "the logins and skill this machine holds")
+                        .unwrap();
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let app = node.app.into_make_service_with_connect_info::<SocketAddr>();
+                    let server =
+                        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    Self {
+                        me: node.me,
+                        store: node.store,
+                        addr,
+                        tasks: vec![vendor, tokio::spawn(watch), server],
+                    }
+                }
+
+                fn held(&self) -> Option<MachineHeld> {
+                    self.store.lock().unwrap().held(self.me).unwrap()
+                }
+
+                async fn posts(&self, route: &str, body: &str) -> (u16, String) {
+                    let route = format!("http://{}/api/machines/{}/{route}", self.addr, self.me);
+                    let body = body.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        let mut answer = ureq::post(route)
+                            .config()
+                            .http_status_as_error(false)
+                            .build()
+                            .header("host", format!("localhost:{PORT}"))
+                            .header("content-type", "application/json")
+                            .send(body)
+                            .unwrap();
+                        let body = answer.body_mut().read_to_string().unwrap();
+                        (answer.status().as_u16(), body)
+                    })
+                    .await
+                    .unwrap()
+                }
+            }
+
+            async fn drives(case: Case) {
+                let dir = tempfile::tempdir().unwrap();
+                let machine = Machine::on(dir.path(), &case, "").await;
+                let Case {
+                    provider,
+                    installed: before,
+                    latest,
+                    ..
+                } = case;
                 let holds = |ready: &dyn Fn(&MachineHeld) -> bool| {
-                    let held = node.store.lock().unwrap().held(node.me).unwrap();
-                    held.is_some_and(|held| {
+                    machine.held().is_some_and(|held| {
                         assert!(
                             held.cli_updates
                                 .iter()
@@ -2982,34 +3085,14 @@ chmod 755 "$bin/grok"
                 })
                 .await;
 
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = listener.local_addr().unwrap();
-                let app = node
-                    .app
-                    .clone()
-                    .into_make_service_with_connect_info::<SocketAddr>();
-                let server = tokio::spawn(async move { axum::serve(listener, app).await });
-                let route = format!("http://{addr}/api/machines/{}/cli-update", node.me);
-                let answer = tokio::task::spawn_blocking(move || {
-                    let mut answer = ureq::post(route)
-                        .header("host", format!("localhost:{PORT}"))
-                        .header("content-type", "application/json")
-                        .send(format!(r#"{{"provider":"{word}"}}"#))
-                        .unwrap();
-                    let body = answer.body_mut().read_to_string().unwrap();
-                    (answer.status().as_u16(), body)
-                })
-                .await
-                .unwrap();
-                server.abort();
+                let body = format!(r#"{{"provider":"{}"}}"#, provider.as_str());
+                let answer = machine.posts("cli-update", &body).await;
                 assert_eq!(answer, (202, String::new()));
 
                 until("the update is installed", || {
                     holds(&|held| held.cli_updates.is_empty() && runs(held, latest))
                 })
                 .await;
-                watch.abort();
-                vendor.abort();
             }
         }
 
