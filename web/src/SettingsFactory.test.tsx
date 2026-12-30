@@ -282,6 +282,18 @@ describe("SettingsFactory", () => {
     expect(control("Feedback minutes").value).toBe("1.33");
   });
 
+  it("keeps every digit typed into a part minute, and shows the whole seconds once it is left", async () => {
+    await show();
+    for (const typed of ["1", "1.0", "1.05"]) {
+      type("Feedback minutes", typed);
+      expect(control("Feedback minutes").value).toBe(typed);
+    }
+    expect(within(bar()!).getByText("Check PRs for feedback every 5 min → 1.05 min")).toBeDefined();
+    type("Feedback minutes", "2.0");
+    fireEvent.blur(control("Feedback minutes"));
+    expect(control("Feedback minutes").value).toBe("2");
+  });
+
   it("edits Check PRs for feedback every in minutes, and sends it in seconds", async () => {
     const { calls } = await show(json(200, { settings: { ...saved, feedback_seconds: 600 } }), json(200, overview({ feedback_seconds: 600 })));
     expect(control("Feedback minutes").value).toBe("5");

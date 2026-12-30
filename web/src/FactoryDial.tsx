@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { inUnits, numberIn, stepped } from "./dial";
 import { rove } from "./roving";
 import { changeMark } from "./SettingsRow";
@@ -94,6 +94,8 @@ export function Stepper({
   onChange: (value: string) => void;
   children?: ReactNode;
 }) {
+  const [typed, setTyped] = useState<string>();
+  const shown = typed !== undefined && unscaled(typed, scale) === value ? typed : scaled(value, scale);
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex items-stretch divide-x divide-(--set-border) overflow-hidden rounded-lg border border-(--set-border)">
@@ -107,10 +109,14 @@ export function Stepper({
             inputMode="numeric"
             min={0}
             step={step / scale}
-            value={scaled(value, scale)}
-            onChange={(e) => onChange(unscaled(e.target.value, scale))}
+            value={shown}
+            onChange={(e) => {
+              setTyped(e.target.value);
+              onChange(unscaled(e.target.value, scale));
+            }}
+            onBlur={() => setTyped(undefined)}
             aria-label={name}
-            style={{ width: `${Math.max(4, String(scaled(value, scale)).length + 2)}ch` }}
+            style={{ width: `${Math.max(4, shown.length + 2)}ch` }}
             className="h-full appearance-none bg-transparent text-center font-flow-mono text-sm tabular-nums text-(--set-text) outline-none disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none"
           />
           {unit && <span className="text-xs text-(--set-dim)">{unit}</span>}

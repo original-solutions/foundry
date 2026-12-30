@@ -126,7 +126,7 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
   return ids.map((id, i) => (
     <Fragment key={id}>
       {i > 0 && ", "}
-      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-sky-300 hover:underline">
+      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-(--set-accent-text) hover:underline">
         {machines.find((m) => m.id === id)?.name ?? id}
       </Link>
     </Fragment>
@@ -156,7 +156,7 @@ function UnendedRuns({ runs }: { runs: Unended[] }) {
         {runs.map((run) => (
           <li key={run.run} className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {run.parts ? <Issue number={run.parts.issue} repo={run.parts} /> : <span>{run.run}</span>}
-            <span className="text-sky-300">{run.step}</span>
+            <span className="text-(--set-accent-text)">{run.step}</span>
             {run.place}
             {run.pr && run.number !== undefined && <PrLink url={run.pr} number={run.number} />}
           </li>
@@ -1086,7 +1086,7 @@ function InEffect({ project, own, fleet, loaded }: { project: Project; own: Proj
       <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
         <div className="contents">
           <dt className={effectTerm}>
-            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-(--set-accent-text) hover:underline">
               Factory
             </Link>
           </dt>
@@ -1099,7 +1099,7 @@ function InEffect({ project, own, fleet, loaded }: { project: Project; own: Proj
         </div>
         <div className="contents">
           <dt className={effectTerm}>
-            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-(--set-accent-text) hover:underline">
               Director
             </Link>
           </dt>
@@ -1121,7 +1121,7 @@ function InEffect({ project, own, fleet, loaded }: { project: Project; own: Proj
             <dt className={effectTerm}>Config</dt>
             <dd>
               {loaded.errors.length === 0 ? (
-                <span className="text-emerald-400">Loads</span>
+                <span className="text-(--set-ok)">Loads</span>
               ) : (
                 <div className="text-(--set-warn)">
                   <p>This config does not load:</p>
@@ -1258,7 +1258,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             <td className={`${childCell} break-words font-mono`}>
               <RunPlace run={run} name={name} />
             </td>
-            <td className={`${childCell} text-sky-300`}>{run.step}</td>
+            <td className={`${childCell} text-(--set-accent-text)`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
             <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>

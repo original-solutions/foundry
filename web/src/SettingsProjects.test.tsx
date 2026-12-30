@@ -40,6 +40,7 @@ type Given = {
   statuses?: Record<string, FactoryStatus>;
   fleetFactory?: FactorySettings;
   projects?: Project[];
+  seq?: number;
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -51,7 +52,7 @@ function Harness({ initial }: { initial: Given }) {
   const state = {
     ...emptyState,
     synced: true,
-    settings: settings({ projects: given.projects ?? projects, ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }) }),
+    settings: settings({ projects: given.projects ?? projects, ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }) }),
     held: given.held ?? { m0: held(LOGINS) },
     factory: given.statuses,
   };
@@ -1411,6 +1412,25 @@ describe("SettingsProjects: the list and the defaults", () => {
     fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
     expect(posts(daemon.reads).at(-1)!.body).toEqual({ paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900, project_defaults: defaults });
+  });
+
+  it("lets go of the answer to its own save once newer settings arrive", async () => {
+    const answered = { ...seeded({ priority: "low" }), max_runs: 3 };
+    const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(200, { settings: answered }) });
+    await show({ factory: both, fleetFactory: { ...seeded(), max_runs: 3 }, seq: 1 });
+    const priority = () => screen.getByLabelText<HTMLSelectElement>("Priority for all projects");
+    const save = async () => {
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+    };
+    fireEvent.change(priority(), { target: { value: "low" } });
+    await save();
+    expect(priority().value).toBe("low");
+    act(() => setGiven({ seq: 2, fleetFactory: { ...seeded({ priority: "high" }), paused: true, max_runs: 9 } }));
+    expect(priority().value).toBe("high");
+    fireEvent.change(priority(), { target: { value: "low" } });
+    await save();
+    expect(posts(daemon.reads).at(-1)!.body).toMatchObject({ paused: true, max_runs: 9, project_defaults: { priority: "low" } });
   });
 
   describe("a default saved together with an edit of a project", () => {
@@ -2786,7 +2806,7 @@ describe("SettingsProjects: a project's runs", () => {
     expect(r.getByText("Rework the form")).toBeDefined();
     expect(r.getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://github.com/o/demo/issues/42");
     expect(row.textContent).toContain("studio");
-    expect(r.getByText("building").className).toContain("text-sky-300");
+    expect(r.getByText("building").className).toContain("text-(--set-accent-text)");
     expect(r.getByText("17 min")).toBeDefined();
     expect(r.getByRole("link", { name: "PR #43" }).getAttribute("href")).toBe("https://github.com/o/demo/pull/43");
     const open = r.getByRole("link", { name: "fac/42-1" });

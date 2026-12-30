@@ -69,7 +69,7 @@
 //!   `follows` is any of `{login, on, priority}`: true follows the fleet's default, false keeps the project's own, and a flag left out is kept unless the edit changes that value, which turns it off. `logins`
 //!   is the logins in order (duplicates, compared without case, drop all but the first; `login`,
 //!   one login, is still read from older clients, and sending both is `422`); it may be left out,
-//!   `null` or empty, which names none. Turning a project on is `422` unless
+//!   `null` or empty, which names none. A project that follows the default login and is turned off keeps it when `logins` is left out or `null`; an empty list clears it and stops following. Turning a project on is `422` unless
 //!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
 //!   scope. A login is letters, digits, `-` and `_`. Turning a project on with no login named takes the
 //!   default login it follows (`docs/specs/project-defaults.md`), or else the acting coordinator's own (`foundryd github default`), and is `422`
@@ -3855,12 +3855,7 @@ async fn project_factory(
     }
     let (director, logins) = (&factory.director, &factory.logins);
     let director_changed = *director != held.director;
-    let logins_changed = held.logins.len() != logins.len()
-        || held
-            .logins
-            .iter()
-            .zip(logins)
-            .any(|(held, given)| !held.eq_ignore_ascii_case(given));
+    let logins_changed = !secrets::same_logins(&held.logins, logins);
     if !director.is_empty() {
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(

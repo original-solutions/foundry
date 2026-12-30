@@ -13675,6 +13675,41 @@ mod tests {
         }
 
         #[test]
+        fn a_project_turned_off_stays_off_when_the_login_named_with_it_cannot_be_kept() {
+            let p = on_github(7, "p");
+            let held = held_with(
+                &[(
+                    p.clone(),
+                    factory(&["bot"], true, Priority::Normal, Follows::ALL),
+                )],
+                defaults("bot", true, Priority::Normal),
+            );
+            let only_priority = Follows {
+                priority: true,
+                ..Follows::default()
+            };
+            let turned_off = ProjectFactory {
+                paused: true,
+                ..factory(&["boss"], true, Priority::Normal, only_priority)
+            };
+            let directed = ProjectFactory {
+                director: "boss".into(),
+                ..factory(&["bot"], true, Priority::Normal, Follows::ALL)
+            };
+            let off = numbered(&held, &edit_of(&p, turned_off), id(B));
+            let director = numbered(&held, &edit_of(&p, directed), id(A));
+            for (mine, theirs) in [(&off, &director), (&director, &off)] {
+                let met = with_copy(mine, PROJECT_DEFAULTS_SINCE, theirs.clone());
+                let settled = normalized(&met, id(A)).unwrap_or(met);
+                let kept = factory_of(&settled, &p);
+                assert!(kept.paused, "{kept:?}");
+                assert_eq!(kept.logins, vec!["bot".to_owned()]);
+                assert_eq!(kept.director, "boss");
+                assert!(!kept.follows.on);
+            }
+        }
+
+        #[test]
         fn an_older_peers_overwritten_factory_keeps_the_defaults_each_side_had() {
             let stored = defaults("ops", true, Priority::Low);
             let lost = defaults("bot", false, Priority::High);

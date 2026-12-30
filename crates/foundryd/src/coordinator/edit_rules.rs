@@ -25,6 +25,7 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{UnmetToBeOn, github_repo};
+use crate::secrets::same_logins;
 use crate::store::{Store, StoreError};
 
 use super::merge::{defaults_of, follows_next, still_followed};
@@ -716,10 +717,6 @@ pub(super) fn held_back_for_model(edit: &Edit, speaks: u16, held: Held) -> bool 
     changes_model(edit, held)
         && speaks < PROJECT_MODEL_SINCE
         && speaks >= edit.key().setting().since()
-}
-
-pub(super) fn same_logins(a: &[String], b: &[String]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 pub(super) fn changes_defaults(edit: &Edit, held: Held) -> bool {

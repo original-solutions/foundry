@@ -16,8 +16,8 @@ use foundry_proto::settings::{
 };
 use serde::Serialize;
 
-use super::edit_rules::same_logins;
 use crate::factory::UnmetToBeOn;
+use crate::secrets::same_logins;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -121,17 +121,18 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
         },
         ..factory
     };
-    let mut chosen = kept.clone();
+    let mut switched = kept.clone();
+    if theirs.on && !newer.follows.on {
+        (switched.on, switched.paused) = (newer.on, newer.paused);
+    }
+    let mut chosen = switched.clone();
     if theirs.login && (!newer.follows.login || kept.logins.is_empty()) {
         chosen.logins.clone_from(&newer.logins);
     }
-    if theirs.on && !newer.follows.on {
-        (chosen.on, chosen.paused) = (newer.on, newer.paused);
-    }
-    match can_hold(&chosen, None, true) {
-        true => chosen,
-        false => kept,
-    }
+    [chosen, switched]
+        .into_iter()
+        .find(|factory| can_hold(factory, None, true))
+        .unwrap_or(kept)
 }
 
 fn can_hold(factory: &ProjectFactory, repo: Option<&str>, was_on: bool) -> bool {
