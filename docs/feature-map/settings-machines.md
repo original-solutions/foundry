@@ -29,7 +29,7 @@ Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/Machi
 - Link `Settings` in the top bar (the bottom bar on a phone), then `Machines` in the Settings list. URL `/settings/machines`.
 - `Cmd+,` (Mac) or `Ctrl+,` opens Settings. In the jump palette, `Settings: Machines`.
 - In the jump palette, type `max sessions` (or `load`, `disk`): one option per listed machine under section `Settings`, reading `Machines › <name>` and its limit or `No limit`, opens `/settings/machines/<id>#max_sessions` (`#max_load_per_core`, `#min_free_disk_gb`) with that field focused.
-- Link `Settings` opens `Machines` directly while a release waits, or an agent CLI update waits on a machine that is not offline (a blue dot shows). The link is named `Settings, release waiting` or `Settings, CLI update waiting`, and the machine's entry in the Settings list has the chip `update ready`.
+- Link `Settings` opens `Machines` directly while a release waits, or an agent CLI update waits on a machine that is not offline (a blue dot shows). The link is named `Settings, release waiting` or `Settings, CLI update waiting`, and the machine's entry in the Settings list has the chip `update ready`, or `paused` while the machine is paused.
 - A machine's page: click its name in list `Coordinator order`, or link `Settings` on its card at `/machines`, or URL `/settings/machines/<id>`.
 
 ## Driving it

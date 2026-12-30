@@ -270,9 +270,9 @@ With nothing waiting, the list says `No machine has a release waiting.` [Updates
 
 ### Update agent CLIs
 
-A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`.
+A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`, or `paused` if the machine is paused.
 
-**Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. An offline machine's row reads `Offline` and cannot be ticked.
+**Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. If a second try fails exactly as the first did and the page heard nothing of it, the row stays on **Updating…**: reload the page to see the failure and send it again. An offline machine's row reads `Offline` and cannot be ticked.
 
 With nothing waiting, the list says `Every agent CLI is up to date, as far as each machine has checked.`
 
