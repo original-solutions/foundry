@@ -3670,10 +3670,10 @@ mod tests {
             let worktree = Path::new("/data/worktrees/two");
             for lens in CouncilLens::ALL {
                 for (agent, text) in [
-                    ("claude", brief(lens)),
-                    ("codex", codex_brief(lens, worktree)),
-                    ("antigravity", antigravity_brief(lens, worktree)),
-                    ("grok", grok_brief(lens, worktree)),
+                    ("claude", brief(lens, 3)),
+                    ("codex", codex_brief(lens, 3, worktree)),
+                    ("antigravity", antigravity_brief(lens, 3, worktree)),
+                    ("grok", grok_brief(lens, 3, worktree)),
                 ] {
                     assert_eq!(lacks(&text), Vec::<&str>::new(), "{agent} {lens:?}");
                 }
