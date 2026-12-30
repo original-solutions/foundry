@@ -3919,7 +3919,7 @@ describe("SettingsProjects: the table of a project's runs", () => {
       "GET /api/projects/p1/merge-queue": () => json(200, { open: true }),
       "GET /api/projects/p1/factory-config": () => json(200, { path: ".dw/config.yml", branch: "main", text: "factory:\n  gate: [x]\n", head: "abc123", limits: [] }),
     });
-    await show({ projects: [demo], factory: { p1: both.p1 }, vims: { login: "bot", api: "https://vims.example" }, projectHost: { p1: { kind: "vims", template: "tpl", login: "bot" } }, statuses }, "demo");
+    await show({ projects: [demo], factory: { p1: both.p1 }, machines: [machine(ME, "studio")], projectHost: { p1: { kind: "vims", on: true, paused: false, login: "bot", template: "tpl", gate_template: "" } }, statuses }, "demo");
     await within(block("demo")).findByTestId("merge-queue-block");
     await within(block("demo")).findByRole("textbox", { name: "Factory config for demo" });
   };
@@ -3950,7 +3950,7 @@ describe("SettingsProjects: the table of a project's runs", () => {
     const at = (name: string) => Array.from(table().querySelectorAll("thead > tr > *")).findIndex((cell) => cell.textContent === name);
     const cells = Array.from(table().querySelectorAll("[data-child] > td"));
     expect(cells).toHaveLength(table().querySelectorAll("thead > tr > *").length);
-    expect(HEADERS.slice(0, 5).map((name) => cells[at(name)].textContent)).toEqual(["Rework the form#42", expect.stringContaining(ME), "building", "17 min", "PR #43"]);
+    expect(HEADERS.slice(0, 5).map((name) => cells[at(name)].textContent)).toEqual(["Rework the form#42", "studio", "building", "17 min", "PR #43"]);
     expect(cells[at("Workspace")].textContent).toContain("workspace not here yet");
   });
 
