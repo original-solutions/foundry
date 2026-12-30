@@ -4,6 +4,7 @@ import type {
   AgentModel,
   AnyRecord,
   Capabilities,
+  CliUpdate,
   FactorySettings,
   FactoryStatus,
   FinishedRun as FinishedRunFields,
@@ -30,6 +31,7 @@ import type {
   Project,
   ProjectFactory,
   ProjectHost,
+  Provider,
   Rec,
   RunOnHost,
   RunParts,
@@ -92,6 +94,7 @@ export type {
   ActingAs,
   AnyRecord,
   Capabilities,
+  CliUpdate,
   FactorySettings,
   FactoryStatus,
   ForeignClaim,
@@ -445,14 +448,14 @@ export async function thisMachine(): Promise<string> {
 
 const INSTALL_WAIT_MS = 60_000;
 
-export async function installUpdate(machine: string, tag: string): Promise<{ status: number; json: Record<string, unknown> }> {
+async function postForAMinute(url: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), INSTALL_WAIT_MS);
   try {
-    const response = await reach(`/api/machines/${machine}/update`, {
+    const response = await reach(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tag }),
+      body: JSON.stringify(body),
       signal: stop.signal,
     });
     return await answered(response);
@@ -460,6 +463,10 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
     clearTimeout(timer);
   }
 }
+
+export const installUpdate = (machine: string, tag: string) => postForAMinute(`/api/machines/${machine}/update`, { tag });
+
+export const updateCli = (machine: string, provider: Provider) => postForAMinute(`/api/machines/${machine}/cli-update`, { provider });
 
 export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity, retry: 3 };
 
