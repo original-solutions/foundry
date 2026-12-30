@@ -335,6 +335,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_merge_whose_index_went_in_place_is_not_found() {
+        for unfinished in [false, true] {
+            let (_root, gitdir, scratch) = folders();
+            let held = started(&gitdir, &scratch).await;
+            std::fs::write(scratch.join("index"), "merged").unwrap();
+            for name in MERGE_FILES {
+                std::fs::write(scratch.join(name), name).unwrap();
+            }
+
+            if unfinished {
+                held.install_unfinished().await.unwrap();
+            } else {
+                held.install().await.unwrap();
+            }
+
+            let left = Left::find(Some(gitdir.clone()), &scratch).await.unwrap();
+            assert!(left.is_none(), "{unfinished}");
+            assert!(!gitdir.join(LOCK).exists(), "{unfinished}");
+            let index = std::fs::read_to_string(gitdir.join("index")).unwrap();
+            assert_eq!(index, "merged", "{unfinished}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_whose_index_could_not_go_in_place_is_found_without_its_lock() {
+        let (_root, gitdir, scratch) = folders();
+        let held = started(&gitdir, &scratch).await;
+        std::fs::write(scratch.join("index"), "merged").unwrap();
+        std::fs::create_dir(gitdir.join("index")).unwrap();
+
+        assert!(held.install().await.is_err());
+
+        std::fs::remove_file(gitdir.join(LOCK)).unwrap();
+        let left = Left::find(Some(gitdir), &scratch).await.unwrap();
+        assert!(left.unwrap().merge.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_index_does_not_go_in_place_before_its_merge_is_marked() {
+        let (_root, gitdir, scratch) = folders();
+        let held = started(&gitdir, &scratch).await;
+        std::fs::write(scratch.join("index"), "merged").unwrap();
+        std::fs::create_dir(scratch.join(INSTALLING)).unwrap();
+
+        assert!(held.install().await.is_err());
+
+        assert!(gitdir.join(LOCK).exists());
+        assert!(!gitdir.join("index").exists());
+    }
+
+    #[tokio::test]
     async fn a_marker_that_cannot_be_read_is_an_error() {
         let (_root, gitdir, scratch) = folders();
         std::fs::create_dir(scratch.join(MARKER)).unwrap();
