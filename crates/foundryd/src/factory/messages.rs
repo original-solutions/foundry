@@ -28,7 +28,9 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
-use super::text::{code_block, code_span, command_line, digits, sanitize, short_sha, tail};
+use super::text::{
+    code_block, code_span, command_line, defused, digits, sanitize, short_sha, tail,
+};
 use super::worker::Target;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::tail::tail_bytes;
@@ -82,9 +84,7 @@ pub const SESSION_TEXT_INTRO: &str =
 /// Cleaned like other untrusted text, with mentions and HTML comments broken so GitHub renders
 /// neither.
 fn escape_for_github(text: &str) -> String {
-    sanitize(text, true)
-        .replace('@', "@\u{200b}")
-        .replace("<!--", "<\u{200b}!--")
+    defused(&sanitize(text, true))
 }
 
 /// The one way a command's or a host's output enters a stuck reason: `words` (the factory's
@@ -97,9 +97,7 @@ pub fn output_reason(words: &str, output: &str) -> String {
     let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
         return words.to_owned();
     };
-    let line = one_line(line.trim(), 200)
-        .replace('@', "@\u{200b}")
-        .replace("<!--", "<\u{200b}!--");
+    let line = defused(&one_line(line.trim(), 200));
     format!("{words}: {}", code_span(&line))
 }
 

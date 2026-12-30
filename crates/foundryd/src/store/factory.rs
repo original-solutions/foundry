@@ -21,8 +21,8 @@ use foundry_proto::director_thread::{
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
-    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
-    RunAnswerRecord, RunEvent, RunId, SessionTurn,
+    HostRun, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk, RunAnswerRecord,
+    RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -227,6 +227,20 @@ fn highest_generations<T>(
         }
     }
     Ok(picked.into_values().flat_map(|(_, rows)| rows).collect())
+}
+
+fn newest_per_run<T>(
+    rows: impl IntoIterator<Item = rusqlite::Result<(String, T)>>,
+    keep: impl Fn(&RunId) -> bool,
+) -> Result<Vec<(String, T)>, StoreError> {
+    highest_generations(rows, |id| {
+        let (run, generation) = id
+            .rsplit_once('/')
+            .map_or((id, u64::MAX), |(run, generation)| {
+                (run, generation.parse().unwrap_or(u64::MAX))
+            });
+        (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+    })
 }
 
 /// The error for a row stored under `kind` whose record is another kind. `apply_factory` never
@@ -1473,14 +1487,7 @@ impl Store {
                 ),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut held = Vec::new();
         for (id, (owner, version, json)) in picked {
             let record = match decode_row("director", &id, &json)? {
@@ -1567,14 +1574,7 @@ impl Store {
                 ),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut held = Vec::new();
         for (id, (owner, version, json)) in picked {
             let record = match decode_row("resume_ask", &id, &json)? {
@@ -1857,14 +1857,7 @@ impl Store {
                 (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
         for (id, (json, version)) in picked {
             let Some(json) = json else {
@@ -1884,7 +1877,7 @@ impl Store {
                 }
                 Err(error) => return Err(error),
             };
-            if remembers && holds_no_workspace(&host) {
+            if remembers && host.vims().workspaces.is_empty() {
                 remember_ended_host_run(&self.db, &id, version);
             }
             if !keep(&host.run) {
@@ -2393,12 +2386,6 @@ fn ended_host_runs_memo(db: &Db) -> bool {
         tracing::debug!(%error, "every ended host_run record is read again this count");
     }
     made.is_ok()
-}
-
-fn holds_no_workspace(host: &HostRun) -> bool {
-    match &host.body {
-        HostRunBody::Vims(vims) => vims.workspaces.is_empty(),
-    }
 }
 
 fn remember_ended_host_run(db: &Db, id: &str, version: i64) {

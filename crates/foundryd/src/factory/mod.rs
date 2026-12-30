@@ -101,7 +101,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, HostRunBody, ProjectHost,
+    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -1253,9 +1253,7 @@ fn one_pass<H: Host>(
             Some((run.clone(), kind))
         })
         .collect();
-    let left = runs.iter().any(|run| match &run.body {
-        HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
-    });
+    let left = runs.iter().any(|run| !run.vims().workspaces.is_empty());
     let host_settings = watched.host.as_ref().or_else(|| {
         (!project.finishing.is_empty() || left || project.overflow.is_some())
             .then(|| settings.project_host.get(&watched.project))
@@ -1823,8 +1821,7 @@ impl Host for Daemon {
     }
 
     fn hide(&self) -> Hide {
-        let secrets = self.secrets.clone();
-        Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+        crate::secrets::hiding(self.secrets.clone())
     }
 
     fn bot(&self, owner: &str) -> Option<String> {

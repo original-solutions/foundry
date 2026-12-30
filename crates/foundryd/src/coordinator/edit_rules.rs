@@ -7,7 +7,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_OPEN_SINCE,
     CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
     HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE,
     POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
@@ -240,7 +240,7 @@ pub(super) fn codex_listing_refusal(
     let needs = [
         list.then_some(COUNCIL_LIST_SINCE),
         agent,
-        builds.then_some(CODEX_BUILDS_SINCE),
+        builds.then_some(CODEX_BUILDS_OPEN_SINCE),
         seat.then_some(CODEX_SEATS_OPEN_SINCE),
     ]
     .into_iter()
@@ -354,7 +354,7 @@ fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
             sets_codex_seat(held, settings).then_some(CODEX_SEATS_OPEN_SINCE)
         }
         Edit::SetFactory { settings } => {
-            sets_builds_codex(held, settings).then_some(CODEX_BUILDS_SINCE)
+            sets_builds_codex(held, settings).then_some(CODEX_BUILDS_OPEN_SINCE)
         }
         _ => adds_codex(held, edit).then_some(AGENT_PROVIDERS_SINCE),
     }
@@ -1499,10 +1499,10 @@ fn left_on_host(
 ) -> Result<bool, StoreError> {
     let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     if let Some(repo) = repo {
-        let held_one = store.host_runs(&repo)?.iter().any(|host| {
-            let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
-            !vims.workspaces.is_empty()
-        });
+        let held_one = store
+            .host_runs(&repo)?
+            .iter()
+            .any(|host| !host.vims().workspaces.is_empty());
         if held_one {
             return Ok(true);
         }

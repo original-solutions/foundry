@@ -622,6 +622,13 @@ pub struct HostRun {
     pub body: HostRunBody,
 }
 
+impl HostRun {
+    pub fn vims(&self) -> &VimsRun {
+        let HostRunBody::Vims(run) = &self.body;
+        run
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostRunBody {
@@ -1329,7 +1336,7 @@ pub const CODEX_SHUT: &str = "This build cannot run Codex yet.";
 pub const CODEX_OPEN: CodexOpen = CodexOpen {
     sessions: true,
     seats: true,
-    builds: false,
+    builds: true,
 };
 
 pub const ANTIGRAVITY_OPEN: bool = true;
@@ -7899,10 +7906,10 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn codex_is_open_for_sessions_and_seats_and_for_no_build() {
+        fn codex_is_open_for_sessions_seats_and_builds() {
             assert_eq!(
                 serde_json::to_value(CODEX_OPEN).unwrap(),
-                serde_json::json!({ "sessions": true, "seats": true, "builds": false })
+                serde_json::json!({ "sessions": true, "seats": true, "builds": true })
             );
         }
     }

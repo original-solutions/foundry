@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { FileChange } from "./api";
 import { diffLines, leading, splitPath } from "./changes";
 import { CodeLine } from "./CodeLine";
+import { LineCounts } from "./LineCounts";
 import { paint } from "./paint";
 import { fileStatus, marker, rowTone } from "./ChangesPanel";
 import { jumpKey } from "./JumpPalette";
@@ -68,7 +69,7 @@ function File({ file }: { file: FileChange }) {
         </span>
         {file.added !== null && (
           <span className="shrink-0 font-mono">
-            <span className="text-emerald-400">+{file.added}</span> <span className={file.removed ? "text-red-400" : "text-neutral-600"}>−{file.removed}</span>
+            <LineCounts added={file.added} removed={file.removed} />
           </span>
         )}
         {file.uncommitted && <span className="shrink-0 text-amber-300">uncommitted</span>}

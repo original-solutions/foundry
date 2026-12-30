@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
-use crate::home::{DEFAULT_PORT, home};
+use crate::home::{DEFAULT_PORT, for_command};
 use crate::lister::Lister;
 use crate::lock::lock;
 use crate::secrets::{self, IDENTITY_SECRET, KEYS_SECRET, Secrets, SecretsError};
@@ -104,8 +104,7 @@ pub fn join(address: &str, code: &str) -> ExitCode {
         },
         Err(_) => DEFAULT_PORT,
     };
-    let Some(home) = home() else {
-        eprintln!("foundryd join: set FOUNDRY_HOME or HOME");
+    let Some(home) = for_command("join") else {
         return ExitCode::FAILURE;
     };
     let secrets = match secrets::for_this_machine(&home) {

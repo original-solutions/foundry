@@ -43,7 +43,7 @@ const LAUNCHCTL_LIMIT: Duration = Duration::from_secs(30);
 /// Why an install or uninstall failed.
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
-    #[error("set FOUNDRY_HOME or HOME to say where the data directory is")]
+    #[error("{}", crate::home::NO_HOME)]
     NoHome,
     #[error("HOME is not set")]
     NoUserHome,

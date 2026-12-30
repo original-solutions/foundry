@@ -183,3 +183,4 @@
 - [181. A merge queue on Automatic asks nobody](0181-a-merge-queue-on-automatic-asks-nobody.md)
 - [182. A Mac's Codex build closes what is beside each grant with patterns](0182-a-mac-codex-build-closes-what-is-beside-each-grant-with-patterns.md)
 - [183. The daemon merges a base that changed a closed folder](0183-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
+- [185. Text GitHub shows, hidden secrets and a host record have one owner](0185-text-github-shows-hidden-secrets-and-a-host-record-have-one-owner.md)

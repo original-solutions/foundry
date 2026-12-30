@@ -169,17 +169,11 @@ impl Rulings {
     }
 
     pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
-        self.jobs
-            .with(workspace, |(_, held), done| {
-                held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
-            })
-            .unwrap_or(false)
+        session_job::at_work_on(&self.jobs, workspace, None, head)
     }
 
     pub(crate) fn busy(&self, workspace: WorkspaceId) -> bool {
-        self.jobs
-            .with(workspace, |_, done| !done.load(Ordering::SeqCst))
-            .unwrap_or(false)
+        session_job::at_work(&self.jobs, workspace)
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {

@@ -1660,8 +1660,7 @@ impl View {
     }
 
     fn ledger_hide(&self) -> crate::factory::ledger::Hide {
-        let secrets = self.secrets.clone();
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets))
+        secrets::hiding(self.secrets.clone())
     }
 
     /// Where an edit that needs the acting coordinator's own secret store is made: on that
@@ -2289,10 +2288,7 @@ async fn settle_here(
     };
     fleet_settles(view, &run).await?;
     let reason = council::settle_reason(&view.hidden_text(ask.reason.trim().to_owned()).await?);
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ledger = ledger_here(view, generation);
     let ms = ledger.now_ms();
     let asked: Vec<CouncilSettleRecord> = ask
         .ids
@@ -2926,10 +2922,12 @@ struct QueueHere {
 }
 
 fn ledger_here(view: &View, generation: u64) -> Ledger {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    Ledger::new(view.store.clone(), view.peers.me(), generation, hide)
+    Ledger::new(
+        view.store.clone(),
+        view.peers.me(),
+        generation,
+        view.ledger_hide(),
+    )
 }
 
 fn queue_here(
@@ -3298,10 +3296,7 @@ async fn stop_here(
     guard: Arc<dyn Guard>,
     generation: u64,
 ) -> Result<Response, ApiError> {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ledger = ledger_here(view, generation);
     let id = run.to_string();
     let asked = blocking(move || stop::request(&ledger, &*guard, &run)).await?;
     match asked {
@@ -5858,7 +5853,7 @@ mod arbiter {
         }
 
         #[tokio::test]
-        async fn a_factory_start_or_resume_on_codex_is_refused_and_starts_nothing() {
+        async fn a_factory_start_or_resume_on_codex_while_builds_are_shut_is_refused() {
             let dir = tempfile::tempdir().unwrap();
             let (api, _held, id) = held(dir.path());
             let body = |provider: &str| {
@@ -5875,17 +5870,23 @@ mod arbiter {
                     .to_string(),
                 )
             };
-            for (provider, sentence) in [
-                ("codex", "This build cannot run Codex yet."),
-                ("gemini", "no provider this build knows is named"),
+            let (codex, gemini) = (body("codex"), body("gemini"));
+            for (sent, open, sentence) in [
+                (&codex, false, "This build cannot run Codex yet."),
+                (&gemini, true, "no provider this build knows is named"),
             ] {
-                let (status, said) = answer(&api, Worker::Start(id), body(provider)).await;
-                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
-                assert!(said.contains(sentence), "{said}");
-                let resumed = Worker::Resume(SessionId::random());
-                let (status, said) = answer(&api, resumed, body(provider)).await;
-                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
-                assert!(said.contains(sentence), "{said}");
+                for refused in [
+                    super::super::start(&api, id, sent, open).await,
+                    super::super::resume(&api, SessionId::random(), sent, open).await,
+                ] {
+                    let refused = refused.unwrap_or_else(IntoResponse::into_response);
+                    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                    let said = axum::body::to_bytes(refused.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    let said = String::from_utf8_lossy(&said);
+                    assert!(said.contains(sentence), "{said}");
+                }
             }
             assert!(read_start(&body("codex"), false).is_err());
             assert!(read_start(&body("codex"), true).is_ok());
@@ -9140,40 +9141,45 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_builds_codex_is_kept_when_left_out_cleared_by_null_and_refused_when_set() {
+    async fn the_builds_codex_is_stored_kept_when_left_out_and_cleared_by_null() {
         use foundry_proto::factory::AgentModel;
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
         let codex =
             |settings: &SharedSettings| settings.factory.as_ref().and_then(|f| f.codex.clone());
 
+        let before = alone.settings();
+        for lacking in [
+            json!({}),
+            json!({ "model": "gpt-5.5" }),
+            json!({ "effort": "high" }),
+        ] {
+            let body = fleet_body(|body| {
+                body.insert("codex".into(), lacking.clone());
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 422, "{lacking} {answer}");
+            assert_eq!(
+                answer["error"],
+                "Choose a Codex model and an effort for builds."
+            );
+            assert_eq!(answer["field"], "codex");
+            assert_eq!(alone.settings(), before);
+        }
+
+        let held = AgentModel {
+            model: "gpt-5.5".into(),
+            effort: "high".into(),
+        };
         let body = fleet_body(|body| {
             body.insert(
                 "codex".into(),
                 json!({ "model": "gpt-5.5", "effort": "high" }),
             );
         });
-        let before = alone.settings();
         let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
-        assert_eq!(status, 422, "{answer}");
-        assert_eq!(answer["error"], "This build cannot run Codex yet.");
-        assert_eq!(alone.settings(), before);
-
-        let held = AgentModel {
-            model: "gpt-5.5".into(),
-            effort: "high".into(),
-        };
-        alone
-            .coordinator
-            .edit(Edit::SetFactory {
-                settings: FactorySettings {
-                    codex: Some(held.clone()),
-                    ..FactorySettings::default()
-                },
-            })
-            .await
-            .unwrap();
-        until(|| codex(&alone.settings()).is_some()).await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| codex(&alone.settings()) == Some(held.clone())).await;
 
         let body = fleet_body(|body| {
             body.insert("paused".into(), json!(true));

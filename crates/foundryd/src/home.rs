@@ -5,8 +5,18 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 7433;
 
+pub const NO_HOME: &str = "set FOUNDRY_HOME or HOME to say where the data directory is";
+
 pub fn home() -> Option<PathBuf> {
     home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
+}
+
+pub fn for_command(command: &str) -> Option<PathBuf> {
+    let home = home();
+    if home.is_none() {
+        eprintln!("foundryd {command}: set FOUNDRY_HOME or HOME");
+    }
+    home
 }
 
 fn home_from(foundry_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
