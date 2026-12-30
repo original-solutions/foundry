@@ -1153,4 +1153,83 @@ mod tests {
             assert_eq!(fields("feedback_left"), Some(&["items", "since_ms"][..]));
         }
     }
+
+    mod cause_words {
+        use foundry_proto::factory::{RunEvent, RunId};
+        use serde_json::{Value, json};
+
+        use super::super::{Cause, CauseStep, cause_label, cause_reason, causes};
+
+        fn caused(cause: Option<Value>) -> RunEvent {
+            RunEvent {
+                run: RunId::new("o/foundry", 7, 1).unwrap(),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: "step_changed".into(),
+                data: json!({ "step": "machine-wait-over" }),
+                cause,
+            }
+        }
+
+        #[test]
+        fn each_word_is_the_text_ledgers_hold() {
+            for (word, text) in [
+                (causes::GATE_PASSED_CLEAN, "gate-passed-clean"),
+                (causes::SESSION_AT_WORK, "session-at-work"),
+                (causes::SESSION_ENDED, "session-ended"),
+                (causes::GATE_QUEUE_LEFT, "gate-queue-left"),
+                (causes::CHECKS_TIMED_OUT, "checks-timed-out"),
+                (causes::GATE_WAITS_TO_HEAR, "gate-waits-to-hear"),
+                (causes::GATE_HEARS_AGAIN, "gate-hears-again"),
+                (causes::SESSION_CUT_OFF, "session-cut-off"),
+                (causes::RESUMED, "resumed"),
+                (causes::NO_ACCEPTANCE_CRITERIA, "no-acceptance-criteria"),
+                (causes::ISSUE_CLOSED, "issue-closed"),
+                (causes::RULING_QUEUED, "ruling"),
+                (causes::RULING_OUT_OF_VIEW, "out of view"),
+                (causes::RULING_PART, "part"),
+            ] {
+                assert_eq!(word, text);
+            }
+        }
+
+        #[test]
+        fn a_turn_label_reads_back_as_its_turn_and_no_other_text_does() {
+            assert_eq!(causes::turn_label(7), "turn 7");
+            assert_eq!(causes::turn_of(&causes::turn_label(7)), Some(7));
+            for other in ["", "7", "turn ", "turn x", "part"] {
+                assert_eq!(causes::turn_of(other), None, "{other:?}");
+            }
+        }
+
+        #[test]
+        fn a_reason_and_a_label_are_read_only_where_the_cause_holds_text() {
+            let cause = Cause::new(CauseStep::Gate, "why").label("which");
+            let written = caused(Some(serde_json::to_value(&cause).unwrap()));
+            assert_eq!(cause_reason(&written), Some("why"));
+            assert_eq!(cause_label(&written), Some("which"));
+            for (cause, reason, label) in [
+                (None, None, None),
+                (Some(json!({ "step": "gate" })), None, None),
+                (Some(json!({ "reason": 1, "label": ["which"] })), None, None),
+                (Some(json!({ "reason": "why" })), Some("why"), None),
+                (Some(json!({ "label": "which" })), None, Some("which")),
+                (Some(json!("reason")), None, None),
+            ] {
+                let event = caused(cause);
+                assert_eq!(cause_reason(&event), reason, "{:?}", event.cause);
+                assert_eq!(cause_label(&event), label, "{:?}", event.cause);
+            }
+        }
+
+        #[test]
+        fn a_cause_with_a_step_this_build_does_not_know_still_gives_its_words() {
+            let cause = json!({ "step": "of-a-later-build", "reason": "why", "label": "which" });
+            assert!(serde_json::from_value::<Cause>(cause.clone()).is_err());
+            let event = caused(Some(cause));
+            assert_eq!(cause_reason(&event), Some("why"));
+            assert_eq!(cause_label(&event), Some("which"));
+        }
+    }
 }
