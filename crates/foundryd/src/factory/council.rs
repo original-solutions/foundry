@@ -185,34 +185,28 @@ fn finding(rest: &str) -> Result<Finding, NoVerdict> {
     } else {
         FindingId::Known(known_id(id).ok_or_else(|| malformed("a FINDING id is not new or c<n>"))?)
     };
-    let site = match site.trim() {
-        "-" => Site::None,
-        site => {
-            let (path, line) = site
-                .rsplit_once(':')
-                .ok_or_else(|| malformed("a FINDING site is not <path>:<line> or -"))?;
-            let line = Some(line)
-                .filter(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|line| line.parse::<u32>().ok())
-                .filter(|line| *line > 0)
-                .ok_or_else(|| malformed("a FINDING line is not a positive whole number"))?;
-            if path.is_empty() {
-                return Err(malformed("a FINDING site has no path"));
-            }
-            Site::At {
-                path: path.to_owned(),
-                line,
-            }
-        }
-    };
+    let site = site.trim();
     let text = text.trim();
     if text.is_empty() {
         return Err(malformed("a FINDING line has an empty text"));
     }
-    Ok(Finding {
-        id,
-        site,
-        text: cut(text),
+    let (site, text) = match (site, site_at(site)) {
+        ("-" | "", _) => (Site::None, cut(text)),
+        (_, Some(at)) => (at, cut(text)),
+        (unreadable, None) => (Site::None, cut(&format!("{unreadable}: {text}"))),
+    };
+    Ok(Finding { id, site, text })
+}
+
+fn site_at(site: &str) -> Option<Site> {
+    let (path, line) = site.rsplit_once(':')?;
+    if path.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line = line.parse().ok().filter(|line| *line > 0)?;
+    Some(Site::At {
+        path: path.to_owned(),
+        line,
     })
 }
 
@@ -2849,7 +2843,8 @@ mod tests {
                 ("FINDING: next | a.rs | t", "id is not new"),
                 ("FINDING: c9 | a.rs | t", "c9 is not an open id"),
             ] {
-                let reason = malformed(&no_with(finding), &no_earlier());
+                let then_another = format!("{finding}\nFINDING: new | - | t");
+                let reason = malformed(&no_with(&then_another), &no_earlier());
                 assert!(reason.contains(why), "{finding:?} gave {reason:?}");
             }
         }
