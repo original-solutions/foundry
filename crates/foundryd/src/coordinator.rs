@@ -1343,31 +1343,31 @@ impl Coordinator {
         if older && let Edit::SetFactory { settings } = &mut edit {
             settings.pool = held_pool(held);
         }
-        let below_defaults = from.is_some_and(|from| {
-            lock(&self.speaks)
-                .get(&from)
-                .is_some_and(|speaks| *speaks < PROJECT_DEFAULTS_SINCE)
-        });
-        if below_defaults && let Edit::SetFactory { settings } = &mut edit {
-            settings.project_defaults = defaults_of(held).cloned();
-        }
         edit
     }
 
-    pub async fn seed_project_defaults(&self) -> Result<bool, CoordinatorError> {
+    pub async fn seed_project_defaults(&self) -> Result<bool, StoreError> {
         let held = self.held().await?;
         if defaults_of(&held).is_some() {
             return Ok(true);
         }
-        if acting(&held.priority, &self.peers.online()) != self.me {
+        let online = self.peers.online();
+        if acting(&held.priority, &online) != self.me || !self.caught_up(&held, &online) {
             return Ok(false);
         }
-        let settings = FactorySettings {
-            project_defaults: Some(seeded_defaults(&held)),
-            ..held.factory.clone().unwrap_or_default()
-        };
-        self.edit(Edit::SetFactory { settings }).await?;
-        Ok(true)
+        let me = self.me;
+        on_store(&self.store, move |store| {
+            let held = store.settings()?;
+            if defaults_of(&held).is_none() {
+                let settings = FactorySettings {
+                    project_defaults: Some(seeded_defaults(&held)),
+                    ..held.factory.clone().unwrap_or_default()
+                };
+                store.apply_settings(numbered(&held, &Edit::SetFactory { settings }, me))?;
+            }
+            Ok(true)
+        })
+        .await
     }
 
     fn schedule_effort_kept(&self, from: Option<MachineId>, mut edit: Edit) -> Edit {
@@ -2025,9 +2025,6 @@ impl CreateMemory {
     }
 }
 
-/// The machine that holds the coordinator role: the first in `priority` that is in
-/// `reachable`, else the lowest id in `reachable`. `reachable` holds the asking machine, so is
-/// never empty in use; when it is, the first in `priority` acts, or the nil id.
 pub const SEED_EVERY: Duration = Duration::from_secs(60);
 
 pub async fn seed_project_defaults(coordinator: Arc<Coordinator>) {
@@ -2043,6 +2040,9 @@ pub async fn seed_project_defaults(coordinator: Arc<Coordinator>) {
     }
 }
 
+/// The machine that holds the coordinator role: the first in `priority` that is in
+/// `reachable`, else the lowest id in `reachable`. `reachable` holds the asking machine, so is
+/// never empty in use; when it is, the first in `priority` acts, or the nil id.
 pub fn acting(priority: &[MachineId], reachable: &BTreeSet<MachineId>) -> MachineId {
     priority
         .iter()
@@ -11498,7 +11498,7 @@ mod tests {
 
     mod project_defaults {
         use foundry_proto::factory::{
-            FactorySettings, Follows, Priority, ProjectDefaults, ProjectFactory,
+            FactorySettings, Follows, PoolMode, Priority, ProjectDefaults, ProjectFactory,
         };
         use foundry_proto::messages::PROJECT_DEFAULTS_SINCE;
 
@@ -12098,6 +12098,314 @@ mod tests {
             ))
             .await;
             assert_eq!(same.follows, Follows::ALL);
+        }
+
+        fn fleet_of(settings: &SharedSettings) -> FactorySettings {
+            settings.factory.clone().unwrap()
+        }
+
+        fn set_fleet(held: &SharedSettings, change: impl FnOnce(&mut FactorySettings)) -> Edit {
+            let mut settings = fleet_of(held);
+            change(&mut settings);
+            Edit::SetFactory { settings }
+        }
+
+        fn stripped(settings: &SharedSettings) -> SharedSettings {
+            let mut copy = settings.for_protocol(BEFORE_DEFAULTS);
+            if let Some(fleet) = copy.factory.as_mut() {
+                fleet.project_defaults = None;
+            }
+            for factory in copy.project_factory.values_mut() {
+                factory.follows = Follows::default();
+            }
+            copy
+        }
+
+        fn a_new_b_old() -> BTreeMap<MachineId, u16> {
+            BTreeMap::from([(id(A), PROJECT_DEFAULTS_SINCE), (id(B), BEFORE_DEFAULTS)])
+        }
+
+        fn one_follower(p: &Project) -> SharedSettings {
+            held_with(
+                &[(
+                    p.clone(),
+                    factory(&["bot"], true, Priority::High, Follows::ALL),
+                )],
+                defaults("bot", true, Priority::High),
+            )
+        }
+
+        fn factory_stamp(settings: &SharedSettings) -> Stamp {
+            settings.stamps[&StampKey::Setting(SettingKey::Factory)]
+        }
+
+        #[test]
+        fn a_fleet_setting_an_older_machine_numbered_is_taken_and_the_defaults_are_kept() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let older = stripped(&held);
+            let theirs = numbered(
+                &older,
+                &set_fleet(&older, |settings| settings.max_runs = 4),
+                id(B),
+            );
+            let (merged, _) = with_copy_among(&held, BEFORE_DEFAULTS, theirs, &a_new_b_old());
+            assert_eq!(fleet_of(&merged).max_runs, 4);
+            assert_eq!(defaults_of(&merged), defaults_of(&held));
+            assert_eq!(factory_of(&merged, &p), factory_of(&held, &p));
+        }
+
+        #[test]
+        fn a_default_change_an_older_machine_relays_waits_for_the_copy_that_carries_it() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let full = numbered(
+                &held,
+                &set_defaults(defaults("new-bot", true, Priority::High)),
+                id(A),
+            );
+            let (relayed, _) =
+                with_copy_among(&held, BEFORE_DEFAULTS, stripped(&full), &a_new_b_old());
+            assert_eq!(defaults_of(&relayed), defaults_of(&held));
+            assert_eq!(factory_stamp(&relayed), factory_stamp(&held));
+            let taken = with_copy(&relayed, PROJECT_DEFAULTS_SINCE, full.clone());
+            assert_eq!(defaults_of(&taken), defaults_of(&full));
+            assert_eq!(factory_of(&taken, &p), factory_of(&full, &p));
+        }
+
+        #[test]
+        fn a_pool_change_an_older_machine_relays_waits_for_the_copy_that_carries_it() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let full = numbered(
+                &held,
+                &set_fleet(&held, |settings| settings.pool = PoolMode::DeferBulk),
+                id(A),
+            );
+            let (relayed, _) =
+                with_copy_among(&held, BEFORE_DEFAULTS, stripped(&full), &a_new_b_old());
+            assert_eq!(fleet_of(&relayed).pool, PoolMode::Ignore);
+            assert_eq!(relayed.pool_stamp, held.pool_stamp);
+            let taken = with_copy(&relayed, PROJECT_DEFAULTS_SINCE, full);
+            assert_eq!(fleet_of(&taken).pool, PoolMode::DeferBulk);
+        }
+
+        #[test]
+        fn defaults_and_follows_dropped_on_the_way_come_back_from_a_copy_of_the_same_change() {
+            let p = on_github(7, "p");
+            let full = one_follower(&p);
+            let dropped = stripped(&full);
+            for (held, copy) in [(&dropped, &full), (&full, &dropped)] {
+                let merged = with_copy(held, PROJECT_DEFAULTS_SINCE, copy.clone());
+                assert_eq!(defaults_of(&merged), defaults_of(&full));
+                assert_eq!(factory_of(&merged, &p), factory_of(&full, &p));
+            }
+        }
+
+        async fn seeded_alone(p: &Project) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let (dir, coordinator) = alone_with(std::slice::from_ref(p));
+            for edit in [
+                set_defaults(defaults("bot", true, Priority::High)),
+                edit_of(p, factory(&["bot"], true, Priority::High, Follows::ALL)),
+            ] {
+                coordinator
+                    .edit_from(None, Instant::now(), EditId::random(), edit)
+                    .await
+                    .unwrap();
+            }
+            (dir, coordinator)
+        }
+
+        #[tokio::test]
+        async fn a_fleet_save_that_names_no_defaults_keeps_the_ones_held() {
+            let p = on_github(7, "p");
+            for speaks in [BEFORE_DEFAULTS, PROJECT_DEFAULTS_SINCE] {
+                let (_dir, coordinator) = seeded_alone(&p).await;
+                let held = coordinator.held().await.unwrap();
+                let peer = MachineId::random();
+                lock(&coordinator.speaks).insert(peer, speaks);
+                coordinator
+                    .edit_from(
+                        Some(peer),
+                        Instant::now(),
+                        EditId::random(),
+                        set_fleet(&held, |settings| {
+                            settings.max_runs = 4;
+                            settings.project_defaults = None;
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(fleet_of(&after).max_runs, 4);
+                assert_eq!(defaults_of(&after), defaults_of(&held));
+                assert_eq!(factory_of(&after, &p), factory_of(&held, &p));
+            }
+        }
+
+        #[test]
+        fn a_fleet_with_no_enabled_factory_seeds_disabled() {
+            let mut held = base();
+            held.projects.clear();
+            assert_eq!(
+                seeded_defaults(&held),
+                defaults("", false, Priority::Normal)
+            );
+        }
+
+        #[test]
+        fn a_project_whose_director_is_the_new_default_login_does_not_start_to_follow_it() {
+            let p = on_github(7, "p");
+            let director_only = ProjectFactory {
+                director: "Boss".into(),
+                ..ProjectFactory::default()
+            };
+            let mut held = base();
+            held.projects = vec![p.clone()];
+            held.project_factory.insert(p.id, director_only);
+            let next = numbered(
+                &held,
+                &set_defaults(defaults("boss", false, Priority::Normal)),
+                id(A),
+            );
+            let stored = factory_of(&next, &p);
+            assert!(stored.logins.is_empty(), "{stored:?}");
+            assert_eq!(
+                stored.follows,
+                Follows {
+                    login: false,
+                    ..Follows::ALL
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn seeding_keeps_a_fleet_setting_a_peers_copy_brings_while_it_waits() {
+            let (_dir, coordinator, _, _there) = acting_peer(PROJECT_DEFAULTS_SINCE).await;
+            let peer = coordinator
+                .peers
+                .online()
+                .into_iter()
+                .find(|id| *id != coordinator.me)
+                .unwrap();
+            let held = {
+                let mut store = lock(&coordinator.store);
+                let mut settings = store.settings().unwrap();
+                settings.priority = vec![coordinator.me, peer];
+                settings.seq += 1;
+                store.apply_settings(settings.clone()).unwrap();
+                settings
+            };
+            let seeding = tokio::spawn({
+                let coordinator = Arc::clone(&coordinator);
+                async move { coordinator.seed_project_defaults().await }
+            });
+            tokio::time::sleep(STEP * 2).await;
+            assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
+            let paused = numbered(
+                &held,
+                &Edit::SetFactory {
+                    settings: FactorySettings {
+                        paused: true,
+                        max_runs: 1,
+                        ..FactorySettings::default()
+                    },
+                },
+                peer,
+            );
+            coordinator
+                .take_settings(peer, PROJECT_DEFAULTS_SINCE, paused)
+                .await
+                .unwrap();
+            if !seeding.await.unwrap().unwrap() {
+                assert!(coordinator.seed_project_defaults().await.unwrap());
+            }
+            let after = coordinator.held().await.unwrap();
+            assert!(defaults_of(&after).is_some());
+            assert!(fleet_of(&after).paused);
+            assert_eq!(fleet_of(&after).max_runs, 1);
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_does_not_act_seeds_nothing_and_renumbers_no_follower() {
+            let (_dir, coordinator, acting, mut there) = acting_peer(PROJECT_DEFAULTS_SINCE).await;
+            assert!(!coordinator.seed_project_defaults().await.unwrap());
+            assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
+            assert!(sent_edits(&mut there).is_empty());
+
+            let held = coordinator.held().await.unwrap();
+            let mut theirs = numbered(
+                &held,
+                &set_defaults(defaults("bot", true, Priority::High)),
+                acting,
+            );
+            theirs
+                .project_factory
+                .get_mut(&portal().id)
+                .unwrap()
+                .follows = priority_only();
+            let seq = theirs.seq;
+            coordinator
+                .take_settings(acting, PROJECT_DEFAULTS_SINCE, theirs)
+                .await
+                .unwrap();
+            let after = coordinator.held().await.unwrap();
+            assert_eq!(factory_of(&after, &portal()).follows, priority_only());
+            assert_eq!(factory_of(&after, &portal()).priority, Priority::Normal);
+            assert_eq!(after.seq, seq);
+            assert!(
+                after
+                    .stamps
+                    .values()
+                    .all(|stamp| stamp.by != coordinator.me)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_default_login_a_follower_cannot_act_as_is_refused_whole_and_names_it() {
+            for (login, why) in [
+                (
+                    "boss",
+                    "would have its Director login boss as a factory login",
+                ),
+                ("", "would have its factory on with no login"),
+            ] {
+                let p = on_github(7, "portal");
+                let (_dir, coordinator) = alone_with(std::slice::from_ref(&p));
+                for edit in [
+                    set_defaults(defaults("bot", true, Priority::Normal)),
+                    edit_of(
+                        &p,
+                        ProjectFactory {
+                            director: "boss".into(),
+                            ..factory(&["bot"], true, Priority::Normal, Follows::ALL)
+                        },
+                    ),
+                ] {
+                    coordinator
+                        .edit_from(None, Instant::now(), EditId::random(), edit)
+                        .await
+                        .unwrap();
+                }
+                let before = coordinator.held().await.unwrap();
+                let made = coordinator
+                    .edit_from(
+                        None,
+                        Instant::now(),
+                        EditId::random(),
+                        set_defaults(defaults(login, true, Priority::Normal)),
+                    )
+                    .await;
+                let Err(CoordinatorError::Conflict { reason, field, .. }) = made else {
+                    panic!("{login:?}: {made:?}");
+                };
+                assert_eq!(field.as_deref(), Some("project_defaults"));
+                assert!(
+                    reason.contains("\"portal\"") && reason.contains(why),
+                    "{reason}"
+                );
+                assert_eq!(coordinator.held().await.unwrap().seq, before.seq);
+            }
         }
 
         fn refusal_text(acting: MachineId, speaks: u16) -> String {

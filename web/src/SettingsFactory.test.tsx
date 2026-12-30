@@ -583,6 +583,14 @@ describe("SettingsFactory", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ max_runs: 5 });
   });
 
+  it("says in the claims banner why a save of its switch was refused", async () => {
+    await show(json(422, { error: "claims stay on", field: "paused" }));
+    const banner = () => document.querySelector('[data-land="paused"]')!;
+    fireEvent.click(within(banner() as HTMLElement).getByRole("switch"));
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(banner().textContent).toContain("claims stay on"));
+  });
+
   it("does not mark a field that changed elsewhere while it was untouched", async () => {
     const { client } = await show();
     await overviewChanges(client, { max_runs: 4 });
@@ -877,6 +885,10 @@ describe("SettingsFactory", () => {
       expect(within(bar()!).getByText("Effort high → xhigh")).toBeDefined();
       press("Tab");
       expect(shown("Effort")).toBe("xhigh");
+      press("Home");
+      expect(shown("Effort")).toBe("low");
+      press("End");
+      expect(shown("Effort")).toBe("max");
     });
 
     it("saves the full id of a version picked from the list", async () => {
@@ -909,8 +921,8 @@ describe("SettingsFactory", () => {
       mockFetch(json(200, overview({ effort: "hihg" })));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
-      expect(shown("Effort")).toBe("hihg");
-      expect(segments("Effort").map((r) => r.textContent)).toEqual([...EFFORTS, "hihg"]);
+      expect(shown("Effort")).toBe("hihg (not a known effort)");
+      expect(segments("Effort").map((r) => r.textContent)).toEqual([...EFFORTS, "hihg (not a known effort)"]);
     });
 
     it("lists a model change and an effort change as separate rows in the bar", async () => {

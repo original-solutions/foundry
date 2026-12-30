@@ -15,8 +15,7 @@ use foundry_proto::settings::{
 };
 use serde::Serialize;
 
-use crate::factory::github_repo;
-use crate::git_auth::github_page;
+use crate::factory::on_github_https;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -167,15 +166,36 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
         .find(|(_, count)| *count == most)
         .map(|(login, _)| login)
         .unwrap_or_default();
-    let disabled = held
+    let enabled = held
         .projects
         .iter()
-        .filter(|project| !factory_of(&project.id).is_some_and(ProjectFactory::enabled))
+        .filter(|project| factory_of(&project.id).is_some_and(ProjectFactory::enabled))
         .count();
     ProjectDefaults {
         login,
-        on: disabled * 2 <= held.projects.len(),
+        on: enabled > 0 && enabled * 2 >= held.projects.len(),
         priority: Priority::Normal,
+    }
+}
+
+pub(crate) fn follows_after(
+    was: Option<&ProjectDefaults>,
+    defaults: &ProjectDefaults,
+    factory: &ProjectFactory,
+) -> Follows {
+    let login_changed = was.is_none_or(|was| !was.login.eq_ignore_ascii_case(&defaults.login));
+    let on_changed = was.is_none_or(|was| was.on != defaults.on);
+    let priority_changed = was.is_none_or(|was| was.priority != defaults.priority);
+    let takes_login = match factory.logins.as_slice() {
+        [] => defaults.login.is_empty() || !factory.director.eq_ignore_ascii_case(&defaults.login),
+        [login] => login.eq_ignore_ascii_case(&defaults.login),
+        _ => false,
+    };
+    let held = factory.follows;
+    Follows {
+        login: held.login || (login_changed && takes_login),
+        on: held.on || (on_changed && factory.enabled() == defaults.on),
+        priority: held.priority || (priority_changed && factory.priority == defaults.priority),
     }
 }
 
@@ -187,9 +207,6 @@ fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> 
     if was == Some(&defaults) {
         return false;
     }
-    let login_changed = was.is_none_or(|was| !was.login.eq_ignore_ascii_case(&defaults.login));
-    let on_changed = was.is_none_or(|was| was.on != defaults.on);
-    let priority_changed = was.is_none_or(|was| was.priority != defaults.priority);
     let mut any = false;
     for project in next.projects.clone() {
         let factory = next
@@ -197,16 +214,7 @@ fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> 
             .get(&project.id)
             .cloned()
             .unwrap_or_default();
-        let held = factory.follows;
-        let follows = Follows {
-            login: held.login
-                || (login_changed
-                    && (factory.logins.is_empty()
-                        || (factory.logins.len() == 1
-                            && factory.logins[0].eq_ignore_ascii_case(&defaults.login)))),
-            on: held.on || (on_changed && factory.enabled() == defaults.on),
-            priority: held.priority || (priority_changed && factory.priority == defaults.priority),
-        };
+        let follows = follows_after(was, &defaults, &factory);
         if follows == factory.follows {
             continue;
         }
@@ -217,7 +225,7 @@ fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> 
 }
 
 fn can_be_on(repo: &str, factory: &ProjectFactory) -> bool {
-    github_page(repo) && github_repo(repo).is_some() && !factory.logins.is_empty()
+    on_github_https(repo) && !factory.logins.is_empty()
 }
 
 fn follow_new(held: &SharedSettings, next: &mut SharedSettings, edit: &Edit, at: Stamp) -> bool {
@@ -531,6 +539,7 @@ fn keep_defaults(
         return;
     }
     copy.factory.clone_from(&held.factory);
+    copy.pool_stamp = held.pool_stamp;
     copy.stamps.insert(key, held_at);
 }
 

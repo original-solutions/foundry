@@ -94,7 +94,7 @@ const input = (label: string) => screen.getByLabelText(label) as HTMLInputElemen
 const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
 const settingRow = (name: string, setting: string) => within(block(name)).getByText(setting, { selector: "td p" }).closest("tr") as HTMLElement;
 const control = (name: string, setting: string) => within(settingRow(name, setting)).queryByLabelText(`${setting} for ${name}`) as HTMLSelectElement | null;
-const press = (name: string, setting: string, button: "Override" | "Use default") => fireEvent.click(within(settingRow(name, setting)).getByRole("button", { name: button }));
+const press = (name: string, setting: string, button: "Override" | "Use default") => fireEvent.click(within(settingRow(name, setting)).getByRole("button", { name: `${button === "Override" ? button : `${button} for`} ${setting}` }));
 function own(name: string, setting: string): HTMLSelectElement {
   if (!control(name, setting)) press(name, setting, "Override");
   return control(name, setting)!;
@@ -164,7 +164,7 @@ describe("SettingsProjects", () => {
     const region = await go("demo");
     expect(within(region).getByText("The factory setting shows once the daemon's settings arrive.")).toBeDefined();
     expect(within(region).queryByRole("combobox")).toBeNull();
-    expect(within(region).queryByRole("button", { name: "Override" })).toBeNull();
+    expect(within(region).queryByRole("button", { name: /^Override / })).toBeNull();
     expect(within(region).queryByLabelText("Director login for demo")).toBeNull();
     expect(within(region).queryByText(/inherited setting/)).toBeNull();
     expect(within(region).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" }).disabled).toBe(true);
@@ -1372,7 +1372,7 @@ describe("SettingsProjects: a project's own settings", () => {
     expect(within(block("demo")).getByText("1 override · 4 inherited settings")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
-    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], follows: { login: true, on: true, priority: false } });
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], priority: "normal", follows: { login: true, on: true, priority: false } });
   });
 
   it("sets its own model and effort from the defaults, and sends them, empty when it uses the default again", async () => {
@@ -1947,7 +1947,7 @@ describe("SettingsProjects setting access", () => {
     expect((within(block("foundry")).getByRole("switch", { name: "Overflow to Vims for foundry" }) as HTMLInputElement).disabled).toBe(true);
     expect(within(vimsRow("Vims template for foundry")).getByText(hostReason)).toBeDefined();
     expect(within(vimsRow("Overflow to Vims for foundry")).getByText(hostReason)).toBeDefined();
-    expect(within(settingRow("foundry", "Factory")).getByRole<HTMLButtonElement>("button", { name: "Override" }).disabled).toBe(false);
+    expect(within(settingRow("foundry", "Factory")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
     expect(screen.queryByText(factoryReason)).toBeNull();
     type("Vims template for foundry", "other");
     expect(bar()).toBeNull();
@@ -1963,8 +1963,8 @@ describe("SettingsProjects setting access", () => {
     await go("foundry");
     const foundry = within(block("foundry"));
     expect(foundry.getAllByText(factoryReason).length).toBeGreaterThan(0);
-    expect(foundry.getAllByRole<HTMLButtonElement>("button", { name: "Override" }).every((b) => b.disabled)).toBe(true);
-    expect(foundry.getByRole<HTMLButtonElement>("button", { name: "Use default" }).disabled).toBe(true);
+    expect(foundry.getAllByRole<HTMLButtonElement>("button", { name: /^Override / }).every((b) => b.disabled)).toBe(true);
+    expect(foundry.getByRole<HTMLButtonElement>("button", { name: /^Use default for / }).disabled).toBe(true);
     expect(foundry.getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" }).disabled).toBe(true);
     expect(control("foundry", "GitHub login")!.disabled).toBe(true);
     expect(input("Director login for foundry").disabled).toBe(true);
@@ -1976,6 +1976,16 @@ describe("SettingsProjects setting access", () => {
     type("Director login for foundry", "director-bot");
     expect(bar()).toBeNull();
     expect(posts(calls)).toEqual([]);
+  });
+
+  it("says under a default's control that it changed elsewhere while it was edited", async () => {
+    const fleet = (priority: "normal" | "high") => ({ ...FACTORY_DEFAULTS, project_defaults: { login: "bot", on: true, priority } });
+    await show({ factory: both, fleetFactory: fleet("normal") });
+    fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
+    act(() => setGiven({ fleetFactory: fleet("high") }));
+    const row = screen.getByLabelText("Priority for all projects").closest("[data-row]")!;
+    expect(row.getAttribute("data-stale")).toBe("true");
+    expect(row.parentElement!.textContent).toContain("This changed elsewhere, to High, since you edited it.");
   });
 
   describe("project defaults and a project's own model", () => {
@@ -1990,16 +2000,16 @@ describe("SettingsProjects setting access", () => {
       fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
       expect(bar()).toBeNull();
       await go("foundry");
-      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: "Override" }).disabled).toBe(false);
+      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
       expect(posts(calls)).toEqual([]);
     });
 
     it("disables a project's own model and effort with the reason while the coordinator is older, and keeps its Priority open", async () => {
       await behind(PROJECT_MODEL_SINCE - 1, "foundry");
-      expect(within(settingRow("foundry", "Model")).getByRole<HTMLButtonElement>("button", { name: "Override" }).disabled).toBe(true);
-      expect(within(settingRow("foundry", "Effort")).getByRole<HTMLButtonElement>("button", { name: "Override" }).disabled).toBe(true);
+      expect(within(settingRow("foundry", "Model")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
+      expect(within(settingRow("foundry", "Effort")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
       expect(within(block("foundry")).getByText(modelReason)).toBeDefined();
-      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: "Override" }).disabled).toBe(false);
+      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
     });
   });
 

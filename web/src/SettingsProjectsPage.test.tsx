@@ -31,12 +31,13 @@ interface Given {
   fleet?: FactorySettings;
   logins?: string[];
   path?: string;
+  projects?: typeof projects;
 }
 
-const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"], path = "/settings/projects" }: Given = {}) =>
+const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"], path = "/settings/projects", projects: listed = projects }: Given = {}) =>
   renderApp(
     <FactoryContext.Provider value={factory}>
-      <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects, ...(fleet && { factory: fleet }) }), held: held(logins) }, machines: [machine] })} />
+      <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects: listed, ...(fleet && { factory: fleet }) }), held: held(logins) }, machines: [machine] })} />
     </FactoryContext.Provider>,
     path,
   );
@@ -44,7 +45,7 @@ const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"],
 const open = (name: string) => fireEvent.click(screen.getByRole("button", { name: `Edit ${name}` }));
 const project = (name: string) => screen.findByRole("region", { name });
 const row = (region: HTMLElement, setting: string) => within(region).getByText(setting, { selector: "td p" }).closest("tr")!;
-const press = (region: HTMLElement, setting: string, name: string) => fireEvent.click(within(row(region, setting)).getByRole("button", { name }));
+const press = (region: HTMLElement, setting: string, name: string) => fireEvent.click(within(row(region, setting)).getByRole("button", { name: name === "Override" ? `Override ${setting}` : `Use default for ${setting}` }));
 const bar = () => screen.getByRole("region", { name: "Unsaved changes" });
 const lines = () => within(bar()).getAllByRole("listitem").map((li) => li.textContent);
 
@@ -135,7 +136,93 @@ describe("an override", () => {
   });
 });
 
+const HIGH_LOW: FactorySettings = { ...seeded, project_defaults: { login: "bot", on: true, priority: "low" } };
+
+describe("a project saved together with a default", () => {
+  const follower: ProjectFactory = { ...working, follows: following };
+  const saved = async (given: Given, settingsAnswer: Response, edit: () => Promise<void>) => {
+    const calls = fakeDaemon({
+      "POST /api/factory/settings": () => settingsAnswer,
+      "POST /api/projects/p1/factory": () => json(200, { factory: follower, unreadable: false }),
+    }).reads;
+    await show({ fleet: seeded, ...given });
+    await edit();
+    fireEvent.click(within(bar()).getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/projects/p1/factory")).toHaveLength(1));
+    return calls.find((c) => c.url === "/api/projects/p1/factory")!.body as Record<string, unknown>;
+  };
+  const pick = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const direct = async (login: string) => {
+    open("demo");
+    await project("demo");
+    pick("Director login for demo", login);
+  };
+
+  it("still follows it when the project's own edit is to another setting", async () => {
+    const sent = await saved({ factory: { p1: follower, p2: follower } }, json(200, { settings: HIGH_LOW }), async () => {
+      pick("Priority for all projects", "low");
+      await direct("boss");
+    });
+    expect(sent).toMatchObject({ director: "boss", follows: following });
+    expect(sent).not.toHaveProperty("priority");
+  });
+
+  it("keeps the value it showed when it stops following the default that changes", async () => {
+    const sent = await saved({ factory: { p1: follower, p2: follower } }, json(200, { settings: HIGH_LOW }), async () => {
+      open("demo");
+      press(await project("demo"), "Priority", "Override");
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button"));
+      await screen.findByLabelText("Priority for all projects");
+      pick("Priority for all projects", "low");
+    });
+    expect(sent).toMatchObject({ priority: "normal", follows: { ...following, priority: false } });
+  });
+
+  it.each([
+    ["starts to follow a new default its own value equals", json(200, { settings: HIGH_LOW }), true],
+    ["does not follow a new default that was refused", json(409, { error: "no", field: "project_defaults" }), false],
+  ])("%s", async (_, answer, follows) => {
+    const own: ProjectFactory = { ...working, priority: "low", follows: { ...following, priority: false } };
+    const sent = await saved({ factory: { p1: own, p2: follower } }, answer, async () => {
+      pick("Priority for all projects", "low");
+      await direct("boss");
+    });
+    expect(sent).toMatchObject({ follows: { ...following, priority: follows } });
+  });
+
+  it("does not start to follow a default login that is its Director login", async () => {
+    const own: ProjectFactory = { ...working, on: false, logins: [], login: "", director: "Boss", follows: { ...following, login: false } };
+    const next: FactorySettings = { ...seeded, project_defaults: { login: "boss", on: true, priority: "normal" } };
+    const sent = await saved({ factory: { p1: own, p2: follower }, logins: ["bot", "boss"] }, json(200, { settings: next }), async () => {
+      pick("Default GitHub login", "boss");
+      open("demo");
+      press(await project("demo"), "Effort", "Override");
+    });
+    expect(sent).toMatchObject({ follows: { ...following, login: false } });
+  });
+});
+
 describe("a default", () => {
+  it("marks every edited default's control the same way, the model's among them", async () => {
+    await show({ fleet: { ...seeded, effort: "hihg" } });
+    for (const label of ["Factory", "Priority", "Model", "Effort"]) expect(screen.getByLabelText(`${label} for all projects`).closest("[data-row]"), label).not.toBeNull();
+    expect(screen.getByLabelText("Model for all projects").className).not.toContain("border-l-transparent");
+    expect(screen.getByLabelText<HTMLSelectElement>("Effort for all projects").selectedOptions[0].textContent).toBe("hihg (not a known effort)");
+  });
+
+  it("reads as Disabled before the fleet has one, while no project's factory is on", async () => {
+    const off: ProjectFactory = { ...working, on: false };
+    await show({ factory: { p1: off, p2: off } });
+    expect(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").value).toBe("false");
+  });
+
+  it("counts one login written in two cases as one before the fleet has a default", async () => {
+    const three = [...projects, { id: "p3", name: "third", repo: "https://github.com/o/third" }];
+    const as = (login: string): ProjectFactory => ({ ...working, logins: [login], login });
+    await show({ projects: three, factory: { p1: as("bot-b"), p2: as("bot-a"), p3: as("Bot-A") }, logins: ["bot-a", "bot-b"] });
+    expect(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").value).toBe("bot-a");
+  });
+
   it("names how many projects follow a change to it", async () => {
     await show({ fleet: seeded, factory: { p1: { ...working, follows: following }, p2: { ...working, follows: { ...following, priority: false } } } });
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });

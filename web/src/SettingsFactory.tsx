@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
-import { ChevronIcon } from "./accountIcons";
+import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
@@ -154,9 +154,7 @@ function RightNowPanel({ now, settings }: { now: RightNow | undefined; settings:
         </dl>
       </div>
       <p className="mt-4 flex gap-2.5 px-1 text-[13px] leading-5 text-(--set-muted)">
-        <span aria-hidden className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-(--set-dim) text-[10px] text-(--set-dim)">
-          i
-        </span>
+        <InfoIcon className="mt-1 text-(--set-dim)" />
         Changes apply to the next run claimed. Runs already going keep the settings they started with.
       </p>
     </aside>
@@ -216,7 +214,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
     const sent = Object.keys(draft.edits) as (keyof FactoryTexts)[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveFactorySettings(next, saved.codex);
+      const answer = await saveFactorySettings(next, saved.codex, saved.project_defaults);
       client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
       const answered = factoryTexts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<FactoryTexts>);
@@ -281,12 +279,13 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
     return <input id={at} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />;
   };
 
+  const claims = everyFactoryField.find((def) => def.key === "paused");
   const summary = `${live.runs} of ${now.max_runs} runs going · ${live.gates} of ${now.max_gates} gates checking · looks for issues every ${now.poll_seconds} s`;
 
   return (
     <>
       <div ref={root}>
-        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
+        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} note={claims && noteFor("paused", claims)} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
         <LockedReason reason={access.editable ? undefined : access.reason} />
         {GROUPS.map(({ group, title, sub }) => (
           <Section key={group} title={title} sub={sub} className="mt-9">

@@ -177,6 +177,10 @@ pub(crate) fn commit_url(repo: &str, sha: &str) -> String {
     format!("{GITHUB_WEB}{repo}/commit/{sha}")
 }
 
+pub(crate) fn on_github_https(repo: &str) -> bool {
+    crate::git_auth::github_page(repo) && github_repo(repo).is_some()
+}
+
 /// The `owner/name` of a GitHub repo's clone URL: `https://github.com/o/r(.git)`,
 /// `git@github.com:o/r(.git)` or `ssh://git@github.com/o/r(.git)`. `None` for any other.
 pub fn github_repo(url: &str) -> Option<String> {

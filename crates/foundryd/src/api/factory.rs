@@ -144,7 +144,7 @@ use foundry_proto::factory::{
     HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
-use foundry_proto::factory::{Follows, GivenAnswer, ResumeAsker};
+use foundry_proto::factory::{Follows, GivenAnswer, ProjectDefaults, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
@@ -195,8 +195,10 @@ use crate::factory::worker::{
     LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
-use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
-use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
+use crate::factory::{
+    ActingCoordinator, Answering, Leased, Leases, github_repo, on_github_https, status,
+};
+use crate::git_auth::{GITHUB_WEB, NoToken};
 use crate::lock::lock;
 use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
 use crate::secrets::{self, Secrets, redact};
@@ -3438,6 +3440,13 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
             "project_defaults".to_owned(),
             to_json(&held.project_defaults)?,
         );
+    } else if let Some(defaults) = sent.get("project_defaults").and_then(Value::as_object) {
+        let Value::Object(whole) = to_json(&ProjectDefaults::default())? else {
+            return Err(fleet_field_refused("project_defaults"));
+        };
+        if defaults.len() != whole.len() || whole.keys().any(|key| !defaults.contains_key(key)) {
+            return Err(fleet_field_refused("project_defaults"));
+        }
     }
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
@@ -3486,12 +3495,6 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
         .await
 }
 
-/// Whether a project on `repo` may have its factory on: an `https://github.com/` URL that
-/// names a repo.
-fn on_github_https(repo: &str) -> bool {
-    github_page(repo) && github_repo(repo).is_some()
-}
-
 /// A project's factory setting as an edit sends it: whole, but for a login it may leave out.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectFactoryAsk"))]
@@ -3533,9 +3536,36 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole_follows")]
     #[cfg_attr(test, ts(optional))]
     follows: Option<Follows>,
+}
+
+fn whole_follows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Follows>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Whole {
+        login: bool,
+        on: bool,
+        priority: bool,
+    }
+    let Some(sent) = Option::<Map<String, Value>>::deserialize(d)? else {
+        return Ok(None);
+    };
+    if sent.is_empty() {
+        return Ok(Some(Follows::default()));
+    }
+    let Whole {
+        login,
+        on,
+        priority,
+    } = serde_json::from_value(Value::Object(sent))
+        .map_err(|error| D::Error::custom(format!("follows: {error}")))?;
+    Ok(Some(Follows {
+        login,
+        on,
+        priority,
+    }))
 }
 
 fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::Error> {
@@ -8671,6 +8701,86 @@ mod view_tests {
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["factory"].get("follows"), None, "{answer}");
             assert_eq!(answer["factory"]["priority"], json!("high"));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn defaults_or_follows_sent_in_part_or_with_an_unknown_key_are_refused() {
+            let follower = ProjectFactory {
+                follows: Follows::ALL,
+                ..Default::default()
+            };
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    "/api/factory/settings",
+                    Some(with_defaults("softfac-bot", true, "normal")),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| factory_of(alone).is_some_and(|factory| factory.on)).await;
+            let (defaults, factory) = (defaults_of(alone), factory_of(alone));
+            for sent in [
+                json!({ "login": "softfac-bot", "priority": "low" }),
+                json!({}),
+                json!({ "login": "softfac-bot", "on": true, "priority": "low", "model": "opus" }),
+            ] {
+                let body = fleet_body(|body| {
+                    body.insert("project_defaults".into(), sent.clone());
+                });
+                let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+                assert_eq!(status, 422, "{sent}: {answer}");
+                assert_eq!(answer["field"], json!("project_defaults"), "{answer}");
+            }
+            for follows in [
+                json!({ "priority": true }),
+                json!({ "login": true, "on": true, "priority": true, "model": true }),
+            ] {
+                let sent = json!({ "on": true, "paused": false, "logins": ["softfac-bot"], "follows": follows });
+                let (status, answer) = alone.post(&project_path(), Some(sent.clone())).await;
+                assert_eq!(status, 422, "{sent}: {answer}");
+            }
+            assert_eq!(defaults_of(alone), defaults);
+            assert_eq!(factory_of(alone), factory);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_followed_default_that_would_turn_on_a_project_that_cannot_be_on_is_refused() {
+            for (repo, login, field) in [
+                ("/srv/repos/local".to_owned(), "softfac-bot", "on"),
+                (format!("https://github.com/{REPO}"), "", "logins"),
+            ] {
+                let fleet = fleet(1, &repo, Some(ProjectFactory::default())).await;
+                let alone = &fleet[0];
+                {
+                    let mut store = alone.store.lock().unwrap();
+                    let mut settings = store.settings().unwrap();
+                    settings.seq += 1;
+                    settings.factory = Some(FactorySettings {
+                        project_defaults: Some(ProjectDefaults {
+                            login: login.into(),
+                            on: true,
+                            priority: Priority::Normal,
+                        }),
+                        ..FactorySettings::default()
+                    });
+                    assert!(store.apply_settings(settings).unwrap());
+                }
+                let before = factory_of(alone);
+                let (status, answer) = alone
+                    .post(
+                        &project_path(),
+                        Some(json!({
+                            "on": false,
+                            "paused": false,
+                            "follows": { "login": true, "on": true, "priority": true },
+                        })),
+                    )
+                    .await;
+                assert_eq!(status, 422, "{repo}: {answer}");
+                assert_eq!(answer["field"], json!(field), "{repo}: {answer}");
+                assert_eq!(factory_of(alone), before);
+            }
         }
     }
 

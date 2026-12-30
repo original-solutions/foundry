@@ -21,13 +21,13 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 
 use crate::factory::config::DirectorRefusal;
-use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
+use crate::factory::{github_repo, on_github_https};
 use crate::store::{Store, StoreError};
 
-use super::merge::defaults_of;
+use super::merge::{defaults_of, follows_after};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -743,6 +743,11 @@ pub(super) fn keep_unnamed(
     edit: &mut Edit,
     speaks: Option<u16>,
 ) -> Result<(), Refusal> {
+    if let Edit::SetFactory { settings } = edit
+        && settings.project_defaults.is_none()
+    {
+        settings.project_defaults = defaults_of(held).cloned();
+    }
     let Edit::SetProjectFactory {
         project,
         factory,
@@ -850,14 +855,20 @@ fn defaults_refusal(
         return Ok(None);
     }
     for project in &held.projects {
-        let Some(stored) = held.project_factory.get(&project.id) else {
-            continue;
+        let stored = held
+            .project_factory
+            .get(&project.id)
+            .cloned()
+            .unwrap_or_default();
+        let following = ProjectFactory {
+            follows: follows_after(defaults_of(held), defaults, &stored),
+            ..stored.clone()
         };
-        let followed = stored.clone().followed(defaults);
-        if followed == *stored {
+        let followed = following.clone().followed(defaults);
+        if followed == following {
             continue;
         }
-        let why = if followed.on && !stored.on && !on_github(&project.repo) {
+        let why = if followed.on && !stored.on && !on_github_https(&project.repo) {
             Some(
                 "would have its factory turned on, and its repo is not an HTTPS GitHub URL"
                     .to_owned(),
@@ -885,10 +896,6 @@ fn defaults_refusal(
         }
     }
     Ok(None)
-}
-
-fn on_github(repo: &str) -> bool {
-    crate::git_auth::github_page(repo) && github_repo(repo).is_some()
 }
 
 fn new_login_is_director<'a>(

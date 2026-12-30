@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { numberIn, stepped } from "./dial";
+import { rove } from "./roving";
 import { Switch } from "./Switch";
 
-export function ClaimBanner({ id, paused, summary, changed, disabled = false, onChange }: { id: string; paused: boolean; summary: string; changed: boolean; disabled?: boolean; onChange: (paused: boolean) => void }) {
+export function ClaimBanner({ id, paused, summary, changed, note, disabled = false, onChange }: { id: string; paused: boolean; summary: string; changed: boolean; note?: ReactNode; disabled?: boolean; onChange: (paused: boolean) => void }) {
   const on = !paused;
   return (
     <div
@@ -14,6 +15,7 @@ export function ClaimBanner({ id, paused, summary, changed, disabled = false, on
       <div className="min-w-0 flex-1 basis-60">
         <p className="text-[15px] font-semibold text-(--set-text)">{on ? "Claiming new issues" : "Not claiming new issues"}</p>
         <p className="mt-0.5 text-[13px] text-(--set-muted)">{summary}</p>
+        {note}
       </div>
       <div className="flex flex-col items-end gap-1.5 max-sm:w-full">
         <span className="flex items-center gap-3">
@@ -29,7 +31,7 @@ export function ClaimBanner({ id, paused, summary, changed, disabled = false, on
 export function Segmented({ id, label, options, value, onChange }: { id: string; label: string; options: readonly string[]; value: string; onChange: (value: string) => void }) {
   const shown = value && !options.includes(value) ? [...options, value] : options;
   return (
-    <div id={id} role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-(--set-border) bg-(--set-card) p-0.5">
+    <div id={id} role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]")?.click()} className="inline-flex rounded-lg border border-(--set-border) bg-(--set-card) p-0.5">
       {shown.map((option) => {
         const on = option === value;
         return (
@@ -40,17 +42,9 @@ export function Segmented({ id, label, options, value, onChange }: { id: string;
             aria-checked={on}
             tabIndex={on ? 0 : -1}
             onClick={() => onChange(option)}
-            onKeyDown={(e) => {
-              const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-              if (!by) return;
-              e.preventDefault();
-              const at = (shown.indexOf(option) + by + shown.length) % shown.length;
-              onChange(shown[at]);
-              e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]")[at]?.focus();
-            }}
-            className={`h-8 rounded-md px-3 text-[13px] ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
+            className={`h-8 rounded-md px-3 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
           >
-            {option}
+            {options.includes(option) ? option : `${option} (not a known effort)`}
           </button>
         );
       })}

@@ -444,6 +444,20 @@ describe("saveFactorySettings", () => {
     expect(await saveFactorySettings(sent)).toEqual(reply);
   });
 
+  describe("the project defaults", () => {
+    const defaults = { login: "bot", on: true, priority: "low" as const };
+    const answered = { ...sent, model: "•••", effort: "•••", project_defaults: { login: "•••", on: true, priority: "•••" } };
+
+    it("keeps the ones sent, else the ones last read, else none, when the answer hides them", async () => {
+      answer(json(200, { unreadable: true, settings: answered }));
+      expect(await saveFactorySettings({ ...sent, project_defaults: defaults })).toEqual({ ...sent, project_defaults: defaults });
+      answer(json(200, { unreadable: true, settings: answered }));
+      expect(await saveFactorySettings(sent, undefined, defaults)).toEqual({ ...sent, project_defaults: defaults });
+      answer(json(200, { unreadable: true, settings: answered }));
+      expect(await saveFactorySettings(sent)).toEqual(sent);
+    });
+  });
+
   describe("builds on Codex", () => {
     const codex = { model: "gpt-5.6-sol", effort: "high" };
     const hidden = { model: "•••", effort: "•••" };
