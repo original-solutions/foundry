@@ -1,8 +1,7 @@
 name: setup
 description: >-
   Node, the web UI build that foundryd embeds, the Rust toolchain, the cargo cache and the crates:
-  factory.provision in .dw/config.yml. Every job in check.yml that builds Rust starts with it. The
-  test job does not: it runs the archive that test-build built.
+  factory.provision in .dw/config.yml, which every Rust job in check.yml starts with.
 inputs:
   save-cache:
     description: Whether this job saves the cargo cache. Matrix jobs share one cache; one saves it.
