@@ -8581,6 +8581,22 @@ mod view_tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(factory_of(alone), None);
         }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stored_effort_this_build_does_not_offer_is_kept_when_sent_back_beside_another_change()
+         {
+            let stored = on("", "hihg");
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(stored)).await;
+            let alone = &fleet[0];
+            let sent = |effort: &str| json!({ "on": false, "paused": false, "priority": "high", "effort": effort });
+            let answer = saved(alone, sent("hihg")).await;
+            assert_eq!(answer["factory"]["effort"], json!("hihg"));
+            assert_eq!(answer["factory"]["priority"], json!("high"));
+            let (status, answer) = alone.post(&project_path(), Some(sent("ultra"))).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], json!("effort"));
+            assert_eq!(factory_of(alone).unwrap().effort, "hihg");
+        }
     }
 
     mod the_project_defaults {

@@ -12112,6 +12112,148 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_default_change_an_upgraded_machine_dropped_is_not_undone_by_one_that_missed_it() {
+            let p = on_github(7, "p");
+            let behind = one_follower(&p);
+            for change in [
+                defaults("bot", false, Priority::High),
+                defaults("a-bot", true, Priority::High),
+                defaults("z-bot", true, Priority::High),
+                defaults("bot", true, Priority::Low),
+            ] {
+                let full = numbered(&behind, &set_defaults(change.clone()), id(A));
+                let upgraded = stripped(&full);
+                let woke = with_copy(&behind, PROJECT_DEFAULTS_SINCE, upgraded);
+                assert_eq!(factory_stamp(&woke), factory_stamp(&full));
+                assert_eq!(defaults_of(&woke), defaults_of(&behind));
+                let kept = normalized(&woke, id(9)).unwrap_or_else(|| woke.clone());
+                assert_eq!(factory_of(&kept, &p).enabled(), change.on, "{change:?}");
+                for theirs in [&woke, &kept] {
+                    for (first, second) in [(theirs, &full), (&full, theirs)] {
+                        let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                        assert_eq!(defaults_of(&met), Some(&change));
+                        let settled = normalized(&met, id(A)).unwrap_or(met);
+                        assert_eq!(factory_of(&settled, &p).enabled(), change.on, "{change:?}");
+                        followers_hold_their_defaults(&settled);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_default_change_and_another_fleet_edit_made_apart_both_hold() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let on_a = numbered(
+                &held,
+                &set_defaults(defaults("bot", false, Priority::High)),
+                id(A),
+            );
+            let on_b = numbered(
+                &held,
+                &set_fleet(&held, |settings| settings.max_runs = 3),
+                id(B),
+            );
+            let on_b = numbered(
+                &on_b,
+                &set_fleet(&on_b, |settings| settings.max_runs = 4),
+                id(B),
+            );
+            assert!(factory_stamp(&on_b) > factory_stamp(&on_a));
+            for (first, second) in [(&on_a, &on_b), (&on_b, &on_a)] {
+                let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                assert_eq!(fleet_of(&met).max_runs, 4);
+                assert_eq!(defaults_of(&met), defaults_of(&on_a));
+            }
+        }
+
+        #[test]
+        fn a_fleet_edit_overwritten_by_a_default_change_it_did_not_see_shows_the_default_that_holds()
+         {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let runs = numbered(
+                &held,
+                &set_fleet(&held, |settings| settings.max_runs = 4),
+                id(B),
+            );
+            let mut changed = held.clone();
+            for priority in [Priority::Normal, Priority::Low] {
+                changed = numbered(
+                    &changed,
+                    &set_defaults(defaults("bot", true, priority)),
+                    id(A),
+                );
+            }
+            for (first, second) in [(&runs, &changed), (&changed, &runs)] {
+                let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                assert_eq!(defaults_of(&met), defaults_of(&changed));
+                let Some(SettingValue::Factory(lost)) =
+                    met.overwritten[&SettingKey::Factory].lost.clone()
+                else {
+                    panic!("no overwritten item: {:?}", met.overwritten);
+                };
+                assert_eq!(lost.max_runs, 4);
+                assert_eq!(lost.project_defaults.as_ref(), defaults_of(&changed));
+            }
+        }
+
+        #[test]
+        fn a_refused_or_kept_factory_brings_back_the_stamp_of_its_defaults_and_the_stamp_is_a_difference()
+         {
+            let held = one_follower(&on_github(7, "p"));
+            assert_ne!(held.defaults_stamp, Stamp::NONE);
+            let mut copy = numbered(
+                &held,
+                &set_defaults(defaults("bot", false, Priority::High)),
+                id(A),
+            );
+            assert_ne!(copy.defaults_stamp, held.defaults_stamp);
+            keep_family(&held, &mut copy, Family::Factory);
+            assert_eq!(copy.defaults_stamp, held.defaults_stamp);
+            let without = SharedSettings {
+                defaults_stamp: Stamp::NONE,
+                ..held.clone()
+            };
+            assert!(super::super::merge::same_settings(&held, &held));
+            assert!(!super::super::merge::same_settings(&held, &without));
+        }
+
+        #[test]
+        fn of_two_default_changes_made_apart_the_later_holds_and_the_other_shows_as_overwritten() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let earlier = numbered(
+                &held,
+                &set_defaults(defaults("bot", true, Priority::Low)),
+                id(A),
+            );
+            let earlier = numbered(
+                &earlier,
+                &set_fleet(&earlier, |settings| settings.max_runs = 4),
+                id(A),
+            );
+            let mut later = held.clone();
+            for login in ["one", "two", "three"] {
+                later = numbered(
+                    &later,
+                    &set_defaults(defaults(login, true, Priority::High)),
+                    id(B),
+                );
+            }
+            for (first, second) in [(&earlier, &later), (&later, &earlier)] {
+                let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                assert_eq!(defaults_of(&met), defaults_of(&later));
+                let Some(SettingValue::Factory(lost)) =
+                    met.overwritten[&SettingKey::Factory].lost.clone()
+                else {
+                    panic!("no overwritten item: {:?}", met.overwritten);
+                };
+                assert_eq!(lost.project_defaults.as_ref(), defaults_of(&earlier));
+            }
+        }
+
         fn stale_copy_from_b(
             held: &SharedSettings,
             project: &Project,
@@ -12400,6 +12542,7 @@ mod tests {
                 factory.follows = Follows::default();
             }
             copy.own_stamps.clear();
+            copy.defaults_stamp = Stamp::NONE;
             copy
         }
 

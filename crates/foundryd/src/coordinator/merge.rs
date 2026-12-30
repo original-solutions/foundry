@@ -75,6 +75,9 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     forget_dismissed(held, &mut next, edit, me, seq);
     let at = Stamp { seq, by: me };
+    if defaults_of(&next).is_some() && defaults_of(&next) != defaults_of(held) {
+        next.defaults_stamp = at;
+    }
     let followed = follow_equal(held, &mut next, at)
         | follow_new(held, &mut next, edit, at)
         | normalize(&mut next, at);
@@ -550,9 +553,6 @@ pub(super) fn with_copy_among(
     if speak >= ALLOWED_MACHINES_SINCE {
         for side in [held, &copy] {
             restore_machines(&mut merged, side);
-            if speak >= PROJECT_DEFAULTS_SINCE {
-                restore_defaults(&mut merged, side);
-            }
         }
     }
     (merged, refused)
@@ -571,14 +571,6 @@ fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
     }
 }
 
-fn restore_defaults(merged: &mut SharedSettings, side: &SharedSettings) {
-    if defaults_of(merged).is_none()
-        && let (Some(kept), Some(defaults)) = (merged.factory.as_mut(), defaults_of(side))
-    {
-        kept.project_defaults = Some(defaults.clone());
-    }
-}
-
 fn take_limit(to: &mut Schedule, from: &Schedule) {
     to.limit_minutes = from.limit_minutes;
     to.on_limit = from.on_limit;
@@ -593,6 +585,23 @@ fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
     keep_in_schedules(held, copy, |theirs, ours| {
         theirs.effort.clone_from(&ours.effort);
     });
+}
+
+type OverwrittenSide<'a> = (&'a mut Option<SettingValue>, Option<&'a SettingValue>);
+
+fn overwritten_sides<'a>(
+    held: &'a SharedSettings,
+    key: &SettingKey,
+    theirs: &'a mut Overwritten,
+) -> [OverwrittenSide<'a>; 2] {
+    let ours = held
+        .overwritten
+        .get(key)
+        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+    [
+        (&mut theirs.kept, ours.and_then(|ours| ours.kept.as_ref())),
+        (&mut theirs.lost, ours.and_then(|ours| ours.lost.as_ref())),
+    ]
 }
 
 fn keep_in_schedules(
@@ -613,16 +622,9 @@ fn keep_in_schedules(
             limit_stamp: Stamp::NONE,
             ..schedule.clone()
         });
-        let ours = held
-            .overwritten
-            .get(key)
-            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        for (theirs, ours) in [
-            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-        ] {
+        for (theirs, ours) in overwritten_sides(held, key, theirs) {
             let ours = match ours {
-                Some(Some(SettingValue::Schedule(ours))) => Some(ours),
+                Some(SettingValue::Schedule(ours)) => Some(ours),
                 _ => guess.as_ref(),
             };
             if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
@@ -686,16 +688,9 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
         return;
     };
-    let ours = held
-        .overwritten
-        .get(&SettingKey::Factory)
-        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-    for (theirs, ours) in [
-        (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-        (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-    ] {
+    for (theirs, ours) in overwritten_sides(held, &SettingKey::Factory, theirs) {
         let pool = match ours {
-            Some(Some(SettingValue::Factory(ours))) => Some(ours.pool),
+            Some(SettingValue::Factory(ours)) => Some(ours.pool),
             _ => pool,
         };
         if let (Some(SettingValue::Factory(theirs)), Some(pool)) = (theirs, pool) {
@@ -708,17 +703,10 @@ fn keep_overwritten_defaults(held: &SharedSettings, copy: &mut SharedSettings) {
     let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
         return;
     };
-    let ours = held
-        .overwritten
-        .get(&SettingKey::Factory)
-        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-    for (theirs, ours) in [
-        (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-        (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-    ] {
+    for (theirs, ours) in overwritten_sides(held, &SettingKey::Factory, theirs) {
         if let Some(SettingValue::Factory(theirs)) = theirs {
             theirs.project_defaults = match ours {
-                Some(Some(SettingValue::Factory(ours))) => ours.project_defaults.clone(),
+                Some(SettingValue::Factory(ours)) => ours.project_defaults.clone(),
                 _ => defaults_of(held).cloned(),
             };
         }
@@ -783,26 +771,12 @@ fn keep_in_factories(
         let SettingKey::ProjectFactory(project) = key else {
             continue;
         };
-        let ours = held
-            .overwritten
-            .get(key)
-            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        let lost_stamp = theirs.lost_stamp;
-        for (theirs, ours, guess) in [
-            (
-                &mut theirs.kept,
-                ours.map(|ours| &ours.kept),
-                kept(project, at(project)),
-            ),
-            (
-                &mut theirs.lost,
-                ours.map(|ours| &ours.lost),
-                kept(project, lost_stamp),
-            ),
-        ] {
+        let stamps = [at(project), theirs.lost_stamp];
+        for ((theirs, ours), stamp) in overwritten_sides(held, key, theirs).into_iter().zip(stamps)
+        {
             let ours = match ours {
-                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.clone()),
-                _ => guess,
+                Some(SettingValue::ProjectFactory(ours)) => Some(ours.clone()),
+                _ => kept(project, stamp),
             };
             match (theirs, ours) {
                 (Some(SettingValue::ProjectFactory(theirs)), Some(ours)) => {
@@ -870,6 +844,7 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         SettingKey::Factory => {
             copy.factory.clone_from(&held.factory);
             copy.pool_stamp = held.pool_stamp;
+            copy.defaults_stamp = held.defaults_stamp;
         }
         SettingKey::ProjectFactory(project) => match held.project_factory.get(project) {
             Some(ours) => {
@@ -1024,6 +999,16 @@ fn pooled(value: Option<Value>, pool: Option<PoolMode>) -> Option<Value> {
     }
 }
 
+fn defaulted(value: Option<Value>, defaults: Option<&ProjectDefaults>) -> Option<Value> {
+    match (value, defaults) {
+        (Some(Value::Setting(SettingValue::Factory(mut factory))), Some(defaults)) => {
+            factory.project_defaults = Some(defaults.clone());
+            Some(Value::Setting(SettingValue::Factory(factory)))
+        }
+        (value, _) => value,
+    }
+}
+
 fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     if other.limit_stamp > kept.limit_stamp {
         let earlier = kept.clone();
@@ -1053,8 +1038,15 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         pool_of(first)
     };
     let (a, b) = (first, second);
+    let defaults_stamp = a.defaults_stamp.max(b.defaults_stamp);
+    let defaults = [a, b]
+        .into_iter()
+        .filter_map(|side| defaults_of(side).map(|defaults| (side.defaults_stamp, defaults)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, defaults)| defaults);
     let mut out = SharedSettings {
         pool_stamp,
+        defaults_stamp,
         ..SharedSettings::default()
     };
     let mut conflicts = Vec::new();
@@ -1110,7 +1102,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (vb, va, sb, sa)
         };
-        let held = pooled(held, pool);
+        let held = defaulted(pooled(held, pool), defaults);
         let lost_pool_stamp = if a_holds { b.pool_stamp } else { a.pool_stamp };
         let mut lost = if lost_pool_stamp == lost_stamp {
             lost
@@ -1141,6 +1133,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (seen_b, seen_a)
         };
+        let lost_defaults = if a_holds { b } else { a }.defaults_stamp;
+        if covers(seen_held, lost_defaults) {
+            lost = defaulted(lost, defaults);
+        }
         let (held, alike) = match (held, &mut lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
@@ -1292,6 +1288,7 @@ fn same_settings_with_seens(
         numbered,
         factory,
         pool_stamp,
+        defaults_stamp,
         project_factory,
         own_stamps,
         factory_seen: _,
@@ -1331,6 +1328,7 @@ fn same_settings_with_seens(
         && numbered == &b.numbered
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
+        && defaults_stamp == &b.defaults_stamp
         && project_factory == &b.project_factory
         && own_stamps == &b.own_stamps
         && host == &b.host
@@ -1363,6 +1361,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         numbered,
         factory,
         pool_stamp,
+        defaults_stamp,
         project_factory,
         own_stamps,
         factory_seen,
@@ -1402,6 +1401,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && numbered == &b.numbered
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
+        && defaults_stamp == &b.defaults_stamp
         && project_factory == &b.project_factory
         && own_stamps == &b.own_stamps
         && factory_seen == &b.factory_seen
@@ -1548,6 +1548,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         numbered: _,
         factory,
         pool_stamp: _,
+        defaults_stamp: _,
         project_factory,
         own_stamps: _,
         factory_seen: _,

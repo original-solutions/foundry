@@ -35,6 +35,9 @@ pub struct SharedSettings {
     #[serde(default, skip_serializing_if = "Stamp::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
     pub pool_stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub defaults_stamp: Stamp,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -1199,6 +1202,7 @@ impl SharedSettings {
             Family::Factory => {
                 self.factory = None;
                 self.pool_stamp = Stamp::NONE;
+                self.defaults_stamp = Stamp::NONE;
                 self.project_factory.clear();
                 self.own_stamps.clear();
             }
@@ -3165,6 +3169,7 @@ pub(crate) mod tests {
             numbered: [(EditId::random(), Stamp { seq: 42, by: mac })].into(),
             factory: None,
             pool_stamp: Stamp::NONE,
+            defaults_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
             own_stamps: BTreeMap::new(),
             factory_seen: Box::default(),
