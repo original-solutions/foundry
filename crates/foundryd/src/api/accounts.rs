@@ -82,7 +82,7 @@ fn antigravity_shut() -> ApiError {
     unprocessable("This build cannot run Antigravity yet.".to_owned())
 }
 
-pub(super) fn grok_shut() -> ApiError {
+fn grok_shut() -> ApiError {
     unprocessable("This build cannot run Grok yet.".to_owned())
 }
 
