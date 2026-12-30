@@ -2091,9 +2091,11 @@ const CODEX_TURN_KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
 
 const CODEX_LOST_CONNECTION: &str = "Connection failed: error sending request";
 
+const CODEX_CUT_OFF_ANSWER: &str = "stream disconnected before completion: ";
+
 const CODEX_PASSING_TEXTS: [&str; 3] = [
     CODEX_LOST_CONNECTION,
-    "stream disconnected before completion: idle timeout waiting for SSE",
+    CODEX_CUT_OFF_ANSWER,
     "We’re currently experiencing high demand, which may cause temporary errors.",
 ];
 
@@ -2138,9 +2140,16 @@ fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static st
         Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
-        _ if passing_texts.contains(&message) => SERVER_ERROR,
+        _ if says_the_failure_passes(message, passing_texts) => SERVER_ERROR,
         _ => UNKNOWN,
     }
+}
+
+fn says_the_failure_passes(message: &str, passing_texts: &[&str]) -> bool {
+    passing_texts.iter().any(|text| match *text {
+        CODEX_CUT_OFF_ANSWER => message.starts_with(CODEX_CUT_OFF_ANSWER),
+        whole => message == whole,
+    })
 }
 
 fn codex_status(message: &str) -> Option<u16> {
@@ -5261,6 +5270,119 @@ mod codex_failed_turn {
         let mut payload = failure("sampling", LOST, json!(1));
         payload["error"] = Value::Null;
         assert_eq!(api_error(&payload), Some(json!("unknown")));
+    }
+}
+
+#[cfg(test)]
+mod codex_cut_off_answer {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const RECORDED: [&str; 3] = [
+        "stream disconnected before completion: Transport error: network error: error decoding response body",
+        "stream disconnected before completion: The model stopped before it was done.",
+        "stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.",
+    ];
+
+    fn read(message: &str) -> &'static str {
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+    }
+
+    #[test]
+    fn a_recorded_text_of_a_cut_off_answer_or_a_server_error_in_it_is_a_server_error() {
+        for message in RECORDED {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn other_vendor_wording_after_the_fixed_part_is_a_server_error() {
+        for message in [
+            "stream disconnected before completion: Upstream worker 7 went away, sorry.",
+            "stream disconnected before completion: overloaded",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn the_fixed_part_anywhere_but_at_the_start_is_unknown() {
+        for message in [
+            "The vendor says: stream disconnected before completion: The model stopped before it was done.",
+            " stream disconnected before completion: The model stopped before it was done.",
+            "unexpected status 400 Bad Request: stream disconnected before completion: Bad.",
+            "This prompt was refused. stream disconnected before completion: ",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_text_without_the_whole_fixed_part_is_unknown() {
+        for message in [
+            "stream disconnected before completion",
+            "stream disconnected before completion:",
+            "stream disconnected before completion:overloaded",
+            "stream disconnected before completion, by the vendor",
+            "Stream disconnected before completion: overloaded",
+            "stream disconnected",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn only_the_fixed_part_is_matched_at_the_start_and_every_other_text_is_matched_whole() {
+        for message in [
+            "Connection failed: error sending request for url",
+            "We\u{2019}re currently experiencing high demand, which may cause temporary errors. Bye.",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_cannot_pass_reads_as_it_did() {
+        for (message, read_as) in [
+            ("This prompt was refused.", "unknown"),
+            (
+                "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+                "unknown",
+            ),
+            (
+                "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://localhost/responses",
+                "authentication_failed",
+            ),
+            (
+                "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
+                "billing_error",
+            ),
+            (
+                "Quota exceeded. Check your plan and billing details.",
+                "billing_error",
+            ),
+        ] {
+            assert_eq!(read(message), read_as, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_failed_call_with_such_a_text_is_a_server_error_turn_without_the_text() {
+        for kind in CODEX_TURN_KINDS {
+            for message in RECORDED {
+                let mut payload: Value = serde_json::from_str(include_str!(
+                    "../fixtures/codex/hooks/recorded/post_model_request.json"
+                ))
+                .unwrap();
+                payload["status"] = json!("failed");
+                payload["kind"] = json!(kind);
+                payload["error"] = json!(message);
+                let turn = codex_failed_turn(&payload).unwrap();
+                assert_eq!(turn["error"], json!("server_error"), "{kind} {message}");
+                assert!(!turn.to_string().contains("stream disconnected"), "{turn}");
+            }
+        }
     }
 }
 
