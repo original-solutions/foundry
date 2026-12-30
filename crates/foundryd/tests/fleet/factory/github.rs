@@ -604,6 +604,48 @@ impl FakeTracker {
                 },
                 "rateLimit": {"cost": 1, "remaining": 4999, "limit": 5000, "resetAt": now()},
             }})
+        } else if query.contains("nameWithOwner") {
+            json!({"data": {"repository": {"nameWithOwner": self.repo}}})
+        } else if query.contains("...Labelled") {
+            let asked = Self::values(args, "-f").into_iter().filter_map(|value| {
+                let (variable, url) = value.split_once('=')?;
+                let number: u64 = variable.strip_prefix('u')?.parse().ok()?;
+                (url == format!("https://github.com/{}/issues/{number}", self.repo))
+                    .then_some(number)
+            });
+            let found: serde_json::Map<String, Value> = asked
+                .map(|number| {
+                    let read = hub.issues.get(&number).map(|issue| {
+                        json!({
+                            "number": number,
+                            "state": if issue.closed { "CLOSED" } else { "OPEN" },
+                            "labels": {"nodes": issue.labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+                        })
+                    });
+                    (format!("i{number}"), json!(read))
+                })
+                .collect();
+            json!({"data": found})
+        } else if query.contains("states: [MERGED]") {
+            let mut repository = serde_json::Map::new();
+            repository.insert(
+                "issue".into(),
+                json!({"lastEditedAt": null, "editor": null, "userContentEdits": Self::no_edits()}),
+            );
+            for number in hub.pulls.keys() {
+                repository.insert(
+                    format!("p{number}"),
+                    json!({"number": number, "state": "OPEN", "mergedAt": null}),
+                );
+            }
+            for value in Self::values(args, "-f") {
+                if let Some((variable, _)) = value.split_once('=')
+                    && variable.starts_with('b')
+                {
+                    repository.insert(variable.into(), json!({"totalCount": 0, "nodes": []}));
+                }
+            }
+            json!({"data": {"repository": repository}})
         } else if query.contains("closedByPullRequestsReferences") {
             let nodes: Vec<Value> = self
                 .open_pulls(hub)
