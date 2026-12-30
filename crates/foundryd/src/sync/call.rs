@@ -41,12 +41,12 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
-    DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
-    FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
-    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage,
-    QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE,
-    SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
+    DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, HOSTS_SINCE,
+    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE,
+    PeerMessage, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE,
+    RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -113,6 +113,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["", "api", "machines", _, "update"] => UPDATES_SINCE,
+        ["", "api", "machines", _, "cli-update"] => CLI_UPDATE_SINCE,
         ["", "api", "machines", _, "secrets"] => tokens_in(path, body)
             .into_iter()
             .map(HostKind::since)
@@ -1806,6 +1807,20 @@ mod tests {
             (status, hex::decode(&body).as_deref(), version),
             (201, Some(&b"{}"[..]), 9)
         );
+    }
+
+    mod cli_update {
+        use super::*;
+
+        #[test]
+        fn an_agent_clis_update_needs_cli_update_since_and_its_neighbours_do_not() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/cli-update");
+            assert_eq!(needs(&path, br#"{"provider":"codex"}"#), CLI_UPDATE_SINCE);
+            assert_eq!(needs(&format!("{path}/more"), b""), MIN_PROTOCOL);
+            let release = format!("/api/machines/{id}/update");
+            assert_eq!(needs(&release, b""), UPDATES_SINCE);
+        }
     }
 
     mod account_sign_in {

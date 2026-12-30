@@ -25,7 +25,8 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
-use crate::cli_install::{INSTALLERS, Installers, path_with_local_bin};
+use crate::cli_install::{INSTALLERS, Installers, LATEST, Latest, path_with_local_bin};
+use crate::cli_update::CliUpdates;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
@@ -53,7 +54,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode};
+use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -138,7 +139,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start(INSTALLERS, GROK_OPEN) {
+    match start(INSTALLERS, LATEST, GROK_OPEN) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -148,7 +149,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start(installers: Installers, grok_open: bool) -> Result<(), DaemonError> {
+fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), DaemonError> {
     search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
@@ -177,7 +178,7 @@ fn start(installers: Installers, grok_open: bool) -> Result<(), DaemonError> {
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port, installers, grok_open));
+    let result = runtime.block_on(serve(home.clone(), port, installers, latest, grok_open));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
@@ -351,6 +352,7 @@ pub(crate) struct Seams {
     pub agy: Option<Vec<String>>,
     pub grok: Option<Vec<String>>,
     pub installers: Option<Installers>,
+    pub latest: Option<Latest>,
     pub grok_open: Option<bool>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
@@ -414,6 +416,7 @@ async fn serve(
     home: PathBuf,
     port: u16,
     installers: Installers,
+    latest: Latest,
     grok_open: bool,
 ) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
@@ -430,6 +433,7 @@ async fn serve(
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     config.seams.installers = Some(installers);
+    config.seams.latest = Some(latest);
     config.seams.grok_open = Some(grok_open);
     let Node {
         me,
@@ -698,6 +702,22 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         },
     )
     .with_installers(seams.installers.unwrap_or(INSTALLERS));
+    let cli_updates = CliUpdates::new(
+        [
+            (Provider::Claude, claude.clone()),
+            (Provider::Codex, codex.clone()),
+            (Provider::Antigravity, agy.clone()),
+            (Provider::Grok, grok.clone()),
+        ],
+        seams.latest,
+        {
+            let store = store.clone();
+            move || match crate::lock::lock(&store).settings() {
+                Ok(settings) => crate::sessions::claude::machine_name(&settings, me),
+                Err(_) => "this machine".to_owned(),
+            }
+        },
+    );
     let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
@@ -819,7 +839,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
-    let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
+    let machine_update_routes = api::machine_update::bare(
+        api.clone(),
+        home.clone(),
+        stop,
+        exe,
+        Some(cli_updates.clone()),
+    )
+    .merge(api::cli_update::bare(&api, cli_updates.clone()));
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_issues: conversation::Issues = {
@@ -958,6 +985,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 codex,
                 agy_watch,
                 grok,
+                cli_updates,
                 home.clone(),
                 freshness.clone(),
             )),
@@ -2423,7 +2451,8 @@ chmod 755 "$bin/grok"
                 // thread reads or writes the environment.
                 unsafe { std::env::set_var(name, value) };
             }
-            start(Installers::stand_in(Path::new(&script)), true).unwrap();
+            let latest = Latest::stand_in("http://127.0.0.1:9");
+            start(Installers::stand_in(Path::new(&script)), latest, true).unwrap();
         }
 
         struct Service {
@@ -2793,6 +2822,281 @@ chmod 755 "$bin/grok"
                 let home = other.path();
                 let node = built_with(home, home.join("foundry-holder"), None, seams).await;
                 assert_eq!(node.sign_ins.installers(), Some(&named));
+            }
+        }
+
+        mod an_agent_clis_update {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            use axum::routing::get;
+            use foundry_proto::factory::{CliUpdate, MachineHeld, Provider};
+
+            use super::*;
+            use crate::accounts::antigravity_sign_in::until;
+
+            struct Case {
+                provider: Provider,
+                prints: &'static str,
+                installed: &'static str,
+                latest: &'static str,
+                answer: &'static str,
+            }
+
+            #[tokio::test]
+            async fn is_offered_in_the_record_run_by_the_route_and_gone_once_it_is_installed() {
+                drives(Case {
+                    provider: Provider::Codex,
+                    prints: "codex-cli $(cat installed)",
+                    installed: "0.179.0",
+                    latest: "0.180.0",
+                    answer: r#"{"tag_name":"rust-v0.180.0"}"#,
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_claude_code_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Claude,
+                    prints: "$(cat installed) (Claude Code)",
+                    installed: "2.1.357",
+                    latest: "2.1.358",
+                    answer: "2.1.358\n",
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_antigravity_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Antigravity,
+                    prints: "$(cat installed)",
+                    installed: "1.9.9",
+                    latest: "1.10.0",
+                    answer: r#"{"version":"1.10.0"}"#,
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn of_grok_is_read_again_from_a_file_that_did_not_change() {
+                drives(Case {
+                    provider: Provider::Grok,
+                    prints: "grok $(cat installed) (d45bc0d81417)",
+                    installed: "1.0.121",
+                    latest: "1.0.122",
+                    answer: "1.0.122",
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn keeps_the_built_daemon_from_installing_a_release_until_it_ends() {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                let go = home.join("go");
+                let machine = Machine::on(
+                    home,
+                    &Case {
+                        provider: Provider::Codex,
+                        prints: "codex-cli $(cat installed)",
+                        installed: "0.179.0",
+                        latest: "0.180.0",
+                        answer: r#"{"tag_name":"rust-v0.180.0"}"#,
+                    },
+                    &format!("while [ ! -e {} ]; do sleep 0.01; done; ", go.display()),
+                )
+                .await;
+                until("the update is offered", || {
+                    machine
+                        .held()
+                        .is_some_and(|held| !held.cli_updates.is_empty())
+                })
+                .await;
+
+                let started = machine.posts("cli-update", r#"{"provider":"codex"}"#).await;
+                assert_eq!(started, (202, String::new()));
+                let (status, body) = machine.posts("update", r#"{"tag":"v9.9.9"}"#).await;
+                assert_eq!(status, 423, "{body}");
+                assert!(
+                    body.contains("Codex is being updated on this machine."),
+                    "{body}"
+                );
+
+                std::fs::write(&go, "").unwrap();
+                until("the update is installed", || {
+                    machine
+                        .held()
+                        .is_some_and(|held| held.cli_updates.is_empty())
+                })
+                .await;
+                let (status, body) = machine.posts("update", r#"{"tag":"v9.9.9"}"#).await;
+                assert_eq!(status, 409, "{body}");
+                assert!(!body.contains("being updated"), "{body}");
+            }
+
+            struct Machine {
+                me: MachineId,
+                store: Arc<Mutex<Store>>,
+                addr: SocketAddr,
+                tasks: Vec<tokio::task::JoinHandle<()>>,
+            }
+
+            impl Drop for Machine {
+                fn drop(&mut self) {
+                    self.tasks.iter().for_each(|task| task.abort());
+                }
+            }
+
+            impl Machine {
+                async fn on(home: &Path, case: &Case, before_it_installs: &str) -> Self {
+                    let Case {
+                        provider,
+                        prints,
+                        installed: before,
+                        latest,
+                        answer,
+                    } = *case;
+                    let vendor = Router::new().route(
+                        &format!("/{}", provider.as_str()),
+                        get(move || async move { answer }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}", listener.local_addr().unwrap());
+                    let vendor =
+                        tokio::spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+
+                    make_home(&home.join("data")).unwrap();
+                    let cli = home.join("a-cli");
+                    let installed = home.join("installed");
+                    std::fs::write(&installed, before).unwrap();
+                    let prints = prints.replace("installed", &installed.display().to_string());
+                    std::fs::write(
+                        &cli,
+                        format!(
+                            "#!/bin/sh\ncase \"$1\" in\n\
+                             --version) echo \"{prints}\" ;;\n\
+                             update) {before_it_installs}printf {latest} > {} ;;\n\
+                             *) exit 1 ;;\nesac\n",
+                            installed.display()
+                        ),
+                    )
+                    .unwrap();
+                    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    let command = |of: Provider| {
+                        let cli = if of == provider {
+                            cli.clone()
+                        } else {
+                            home.join("no-cli")
+                        };
+                        Some(vec![cli.display().to_string()])
+                    };
+                    let seams = Seams {
+                        claude: command(Provider::Claude),
+                        codex: command(Provider::Codex),
+                        agy: command(Provider::Antigravity),
+                        grok: command(Provider::Grok),
+                        latest: Some(Latest::stand_in(&url)),
+                        stop: Some(Stop::new(|| {})),
+                        ..Seams::default()
+                    };
+                    let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                    let (_, watch) = node
+                        .services
+                        .into_iter()
+                        .find(|(name, _)| *name == "the logins and skill this machine holds")
+                        .unwrap();
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let app = node.app.into_make_service_with_connect_info::<SocketAddr>();
+                    let server =
+                        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    Self {
+                        me: node.me,
+                        store: node.store,
+                        addr,
+                        tasks: vec![vendor, tokio::spawn(watch), server],
+                    }
+                }
+
+                fn held(&self) -> Option<MachineHeld> {
+                    self.store.lock().unwrap().held(self.me).unwrap()
+                }
+
+                async fn posts(&self, route: &str, body: &str) -> (u16, String) {
+                    let route = format!("http://{}/api/machines/{}/{route}", self.addr, self.me);
+                    let body = body.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        let mut answer = ureq::post(route)
+                            .config()
+                            .http_status_as_error(false)
+                            .build()
+                            .header("host", format!("localhost:{PORT}"))
+                            .header("content-type", "application/json")
+                            .send(body)
+                            .unwrap();
+                        let body = answer.body_mut().read_to_string().unwrap();
+                        (answer.status().as_u16(), body)
+                    })
+                    .await
+                    .unwrap()
+                }
+            }
+
+            async fn drives(case: Case) {
+                let dir = tempfile::tempdir().unwrap();
+                let machine = Machine::on(dir.path(), &case, "").await;
+                let Case {
+                    provider,
+                    installed: before,
+                    latest,
+                    ..
+                } = case;
+                let holds = |ready: &dyn Fn(&MachineHeld) -> bool| {
+                    machine.held().is_some_and(|held| {
+                        assert!(
+                            held.cli_updates
+                                .iter()
+                                .all(|update| update.failed.is_none()),
+                            "{:?}",
+                            held.cli_updates
+                        );
+                        ready(&held)
+                    })
+                };
+                let runs = |held: &MachineHeld, version: &str| {
+                    let read = match held.agents.as_slice() {
+                        [agent] if agent.provider == provider => agent.version.as_deref(),
+                        [] if provider == Provider::Claude => held
+                            .claude
+                            .as_ref()
+                            .and_then(|claude| claude.version.as_deref()),
+                        _ => None,
+                    };
+                    read == Some(version)
+                };
+                let offer = CliUpdate {
+                    provider,
+                    installed: before.to_owned(),
+                    latest: latest.to_owned(),
+                    running: false,
+                    failed: None,
+                };
+                until("the update is offered", || {
+                    holds(&|held| {
+                        held.cli_updates == std::slice::from_ref(&offer) && runs(held, before)
+                    })
+                })
+                .await;
+
+                let body = format!(r#"{{"provider":"{}"}}"#, provider.as_str());
+                let answer = machine.posts("cli-update", &body).await;
+                assert_eq!(answer, (202, String::new()));
+
+                until("the update is installed", || {
+                    holds(&|held| held.cli_updates.is_empty() && runs(held, latest))
+                })
+                .await;
             }
         }
 
