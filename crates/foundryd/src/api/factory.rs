@@ -209,7 +209,10 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError, UNANSWERED};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
+use crate::workspaces::{
+    BaseMergeRefused, Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, branch_refused,
+    is_commit_id,
+};
 
 /// The factory's routes, merged into [`super::router`].
 pub fn router() -> Router<Api> {
@@ -223,6 +226,7 @@ fn worker() -> Router<Api> {
     for path in carry::WORKER_ROUTES
         .into_iter()
         .chain(carry::RELEASE_MANAGER_ROUTES)
+        .chain([carry::BASE_MERGE_ROUTE])
     {
         router = router.route(path, post(serve).fallback(no_route));
     }
@@ -255,6 +259,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ReleaseManager(id) => release_manager(api, id, &body).await,
         Worker::ReleaseManagerState(id) => release_manager_state(api, id, &body).await,
         Worker::ReleaseManagerStop(id) => release_manager_stop(api, id).await,
+        Worker::MergeBase(id) => merge_base(api, id, &body).await,
         Worker::Council(id) => council(api, id, &body).await,
         Worker::CouncilState(id) => council_state(api, id, &body).await,
         Worker::CouncilStop(id) => council_stop(api, id).await,
@@ -706,11 +711,7 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
             "The conversation is gone".into(),
         )),
         FactoryResumed::Unrestored(reason) => Err(conflict(redact(&reason))),
-        FactoryResumed::NotTakenUp(reason) => Ok((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": redact(&reason), "reason": UNANSWERED })),
-        )
-            .into_response()),
+        FactoryResumed::NotTakenUp(reason) => Ok(ask_again(&reason)),
     }
 }
 
@@ -1050,6 +1051,39 @@ async fn release_manager(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Res
         api.release_managers.begin(id, ask);
     }
     Ok(StatusCode::ACCEPTED.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseMergeAsk {
+    base: String,
+}
+
+async fn merge_base(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: BaseMergeAsk = read_fields(body, "base")?;
+    if branch_refused(&ask.base) {
+        return Err(unprocessable("base is not a branch name".to_owned()));
+    }
+    owned_here(api, id).await?;
+    match api.workspaces.merge_base(id, &ask.base).await {
+        Ok(merged) => hidden_state(api, merged, "the base merge").await,
+        Err(refused) => base_merge_refused(refused),
+    }
+}
+
+fn base_merge_refused(refused: BaseMergeRefused) -> Result<Response, ApiError> {
+    match refused {
+        BaseMergeRefused::Again(reason) => Ok(ask_again(&reason)),
+        BaseMergeRefused::Failed(reason) => Err(conflict(reason)),
+    }
+}
+
+fn ask_again(reason: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({ "error": redact(reason), "reason": UNANSWERED })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -18494,5 +18528,77 @@ mod release_manager {
 
         let (status, said) = answer(&api, Worker::ReleaseManagerState(id), state("abc")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod base_merge {
+    use axum::http::StatusCode;
+
+    use super::arbiter::{answer, owned};
+    use super::*;
+
+    const TOKEN: &str = "ghs_baseMergeRouteToken0123456789abcdefg";
+
+    fn ask(base: &str) -> Bytes {
+        Bytes::from(serde_json::json!({ "base": base }).to_string())
+    }
+
+    #[tokio::test]
+    async fn a_merge_for_a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let id = WorkspaceId::random();
+        let (status, said) = answer(&api, Worker::MergeBase(id), ask("main")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_base_that_is_no_branch_name_or_a_body_of_another_shape_is_422_and_quotes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        for body in [
+            ask("--upload-pack=x"),
+            ask(""),
+            ask("a..b"),
+            Bytes::from(serde_json::json!({ "base": "main", "token": TOKEN }).to_string()),
+            Bytes::from(serde_json::json!({ "base": [TOKEN] }).to_string()),
+        ] {
+            let (status, said) = answer(&api, Worker::MergeBase(id), body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_in_a_workspace_the_factory_did_not_make_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (status, said) = answer(&api, Worker::MergeBase(id), ask("main")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert!(
+            said.contains("the workspace is not the factory's"),
+            "{said}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_merge_that_could_not_be_taken_back_is_answered_as_one_to_ask_for_again() {
+        let Ok(again) = base_merge_refused(BaseMergeRefused::Again("half merged".into())) else {
+            panic!("the coordinator was told the merge failed");
+        };
+        assert_eq!(again.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(again.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": "half merged", "reason": UNANSWERED })
+        );
+        assert!(matches!(
+            base_merge_refused(BaseMergeRefused::Failed("no".into())),
+            Err(ApiError::Rejected(StatusCode::CONFLICT, _))
+        ));
     }
 }

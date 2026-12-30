@@ -5,6 +5,7 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
+use super::base_merge::{self, Needed};
 use super::building::{SANDBOX_WAIT, sandbox_waiting_since};
 use super::progress::{Seen, is_lost, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
@@ -239,6 +240,7 @@ pub(super) enum RoundStep {
     Stuck { code: StuckCode, stop: Stop },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn carry_on(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -246,7 +248,8 @@ pub(super) fn carry_on(
     seen: &Seen,
     at: &mut Progress,
     round: RoundLaunch<'_>,
-    first: impl FnOnce() -> Result<Message, RunError>,
+    needed: impl FnOnce() -> Result<Option<Needed>, RunError>,
+    first: impl FnOnce(Option<&str>) -> Result<Message, RunError>,
 ) -> Result<RoundStep, RunError> {
     let RoundLaunch {
         kind,
@@ -363,7 +366,7 @@ pub(super) fn carry_on(
         archive_if_reached(ctx, workspace)?;
         return give_up(ctx, run, kind, k, target);
     }
-    let first = first()?;
+    let needed = needed()?;
     ctx.held()?;
     if sending {
         let noted = events
@@ -381,7 +384,19 @@ pub(super) fn carry_on(
             )?;
         }
         ctx.end_sessions(workspace)?;
-    } else {
+    }
+    let merged = match base_merge::merge(ctx, workspace, needed.as_ref())? {
+        Ok(merged) => merged,
+        Err(stop) => {
+            return Ok(RoundStep::Stuck {
+                code: StuckCode::SessionStuck,
+                stop,
+            });
+        }
+    };
+    let first = first(merged.as_deref())?;
+    ctx.held()?;
+    if !sending {
         note_step(
             ctx,
             run,
@@ -482,14 +497,27 @@ pub(super) fn resend(
     run: &RunId,
     kind: RoundKind,
     k: u32,
-    thread: &str,
-    first: impl FnOnce() -> Result<Message, RunError>,
+    (thread, workspace): (&str, Option<WorkspaceId>),
+    needed: impl FnOnce() -> Result<Option<Needed>, RunError>,
+    first: impl FnOnce(Option<&str>) -> Result<Message, RunError>,
 ) -> Result<RoundStep, RunError> {
     let session = session_id(thread)?;
     if !untouched(ctx, session) {
         return Ok(RoundStep::Taken);
     }
-    let message = first()?;
+    let merged = match workspace {
+        Some(workspace) => match base_merge::merge(ctx, workspace, needed()?.as_ref())? {
+            Ok(merged) => merged,
+            Err(stop) => {
+                return Ok(RoundStep::Stuck {
+                    code: StuckCode::SessionStuck,
+                    stop,
+                });
+            }
+        },
+        None => None,
+    };
+    let message = first(merged.as_deref())?;
     note_step(
         ctx,
         run,

@@ -3556,6 +3556,85 @@ mod conflict_during_gating {
             the_check_decision_stands(&rig, &run, failed);
         }
     }
+
+    mod with_its_base_merged {
+        use super::*;
+        use crate::workspaces::BaseMerge;
+
+        const LEFT: &str = "src/lib.rs";
+
+        fn left_in_progress(rig: &Rig) {
+            rig.worker.on_merge_base(Ok(BaseMerge::InProgress {
+                paths: vec![LEFT.into()],
+            }));
+        }
+
+        fn merged_once_then_told_last(rig: &Rig, failure: &str) {
+            let merges = rig.worker.base_merges();
+            assert_eq!(merges.len(), 1, "{merges:?}");
+            assert_eq!((merges[0].1, merges[0].2.as_str()), (workspace(), "main"));
+            let sent = rig
+                .worker
+                .calls()
+                .iter()
+                .position(|call| matches!(call, Call::Send { .. }))
+                .expect("a message was sent");
+            assert!(merges[0].0 <= sent, "{merges:?} {sent}");
+            assert_eq!(sends(rig).len(), 1);
+            let body = last_send_body(rig);
+            let note = messages::base_merge_in_progress("main", &[LEFT.into()]);
+            let before = body.strip_suffix(&note).unwrap_or_else(|| panic!("{body}"));
+            assert!(before.trim_end().ends_with(&conflict_text()), "{body}");
+            assert!(before.contains(failure), "{body}");
+        }
+
+        fn receipt_recorded_as_failed() -> (Rig, RunId, Arc<Hub>) {
+            let (mut rig, run, hub) = on();
+            placed(&mut rig, &run, 1);
+            idle(&mut rig, &run, 1);
+            rig.worker.on_factory_file(Ok(receipt(FAILING)));
+            rig.worker
+                .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            (rig, run, hub)
+        }
+
+        #[test]
+        fn a_review_sent_back_while_a_conflict_stands_has_its_base_merged_first() {
+            for start in [started_after_the_pass, started_while_ci_pending] {
+                let flow = review_recorded_as_ended(start, 10, true);
+                left_in_progress(&flow.rig);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+                assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+                merged_once_then_told_last(&flow.rig, "F1 | blocker");
+            }
+        }
+
+        #[test]
+        fn a_receipt_sent_back_while_a_conflict_stands_has_its_base_merged_first() {
+            let (rig, run, hub) = receipt_recorded_as_failed();
+            hub.set_mergeable("CONFLICTING");
+            left_in_progress(&rig);
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+            merged_once_then_told_last(&rig, "it breaks");
+        }
+
+        #[test]
+        fn a_review_or_a_receipt_sent_back_with_no_conflict_merges_nothing() {
+            let mut flow = review_recorded_as_ended(started_after_the_pass, 10, true);
+            flow.hub.set_mergeable("MERGEABLE");
+            builder_is(&mut flow, SessionState::Idle);
+            assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+            assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+            assert_eq!(flow.rig.worker.base_merges(), vec![]);
+
+            let (rig, run, _hub) = receipt_recorded_as_failed();
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+            assert_eq!(rig.worker.base_merges(), vec![]);
+        }
+    }
 }
 
 mod ci_rerun {

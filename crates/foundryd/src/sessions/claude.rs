@@ -786,12 +786,11 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
         writes.push(shared_root(root)?);
     }
 
-    let mut closed = vec![
-        (worktree.join(".claude"), Some(Missing::Folder)),
-        (worktree.join(".codex"), Some(Missing::Folder)),
-        (worktree.join(".agents"), Some(Missing::Folder)),
-        (worktree.join(".git"), None),
-    ];
+    let mut closed: Vec<_> = crate::workspaces::CLOSED_FOLDERS
+        .iter()
+        .map(|name| (worktree.join(name), Some(Missing::Folder)))
+        .collect();
+    closed.push((worktree.join(".git"), None));
     for part in [crate::lessons::LESSONS, crate::lessons::DELIVERED] {
         closed.push((folder.join("skills").join(part), Some(Missing::Folder)));
     }

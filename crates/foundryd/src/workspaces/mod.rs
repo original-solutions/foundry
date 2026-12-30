@@ -128,6 +128,7 @@ mod changes;
 mod cleanups;
 mod create;
 mod git;
+mod merge_base;
 mod pr;
 mod restore;
 mod settle;
@@ -139,6 +140,8 @@ pub mod tidy;
 mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
+pub(crate) use merge_base::CLOSED_FOLDERS;
+pub use merge_base::{BaseMerge, BaseMergeRefused};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub(crate) use pr::{FIELDS as PULL_FIELDS, Listed as ListedPull, pull_request as listed_pull};
 pub use restore::{Refusal, Restored};
@@ -445,6 +448,8 @@ pub enum WorkspaceError {
         command: &'static str,
         stderr: String,
     },
+    #[error("a merge of the base branch could not be taken back: {0}")]
+    HalfMerged(Box<WorkspaceError>),
     #[error("workspaces: {0}")]
     Io(#[from] io::Error),
     #[error("workspace {workspace} was made, but its setup could not be started: {source}")]
@@ -855,6 +860,7 @@ struct Inner {
     ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
     left: Mutex<HashMap<WorkspaceId, String>>,
+    half_merged: Mutex<HashMap<WorkspaceId, Duration>>,
     terminal_closer: OnceLock<TerminalCloser>,
 }
 
@@ -915,6 +921,7 @@ impl Workspaces {
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
                 left: Mutex::default(),
+                half_merged: Mutex::default(),
                 terminal_closer: OnceLock::new(),
             }),
         }

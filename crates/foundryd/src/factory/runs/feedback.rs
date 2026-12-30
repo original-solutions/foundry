@@ -283,6 +283,7 @@ use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
 use serde::Deserialize;
 
+use super::base_merge::Needed;
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, parse_machine, pending_relaunch,
     read_progress, step_text, text_stop,
@@ -2075,6 +2076,7 @@ fn first_message(
     seen: &Seen,
     round: &Round,
     last: &super::progress::PullRequest,
+    merged: Option<&str>,
 ) -> Message {
     let line = messages::feedback(
         ctx.repo(),
@@ -2086,10 +2088,28 @@ fn first_message(
         BODY_PATH,
     )
     .line;
-    Message {
+    let message = Message {
         line,
         body: Some(round.message.clone()),
+    };
+    match merged {
+        Some(merged) => messages::with_base_merge(message, merged),
+        None => message,
     }
+}
+
+fn base_to_merge(
+    ctx: &RunContext<'_>,
+    round: &Round,
+    last: &super::progress::PullRequest,
+) -> Result<Option<Needed>, RunError> {
+    if !round.items.iter().any(|item| item == CONFLICTS_ITEM) {
+        return Ok(None);
+    }
+    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
+    Ok(pull.map(|pull| Needed {
+        base: pull.base_ref,
+    }))
 }
 
 /// A round decided and not yet launched: the machine, the label, the earlier workspace's
@@ -2232,7 +2252,8 @@ fn launch_round(
             no_approval: NoApproval::Stuck,
             with_launch: None,
         },
-        || Ok(first_message(ctx, run, seen, round, last)),
+        || base_to_merge(ctx, round, last),
+        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
     )?;
     match step {
         RoundStep::GivenUp => {
@@ -2276,18 +2297,33 @@ fn resend_first(
     let Some(thread) = &seen.thread_id else {
         return Ok(FeedbackStep::None);
     };
-    let step = round::resend(ctx, run, RoundKind::Feedback, round.n, thread, || {
-        Ok(first_message(ctx, run, seen, round, last))
-    })?;
-    Ok(match step {
-        RoundStep::Resent { session } => FeedbackStep::Resent { session },
+    let workspace = seen
+        .worktree
+        .as_deref()
+        .or(seen.workspace.as_deref())
+        .map(workspace_id)
+        .transpose()?;
+    let step = round::resend(
+        ctx,
+        run,
+        RoundKind::Feedback,
+        round.n,
+        (thread, workspace),
+        || base_to_merge(ctx, round, last),
+        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
+    )?;
+    match step {
+        RoundStep::Resent { session } => Ok(FeedbackStep::Resent { session }),
+        RoundStep::Stuck { code, stop } => {
+            let mut at = progress_from(run, CauseStep::Forward, seen, State::Building);
+            stuck(ctx, run, &mut at, code, stop)
+        }
         RoundStep::Taken
         | RoundStep::GivenUp
         | RoundStep::AwaitingWorkspace
         | RoundStep::AwaitingSetup
-        | RoundStep::Started { .. }
-        | RoundStep::Stuck { .. } => FeedbackStep::None,
-    })
+        | RoundStep::Started { .. } => Ok(FeedbackStep::None),
+    }
 }
 
 #[cfg(test)]
@@ -5165,6 +5201,112 @@ mod tests {
             world.rig.step(&world.run, "resolve-conflicts-asked");
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             assert_eq!(records(&world), Vec::<String>::new());
+        }
+    }
+
+    mod base_merge {
+        use super::*;
+        use crate::workspaces::BaseMerge;
+
+        const CLOSED: &str = ".agents/skills/release/SKILL.md";
+
+        fn decided_on(base: &str) -> World {
+            let mut world = World::new();
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, BRANCH, base));
+            assert_eq!(
+                ask_to_resolve_conflicts(
+                    &world.rig.ledger,
+                    world.rig.guard.as_ref(),
+                    &world.run,
+                    CauseStep::Operator,
+                )
+                .unwrap(),
+                ConflictsAsk::Recorded
+            );
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            assert_eq!(world.rig.worker.base_merges(), vec![]);
+            world.rig.view = round_view();
+            world
+        }
+
+        #[test]
+        fn a_round_asked_to_merge_the_base_starts_after_the_merge_in_its_worktree() {
+            let world = decided_on("release-7");
+            world.rig.worker.on_merge_base(Ok(BaseMerge::InProgress {
+                paths: vec!["src/lib.rs".into()],
+            }));
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Started {
+                    round: 1,
+                    session: round_session()
+                }
+            );
+            let merges = world.rig.worker.base_merges();
+            assert_eq!(merges.len(), 1, "{merges:?}");
+            assert_eq!((merges[0].1, merges[0].2.as_str()), (fresh(), "release-7"));
+            let started = world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .position(|call| matches!(call, Call::StartSession { .. }))
+                .unwrap();
+            assert!(merges[0].0 <= started, "{merges:?} {started}");
+            let Call::StartSession { first, .. } = world.starts().remove(0) else {
+                unreachable!()
+            };
+            let first = first.body.unwrap();
+            assert!(
+                first.contains("The factory has already started merging origin/release-7"),
+                "{first}"
+            );
+            assert!(first.ends_with("\n  src/lib.rs"), "{first}");
+        }
+
+        #[test]
+        fn a_round_whose_merge_conflicts_in_a_closed_folder_is_stuck_naming_the_file() {
+            let world = decided_on("release-7");
+            world.rig.worker.on_merge_base(Ok(BaseMerge::Closed {
+                paths: vec![CLOSED.into()],
+            }));
+            let FeedbackStep::Stuck { reason } = world.go() else {
+                panic!("the round is stuck")
+            };
+            assert!(reason.contains(CLOSED), "{reason}");
+            assert!(reason.contains("release-7"), "{reason}");
+            assert_eq!(world.starts().len(), 0);
+        }
+
+        #[test]
+        fn a_round_asked_again_after_a_closed_file_stopped_the_merge_ends_stuck() {
+            let mut world = decided_on("release-7");
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            world.rig.view = session_view(SessionState::Idle, None);
+            world.rig.worker.on_merge_base(Ok(BaseMerge::Closed {
+                paths: vec![CLOSED.into()],
+            }));
+            let step = world.go();
+            let FeedbackStep::Stuck { reason } = step else {
+                panic!("{step:?}")
+            };
+            assert!(reason.contains(CLOSED), "{reason}");
+            assert_eq!(world.sends(), vec![]);
+            assert!(world.rig.finished(&world.run));
+        }
+
+        #[test]
+        fn a_round_that_answers_a_review_merges_nothing() {
+            let mut world = World::reviewed();
+            world.round();
+            assert_eq!(world.rig.worker.base_merges(), vec![]);
         }
     }
 

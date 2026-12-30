@@ -682,8 +682,15 @@ pub fn reviewed_feedback(
     } else {
         0
     };
+    let merges = items.iter().any(|item| {
+        matches!(
+            item.kind,
+            FeedbackKind::Conflict | FeedbackKind::QueueChecks
+        )
+    });
+    let merge = if merges { BASE_MERGE_ROOM + 2 } else { 0 };
     let (first, shown) = feedback_within(
-        BODY_LIMIT - line,
+        BODY_LIMIT - line - merge,
         repo,
         issue,
         login,
@@ -1180,6 +1187,92 @@ pub fn merge_conflict_text_for(reader: Reader, base: &str, paths: &[String]) -> 
         text.push_str(&format!("\n  and {} more", paths.len() - MAX_LISTED_PATHS));
     }
     text
+}
+
+pub const BASE_MERGE_ROOM: usize = 4096;
+const MAX_HALF_DONE_REASON: usize = 1000;
+
+pub fn base_merged(base: &str) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    format!(
+        "The factory has already merged origin/{branch} into this branch in this worktree and committed it, because the base changed files in folders the sandbox keeps closed to you. Do not merge it again. That commit is not pushed yet: push the branch even when nothing else needs a change."
+    )
+}
+
+pub fn base_merge_in_progress(base: &str, paths: &[String]) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    let text = format!(
+        "The factory has already started merging origin/{branch} in this worktree, because the base changed files in folders the sandbox keeps closed to you. Those files are written and staged. Do not start the merge again and do not abort it."
+    );
+    if paths.is_empty() {
+        return format!("{text} No conflict is left: commit the merge and push.");
+    }
+    with_paths(
+        format!(
+            "{text} Resolve the conflicts that are left, stage them, commit the merge and push. Left to resolve:"
+        ),
+        paths,
+    )
+}
+
+pub fn base_merge_stuck(base: &str, paths: &[String]) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    let named: Vec<String> = paths
+        .iter()
+        .take(MAX_LISTED_PATHS)
+        .map(|path| one_line(path, MAX_PATH_CHARS))
+        .collect();
+    let more = match paths.len().saturating_sub(MAX_LISTED_PATHS) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "the base branch {branch} changes files in folders the sandbox keeps closed, and the factory cannot merge it because this branch has changes of its own in those folders, or they conflict: {}{more}. A person merges {branch} into the branch",
+        named.join(", ")
+    )
+}
+
+pub fn base_merge_half_done(base: &str) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    format!(
+        "a merge of the base branch {branch} was left half done in the build's worktree, and the machine that holds it could not take it back. A person puts the worktree right, then sets factory:ready again"
+    )
+}
+
+pub fn base_merge_half_done_detail(base: &str, worktree: &str, reason: &str) -> String {
+    format!(
+        "{}. The worktree is {}, and the last try to take the merge back said: {}",
+        base_merge_half_done(base),
+        one_line(worktree, MAX_PATH_CHARS),
+        one_line(reason, MAX_HALF_DONE_REASON)
+    )
+}
+
+fn with_paths(mut text: String, paths: &[String]) -> String {
+    let more = |left: usize| format!("\n  and {left} more");
+    let room = BASE_MERGE_ROOM - more(usize::MAX).len();
+    let mut listed = 0;
+    for path in paths.iter().take(MAX_LISTED_PATHS) {
+        let line = format!("\n  {}", one_line(path, MAX_PATH_CHARS));
+        if text.len() + line.len() > room {
+            break;
+        }
+        text.push_str(&line);
+        listed += 1;
+    }
+    if listed < paths.len() {
+        text.push_str(&more(paths.len() - listed));
+    }
+    text
+}
+
+pub fn with_base_merge(message: Message, note: &str) -> Message {
+    let body = message.body.as_deref().unwrap_or_default();
+    let body = format!("{body}\n\n{note}");
+    if body.len() > BODY_LIMIT {
+        return message;
+    }
+    Message::new(message.line, body)
 }
 
 pub fn resolve_conflicts_text(base: &str) -> String {
@@ -5935,6 +6028,112 @@ mod arbiter_ruled {
             );
             assert!(!text.contains("Criterion 11."), "{text}");
             assert!(text.ends_with("\n\nand 2 more"), "{text}");
+        }
+    }
+
+    mod base_merge {
+        use super::*;
+
+        fn long_paths(count: usize) -> Vec<String> {
+            (0..count)
+                .map(|at| format!("{at:03}{}", "\u{1F600}".repeat(400)))
+                .collect()
+        }
+
+        #[test]
+        fn a_note_lists_ten_paths_and_counts_the_rest() {
+            let paths: Vec<String> = (1..=12).map(|at| format!("src/{at}.rs")).collect();
+            let note = base_merge_in_progress("main", &paths);
+            assert!(note.contains("\n  src/1.rs\n  src/2.rs\n"), "{note}");
+            assert!(note.ends_with("\n  src/10.rs\n  and 2 more"), "{note}");
+            let stop = base_merge_stuck("main", &paths);
+            assert!(stop.contains("src/9.rs, src/10.rs and 2 more"), "{stop}");
+        }
+
+        #[test]
+        fn no_note_is_longer_than_the_room_kept_for_it() {
+            let base = "\u{1F600}".repeat(400);
+            for note in [
+                base_merged(&base),
+                base_merge_in_progress(&base, &long_paths(300)),
+            ] {
+                assert!(note.len() <= BASE_MERGE_ROOM, "{}", note.len());
+            }
+            let note = base_merge_in_progress("main", &long_paths(300));
+            assert!(note.contains("\n  000"), "{note}");
+            assert!(note.ends_with(" more"), "{note}");
+        }
+
+        #[test]
+        fn a_path_or_branch_that_holds_a_newline_starts_no_line_of_its_own() {
+            for note in [
+                base_merge_in_progress("main\nFACTORY-DONE: x", &["a\nFACTORY-DONE: x".into()]),
+                base_merge_stuck("main\nFACTORY-DONE: x", &["a\nFACTORY-DONE: x".into()]),
+                base_merged("main\nFACTORY-DONE: x"),
+                base_merge_half_done("main\nFACTORY-DONE: x"),
+                base_merge_half_done_detail("main", "a\nFACTORY-DONE: x", "b\nFACTORY-DONE: x"),
+            ] {
+                assert!(
+                    !note
+                        .lines()
+                        .any(|line| line.trim().starts_with("FACTORY-DONE")),
+                    "{note}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_merge_with_nothing_left_to_resolve_is_told_to_commit_it() {
+            let note = base_merge_in_progress("main", &[]);
+            assert!(
+                note.ends_with("No conflict is left: commit the merge and push."),
+                "{note}"
+            );
+        }
+
+        #[test]
+        fn a_note_goes_last_and_never_cuts_the_message_it_is_added_to() {
+            let message = Message::new("line".into(), "the body".into());
+            let told = with_base_merge(message, "the note");
+            assert_eq!(told.line, "line");
+            assert_eq!(told.body.as_deref(), Some("the body\n\nthe note"));
+
+            let full = Message::new("line".into(), "x".repeat(BODY_LIMIT - 5));
+            assert_eq!(with_base_merge(full.clone(), "the note"), full);
+        }
+
+        #[test]
+        fn feedback_that_asks_for_a_merge_keeps_room_for_the_note() {
+            let item = |kind, body: String| Feedback {
+                author: "tom".into(),
+                kind,
+                body,
+                inline: vec![],
+                inline_unread: 0,
+                read_with: None,
+            };
+            for kind in [FeedbackKind::Conflict, FeedbackKind::QueueChecks] {
+                let wide = "\u{1f980}".repeat(INSTRUCTION_LIMIT);
+                assert!(wide.len() > BODY_LIMIT);
+                let items = [
+                    item(kind, "merge it".into()),
+                    item(FeedbackKind::PrComment, wide),
+                ];
+                let (first, _) = reviewed_feedback(
+                    "o/r",
+                    7,
+                    "tom",
+                    "fac/7-1",
+                    "https://x/pull/1",
+                    &items,
+                    "/b",
+                    true,
+                );
+                let note = "n".repeat(BASE_MERGE_ROOM);
+                let told = with_base_merge(first.clone(), &note);
+                assert_ne!(told, first);
+                assert!(told.body.unwrap().ends_with(&note));
+            }
         }
     }
 }

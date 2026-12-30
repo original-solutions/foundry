@@ -1476,7 +1476,11 @@ pub(in crate::factory::runs::gating::tests) mod a_failure_owed_to_a_session_that
         go(rig, run)
     }
 
-    fn show_resumed(rig: &mut Rig, run: &RunId, resumed: Option<SessionState>) {
+    pub(in crate::factory::runs::gating::tests) fn show_resumed(
+        rig: &mut Rig,
+        run: &RunId,
+        resumed: Option<SessionState>,
+    ) {
         let mut view = gate_machine(StoreView::builder())
             .session(session_record(
                 builder(),
@@ -1689,7 +1693,8 @@ pub(in crate::factory::runs::gating::tests) mod a_failure_owed_to_a_session_that
             );
             assert!(reason.contains("gate attempt 1"), "{reason}");
             assert_eq!(interruptions(&rig, &run), 0);
-            let owed = unsent_failure(&rig.ctx(), &run, &rig.events(&run))
+            let owed = Owing::unsent(&rig.ctx(), &run, &rig.events(&run))
+                .failure(None, None)
                 .unwrap()
                 .expect("the failure the stuck run could not send");
             assert!(owed.line.contains(BODY_PATH), "{owed:?}");

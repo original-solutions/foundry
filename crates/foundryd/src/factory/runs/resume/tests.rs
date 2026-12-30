@@ -7499,7 +7499,9 @@ mod each_run_as_its_own_hosts_login {
     }
 
     fn body(rig: &Rig, run: &RunId, seen: &Seen, branch: Option<&str>) -> String {
-        launch_message(&rig.ctx(), run, &[], seen, branch)
+        let ctx = rig.ctx();
+        let owing = gating::Owing::to_a_resume(&ctx, run, &[]);
+        launch_message(&ctx, run, &[], seen, branch, &owing, None)
             .unwrap()
             .body
             .unwrap()

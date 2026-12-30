@@ -2,8 +2,8 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{
-    Anchor, CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message,
-    gone, interrupted_since, resumed, sent_unrecorded,
+    Anchor, CONFIG_DIFFERS, Gate, GateStep, Kind, Log, Needed, SESSION_ENDED, attempts, base_merge,
+    can_take_a_message, gone, interrupted_since, resumed, sent_unrecorded,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
@@ -337,6 +337,25 @@ impl Gate<'_, '_> {
         Ok(gate::config_differs(&default_text, at_head.as_deref()))
     }
 
+    pub(super) fn base_to_merge(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        kind: Kind,
+        pull: &PullRequest,
+    ) -> Option<Needed> {
+        let needed = match kind {
+            Kind::Conflict | Kind::Checks => true,
+            Kind::Review | Kind::Receipt => log.conflict_stands(attempt, pull),
+            Kind::Command => false,
+        };
+        needed.then(|| Needed {
+            base: self.base(seen).to_owned(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn failure_message(
         &self,
         seen: &Seen,
@@ -345,6 +364,7 @@ impl Gate<'_, '_> {
         kind: Kind,
         pull: &PullRequest,
         room: Option<usize>,
+        merged: Option<&str>,
     ) -> Result<Message, RunError> {
         let note = self.config_note(seen, log, attempt, kind, pull)?;
         let reader = match room {
@@ -356,6 +376,7 @@ impl Gate<'_, '_> {
             Some(room) => room,
             None => BODY_LIMIT,
         };
+        let room = merged.map_or(room, |merged| room.saturating_sub(merged.len() + 2));
         let conflict = (matches!(kind, Kind::Review | Kind::Receipt)
             && log.conflict_stands(attempt, pull))
         .then(|| messages::merge_conflict_text_for(reader, self.base(seen), &[]));
@@ -405,11 +426,15 @@ impl Gate<'_, '_> {
         } else {
             conflict
         };
-        Ok(match after {
+        let message = match after {
             Some(after) => Message::new(
                 message.line,
                 format!("{}\n\n{after}", message.body.unwrap_or_default()),
             ),
+            None => message,
+        };
+        Ok(match merged {
+            Some(merged) => messages::with_base_merge(message, merged),
             None => message,
         })
     }
@@ -593,7 +618,16 @@ impl Gate<'_, '_> {
             .tracker()?
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
-        let message = self.failure_message(&seen, &log, attempt, kind, &pull, None)?;
+        let needed = self.base_to_merge(&seen, &log, attempt, kind, &pull);
+        let merged = match self.build_workspace(&seen)? {
+            Some(workspace) => match base_merge::merge(self.ctx, workspace, needed.as_ref())? {
+                Ok(merged) => merged,
+                Err(stop) => return self.stuck(StuckCode::SessionStuck, stop),
+            },
+            None => None,
+        };
+        let message =
+            self.failure_message(&seen, &log, attempt, kind, &pull, None, merged.as_deref())?;
         self.deliver(&seen, attempt, ordinal, message, back)
     }
 

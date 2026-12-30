@@ -1919,6 +1919,8 @@ fn launch_message(
     events: &[RunEvent],
     seen: &Seen,
     branch: Option<&str>,
+    owing: &gating::Owing<'_, '_>,
+    merged: Option<&str>,
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
@@ -1938,7 +1940,7 @@ fn launch_message(
     );
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
-    Ok(match gating::owed_failure(ctx, run, events, room)? {
+    Ok(match owing.failure(Some(room), merged)? {
         Some(failure) => messages::with_gate_failure(launch, failure),
         None => launch,
     })
@@ -2296,6 +2298,7 @@ fn owed_resume(
         }
         (None, None) => return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k })),
     };
+    let owing = gating::Owing::to_a_resume(ctx, run, events);
     let step = round::carry_on(
         ctx,
         run,
@@ -2315,7 +2318,8 @@ fn owed_resume(
             no_approval: NoApproval::Invalid,
             with_launch: gate_failure_unsent_back(events).map(sent_back),
         },
-        || launch_message(ctx, run, events, seen, branch),
+        || owing.base_merge(),
+        |merged| launch_message(ctx, run, events, seen, branch, &owing, merged),
     )?;
     resume_step(ctx, run, at, k, step)
 }
@@ -2359,9 +2363,26 @@ fn resend_first(
     if interruption.resumes != round.k {
         return skipped(run, "has no resume to carry on");
     }
-    let step = round::resend(ctx, run, RoundKind::Resume, round.k, thread, || {
-        launch_message(ctx, run, events, seen, interruption.branch.as_deref())
-    })?;
+    let owing = gating::Owing::to_a_resume(ctx, run, events);
+    let step = round::resend(
+        ctx,
+        run,
+        RoundKind::Resume,
+        round.k,
+        (thread, old_workspace(seen)?),
+        || owing.base_merge(),
+        |merged| {
+            launch_message(
+                ctx,
+                run,
+                events,
+                seen,
+                interruption.branch.as_deref(),
+                &owing,
+                merged,
+            )
+        },
+    )?;
     resume_step(ctx, run, at, round.k, step)
 }
 

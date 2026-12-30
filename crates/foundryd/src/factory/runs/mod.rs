@@ -31,6 +31,7 @@
 
 pub mod activity;
 pub mod answering;
+mod base_merge;
 mod binding;
 pub mod building;
 mod calls;
