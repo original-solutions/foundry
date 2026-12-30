@@ -61,6 +61,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
    - The rows under **Disabled** on the same page. They name no machine, and a disabled sign-in or key is still stored on each machine it was added to. Write down every disabled sign-in, key and endpoint, unless you know this machine never had it. Do not press **Enable** to find out: that lets new starts, the factory's included, use it.
    - Accounts removed from Foundry earlier, which no page lists. **Remove** leaves a sign-in's login on the machine's disk, and an offline machine keeps a removed key until it next joins. Write down each one the machine had, unless it was already ended or revoked with its vendor.
    - Grok accounts removed earlier, which no page lists either. Each one's folder and sign-in stay on the machine. Write down each one the machine had, unless its login was already ended with xAI.
+   - An API key or another sign-in command that someone put in the `config.toml` of a Grok account's folder, a removed account's included, or of `~/.grok`. Foundry does not show it. The account folders are under `accounts` in the machine's Foundry data directory. If you no longer trust what the machine shows you, ask whoever set the account up.
    - Whether the machine is signed in to Antigravity: its row under **Antigravity** on the same page. If it says **Not known yet**, or the machine is offline, write it down as signed in.
    - Logins the machine's own user has outside Foundry, which Foundry may not list: Claude Code's default login, `~/.codex`, `~/.grok`, `gh` and SSH keys. Look for them on the machine if you still trust what it shows you, and otherwise write down each one you know was set up there.
 2. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and, on every machine on `issued` or `issued or static`, raises "Removed machine not revoked at the gateway". A machine on the static key raises nothing, so on a fleet with none reading the pool, don't wait for the item.
@@ -71,7 +72,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
    If your list has the **Notification webhook**, make a new address at the service that receives it, **Replace** it on every machine that holds it, and delete the old one there. Anyone who has the old address can post to it.
 6. Do [A provider key or an endpoint](#a-provider-key-or-an-endpoint) for each key and endpoint on your list, the disabled and removed ones included.
    Do [A Claude or Codex sign-in](#a-claude-or-codex-sign-in) for each Claude and Codex sign-in on your list, the disabled and removed ones included, and for the user's own Claude Code and Codex logins.
-   Do [A Grok sign-in](#a-grok-sign-in) for each Grok account on your list, the removed ones included, and for the user's own login in `~/.grok`.
+   Do [A Grok sign-in](#a-grok-sign-in) for each Grok account on your list, the removed ones included, and for the user's own login in `~/.grok`. Its step 1 also covers each key or sign-in command you found in a `config.toml`.
    Do [The Antigravity sign-in](#the-antigravity-sign-in) if the machine is on your list as signed in to Antigravity.
    Revoke any other login of that user, such as `gh` or an SSH key, with the service it opens.
 7. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
@@ -114,13 +115,14 @@ Record: how many sign-ins, how many machines, and the time from step 1 to the la
 A Grok sign-in is a login that `grok login` made, and it stays in the account's folder on its machine ([grok.md](../specs/grok.md), GK1 and GK10). Foundry cannot end it. A Grok account belongs to one machine and has no **Disable**, so no other machine needs a step for it. The same plan on another machine is a separate account there, with its own row. For each one:
 
 1. **End the login with xAI**, signed in there as that account. This is the step that stops it. If you cannot tell the suspect machine's login from the others, end all of that account's logins. Any other machine signed in to the same plan then needs step 4 for its own account.
+   Ending the login does not stop an API key, or what another sign-in command uses, in the `config.toml` of the account's folder ([Grok](../guide/settings.md#grok)). If the file has one, revoke that credential too, with whoever issued it, and take it out of the file before step 4.
    Record: the time.
 2. **End the sessions running on the account.** A running Grok goes on answering after its sign-in is gone. If you already removed the machine from the fleet, end them on the machine itself.
    Record: how many sessions.
 3. **Remove the account.** On its row press **Remove**, then **Remove** in the dialog. This only stops Foundry using it: the folder stays on the machine, with its sign-in in it. An account you removed earlier, or one on a machine you removed from the fleet, has no row, so there is nothing to press.
 4. **Sign in again** on that machine, if it still needs the account: **Add account**, **Grok**, with the same **Label**. The account comes back with its folder and its conversations. If you wiped the machine's Foundry data directory, the folder went with it, and this makes a new account.
 
-For the user's own login in `~/.grok`, do step 1, then end any `grok` that user has running. Foundry does not use that login, so it has no row and no sessions in Foundry. To use it again, run `grok login` there as that user.
+For the user's own login in `~/.grok`, do step 1, the check of its `config.toml` included, then end any `grok` that user has running. Foundry does not use that login, so it has no row and no sessions in Foundry. To use it again, run `grok login --oauth` there as that user, or `grok login --device-auth` if the machine's browser is not yours. A bare `grok login` can open Cursor's page instead.
 
 Record: how many sign-ins, and the time from step 1 to the last sign-in.
 
@@ -130,12 +132,13 @@ A machine has one Antigravity login: the Google account that `agy` is signed in 
 
 1. **End the login with Google**, signed in there as that account. This is the step that stops it.
    Record: the time.
-2. **Log out on the machine.** Type `/logout` in an Antigravity session there, or in `agy` run there as the user `foundryd` runs as.
+2. **Log out on the machine.** Type `/logout` in an Antigravity session there, or in `agy` run there as the user `foundryd` runs as. On Linux without a keyring, start it as `SSH_CONNECTION=1 agy`: without that variable `agy` does not read its sign-in, so `/logout` has nothing to end.
 3. **Check that it is signed out.** As that same user, run `agy login --status`. Exit code 1 is signed out, 0 is signed in, and any other code does not tell you. The command prints the account's email address, so do not paste its output anywhere public.
    On Linux run it a second time as `SSH_CONNECTION=1 agy login --status`: without a keyring, `agy` reads its sign-in only with that variable set, so the machine is signed out only when both exit with 1. If you are on the machine over SSH, the variable is already set, so make the first run `env -u SSH_CONNECTION agy login --status`.
-   The machine's status under **Settings → AI accounts → Antigravity** follows within about 5 minutes.
+   If a run exits with 0, do step 2 again with `agy` started the way that run was, with or without the variable, and then check again.
+   The machine's status under **Settings → AI accounts → Antigravity** follows within about 5 minutes. A machine you removed from the fleet has no row there, so go by the exit codes.
    Record: the exit code of each run.
-4. **Sign in again** there, if the machine still needs it: press **Sign in** on its row ([Antigravity](../guide/settings.md#antigravity)). This is also the login that user's own `agy` then uses.
+4. **Sign in again** there, if the machine still needs it: press **Sign in** on its row ([Antigravity](../guide/settings.md#antigravity)). A machine you removed from the fleet has a row again once it has joined again. This is also the login that user's own `agy` then uses.
 
 Record: how many machines, and the time from step 1 to the last sign-in.
 
