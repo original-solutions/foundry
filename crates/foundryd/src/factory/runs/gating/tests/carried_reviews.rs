@@ -391,9 +391,7 @@ mod a_round_that_did_more {
     fn because_an_instructors_words_reached_the_session_is_reviewed() {
         let words = [
             Reached::Step("body-edit-forwarded 2126-10-04T11:00:00Z"),
-            Reached::Event(Event::CommentForwarded {
-                comment_id: "31".into(),
-            }),
+            Reached::Comment("31"),
             Reached::Step("send-intent forward-comment 31 1"),
         ];
         for reached in words {
@@ -448,7 +446,7 @@ mod a_round_that_did_more {
 
     enum Reached {
         Step(&'static str),
-        Event(Event),
+        Comment(&'static str),
     }
 
     impl Reached {
@@ -458,7 +456,12 @@ mod a_round_that_did_more {
                     assert!(!matches!(Step::parse(step), Step::Unknown(_)), "{step}");
                     flow.rig.step(&flow.run, step);
                 }
-                Self::Event(event) => flow.rig.write(&flow.run, event.clone()),
+                Self::Comment(id) => flow.rig.write(
+                    &flow.run,
+                    Event::CommentForwarded {
+                        comment_id: (*id).into(),
+                    },
+                ),
             }
         }
     }
