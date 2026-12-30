@@ -17247,6 +17247,35 @@ mod council_review_routes {
                 })
             );
         }
+
+        #[tokio::test]
+        async fn a_result_kept_in_memory_is_held_to_the_same_size() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = parked(dir.path());
+            let read = async |outcome: Value| {
+                let size = outcome.to_string().len();
+                let kept = serde_json::from_value(outcome).unwrap();
+                api.councils.hold(id, "9-1-a1", HEAD, kept);
+                let (status, said) =
+                    answer(&api, Worker::CouncilState(id), state("9-1-a1", HEAD)).await;
+                assert_eq!(status, StatusCode::OK);
+                (size, serde_json::from_str::<Value>(&said).unwrap())
+            };
+
+            let (size, said) = read(a_result_of(1, 500)).await;
+            assert!(size < crate::api::carry::CARRIED_FILE, "{size}");
+            assert_eq!(said["state"], "done");
+
+            let (size, said) = read(a_result_of(1, 64 * 1024)).await;
+            assert!(size > crate::api::carry::CARRIED_FILE, "{size}");
+            assert_eq!(
+                said,
+                serde_json::json!({
+                    "state": "could_not_run", "kind": "unprepared",
+                    "reason": "the council's result is too large to read back"
+                })
+            );
+        }
     }
 
     #[tokio::test]

@@ -614,6 +614,18 @@ impl Councils {
         self
     }
 
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub(crate) fn hold(
+        &self,
+        workspace: WorkspaceId,
+        run: &str,
+        head: &str,
+        read: CouncilReviewRead,
+    ) {
+        lock(&self.remembered).insert(workspace, (run.to_owned(), head.to_owned(), read));
+    }
+
     pub(crate) fn has(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
