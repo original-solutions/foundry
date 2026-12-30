@@ -2416,6 +2416,23 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<ProjectId>>"))]
     pub unheard: Vec<ProjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<CliUpdate>>"))]
+    pub cli_updates: Vec<CliUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CliUpdate {
+    pub provider: Provider,
+    pub installed: String,
+    pub latest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3563,6 +3580,7 @@ pub(crate) mod tests {
             hub: None,
             skipped: Vec::new(),
             unheard: Vec::new(),
+            cli_updates: Vec::new(),
         }
     }
 
@@ -4380,6 +4398,7 @@ pub(crate) mod tests {
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
+                cli_updates: Vec::new(),
             }
         );
     }
@@ -4510,6 +4529,7 @@ pub(crate) mod tests {
             assert!(json.get("unheard").is_none(), "{json}");
             let held = MachineHeld {
                 unheard: vec![ProjectId::random()],
+                cli_updates: Vec::new(),
                 ..MachineHeld::default()
             };
             let json = serde_json::to_string(&held).unwrap();
@@ -4639,6 +4659,62 @@ pub(crate) mod tests {
                 serde_json::to_value(&held).unwrap()["sandbox_reason"],
                 "a link"
             );
+        }
+    }
+
+    mod held_cli_updates {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_cli_updates_parses_and_leaves_them_out() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(held.cli_updates.is_empty());
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json.get("cli_updates").is_none(), "{json}");
+        }
+
+        #[test]
+        fn an_update_waiting_is_written_without_running_or_failed() {
+            let json = r#"{"provider":"codex","installed":"0.179.0","latest":"0.180.0"}"#;
+            let update: CliUpdate = serde_json::from_str(json).unwrap();
+            assert_eq!(
+                update,
+                CliUpdate {
+                    provider: Provider::Codex,
+                    installed: "0.179.0".into(),
+                    latest: "0.180.0".into(),
+                    running: false,
+                    failed: None,
+                }
+            );
+            assert_eq!(serde_json::to_string(&update).unwrap(), json);
+        }
+
+        #[test]
+        fn a_running_and_a_failed_update_round_trip() {
+            let held = MachineHeld {
+                cli_updates: vec![
+                    CliUpdate {
+                        provider: Provider::Claude,
+                        installed: "2.1.0".into(),
+                        latest: "2.2.0".into(),
+                        running: true,
+                        failed: None,
+                    },
+                    CliUpdate {
+                        provider: Provider::Grok,
+                        installed: "0.4.0".into(),
+                        latest: "0.5.0".into(),
+                        running: false,
+                        failed: Some("exit 1".into()),
+                    },
+                ],
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["cli_updates"][0]["running"], true);
+            assert_eq!(json["cli_updates"][1]["failed"], "exit 1");
         }
     }
 
