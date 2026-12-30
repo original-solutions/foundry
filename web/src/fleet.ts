@@ -1,4 +1,4 @@
-import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord, Provider } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
@@ -349,6 +349,9 @@ export const rankedMachines = <M extends Pick<MachineView, "rank">>(machines: re
 
 export const waitingReleases = (machines: readonly MachineView[]): { machine: MachineView; tag: string }[] =>
   machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));
+
+export const waitingCliUpdates = (machines: readonly MachineView[], held: Record<string, MachineHeld>): { machine: MachineView; update: CliUpdate }[] =>
+  machines.flatMap((m) => (m.listed ? (held[m.id]?.cli_updates ?? []).filter((u) => u.provider !== "unknown").map((update) => ({ machine: m, update })) : []));
 
 export const sameFacts = (a: SampleFacts, b: SampleFacts): boolean => a.version === b.version && a.update_ready === b.update_ready && a.update_refused === b.update_refused;
 

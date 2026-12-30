@@ -1256,7 +1256,8 @@ describe("machine pause", () => {
       expect(screen.queryByRole("region", { name: "Update" })).toBeNull();
       cleanup();
       await show(OTHER, { given: { ...limited, machines: limited.machines.filter((m) => m.id !== OTHER) }, held: { [OTHER]: waiting } });
-      expect(screen.getByRole("heading", { name: "laptop" })).toBeDefined();
+      expect(screen.getByRole("heading", { name: OTHER })).toBeDefined();
+      expect(screen.getByRole("region", { name: "New work" })).toBeDefined();
       expect(screen.queryByRole("region", { name: "Update" })).toBeNull();
     });
 
