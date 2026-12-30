@@ -1759,9 +1759,11 @@ pub(crate) mod tests {
                 assert!(!closed(&files, &machinery.program.join("codex")));
                 assert_ne!(files.get(text(&codex)), Some(&"read"));
             }
-            let listed = machinery.files();
-            if cfg!(target_os = "linux") {
-                assert!(closed(&listed, &codex.join("config.toml")));
+            let patterned = closed_beside_the_granted(machinery.named()).unwrap();
+            for files in [machinery.files(), patterned] {
+                for name in ["config.toml", "sessions/x", "made-later"] {
+                    assert!(closed(&files, &codex.join(name)), "{name}");
+                }
             }
         }
 
@@ -1888,6 +1890,30 @@ pub(crate) mod tests {
                         "0d13a729-1197-4cbf-8ace-8bb5c52ce44f",
                     ],
                 );
+            }
+
+            #[test]
+            fn a_program_under_dot_codex_opens_nothing_beside_it() {
+                let codex = "/h/.codex";
+                let files = ruled(
+                    &["/h/.codex/packages/standalone"],
+                    &[codex, "/h/.codex/auth.json"],
+                );
+
+                assert!(!files.contains_key(codex));
+                for name in [
+                    "auth.json",
+                    "config.toml",
+                    "sessions/x",
+                    "pack",
+                    "packages/other",
+                    "packages/standalone-2",
+                    "made-later",
+                ] {
+                    assert!(closed(&files, &Path::new(codex).join(name)), "{name}");
+                }
+                let program = Path::new(codex).join("packages/standalone/codex");
+                assert!(!closed(&files, &program));
             }
 
             #[test]
