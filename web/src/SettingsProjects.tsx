@@ -603,72 +603,70 @@ function VimsBlock({ project: p, savedHost, draft, status }: { project: Project;
   const idle = status?.idle;
   const noteFor = (key: string) => <ProjectNote projectId={p.id} keys={[key]} draft={draft} />;
   return (
-    <tr>
-      <td colSpan={7} className="px-3 pb-3">
-        <div data-testid="vims-block" className="mt-1 border-t border-(--set-border) pt-3">
-          <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Vims</h4>
-          {idle && <p className="mt-2 text-xs text-(--set-warn)">{`Idle: ${localTimes(idle)}`}</p>}
-          <Row
-            label="Overflow to Vims"
-            help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
-            htmlFor={`${id}-${p.id}-vims`}
-            changed={isChanged(keyVims(p.id))}
-            stale={isStale(keyVims(p.id))}
-            note={
-              <>
-                {finishing > 0 && <p className="mt-1 text-xs text-(--set-muted)">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
-                {noteFor(keyVims(p.id))}
-                {listRuns && <UnendedRuns runs={unended} />}
-                <LockedReason reason={hostReason} />
-              </>
-            }
-          >
-            <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} disabled={!hostAccess.editable} onChange={(next) => set(p.id, keyVims(p.id), next)} />
-          </Row>
-          <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={
-              <>
-                {noteFor(keyTemplate(p.id))}
-                <LockedReason reason={hostReason} />
-              </>
-            }
-          >
-            <SettingInput
-              id={`${id}-${p.id}-template`}
-              aria-label={`Vims template for ${p.name}`}
-              value={String(values[keyTemplate(p.id)])}
-              disabled={!hostAccess.editable}
-              onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
-            />
-          </Row>
-          <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
-              <>
-                {noteFor(keyGate(p.id))}
-                <LockedReason reason={hostReason} />
-              </>
-            }
-          >
-            <SettingInput
-              id={`${id}-${p.id}-gate`}
-              aria-label={`Vims gate template for ${p.name}`}
-              value={String(values[keyGate(p.id)])}
-              disabled={!hostAccess.editable}
-              onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
-            />
-          </Row>
-          <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-(--set-err)">{note.message}</p>}>
-            {savedHost.login === "" ? (
-              <span data-testid="vims-login" className="text-xs text-(--set-dim)">
-                written when Overflow to Vims is turned on
-              </span>
-            ) : (
-              <span data-testid="vims-login" className="font-mono text-sm text-(--set-text)">
-                {savedHost.login}
-              </span>
-            )}
-          </Row>
-        </div>
-      </td>
-    </tr>
+    <div className="px-3 pb-3">
+      <div data-testid="vims-block" className="mt-1 border-t border-(--set-border) pt-3">
+        <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Vims</h4>
+        {idle && <p className="mt-2 text-xs text-(--set-warn)">{`Idle: ${localTimes(idle)}`}</p>}
+        <Row
+          label="Overflow to Vims"
+          help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
+          htmlFor={`${id}-${p.id}-vims`}
+          changed={isChanged(keyVims(p.id))}
+          stale={isStale(keyVims(p.id))}
+          note={
+            <>
+              {finishing > 0 && <p className="mt-1 text-xs text-(--set-muted)">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
+              {noteFor(keyVims(p.id))}
+              {listRuns && <UnendedRuns runs={unended} />}
+              <LockedReason reason={hostReason} />
+            </>
+          }
+        >
+          <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} disabled={!hostAccess.editable} onChange={(next) => set(p.id, keyVims(p.id), next)} />
+        </Row>
+        <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={
+            <>
+              {noteFor(keyTemplate(p.id))}
+              <LockedReason reason={hostReason} />
+            </>
+          }
+        >
+          <SettingInput
+            id={`${id}-${p.id}-template`}
+            aria-label={`Vims template for ${p.name}`}
+            value={String(values[keyTemplate(p.id)])}
+            disabled={!hostAccess.editable}
+            onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
+          />
+        </Row>
+        <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
+            <>
+              {noteFor(keyGate(p.id))}
+              <LockedReason reason={hostReason} />
+            </>
+          }
+        >
+          <SettingInput
+            id={`${id}-${p.id}-gate`}
+            aria-label={`Vims gate template for ${p.name}`}
+            value={String(values[keyGate(p.id)])}
+            disabled={!hostAccess.editable}
+            onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
+          />
+        </Row>
+        <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-(--set-err)">{note.message}</p>}>
+          {savedHost.login === "" ? (
+            <span data-testid="vims-login" className="text-xs text-(--set-dim)">
+              written when Overflow to Vims is turned on
+            </span>
+          ) : (
+            <span data-testid="vims-login" className="font-mono text-sm text-(--set-text)">
+              {savedHost.login}
+            </span>
+          )}
+        </Row>
+      </div>
+    </div>
   );
 }
 
@@ -754,7 +752,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
         <InfoIcon className="text-(--set-dim)" />
         {`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}
       </p>
-      <table className="w-full table-fixed border-collapse border-t border-(--set-border) text-left text-sm">
+      <table aria-label={`Runs for ${p.name}`} className="w-full table-fixed border-collapse border-t border-(--set-border) text-left text-sm">
         <colgroup className="@max-3xl:hidden">
           <col className="w-6" />
           <col />
@@ -764,73 +762,87 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
           <col className="w-36" />
           <col className="w-28" />
         </colgroup>
-        <tbody className="@max-3xl:block [&>tr]:@max-3xl:w-full [&>tr:not([data-child])]:@max-3xl:block [&>tr:not([data-child])>td]:@max-3xl:block">
+        {hasRuns(status) && (
+          <thead className="text-[13px] text-(--set-muted) @max-3xl:hidden">
+            <tr className="border-b border-(--set-border)">
+              <td />
+              <th scope="col" className="py-3 pr-3 pl-4 font-medium">
+                Run
+              </th>
+              {["Where", "Step", "Time", "Pull request"].map((column) => (
+                <th key={column} scope="col" className="px-3 py-3 font-medium">
+                  {column}
+                </th>
+              ))}
+              <th scope="col" className="px-3 py-3 text-right font-medium">
+                Workspace
+              </th>
+            </tr>
+          </thead>
+        )}
+        <tbody className="@max-3xl:block [&>tr]:@max-3xl:w-full">
           <ChildRows status={status} machines={machines} name={nameOf} />
-          {saved && (
-            <tr>
-              <td colSpan={7} className="px-5 pb-3">
-                <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
-                  <SettingInput
-                    id={`${id}-${p.id}-director`}
-                    aria-label={`Director login for ${p.name}`}
-                    value={String(values[keyDirector(p.id)])}
-                    disabled={!factoryAccess.editable}
-                    onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
-                  />
-                  {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
-                </Row>
-              </td>
-            </tr>
-          )}
-          {saved && (
-            <tr>
-              <td colSpan={7} className="px-3 pb-3">
-                <Row
-                  label="Allowed machines"
-                  help={HELP.machines}
-                  changed={isChanged(keyMachines(p.id))}
-                  stale={isStale(keyMachines(p.id))}
-                  note={
-                    <>
-                      {noteFor(keyMachines(p.id))}
-                      <LockedReason reason={factoryReason} />
-                    </>
-                  }
-                >
-                  <AllowedMachines
-                    label={`Allowed machines for ${p.name}`}
-                    choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
-                    chosen={splitIds(values[keyMachines(p.id)])}
-                    line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
-                    disabled={!factoryAccess.editable}
-                    onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
-                  />
-                </Row>
-              </td>
-            </tr>
-          )}
-          {saved && savedHost && <VimsBlock project={p} savedHost={savedHost} draft={draft} status={status} />}
-          {saved && (
-            <MergeQueueBlock
-              project={p}
-              stored={saved.merge_queue ?? "off"}
-              mode={String(values[keyMergeQueue(p.id)])}
-              releaseManager={values[keyReleaseManager(p.id)] === true}
-              locked={factoryReason}
-              marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
-              noteFor={noteFor}
-              onChange={(key, value) => set(p.id, key, value)}
-            />
-          )}
-          {onGithub(p.repo) && (
-            <tr>
-              <td colSpan={7} className="px-3 pb-3">
-                <FactoryConfigBlock project={p} own={saved} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
-              </td>
-            </tr>
-          )}
         </tbody>
       </table>
+      <div className="text-sm">
+        {saved && (
+          <div className="px-5 pb-3">
+            <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
+              <SettingInput
+                id={`${id}-${p.id}-director`}
+                aria-label={`Director login for ${p.name}`}
+                value={String(values[keyDirector(p.id)])}
+                disabled={!factoryAccess.editable}
+                onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
+              />
+              {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
+            </Row>
+          </div>
+        )}
+        {saved && (
+          <div className="px-3 pb-3">
+            <Row
+              label="Allowed machines"
+              help={HELP.machines}
+              changed={isChanged(keyMachines(p.id))}
+              stale={isStale(keyMachines(p.id))}
+              note={
+                <>
+                  {noteFor(keyMachines(p.id))}
+                  <LockedReason reason={factoryReason} />
+                </>
+              }
+            >
+              <AllowedMachines
+                label={`Allowed machines for ${p.name}`}
+                choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
+                chosen={splitIds(values[keyMachines(p.id)])}
+                line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
+                disabled={!factoryAccess.editable}
+                onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
+              />
+            </Row>
+          </div>
+        )}
+        {saved && savedHost && <VimsBlock project={p} savedHost={savedHost} draft={draft} status={status} />}
+        {saved && (
+          <MergeQueueBlock
+            project={p}
+            stored={saved.merge_queue ?? "off"}
+            mode={String(values[keyMergeQueue(p.id)])}
+            releaseManager={values[keyReleaseManager(p.id)] === true}
+            locked={factoryReason}
+            marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
+            noteFor={noteFor}
+            onChange={(key, value) => set(p.id, key, value)}
+          />
+        )}
+        {onGithub(p.repo) && (
+          <div className="px-3 pb-3">
+            <FactoryConfigBlock project={p} own={saved} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -895,78 +907,74 @@ function MergeQueueBlock({
   if (!gate.open) {
     if (stored === "off") return null;
     return (
-      <tr>
-        <td colSpan={7} className="px-3 pb-3">
-          <Row
-            label="Merges through its queue"
-            help="This build has no merge queue yet. While this is on, Foundry merges none of this project's pull requests."
-            htmlFor={`${id}-stored`}
-            {...marksOf(modeKey)}
-            note={
-              <>
-                {noteFor(modeKey)}
-                <LockedReason reason={locked} />
-              </>
-            }
-          >
-            <Switch id={`${id}-stored`} label={`Merges through its queue for ${project.name}`} checked={mode !== "off"} disabled={locked !== undefined} onChange={(next) => onChange(modeKey, next ? stored : "off")} />
-          </Row>
-        </td>
-      </tr>
+      <div className="px-3 pb-3">
+        <Row
+          label="Merges through its queue"
+          help="This build has no merge queue yet. While this is on, Foundry merges none of this project's pull requests."
+          htmlFor={`${id}-stored`}
+          {...marksOf(modeKey)}
+          note={
+            <>
+              {noteFor(modeKey)}
+              <LockedReason reason={locked} />
+            </>
+          }
+        >
+          <Switch id={`${id}-stored`} label={`Merges through its queue for ${project.name}`} checked={mode !== "off"} disabled={locked !== undefined} onChange={(next) => onChange(modeKey, next ? stored : "off")} />
+        </Row>
+      </div>
     );
   }
   const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const managerKey = keyReleaseManager(project.id);
   return (
-    <tr>
-      <td colSpan={7} className="px-3 pb-3">
-        <div data-testid="merge-queue-block" className="mt-1 border-t border-(--set-border) pt-3">
-          <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Merge queue</h4>
-          <Row
-            label="Mode"
-            help="When I press: only a person's press adds a pull request to the queue. Automatic: a pull request that passed its gate and its review joins by itself."
-            htmlFor={`${id}-mode`}
-            {...marksOf(modeKey)}
-            note={
-              <>
-                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-(--set-warn)">Waits for {gate.waits_for.join(", ")} to update.</p>}
-                {gate.refused !== "" && <p className="mt-1 text-xs text-(--set-warn)">{gate.refused}</p>}
-                {mode === "auto" && (
-                  <p className="mt-1 text-xs text-(--set-muted)">
-                    Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.
-                  </p>
-                )}
-                {noteFor(modeKey)}
-                <LockedReason reason={locked} />
-              </>
-            }
-          >
-            <SettingSelect
-              id={`${id}-mode`}
-              aria-label={`Merge queue for ${project.name}`}
-              value={mode}
-              disabled={locked !== undefined}
-              onChange={(e) => onChange(modeKey, e.target.value)}
-              options={MERGE_QUEUES.map((o) => ({ ...o, disabled: onlyOff && o.value !== "off" }))}
-            />
-          </Row>
-          <Row
-            label="Release Manager orders the queue"
-            help="The Release Manager decides the order of the pull requests that wait. Off leaves the order to the queue's rules."
-            htmlFor={`${id}-manager`}
-            {...marksOf(managerKey)}
-            note={
-              <>
-                {noteFor(managerKey)}
-                <LockedReason reason={locked} />
-              </>
-            }
-          >
-            <Switch id={`${id}-manager`} label={`Release Manager orders the queue for ${project.name}`} checked={releaseManager} disabled={locked !== undefined} onChange={(next) => onChange(managerKey, next)} />
-          </Row>
-        </div>
-      </td>
-    </tr>
+    <div className="px-3 pb-3">
+      <div data-testid="merge-queue-block" className="mt-1 border-t border-(--set-border) pt-3">
+        <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Merge queue</h4>
+        <Row
+          label="Mode"
+          help="When I press: only a person's press adds a pull request to the queue. Automatic: a pull request that passed its gate and its review joins by itself."
+          htmlFor={`${id}-mode`}
+          {...marksOf(modeKey)}
+          note={
+            <>
+              {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-(--set-warn)">Waits for {gate.waits_for.join(", ")} to update.</p>}
+              {gate.refused !== "" && <p className="mt-1 text-xs text-(--set-warn)">{gate.refused}</p>}
+              {mode === "auto" && (
+                <p className="mt-1 text-xs text-(--set-muted)">
+                  Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.
+                </p>
+              )}
+              {noteFor(modeKey)}
+              <LockedReason reason={locked} />
+            </>
+          }
+        >
+          <SettingSelect
+            id={`${id}-mode`}
+            aria-label={`Merge queue for ${project.name}`}
+            value={mode}
+            disabled={locked !== undefined}
+            onChange={(e) => onChange(modeKey, e.target.value)}
+            options={MERGE_QUEUES.map((o) => ({ ...o, disabled: onlyOff && o.value !== "off" }))}
+          />
+        </Row>
+        <Row
+          label="Release Manager orders the queue"
+          help="The Release Manager decides the order of the pull requests that wait. Off leaves the order to the queue's rules."
+          htmlFor={`${id}-manager`}
+          {...marksOf(managerKey)}
+          note={
+            <>
+              {noteFor(managerKey)}
+              <LockedReason reason={locked} />
+            </>
+          }
+        >
+          <Switch id={`${id}-manager`} label={`Release Manager orders the queue for ${project.name}`} checked={releaseManager} disabled={locked !== undefined} onChange={(next) => onChange(managerKey, next)} />
+        </Row>
+      </div>
+    </div>
   );
 }
 
@@ -1228,10 +1236,12 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
   );
 }
 
+const hasRuns = (status: FactoryStatus | undefined) => (status?.runs?.length ?? 0) + (status?.held_up?.length ?? 0) > 0;
+
 function ChildRows({ status, machines, name }: { status: FactoryStatus | undefined; machines: MachineView[]; name: (id: string) => string }) {
   const runs = status?.runs ?? [];
   const held = status?.held_up ?? [];
-  const empty = !status ? "No status yet." : runs.length === 0 && held.length === 0 ? "No runs right now." : undefined;
+  const empty = !status ? "No status yet." : !hasRuns(status) ? "No runs right now." : undefined;
   if (empty) {
     return (
       <tr data-child="" className={childRow}>

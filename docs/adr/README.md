@@ -185,4 +185,5 @@
 - [183. A project can set its own model and effort](0183-a-project-can-set-its-own-model-and-effort.md)
 - [184. The daemon merges a base that changed a closed folder](0184-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
 - [185. Text GitHub shows, hidden secrets and a host record have one owner](0185-text-github-shows-hidden-secrets-and-a-host-record-have-one-owner.md)
+- [186. The web app's files are compressed at build time](0186-the-web-apps-files-are-compressed-at-build-time.md)
 - [187. A lazy part reloads the page only for a newer build](0187-a-lazy-part-reloads-the-page-only-for-a-newer-build.md)
