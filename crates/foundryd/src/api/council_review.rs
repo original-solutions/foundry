@@ -1444,7 +1444,7 @@ pub(crate) mod review_base_fetch {
         async fn with(refusing: bool) -> Gate {
             let dir = tempfile::Builder::new()
                 .prefix("fb")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
             git(&root, &["init", "-q", "--bare", "remote.git"]);
