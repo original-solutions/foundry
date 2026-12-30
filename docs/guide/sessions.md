@@ -120,7 +120,7 @@ What is different from a Claude session:
 - **States.** The session shows **Needs you** when Grok asks you a question, or asks for your approval after you turned asking on. [Session states](#session-states) says when it shows **Ready** while work goes on, and what it misses when a subagent asks for approval.
 - **A usage limit or a failed call.** The session shows **Ready**, and Grok's own message is in the terminal. Foundry has no state for a Grok plan's usage limit.
 - **Skills.** On a machine with a skills hub the dialog says `Grok reads its own skills folders, not this machine's skills hub.`
-- **What does not run on it.** API keys, council seats, factory builds and scheduled tasks do not run on Grok. It runs only on a plan, in a session that you start or resume yourself.
+- **What does not run on it.** API keys, factory builds and scheduled tasks do not run on Grok. It runs only on a plan, in a session that you start or resume yourself, or in a council seat that you set to Grok under [Council](settings.md#council). A council seat has a sandbox and can only read.
 
 ### Try a failed account again
 
@@ -323,7 +323,7 @@ If its workspace was archived, Foundry makes the worktree again from the branch.
 
 A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
 
-An ended council seat that ran on Claude cannot be resumed. An ended seat that ran on Codex is listed like your own sessions, and you resume it here. It comes back as a read-only seat.
+An ended council seat that ran on Claude cannot be resumed. An ended seat that ran on Codex or Grok is listed like your own sessions, and you resume it here. It comes back as a read-only seat.
 
 ### Archive a workspace
 

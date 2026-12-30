@@ -177,3 +177,4 @@
 - [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)
 - [176. Each agent CLI updates itself when a person asks](0176-each-agent-cli-updates-itself-when-a-person-asks.md)
 - [177. A merge queue on Automatic asks nobody](0177-a-merge-queue-on-automatic-asks-nobody.md)
+- [179. A machine's setup does not install sccache](0179-a-machine-setup-does-not-install-sccache.md)
