@@ -219,6 +219,22 @@ pub(crate) fn normalized(held: &SharedSettings, me: MachineId) -> Option<SharedS
     Some(next)
 }
 
+pub(crate) fn seeded(held: &SharedSettings, me: MachineId) -> SharedSettings {
+    let settings = FactorySettings {
+        project_defaults: Some(seeded_defaults(held)),
+        ..held.factory.clone().unwrap_or_default()
+    };
+    let mut next = numbered(held, &Edit::SetFactory { settings }, me);
+    let key = StampKey::Setting(SettingKey::Factory);
+    match held.stamps.get(&key) {
+        Some(at) => next.stamps.insert(key, *at),
+        None => next.stamps.remove(&key),
+    };
+    next.pool_stamp = held.pool_stamp;
+    next.defaults_stamp = held.defaults_stamp;
+    next
+}
+
 pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
     let factory_of = |project: &ProjectId| held.project_factory.get(project);
     let mut counted: Vec<(String, usize)> = Vec::new();
@@ -1062,7 +1078,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     let defaults = [a, b]
         .into_iter()
         .filter_map(|side| defaults_of(side).map(|defaults| (side.defaults_stamp, defaults)))
-        .max_by_key(|(at, _)| *at)
+        .max_by_key(|(at, defaults)| (*at, serde_json::to_string(defaults).unwrap_or_default()))
         .map(|(_, defaults)| defaults);
     let mut out = SharedSettings {
         pool_stamp,

@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, HostRun, IdentityKey, Power, Provider, UnendedRun};
+use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
@@ -121,7 +121,7 @@ use edit_rules::{
 use merge::with_copy;
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, same_settings, stamp};
-use merge::{Value, defaults_of, known, normalized, put, seeded_defaults, vouch, with_copy_among};
+use merge::{Value, defaults_of, known, normalized, put, vouch, with_copy_among};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1370,17 +1370,13 @@ impl Coordinator {
             })
             .await;
         }
-        if !listed_but_offline(&held, me, &online).is_empty() {
+        if held.projects.is_empty() || !listed_but_offline(&held, me, &online).is_empty() {
             return Ok(false);
         }
         on_store(&self.store, move |store| {
             let held = store.settings()?;
             if defaults_of(&held).is_none() {
-                let settings = FactorySettings {
-                    project_defaults: Some(seeded_defaults(&held)),
-                    ..held.factory.clone().unwrap_or_default()
-                };
-                store.apply_settings(numbered(&held, &Edit::SetFactory { settings }, me))?;
+                store.apply_settings(merge::seeded(&held, me))?;
             }
             Ok(true)
         })
@@ -2089,7 +2085,7 @@ mod tests {
         SharedSettings, Stamp, StampKey,
     };
 
-    use super::merge::family_seen;
+    use super::merge::{family_seen, seeded_defaults};
     use super::*;
     use crate::sync::{Conn, Dialer};
     use foundry_proto::hex::Hex;
@@ -11631,9 +11627,8 @@ mod tests {
             {
                 let mut store = lock(&coordinator.store);
                 let held = store.settings().unwrap();
-                let seed = set_defaults(seeded_defaults(&held));
                 store
-                    .apply_settings(numbered(&held, &seed, coordinator.me))
+                    .apply_settings(merge::seeded(&held, coordinator.me))
                     .unwrap();
             }
             (dir, coordinator)
@@ -11979,6 +11974,72 @@ mod tests {
             );
             assert!(coordinator.keep_project_defaults().await.unwrap());
             assert_eq!(coordinator.held().await.unwrap().seq, first.seq);
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_no_projects_seeds_nothing_and_says_what_it_waits_for() {
+            let (_dir, coordinator) = alone();
+            assert!(!coordinator.keep_project_defaults().await.unwrap());
+            assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
+            let made = coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    set_defaults(defaults("bot", true, Priority::Low)),
+                )
+                .await;
+            let Err(CoordinatorError::Conflict { reason, .. }) = made else {
+                panic!("{made:?}");
+            };
+            let why = "they are not set yet, and it sets them once there is a project";
+            assert!(reason.contains(why), "{reason}");
+        }
+
+        #[test]
+        fn a_machine_that_seeded_before_it_joined_changes_nothing_a_person_set_in_the_fleet() {
+            let p = on_github(7, "p");
+            let mut lone = base();
+            lone.projects = vec![on_github(9, "own")];
+            lone.seq = 50;
+            let joiner = merge::seeded(&lone, id(B));
+            let all = factory(&["bot"], true, Priority::High, Follows::ALL);
+            let set = held_with(
+                &[(p.clone(), all.clone())],
+                defaults("bot", true, Priority::High),
+            );
+            let fleet = numbered(
+                &set,
+                &set_fleet(&set, |settings| {
+                    settings.paused = true;
+                    settings.max_runs = 7;
+                }),
+                id(A),
+            );
+            assert!(joiner.seq > fleet.seq);
+            for (first, second) in [(&fleet, &joiner), (&joiner, &fleet)] {
+                let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                let settled = normalized(&met, id(A)).unwrap_or(met);
+                assert_eq!(fleet_of(&settled), fleet_of(&fleet));
+                assert_eq!(factory_of(&settled, &p), all);
+            }
+        }
+
+        #[test]
+        fn two_seedings_that_meet_settle_on_the_same_defaults_from_either_side() {
+            let lone = |n: u128, on: bool| {
+                let p = on_github(n, "p");
+                let mut held = base();
+                held.projects = vec![p.clone()];
+                held.project_factory.insert(
+                    p.id,
+                    factory(&["bot"], on, Priority::Normal, Follows::default()),
+                );
+                merge::seeded(&held, id(n))
+            };
+            let (a, b) = (lone(1, true), lone(2, false));
+            assert_ne!(defaults_of(&a), defaults_of(&b));
+            assert_eq!(defaults_of(&merge(&a, &b)), defaults_of(&merge(&b, &a)));
         }
 
         #[test]
@@ -13870,9 +13931,7 @@ mod tests {
                     let by = if rng.coin() { id(A) } else { id(B) };
                     let project = &projects[rng.below(3) as usize];
                     held = match rng.below(6) {
-                        0 if defaults_of(&held).is_none() => {
-                            numbered(&held, &set_defaults(seeded_defaults(&held)), by)
-                        }
+                        0 if defaults_of(&held).is_none() => merge::seeded(&held, by),
                         0 | 1 => {
                             let set = defaults(rng.login(), rng.coin(), rng.priority());
                             numbered(&held, &set_defaults(set), by)

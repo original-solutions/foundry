@@ -927,7 +927,9 @@ pub(super) fn unseeded_refusal(
         return None;
     }
     let names: Vec<String> = offline.iter().map(|id| held.machine_name(*id)).collect();
-    let why = if names.is_empty() {
+    let why = if held.projects.is_empty() {
+        "they are not set yet, and it sets them once there is a project".to_owned()
+    } else if names.is_empty() {
         "they are not set yet, and it sets them itself within about a minute".to_owned()
     } else {
         format!(

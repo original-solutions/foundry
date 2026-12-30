@@ -1452,6 +1452,42 @@ describe("SettingsProjects: the list and the defaults", () => {
       return { daemon, save, sent: () => posts(daemon.reads).filter((c) => c.url === FLEET || c.url === DEMO) };
     }
 
+    describe("and with Overflow to Vims of that project", () => {
+      const FOUNDRY = "/api/projects/p2/factory";
+      const HOST = "/api/projects/p2/host";
+      const refused = () => json(409, { error: "The coordinator refused the host." });
+      async function overridingLogin(on: boolean) {
+        const own: ProjectFactory = { ...allFollow.p2, logins: ["bot"], login: "bot", follows: { ...following, login: false } };
+        const daemon = fakeDaemon({
+          [`POST ${HOST}`]: refused,
+          [`POST ${FOUNDRY}`]: () => json(200, { factory: own }),
+          [`POST ${FLEET}`]: () => json(200, { settings: seeded({ login: "ops" }) }),
+        });
+        await show({ factory: allFollow, fleetFactory: seeded(), projectHost: { p2: { kind: "vims", on, paused: false, login: "bot", template: "tpl", gate_template: "gate-tpl" } } });
+        fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: "ops" } });
+        await go("foundry");
+        press("foundry", "GitHub login", "Override");
+        fireEvent.click(screen.getByRole("switch", { name: "Overflow to Vims for foundry" }));
+        expect(within(bar()!).getAllByRole("listitem")).toHaveLength(3);
+        fireEvent.click(within(bar()!).getByRole("button", { name: "Save 3 changes" }));
+        await waitFor(() => expect(bar()!.textContent).toContain("The coordinator refused the host."));
+        return posts(daemon.reads).map((c) => c.url);
+      }
+
+      it("sends neither the override nor the default while turning Vims off is refused", async () => {
+        expect(await overridingLogin(true)).toEqual([HOST]);
+        expect(within(bar()!).getAllByRole("listitem")).toHaveLength(3);
+        expect(bar()!.textContent).toContain("The defaults were not saved, as foundry would have followed them: its override was not saved.");
+      });
+
+      it("saves the override and the default when only turning Vims on is refused", async () => {
+        expect(await overridingLogin(false)).toEqual([FOUNDRY, HOST, FLEET]);
+        const left = within(bar()!).getAllByRole("listitem");
+        expect(left).toHaveLength(1);
+        expect(left[0].textContent).toContain("foundry overflow to vims off → on");
+      });
+    });
+
     it("names only what the project already follows, true, when an unrelated setting of it is saved", async () => {
       const { sent } = await drafting(() => type("Director login for demo", "director-bot"), { factory: { ...allFollow, p1: { ...both.p1, follows: { login: true, on: false, priority: true } } } });
       await waitFor(() => expect(sent()).toHaveLength(2));

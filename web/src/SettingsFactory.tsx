@@ -11,7 +11,7 @@ import { CODEX_OPEN, EFFORTS } from "./generated/limits";
 import type { AgentHeldModel } from "./generated/wire";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
-import { button, field } from "./Modal";
+import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -253,7 +253,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
         </Stepper>
       );
     }
-    return <input id={at} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />;
+    return <SettingInput id={at} value={values[key] as string} onChange={(e) => set(key, e.target.value)} {...name} />;
   };
 
   const claims = everyFactoryField.find((def) => def.key === "paused");
