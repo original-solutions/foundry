@@ -761,7 +761,9 @@ pub fn regate(
         GateFailure::Command(failure) => {
             failure_text_within(failure, BODY_LIMIT.saturating_sub(head.len()))
         }
-        GateFailure::Conflict { base, paths } => conflict_text(base, paths, ""),
+        GateFailure::Conflict { base, paths } => {
+            merge_conflict_text_for(Reader::Launch, base, paths)
+        }
     };
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
@@ -1149,10 +1151,20 @@ const MAX_PATH_CHARS: usize = 200;
 /// listed, the rest counted. The base's name comes from the project config and is cleaned and
 /// cut at 200 characters too.
 pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
-    conflict_text(base, paths, &format!(" {CLOSED_FOLDERS}"))
+    merge_conflict_text_for(Reader::LiveSession, base, paths)
 }
 
-fn conflict_text(base: &str, paths: &[String], closed: &str) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    LiveSession,
+    Launch,
+}
+
+pub fn merge_conflict_text_for(reader: Reader, base: &str, paths: &[String]) -> String {
+    let closed = match reader {
+        Reader::LiveSession => format!(" {CLOSED_FOLDERS}"),
+        Reader::Launch => String::new(),
+    };
     let branch = one_line(base, NAME_LIMIT);
     let mut text = format!(
         "The factory gate could not run: this branch conflicts with the base branch {branch}. Merge origin/{branch} into the branch, resolve the conflicts, push, and finish again.{closed}"
@@ -1174,7 +1186,7 @@ fn conflict_text(base: &str, paths: &[String], closed: &str) -> String {
 pub fn resolve_conflicts_text(base: &str) -> String {
     let branch = one_line(base, NAME_LIMIT);
     format!(
-        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch. {CLOSED_FOLDERS}"
+        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch."
     )
 }
 
@@ -1186,7 +1198,7 @@ pub fn queue_checks_text(base: &str, checks: &str, run: Option<&str>) -> String 
         None => String::new(),
     };
     format!(
-        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch. {CLOSED_FOLDERS}"
+        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch."
     )
 }
 
@@ -1200,15 +1212,20 @@ pub enum GateFailure {
 /// The message that sends a gate failure back into the build session: the failure line, and a
 /// body of [`END_WITH_DONE`] then the failure in the runner's words.
 pub fn gate_failed(failure: &GateFailure, body_path: &str) -> Message {
-    gate_failed_within(failure, body_path, BODY_LIMIT)
+    gate_failed_within(Reader::LiveSession, failure, body_path, BODY_LIMIT)
 }
 
-pub fn gate_failed_within(failure: &GateFailure, body_path: &str, room: usize) -> Message {
+pub fn gate_failed_within(
+    reader: Reader,
+    failure: &GateFailure,
+    body_path: &str,
+    room: usize,
+) -> Message {
     let text = match failure {
         GateFailure::Command(failure) => {
             failure_text_within(failure, room.saturating_sub(END_WITH_DONE.len() + 2))
         }
-        GateFailure::Conflict { base, paths } => merge_conflict_text(base, paths),
+        GateFailure::Conflict { base, paths } => merge_conflict_text_for(reader, base, paths),
     };
     Message::new(
         failure_line(body_path),
@@ -2829,18 +2846,21 @@ mod tests {
         use super::*;
 
         #[test]
-        fn each_message_that_asks_for_a_merge_of_the_base_sends_a_closed_file_to_a_person() {
+        fn a_conflict_sent_to_a_live_session_sends_a_closed_file_to_a_person() {
+            let text = merge_conflict_text("main", &[]);
+            assert!(text.ends_with(&format!(" {CLOSED_WORDS}")), "{text}");
+            assert_eq!(text.matches(CLOSED_WORDS).count(), 1, "{text}");
+        }
+
+        #[test]
+        fn a_merge_asked_for_after_a_launch_leaves_a_closed_file_to_the_launch() {
             for text in [
-                merge_conflict_text("main", &[]),
+                merge_conflict_text_for(Reader::Launch, "main", &[]),
                 resolve_conflicts_text("main"),
-                queue_checks_text(
-                    "main",
-                    "rust",
-                    Some("https://github.com/o/r/actions/runs/7"),
-                ),
+                queue_checks_text("main", "rust", None),
             ] {
-                assert!(text.ends_with(&format!(" {CLOSED_WORDS}")), "{text}");
-                assert_eq!(text.matches(CLOSED_WORDS).count(), 1, "{text}");
+                assert!(text.contains("erge origin/main into"), "{text}");
+                assert!(!text.contains("under .claude/"), "{text}");
             }
         }
 
@@ -4911,13 +4931,15 @@ mod tests {
         }
 
         #[test]
-        fn carries_the_launch_then_the_failure_as_the_live_session_would_have_had_it() {
-            let failure = gate_failed(
+        fn carries_the_launch_then_the_failure() {
+            let failure = gate_failed_within(
+                Reader::Launch,
                 &GateFailure::Conflict {
                     base: "main".into(),
                     paths: vec![],
                 },
                 "/body.md",
+                gate_failure_room(&launched()),
             );
             let first = with_gate_failure(launched(), failure.clone());
             assert_eq!(first.line, launched().line);
@@ -4940,7 +4962,12 @@ mod tests {
                 truncated: false,
             });
             let launch = launched();
-            let owed = gate_failed_within(&failure, "/body.md", gate_failure_room(&launch));
+            let owed = gate_failed_within(
+                Reader::Launch,
+                &failure,
+                "/body.md",
+                gate_failure_room(&launch),
+            );
             let body = with_gate_failure(launch, owed).body.unwrap();
             assert!(body.len() <= BODY_LIMIT);
             assert!(body.starts_with(&launched().body.unwrap()));

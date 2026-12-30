@@ -2908,8 +2908,8 @@ mod cleanup {
             ],
             false,
         );
-        let conflict = messages::merge_conflict_text("main", &[]);
-        let fits = |body: &str, room: usize| {
+        let conflict_for = |reader| messages::merge_conflict_text_for(reader, "main", &[]);
+        let fits = |body: &str, room: usize, conflict: String| {
             assert!(body.len() <= room, "{} over {room}", body.len());
             assert!(body.len() + 1100 > room, "{} under {room}", body.len());
             assert!(body.contains(messages::END_WITH_DONE), "{body}");
@@ -2921,7 +2921,11 @@ mod cleanup {
         found_but_not_posted(&flow, read.clone());
         assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
         let body = parallel_review_with_ci::last_send_body(&flow.rig);
-        fits(&body, messages::BODY_LIMIT);
+        fits(
+            &body,
+            messages::BODY_LIMIT,
+            conflict_for(messages::Reader::LiveSession),
+        );
 
         let mut flow = started_after_the_pass();
         found_but_not_posted(&flow, read);
@@ -2945,7 +2949,7 @@ mod cleanup {
             .unwrap()
             .and_then(|message| message.body)
             .expect("the failure is owed");
-            fits(&owed, room);
+            fits(&owed, room, conflict_for(messages::Reader::Launch));
         }
     }
 

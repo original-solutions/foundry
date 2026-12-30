@@ -1353,7 +1353,10 @@ mod posted_findings {
             })
             .collect();
         for (fail, kind) in [(red as fn(&Hub), "checks"), (conflicting, "conflict")] {
-            let today = without_findings(fail);
+            let today = without_findings(fail).replace(
+                &messages::merge_conflict_text("main", &[]),
+                &messages::merge_conflict_text_for(messages::Reader::Launch, "main", &[]),
+            );
             let mut flow = started_while_ci_pending();
             reviewed(
                 &flow,

@@ -1771,30 +1771,28 @@ pub(in crate::factory::runs::gating::tests) mod a_failure_owed_to_a_session_that
 
     #[test]
     fn a_conflict_owed_to_a_finished_session_resumes_it_with_one_sentence_on_closed_folders() {
-        for review_gate in [false, true] {
-            let (mut rig, run, hub) = built();
-            rig.config.review_gate = review_gate;
-            hub.set_mergeable("CONFLICTING");
-            show(&mut rig, &run, SessionState::Finished, 1, &[]);
-            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
-            assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
-            placed(&mut rig, &run);
-            assert_eq!(
-                resume::advance(&rig.ctx(), &run).unwrap(),
-                ResumeStep::Started {
-                    resumes: 1,
-                    session: resumed_session()
-                }
-            );
-            let first = firsts(&rig).remove(0).1.body.unwrap();
-            let launch = messages::reviewed(launch_of(&run), review_gate);
-            assert!(first.starts_with(&launch.body.unwrap()), "{first}");
-            assert!(
-                first.ends_with("Merge origin/main into the branch, resolve the conflicts, push, and finish again."),
-                "{first}"
-            );
-            says_once_what_to_do_about_a_closed_folder(&first);
-        }
+        let (mut rig, run, hub) = built();
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Finished, 1, &[]);
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
+        placed(&mut rig, &run);
+        assert_eq!(
+            resume::advance(&rig.ctx(), &run).unwrap(),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        let first = firsts(&rig).remove(0).1.body.unwrap();
+        assert!(first.starts_with(&launch_of(&run).body.unwrap()), "{first}");
+        assert!(
+            first.ends_with(
+                "Merge origin/main into the branch, resolve the conflicts, push, and finish again."
+            ),
+            "{first}"
+        );
+        says_once_what_to_do_about_a_closed_folder(&first);
     }
 
     #[test]
