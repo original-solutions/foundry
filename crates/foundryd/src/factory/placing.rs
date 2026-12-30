@@ -3922,6 +3922,8 @@ mod tests {
                     settings.council = CouncilSettings::of(vec![
                         on(CouncilSeat::default()),
                         on(CouncilSeat::default()),
+                        on(CouncilSeat::default()),
+                        on(CouncilSeat::default()),
                         on(seat_on(Provider::Grok)),
                     ]);
                     let who = For::project(LOGIN, &settings, ProjectId::random());
