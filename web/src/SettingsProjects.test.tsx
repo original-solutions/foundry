@@ -1918,20 +1918,25 @@ describe("SettingsProjects setting access", () => {
   const hostReason = `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`;
   const factoryReason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
   const hostOn: ProjectHost = { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl" };
-  const lockedState = (coordinator: number) => ({
+  const seeded = { ...FACTORY_DEFAULTS, project_defaults: { login: "bot", on: true, priority: "normal" as const } };
+  const following: Record<string, ProjectFactory> = {
+    p1: { ...both.p1, on: true, paused: false, logins: ["bot"], priority: "normal", follows: { login: true, on: true, priority: true } },
+    p2: { ...both.p2, on: true, paused: true, logins: ["other"], priority: "high", follows: { login: false, on: false, priority: false } },
+  };
+  const lockedState = (coordinator: number, fleet?: typeof seeded) => ({
     ...emptyState,
     synced: true,
-    settings: settings({ projects, host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } }, project_host: { p2: hostOn } }),
+    settings: settings({ projects, factory: fleet, host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } }, project_host: { p2: hostOn } }),
     held: { "machine-1": held(LOGINS) },
     protocol: 33,
     protocols: { [PEER]: coordinator },
   });
 
-  async function behind(coordinator: number, open?: string) {
+  async function behind(coordinator: number, open?: string, fleet?: typeof seeded) {
     const calls = mockFetch();
     await renderApp(
-      <FactoryContext.Provider value={both}>
-        <SettingsProjects {...pageProps({ state: lockedState(coordinator), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
+      <FactoryContext.Provider value={fleet ? following : both}>
+        <SettingsProjects {...pageProps({ state: lockedState(coordinator, fleet), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
       </FactoryContext.Provider>,
     );
     if (open) await go(open);
@@ -2025,7 +2030,7 @@ describe("SettingsProjects setting access", () => {
     expect(posts(calls)).toEqual([]);
   });
 
-  async function shifting(since: number, open: string) {
+  async function shifting(since: number, open: string | undefined, fleet?: typeof seeded) {
     const calls = mockFetch();
     let lower: () => void = () => {};
     function Shifting() {
@@ -2034,13 +2039,13 @@ describe("SettingsProjects setting access", () => {
         lower = () => setCoordinator(since - 1);
       }, []);
       return (
-        <FactoryContext.Provider value={both}>
-          <SettingsProjects {...pageProps({ state: lockedState(coordinator), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
+        <FactoryContext.Provider value={fleet ? following : both}>
+          <SettingsProjects {...pageProps({ state: lockedState(coordinator, fleet), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
         </FactoryContext.Provider>
       );
     }
     await renderApp(<Shifting />);
-    await go(open);
+    if (open) await go(open);
     return { calls, lower: () => act(() => lower()) };
   }
   const saveAfterLock = async () => {
@@ -2061,6 +2066,44 @@ describe("SettingsProjects setting access", () => {
     await saveAfterLock();
     expect(posts(calls)).toEqual([]);
     expect(screen.getAllByText(factoryReason).length).toBeGreaterThan(1);
+  });
+
+  describe("once the fleet has its project defaults", () => {
+    const defaultsReason = `A default for every project can be edited once the acting coordinator speaks protocol ${PROJECT_DEFAULTS_SINCE}`;
+    const modelReason = `A project's own model or effort can be edited once the acting coordinator speaks protocol ${PROJECT_MODEL_SINCE}`;
+
+    it("disables Override and Use default on the login, Factory and Priority with the reason while the coordinator is older", async () => {
+      const calls = await behind(PROJECT_DEFAULTS_SINCE - 1, "demo", seeded);
+      for (const [name, button] of [
+        ["demo", /^Override /],
+        ["foundry", /^Use default for /],
+      ] as const) {
+        await toList();
+        await go(name);
+        for (const setting of ["GitHub login", "Factory", "Priority"]) {
+          const pressed = within(settingRow(name, setting)).getByRole<HTMLButtonElement>("button", { name: button });
+          expect(pressed.disabled, `${name} ${setting}`).toBe(true);
+          fireEvent.click(pressed);
+        }
+        expect(within(block(name)).getByText(defaultsReason)).toBeDefined();
+      }
+      expect(bar()).toBeNull();
+      expect(posts(calls)).toEqual([]);
+    });
+
+    it.each([
+      ["a default", PROJECT_DEFAULTS_SINCE, undefined, () => fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } }), defaultsReason],
+      ["an override", PROJECT_DEFAULTS_SINCE, "demo", () => press("demo", "Priority", "Override"), defaultsReason],
+      ["a project's own effort", PROJECT_MODEL_SINCE, "demo", () => press("demo", "Effort", "Override"), modelReason],
+    ] as const)("refuses Save of %s made before the acting coordinator turned too old, and sends nothing", async (_, since, open, draft, reason) => {
+      const { calls, lower } = await shifting(since, open, seeded);
+      draft();
+      expect(bar()).not.toBeNull();
+      lower();
+      await saveAfterLock();
+      expect(posts(calls)).toEqual([]);
+      expect(within(bar()!).getByText(new RegExp(reason))).toBeDefined();
+    });
   });
 
   it("refuses Save of a Vims edit made before the acting coordinator turned too old, and sends nothing", async () => {

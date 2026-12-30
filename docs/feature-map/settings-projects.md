@@ -68,7 +68,7 @@ Preconditions:
 - **Back and keyboard.** From a project, browser Back shows the list. Focus `Edit demo` and press `Enter`: `demo` opens with focus on its heading.
 - **Rename.** Open `fm-settings-projects-add`, `More for …`, `Rename …`, fill `demo`, `Save`: `a project named "demo" already exists`. Fill `fm-renamed`, `Save`: the region takes the new name and the URL is unchanged.
 - **Remove.** `More for fm-renamed`, `Remove fm-renamed`, `Cancel`; again, then `Remove from every machine`. The list returns without it.
-- **Projects dialog.** `New task`, then `Projects`. Click switch `Factory for demo`: an alert reads `the factory of "demo" cannot be turned on: its repo URL does not start https://github.com/ …` and the switch stays unchecked. Type `fm-login` in textbox `GitHub logins for os-people-hub` (a project that follows the default login) and click `Save logins`: the button goes and the textbox keeps `fm-login`. `Escape` twice. Open `os-people-hub` on the page: row `GitHub login` holds its own `fm-login`, with button `Use default`.
+- **Projects dialog.** `New task`, then `Projects`. Click switch `Factory for demo`: an alert reads `the factory of "demo" cannot be turned on: its repo URL does not start https://github.com/ …` and the switch stays unchecked. Type `fm-login` in textbox `GitHub logins for fm-gh` (it follows the default login) and click `Save logins`: the button goes and the textbox keeps `fm-login`. `Escape` twice. Open `fm-gh` on the page: row `GitHub login` holds its own `fm-login`, with button `Use default`.
 - **Cleanup.** Remove the added projects and set the defaults back to `Disabled`, `Normal`, `opus`, `high`. The README's cleanup deletes the run dir.
 
 ## Gotchas

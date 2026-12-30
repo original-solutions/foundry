@@ -166,14 +166,14 @@ These wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once
 Under the merge queue, a project whose repo is on GitHub has an **In effect** block, above the project's **Factory config** editor. It shows what the project's next run will use:
 
 - **Factory**. The model and effort, such as `opus · high`, each marked `fleet` or `project` for where it comes from.
-- **Director**. `fable` at the same effort.
+- **Director**. `fable` at the same effort, which its rulings on the project's findings start with.
 - Each of the `limits` in the repo's `.dw/config.yml` on its default branch, in the order the factory reads them, with its value. A limit the file leaves out shows its default value, marked `default`.
 - **Config**. `Loads` when the file loads, or `This config does not load:` and each error.
 - A note for each merge setting in the file that the factory will not act on, such as `factory.autonomy: merge needs factory.review: council; the factory will not merge.`
 
 **Factory** and **Director** link to [Settings → Factory](#factory), where the model and effort are set. Until the file has been read, the block shows only the two model lines. When the machine you are on runs an older Foundry, it shows no limits: only the two model lines and **Config**.
 
-**Rename** and **Remove** are in the `…` menu at the end of a project's row. Press Escape or click elsewhere to close the menu. **Rename** opens a field with the project's name, with **Save** and **Cancel**. A renamed project keeps its settings. If Foundry refuses the name, the reason shows beside the project. **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
+**Rename** and **Remove** are in the `…` menu at the top of an open project, beside **Reset all to defaults**. Press Escape or click elsewhere to close the menu. **Rename** opens a field with the project's name, with **Save** and **Cancel**. A renamed project keeps its settings. If Foundry refuses the name, the reason shows beside the project. **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
 
 **Add project**, at the top right of the page, opens a dialog that takes a **Name** and a **Repo URL**. Click **Add**, and the dialog closes and the new project is picked in the task box. If Foundry refuses, the reason shows under the form and what you typed stays.
 

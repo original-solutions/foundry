@@ -20,12 +20,13 @@ import { EffortPicker } from "./EffortPicker";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { projectSpot, readProject } from "./landing";
+import { ProjectFace } from "./ProjectFace";
 import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, sameLogins, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
 import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { LockedReason } from "./SettingsFactory";
+import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
@@ -174,7 +175,8 @@ const HELP = {
 const rail = "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-(--set-accent-text)/40";
 const overrideBox = "h-10 w-full rounded-lg border border-(--set-accent-text)/50 bg-(--set-accent-wash) text-sm font-medium text-(--set-accent-text)";
 const overridePick = `${overrideBox} pr-9 pl-3 disabled:opacity-50`;
-const sideButton = "inline-flex h-10 w-40 @max-xl:w-auto items-center justify-between gap-2 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50";
+const sideButton = "inline-flex h-10 items-center justify-between gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50";
+const rowButton = `${sideButton} w-40 @max-xl:w-auto`;
 
 function ResetIcon() {
   return (
@@ -206,16 +208,6 @@ function Mark({ shown }: { shown: string }) {
     <span className="relative z-10 inline-flex items-center gap-1.5 rounded-md border border-(--set-accent-text)/50 bg-(--set-card) px-2.5 py-1.5 text-[13px] font-semibold text-(--set-accent-text)">
       {branchIcon}
       <span className="min-w-0 break-words">{shown}</span>
-    </span>
-  );
-}
-
-function ProjectTag({ name }: { name: string }) {
-  const words = name.split(/[\s_-]+/).filter((w) => w !== "");
-  const tag = (words.length > 1 ? words.slice(0, 2).map((w) => w[0]) : [...(words[0] ?? "")].slice(0, 2)).join("").toUpperCase();
-  return (
-    <span aria-hidden className="grid h-5 min-w-6 shrink-0 place-items-center rounded bg-(--set-raised) px-1 font-flow-mono text-[10px] font-semibold text-(--set-muted)">
-      {tag}
     </span>
   );
 }
@@ -759,7 +751,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         >
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2.5">
-              <ProjectTag name={p.name} />
+              <ProjectFace project={p.name} className="size-5 text-[9px]" />
               <span className="truncate font-semibold text-(--set-text)" title={p.repo}>
                 {p.name}
               </span>
@@ -981,12 +973,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-(--set-border) bg-(--set-accent-wash) px-6 py-5 @max-xl:px-4">
           <div className="min-w-0 flex-1 basis-60">
             <h3 ref={heading} tabIndex={-1} className="flex items-center gap-3 text-[22px] font-semibold text-(--set-text)">
-              <ProjectTag name={p.name} />
+              <ProjectFace project={p.name} className="size-5 text-[9px]" />
               <span className="min-w-0 break-words">{p.name}</span>
             </h3>
             {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${SETTINGS.length - own} inherited ${SETTINGS.length - own === 1 ? "setting" : "settings"}`}</p>}
           </div>
-          <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className="flex h-10 items-center gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50">
+          <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={sideButton}>
             Reset all to defaults
             <ResetIcon />
           </button>
@@ -1061,15 +1053,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : overrideControl(p, setting)}</td>
                     <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">
                       {inherited ? (
-                        <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={sideButton}>
+                        <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={rowButton}>
                           Override
                           {branchIcon}
                         </button>
                       ) : (
-                        <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Use default for ${SETTING_LABEL[setting]}`} onClick={() => toDefault(p, setting)} className={sideButton}>
-                          Use default
-                          <ResetIcon />
-                        </button>
+                        <UseDefault label={SETTING_LABEL[setting]} disabled={!!lockOf(setting, false)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
                       )}
                     </td>
                   </tr>
@@ -1591,7 +1580,7 @@ function InEffect({ project, own, fleet, loaded }: { project: Project; own: Proj
             </Link>
           </dt>
           <dd className="text-neutral-200">
-            <span className="font-mono">{`${DIRECTOR_MODEL} · ${fleet.effort}`}</span>
+            <span className="font-mono">{`${DIRECTOR_MODEL} · ${own?.effort || fleet.effort}`}</span>
           </dd>
         </div>
         {loaded?.limits?.map((limit) => (

@@ -29,10 +29,11 @@ export function DefaultHelp({ help, value }: { help: ReactNode; value: string })
   );
 }
 
-export function UseDefault({ label, onUse }: { label: string; onUse: () => void }) {
+export function UseDefault({ label, onUse, disabled = false, className = `${button} mt-1.5`, icon }: { label: string; onUse: () => void; disabled?: boolean; className?: string; icon?: ReactNode }) {
   return (
-    <button type="button" aria-label={`Use default for ${label}`} className={`${button} mt-1.5`} onClick={onUse}>
+    <button type="button" disabled={disabled} aria-label={`Use default for ${label}`} className={className} onClick={onUse}>
       Use default
+      {icon}
     </button>
   );
 }
@@ -155,7 +156,7 @@ function RightNowPanel({ now, settings }: { now: RightNow | undefined; settings:
       </div>
       <p className="mt-4 flex gap-2.5 px-1 text-[13px] leading-5 text-(--set-muted)">
         <InfoIcon className="mt-1 text-(--set-dim)" />
-        Changes apply to the next run claimed. Runs already going keep the settings they started with.
+        A change applies to the next session a run starts. A session already going keeps what it started with.
       </p>
     </aside>
   );
@@ -265,7 +266,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
           )}
         />
       );
-    if (def.kind === "effort") return <Segmented id={at} label={def.label} options={EFFORTS} value={values.effort} onChange={(effort) => set("effort", effort)} />;
+    if (def.kind === "effort") return <Segmented id={at} label={def.label} options={EFFORTS} value={values.effort} text={(effort) => (EFFORTS.includes(effort) ? effort : `${effort} (not a known effort)`)} onChange={(effort) => set("effort", effort)} />;
     if (key === "agent" || key === "codex_model" || key === "codex_effort") return <CodexControl part={key} id={at} values={values} models={models} onChange={setCodex} />;
     if (def.numeric) {
       const going = def.uses === "runs" ? live.runs : live.gates;
@@ -285,7 +286,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
   return (
     <>
       <div ref={root}>
-        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} note={claims && noteFor("paused", claims)} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
+        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} stale={stale.includes("paused")} note={claims && noteFor("paused", claims)} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
         <LockedReason reason={access.editable ? undefined : access.reason} />
         {GROUPS.map(({ group, title, sub }) => (
           <Section key={group} title={title} sub={sub} className="mt-9">

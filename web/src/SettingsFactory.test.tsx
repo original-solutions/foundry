@@ -1,9 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { factoryKey } from "./factory";
+import { ClaimBanner } from "./FactoryDial";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { EFFORTS, MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { MachineHeld } from "./generated/wire";
@@ -92,6 +93,20 @@ async function showHeld() {
   await screen.findByLabelText("Runs at once");
   return { answer: (r: Response) => act(async () => answer(r)), client: view.client as QueryClient };
 }
+
+describe("ClaimBanner", () => {
+  it.each([
+    [{ changed: false, stale: false }, null, null],
+    [{ changed: true, stale: false }, "true", null],
+    [{ changed: true, stale: true }, "true", "true"],
+  ])("carries the marks every other row does for %o", (marks, changed, stale) => {
+    render(<ClaimBanner id="claims" paused summary="0 of 3 runs going" {...marks} onChange={vi.fn()} />);
+    const banner = document.querySelector('[data-land="paused"]')!;
+    expect(banner.getAttribute("data-changed")).toBe(changed);
+    expect(banner.getAttribute("data-stale")).toBe(stale);
+    expect(banner.className.includes("border-l-amber-400")).toBe(marks.stale);
+  });
+});
 
 describe("SettingsFactory", () => {
   it("lands on the field a link names, once the settings arrive", async () => {
@@ -534,7 +549,7 @@ describe("SettingsFactory", () => {
       expect(fact("Gate").textContent).toBe("1of 2 allowed");
       expect(fact("Waiting").textContent).toBe("2+1 blocked");
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
-      expect(screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.")).toBeDefined();
+      expect(screen.getByText("A change applies to the next session a run starts. A session already going keeps what it started with.")).toBeDefined();
     });
 
     it("marks Slots amber when every slot is taken, and gives no average or blocked count with none", async () => {

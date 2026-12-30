@@ -3437,10 +3437,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     sent.insert("codex".to_owned(), to_json(&codex)?);
     fields.insert("project_defaults".to_owned(), Value::Null);
     if sent.get("project_defaults").is_none_or(Value::is_null) {
-        sent.insert(
-            "project_defaults".to_owned(),
-            to_json(&held.project_defaults)?,
-        );
+        sent.insert("project_defaults".to_owned(), Value::Null);
     } else if let Some(defaults) = sent.get("project_defaults").and_then(Value::as_object) {
         let Value::Object(whole) = to_json(&ProjectDefaults::default())? else {
             return Err(fleet_field_refused("project_defaults"));
@@ -3492,6 +3489,10 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
         settings: settings.clone(),
     })
     .await?;
+    let settings = FactorySettings {
+        project_defaults: settings.project_defaults.or(held.project_defaults),
+        ..settings
+    };
     view.answer_made(serde_json::json!({ "settings": to_json(&settings)? }))
         .await
 }
@@ -3824,6 +3825,15 @@ async fn project_factory(
         follows: edit.follows.unwrap_or_default(),
         ..ProjectFactory::default()
     };
+    if default_login.is_some()
+        && settings
+            .factory
+            .as_ref()
+            .and_then(|fleet| fleet.project_defaults.as_ref())
+            .is_some_and(|defaults| defaults.login.is_empty())
+    {
+        factory.follows.login = false;
+    }
     fill_unnamed(&settings, &project, &mut factory, &keeps);
     if factory.on && !held.on && !on_github_https(&held_project.repo) {
         return Err(refused_url());
@@ -8646,6 +8656,84 @@ mod view_tests {
                 assert_eq!(answer["field"], json!("project_defaults"), "{answer}");
             }
             assert_eq!(defaults_of(saver), Some(wanted));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_turn_on_of_a_follower_of_a_blank_default_login_takes_the_coordinators_and_keeps_it()
+         {
+            let follower = ProjectFactory {
+                follows: Follows::ALL,
+                ..Default::default()
+            };
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            let (coordinator, other) = (&fleet[0], &fleet[1]);
+            coordinator
+                .secrets
+                .set(GITHUB_DEFAULT, "coord-bot")
+                .unwrap();
+            let (status, answer) = other
+                .post(
+                    "/api/factory/settings",
+                    Some(with_defaults("", false, "normal")),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| fleet.iter().all(|machine| defaults_of(machine).is_some())).await;
+            let (status, answer) = other
+                .post(
+                    &project_path(),
+                    Some(json!({
+                        "on": true,
+                        "paused": false,
+                        "logins": [],
+                        "follows": { "login": true, "on": false, "priority": true },
+                    })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer["factory"]["logins"],
+                json!(["coord-bot"]),
+                "{answer}"
+            );
+            assert_eq!(
+                answer["factory"]["follows"],
+                json!({ "login": false, "on": false, "priority": true })
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_project_does_not_follow_a_default_login_that_is_its_director() {
+            let stored = ProjectFactory {
+                logins: vec!["bot".into()],
+                director: "Boss".into(),
+                ..Default::default()
+            };
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(stored)).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    "/api/factory/settings",
+                    Some(with_defaults("boss", true, "normal")),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let before = factory_of(alone);
+            assert_eq!(before.as_ref().unwrap().logins, ["bot"]);
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({
+                        "on": false,
+                        "paused": false,
+                        "logins": ["bot"],
+                        "follows": { "login": true, "on": false, "priority": false },
+                    })),
+                )
+                .await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], json!("director"), "{answer}");
+            assert_eq!(factory_of(alone), before);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

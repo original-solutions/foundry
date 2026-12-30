@@ -98,6 +98,13 @@ describe("the open project", () => {
     expect(effect.textContent).not.toContain("opus");
   });
 
+  it("shows the project's own effort for the Director, whose rulings start with it", async () => {
+    await show({ factory: { p1: { ...working, effort: "max" }, p2: working } });
+    open("demo");
+    const effect = within(await project("demo")).getByTestId("in-effect-block");
+    expect(effect.textContent).toContain("Directorfable · max");
+  });
+
   it("says which machines hold its GitHub login", async () => {
     await show();
     open("demo");

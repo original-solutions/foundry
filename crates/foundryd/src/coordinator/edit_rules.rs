@@ -27,7 +27,7 @@ use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{github_repo, on_github_https};
 use crate::store::{Store, StoreError};
 
-use super::merge::{defaults_of, follows_after};
+use super::merge::{defaults_of, follows_next};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -649,7 +649,10 @@ fn same_logins(a: &[String], b: &[String]) -> bool {
 
 pub(super) fn changes_defaults(edit: &Edit, held: Held) -> bool {
     match edit {
-        Edit::SetFactory { settings } => settings.project_defaults.as_ref() != held.defaults,
+        Edit::SetFactory { settings } => {
+            settings.project_defaults.is_some()
+                && settings.project_defaults.as_ref() != held.defaults
+        }
         Edit::SetProjectFactory { factory, .. } => {
             let stored = held.project.cloned().unwrap_or_default();
             let follows = stored.follows;
@@ -738,16 +741,19 @@ pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     }
 }
 
-pub(super) fn keep_unnamed(
-    held: &SharedSettings,
-    edit: &mut Edit,
-    speaks: Option<u16>,
-) -> Result<(), Refusal> {
+pub(super) fn keep_defaults(held: &SharedSettings, edit: &mut Edit) {
     if let Edit::SetFactory { settings } = edit
         && settings.project_defaults.is_none()
     {
         settings.project_defaults = defaults_of(held).cloned();
     }
+}
+
+pub(super) fn keep_unnamed(
+    held: &SharedSettings,
+    edit: &mut Edit,
+    speaks: Option<u16>,
+) -> Result<(), Refusal> {
     let Edit::SetProjectFactory {
         project,
         factory,
@@ -861,7 +867,7 @@ fn defaults_refusal(
             .cloned()
             .unwrap_or_default();
         let following = ProjectFactory {
-            follows: follows_after(defaults_of(held), defaults, &stored),
+            follows: follows_next(held, defaults, &stored),
             ..stored.clone()
         };
         let followed = following.clone().followed(defaults);
