@@ -1,4 +1,4 @@
-# 182. The daemon merges a base that changed a closed folder
+# 183. The daemon merges a base that changed a closed folder
 
 Status: accepted, 2026-12-31
 

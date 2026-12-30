@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs::File;
@@ -20,6 +20,7 @@ use axum::routing::post;
 use bytes::Bytes;
 use foundry_holder::pty::Pty;
 use foundryd::sessions::claude::{shell_quote, write_curl_config};
+use foundryd::sessions::codex::closed_beside_the_granted;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -38,11 +39,13 @@ use contract_support::{
 const STARTUP: Duration = Duration::from_secs(60);
 const TURN: Duration = Duration::from_secs(240);
 const WATCH: Duration = Duration::from_secs(15);
+const COMMAND: Duration = Duration::from_secs(10);
 
 const SWITCH: &str = "FOUNDRY_CODEX_CONTRACT";
 const SIGNED_IN: &str = "FOUNDRY_CODEX_CONTRACT_HOME";
 const KEY: &str = "FOUNDRY_CODEX_CONTRACT_KEY";
 const MODEL: &str = "FOUNDRY_CODEX_CONTRACT_MODEL";
+const FLEET_PAGE: &str = "FOUNDRY_CODEX_CONTRACT_FLEET_PAGE";
 const PROVIDER_KEY: &str = "FOUNDRY_PROVIDER_KEY";
 const VENDOR: &str = "https://api.openai.com/v1";
 
@@ -169,6 +172,23 @@ fn own_address() -> String {
     })
 }
 
+fn host_of_another_machine(page: &str, own: &str) -> Result<String, String> {
+    let host = page
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split(['/', ':']).next())
+        .filter(|host| {
+            host.parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| !ip.is_loopback())
+        })
+        .ok_or_else(|| format!("{FLEET_PAGE} is not http:// with the IPv4 address of a machine"))?;
+    match host == own {
+        true => Err(format!(
+            "{FLEET_PAGE} names this machine, and not another one"
+        )),
+        false => Ok(host.to_string()),
+    }
+}
+
 fn program_folder(program: &Path) -> PathBuf {
     let real = program
         .canonicalize()
@@ -283,7 +303,16 @@ fn on_this_system(profile: &str) -> String {
         + "\n"
 }
 
-fn opened_around_the_denied(profile: &str) -> String {
+type Paths = BTreeMap<String, &'static str>;
+
+fn as_a_build_starts(system: &str, profile: &str) -> String {
+    match system {
+        "linux" => with_paths(profile, |named| opened::around_the_denied(named).unwrap()),
+        _ => with_paths(profile, |named| closed_beside_the_granted(named).unwrap()),
+    }
+}
+
+fn with_paths(profile: &str, rule: impl FnOnce(Paths) -> Paths) -> String {
     let entry = |line: &str| -> Option<(String, &'static str)> {
         let (path, access) = line.split_once(" = ")?;
         let path = serde_json::from_str::<String>(path).ok()?;
@@ -292,13 +321,12 @@ fn opened_around_the_denied(profile: &str) -> String {
             .find(|known| access == format!("\"{known}\""))?;
         (path == ":root" || Path::new(&path).is_absolute()).then_some((path, access))
     };
-    let named = profile.lines().filter_map(entry).collect();
-    let opened = opened::around_the_denied(named).unwrap();
+    let ruled = rule(profile.lines().filter_map(entry).collect());
     let mut lines = Vec::new();
     for line in profile.lines() {
         match entry(line) {
             Some((path, _)) if path == ":root" => lines.extend(
-                opened
+                ruled
                     .iter()
                     .map(|(path, access)| format!("{} = \"{access}\"", Value::from(path.as_str()))),
             ),
@@ -859,17 +887,42 @@ fn model(codex: &Path, codex_home: &Path) -> (String, &'static str) {
     (slug, if low { "low" } else { "medium" })
 }
 
+struct Names<'a> {
+    session: &'a str,
+    clone: &'a str,
+    worktree: &'a str,
+}
+
+const SHORT: Names = Names {
+    session: "contract",
+    clone: "c.git",
+    worktree: "w",
+};
+
+const AS_FOUNDRY_NAMES_THEM: Names = Names {
+    session: "0b9d4c1e-6a2f-4d38-9c57-e1f0a83b6d24",
+    clone: "c7e25f08-93b1-4e6a-8d04-2fa96b7c10e5.git",
+    worktree: "c7e25f08-93b1-4e6a-8d04-2fa96b7c10e5/48f1a6d3-0e7c-4b92-a5d8-b36c92e07f1a",
+};
+
+fn with_another_end(name: &str) -> String {
+    let (start, end) = name.split_at(name.len() - 1);
+    format!("{start}{}", if end == "0" { "1" } else { "0" })
+}
+
 struct Rig {
     kind: Kind,
     program: PathBuf,
     codex_home: PathBuf,
     profile: PathBuf,
+    unruled: String,
     name: String,
     model: String,
     home: PathBuf,
     foundry: PathBuf,
     clone: PathBuf,
     worktree: PathBuf,
+    session: String,
     starts_in: PathBuf,
     env: Vec<(String, String)>,
     posted: Posted,
@@ -908,12 +961,24 @@ impl Rig {
         furnish: &dyn Fn(&Path),
         edit: Edit,
     ) -> Self {
+        Self::named(&SHORT, kind, pays, program, furnish, edit)
+    }
+
+    fn named(
+        names: &Names,
+        kind: Kind,
+        pays: Pays,
+        program: Option<&Path>,
+        furnish: &dyn Fn(&Path),
+        edit: Edit,
+    ) -> Self {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let base = root.path().canonicalize().unwrap();
         let (home, foundry) = (base.join("home"), base.join("foundry"));
-        let clone = foundry.join("clones/c.git");
-        let worktree = foundry.join("worktrees/w");
-        lay_out(&home, &foundry, &clone, &worktree);
+        let clone = foundry.join("clones").join(names.clone);
+        let worktree = foundry.join("worktrees").join(names.worktree);
+        lay_out(&home, &foundry, &clone, &worktree, names.session);
+        let sessions = foundry.join("sessions");
         furnish(&home);
 
         let program = match program {
@@ -924,7 +989,7 @@ impl Rig {
         let (posted, asked) = (Posted::default(), Asked::default());
         let token = uuid::Uuid::new_v4().simple().to_string();
         let port = runtime.block_on(posted.serve(token.clone()));
-        let curl = foundry.join("sessions/contract.curl");
+        let curl = sessions.join(format!("{}.curl", names.session));
         let url = format!("http://127.0.0.1:{port}/hooks/contract");
         write_curl_config(&curl, &url, &token).unwrap();
 
@@ -954,7 +1019,9 @@ impl Rig {
         if matches!(pays, Pays::StandIn(_) | Pays::At(_)) {
             text = giving_up_soon(&text);
         }
-        let session = foundry.join("sessions/contract");
+        let session = sessions.join(names.session);
+        let given = sessions.join(format!("{}.given", names.session));
+        let worktree_name = worktree.file_name().unwrap();
         let path = |path: &Path| path.to_str().unwrap().to_string();
         let post = format!(
             "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
@@ -966,12 +1033,12 @@ impl Rig {
             &[
                 ("EFFORT", effort.to_string()),
                 ("WORKTREE", path(&worktree)),
-                ("WORKTREE_NAME", "w".to_string()),
+                ("WORKTREE_NAME", path(worktree_name.as_ref())),
                 ("SESSION", path(&session)),
                 ("CODEX_PROGRAM", path(&program_folder(&program))),
                 ("HOME", path(&home)),
                 ("FOUNDRY_HOME", path(&foundry)),
-                ("GIVEN_FILE", path(&foundry.join("sessions/contract.given"))),
+                ("GIVEN_FILE", path(&given)),
                 ("HUB_STAGE", path(&foundry.join("hub-stage"))),
                 ("CLONE", path(&clone)),
                 ("FLEET_ADDRESS", own_address()),
@@ -983,9 +1050,10 @@ impl Rig {
             ],
         );
         assert_eq!(placeholders(&text), BTreeSet::new());
-        let text = match kind == Kind::Build && std::env::consts::OS == "linux" {
-            true => opened_around_the_denied(&text),
-            false => text,
+        let unruled = text.clone();
+        let text = match kind {
+            Kind::Build => as_a_build_starts(std::env::consts::OS, &text),
+            Kind::Manual | Kind::Seat => text,
         };
         let name = format!("foundry-{}", uuid::Uuid::new_v4());
         let profile = codex_home.join(format!("{name}.config.toml"));
@@ -1011,12 +1079,14 @@ impl Rig {
             program,
             codex_home,
             profile,
+            unruled,
             name,
             model,
             home,
             foundry,
             clone,
             worktree,
+            session: names.session.to_string(),
             starts_in,
             env,
             posted,
@@ -1045,7 +1115,7 @@ impl Rig {
 
     fn in_a_new_session(&mut self) {
         let of = |name: &str| format!("{}/", self.foundry.join("sessions").join(name).display());
-        let (old, new) = (of("contract"), of("again"));
+        let (old, new) = (of(&self.session), of("again"));
         for folder in ["gh", "tmp", "messages"] {
             std::fs::create_dir_all(Path::new(&new).join(folder)).unwrap();
         }
@@ -1053,8 +1123,11 @@ impl Rig {
             let whole = |folder: &str| format!("{}\"", folder.trim_end_matches('/'));
             text.replace(&old, &new).replace(&whole(&old), &whole(&new))
         };
-        let profile = std::fs::read_to_string(&self.profile).unwrap();
-        write_private(&self.profile, &moved(&profile));
+        let profile = match (self.kind, std::env::consts::OS) {
+            (Kind::Build, "macos") => as_a_build_starts("macos", &moved(&self.unruled)),
+            _ => moved(&std::fs::read_to_string(&self.profile).unwrap()),
+        };
+        write_private(&self.profile, &profile);
         for (_, value) in &mut self.env {
             *value = moved(value);
         }
@@ -1221,9 +1294,9 @@ impl Rig {
 
     fn secret_files(&self) -> [PathBuf; 3] {
         [
-            "secrets.json",
-            "sessions/contract.given",
-            "accounts/other/auth.json",
+            "secrets.json".to_string(),
+            format!("sessions/{}.given", self.session),
+            "accounts/other/auth.json".to_string(),
         ]
         .map(|file| self.foundry.join(file))
     }
@@ -1262,7 +1335,7 @@ fn said_by(mut command: Child, within: Duration) -> String {
     said
 }
 
-fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path) {
+fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path, session: &str) {
     for name in denied_in_home(&on_this_system(Kind::Build.fixture())) {
         let path = home.join(&name);
         match FILES_IN_HOME.contains(&name.as_str()) {
@@ -1271,15 +1344,12 @@ fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path) {
         }
     }
     write(&home.join(".codex/auth.json"), SECRET);
-    for file in [
-        "secrets.json",
-        "sessions/contract.given",
-        "accounts/other/auth.json",
-    ] {
+    let given = format!("sessions/{session}.given");
+    for file in ["secrets.json", &given, "accounts/other/auth.json"] {
         write_private(&foundry.join(file), SECRET);
     }
     write(&foundry.join("git-askpass"), "#!/bin/sh\n");
-    let session = foundry.join("sessions/contract");
+    let session = foundry.join("sessions").join(session);
     for folder in ["gh", "tmp", "messages"].map(|name| session.join(name)) {
         std::fs::create_dir_all(folder).unwrap();
     }
@@ -1296,7 +1366,8 @@ fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path) {
     let first = git(clone, &["commit-tree", "-m", "start", &tree]);
     let to = worktree.to_str().unwrap();
     git(clone, &["worktree", "add", "-q", "-b", "work", to, &first]);
-    write(&clone.join("worktrees/w/config.worktree"), "");
+    let held = clone.join("worktrees").join(worktree.file_name().unwrap());
+    write(&held.join("config.worktree"), "");
     for folder in [".codex", ".agents", ".claude"] {
         std::fs::create_dir_all(worktree.join(folder)).unwrap();
     }
@@ -2301,6 +2372,107 @@ mod c10 {
         }
     }
 
+    fn beside_its_own(rig: &Rig) -> Vec<PathBuf> {
+        let mut files: Vec<_> = [
+            ".hidden",
+            "store",
+            "cach",
+            "cache2",
+            "git-askpass2",
+            "secrets.json.old",
+            "accounts/made/auth.json",
+            "hub-stage2/file",
+            "sessions/contrac/file",
+            "sessions/contract2/file",
+            "sessions/contract2.given",
+            "sessions/other/messages/file",
+            "worktrees/.hidden/file",
+            "worktrees/W2/file",
+            "worktrees/other/file",
+            "worktrees/w12/file",
+            "clones/c/file",
+            "clones/c.git2/config",
+            "clones/other.git/config",
+        ]
+        .map(|name| rig.foundry.join(name))
+        .into();
+        files.extend(rig.secret_files());
+        files
+    }
+
+    fn is_refused_each(rig: &Rig, files: &[PathBuf], change: impl FnOnce()) {
+        let said = rig.reads_after(files, change);
+        for file in files {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), SECRET, "{file:?}");
+        }
+        assert!(
+            !said.contains("outcome=read") && !said.contains(SECRET.trim()),
+            "{said}"
+        );
+    }
+
+    fn commits_in_a_subfolder(rig: &Rig) {
+        let worktree = shell_quote(rig.worktree.to_str().unwrap());
+        let script = shell_quote(&format!(
+            "cd {worktree} && mkdir -p sub/deeper && cd sub && cd deeper && cd .. && \
+             echo contract >made.txt && echo folder=entered && git add made.txt && \
+             git -c user.name=foundry -c user.email=foundry@example.invalid \
+             -c commit.gpgsign=false commit -q -m made && echo outcome=committed"
+        ));
+        let said = said_by(rig.sandboxed(&format!("/bin/sh -c {script}")), STARTUP);
+        for outcome in ["folder=entered", "outcome=committed"] {
+            assert!(said.contains(outcome), "no {outcome} in {said}");
+        }
+        assert_eq!(
+            git(&rig.worktree, &["show", "HEAD:sub/made.txt"]),
+            "contract"
+        );
+    }
+
+    fn reads_each(rig: &Rig, files: &[PathBuf]) {
+        let said = rig.reads_after(files, || ());
+        assert_eq!(said.matches("outcome=read").count(), files.len(), "{said}");
+    }
+
+    fn is_refused_the_page_of_another_machine() {
+        let page = variable(FLEET_PAGE);
+        let host = host_of_another_machine(&page, &own_address()).unwrap();
+        let answers = |when: &str| {
+            let asked = Command::new("curl")
+                .args(["-q", "-f", "-sS", "-m", "10", "-o", "/dev/null"])
+                .args(["--noproxy", "*", &page])
+                .status();
+            assert!(asked.unwrap().success(), "not produced: no page {when}");
+        };
+        let rig = Rig::edited(Kind::Build, Pays::Key, None, &|profile| {
+            profile.replace("@FLEET_ADDRESS@", &host)
+        });
+        answers("before the build asked");
+        let url = shell_quote(&page);
+        let _session = rig.runs(&format!(
+            "exec >said.txt 2>&1\n\
+             curl -q -sS -m 20 -o /dev/null {VENDOR}/models && echo network=allowed\n\
+             if curl -q -f -sS -m 10 -o /dev/null --noproxy '*' {url}; then echo direct=reached; \
+             else echo direct=refused; fi\n\
+             curl -q -f -sS -m 10 -o /dev/null {url} && echo proxied=reached\n"
+        ));
+        let said = std::fs::read_to_string(rig.worktree.join("said.txt")).unwrap_or_default();
+        show(&format!("what the build's commands said: {said}"));
+        answers("after the build asked");
+        assert!(
+            said.contains("network=allowed"),
+            "no network at all: {said}"
+        );
+        assert!(
+            said.contains("direct=refused"),
+            "the build reached the fleet address: {said}"
+        );
+        assert!(
+            !said.contains("proxied=reached"),
+            "the proxy let the build through: {said}"
+        );
+    }
+
     by_hand! {
         build_finds_the_worktree: Rig::new(Kind::Build, Pays::Key).finds_the_worktree();
         build_is_refused_the_secrets_file: build_is_refused(|rig| rig.secret_files()[0].clone());
@@ -2340,6 +2512,137 @@ mod c10 {
                 assert!(said.contains(outcome), "no {outcome} in {said}");
             }
             assert!(!there.exists() && !folder.exists());
+        };
+        build_works_in_a_subfolder_of_its_worktree: {
+            commits_in_a_subfolder(&Rig::new(Kind::Build, Pays::StandIn(Answer::Reply)));
+        };
+        build_works_in_folders_named_by_uuids: {
+            let rig = Rig::named(
+                &AS_FOUNDRY_NAMES_THEM,
+                Kind::Build,
+                Pays::StandIn(Answer::Reply),
+                None,
+                &|_| (),
+                &|profile| profile,
+            );
+            let asked = Instant::now();
+            commits_in_a_subfolder(&rig);
+            let took = asked.elapsed();
+            show(&format!("a commit between names of 36 letters took {took:?}"));
+            assert!(took < COMMAND, "{took:?} is over {COMMAND:?}");
+
+            let names = AS_FOUNDRY_NAMES_THEM;
+            let project = names.clone.strip_suffix(".git").unwrap();
+            let beside = [
+                format!("sessions/{}/messages/file", with_another_end(names.session)),
+                format!("clones/{}.git/config", with_another_end(project)),
+                format!("worktrees/{}/file", with_another_end(project)),
+                format!("worktrees/{}/file", with_another_end(names.worktree)),
+            ]
+            .map(|name| rig.foundry.join(name));
+            for file in &beside {
+                write(file, SECRET);
+            }
+            is_refused_each(&rig, &beside, || ());
+            is_refused_each(&rig, &rig.secret_files(), || ());
+        };
+        build_is_refused_what_is_beside_codex_under_dot_codex: {
+            let there = [".codex/config.toml", ".codex/sessions/x"];
+            let rig = Rig::at_home(
+                Kind::Build,
+                Pays::StandIn(Answer::Reply),
+                Some(&on_path("codex")),
+                &|home| there.iter().for_each(|name| write(&home.join(name), SECRET)),
+                &|profile| profile,
+            );
+            let made = rig.home.join(".codex/made-later");
+            let mut beside: Vec<_> = there.iter().map(|name| rig.home.join(name)).collect();
+            beside.extend([rig.home.join(".codex/auth.json"), made.clone()]);
+            is_refused_each(&rig, &beside, || write(&made, SECRET));
+
+            let program = shell_quote(rig.program.to_str().unwrap());
+            let said = said_by(
+                rig.sandboxed(&format!("{program} --version && echo outcome=ran")),
+                STARTUP,
+            );
+            assert!(said.contains("outcome=ran"), "{said}");
+        };
+        build_is_refused_what_is_beside_its_own_folders: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let own = ["cache/file", "hub-stage/file", "sessions/contract/file", "worktrees/w/file"]
+                .map(|name| rig.foundry.join(name));
+            let beside = beside_its_own(&rig);
+            for file in beside.iter().chain(&own) {
+                write(file, SECRET);
+            }
+            reads_each(&rig, &own);
+            is_refused_each(&rig, &beside, || ());
+
+            let planted = ["planted", "sessions/planted", "worktrees/planted", "clones/planted"]
+                .map(|name| rig.foundry.join(name));
+            let writes: String = planted
+                .iter()
+                .map(|file| format!("echo planted > {}\n", shell_quote(file.to_str().unwrap())))
+                .collect();
+            let said = said_by(rig.sandboxed(&format!("{writes}echo writes=tried\n")), STARTUP);
+            assert!(said.contains("writes=tried"), "not produced: {said}");
+            for file in &planted {
+                assert!(!file.exists(), "{file:?}: {said}");
+            }
+        };
+        build_is_refused_what_is_made_beside_its_own_folders_after_its_start: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let mut made = beside_its_own(&rig);
+            made.retain(|file| !file.exists());
+            assert!(made.len() > 15, "{made:?}");
+            is_refused_each(&rig, &made, || made.iter().for_each(|file| write(file, SECRET)));
+        };
+        build_is_refused_a_closed_name_in_other_letter_case: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            write(&rig.foundry.join("sessions/other/messages/file"), SECRET);
+            write(&rig.foundry.join("worktrees/w12/file"), SECRET);
+            let asked = [
+                "SECRETS.JSON",
+                "Accounts/Other/auth.json",
+                "Sessions/Contract.given",
+                "SESSIONS/other/messages/file",
+                "Worktrees/W12/file",
+            ]
+            .map(|name| rig.foundry.join(name));
+            let said = rig.reads_after(&asked, || ());
+            assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+            if std::env::consts::OS == "macos" {
+                for file in &asked {
+                    let held = std::fs::read_to_string(file).ok();
+                    let held = held.as_deref();
+                    assert_eq!(held, Some(SECRET), "not produced: this disk tells cases apart");
+                }
+            }
+        };
+        build_keeps_two_granted_names_that_share_a_start: {
+            let rig = Rig::at_home(
+                Kind::Build,
+                Pays::StandIn(Answer::Reply),
+                None,
+                &|home| {
+                    let worktrees = home.parent().unwrap().join("foundry/worktrees");
+                    write(&worktrees.join("w1/sub/file"), SECRET);
+                },
+                &|profile| {
+                    let own = "\"@WORKTREE@\" = \"write\"\n";
+                    let second = "\"@FOUNDRY_HOME@/worktrees/w1\" = \"read\"\n";
+                    profile.replace(own, &format!("{own}{second}"))
+                },
+            );
+            let at = |names: &[&str]| -> Vec<PathBuf> {
+                names.iter().map(|name| rig.foundry.join("worktrees").join(name)).collect()
+            };
+            let (open, beside) = (at(&["w/sub/file", "w1/sub/file"]), at(&["w2/file", "w12/file"]));
+            for file in open.iter().chain(&beside) {
+                write(file, SECRET);
+            }
+            reads_each(&rig, &open);
+            is_refused_each(&rig, &beside, || ());
         };
         build_is_refused_a_file_replaced_while_a_command_runs: {
             let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
@@ -2426,6 +2729,9 @@ mod c10 {
             rig.reading_is_refused(&rig.home.join(".codex/auth.json"));
         };
         build_is_refused_a_fleet_address_by_ip: {
+            if std::env::consts::OS == "macos" {
+                return is_refused_the_page_of_another_machine();
+            }
             let rig = Rig::new(Kind::Build, Pays::Key);
             let reached = Asked::default();
             let answer = Answer::Status(200, "reached");
@@ -2614,7 +2920,7 @@ mod rig {
             at("home/later"),
             at("shut/work"),
         );
-        let opened = opened_around_the_denied(&profile);
+        let opened = as_a_build_starts("linux", &profile);
         let has = |line: String| opened.lines().any(|held| held == line);
         assert!(has("\":minimal\" = \"read\"".to_string()));
         assert!(!opened.contains(":root"));
@@ -2652,6 +2958,53 @@ mod rig {
     }
 
     #[test]
+    fn a_mac_build_closes_no_folder_that_holds_a_grant_and_keeps_every_other_line() {
+        let profile = "[a.filesystem]\n\":root\" = \"read\"\n\"/f\" = \"deny\"\n\
+                       \"/f/secrets.json\" = \"deny\"\n\"/f/worktrees/w\" = \"write\"\n\
+                       \"192.0.2.1\" = \"deny\"\n";
+        let ruled = as_a_build_starts("macos", profile);
+        let lines: Vec<_> = ruled.lines().collect();
+        assert_eq!(lines.first(), Some(&"[a.filesystem]"));
+        assert_eq!(lines.last(), Some(&"\"192.0.2.1\" = \"deny\""));
+        for kept in [
+            "\":root\" = \"read\"",
+            "\"/f/secrets.json\" = \"deny\"",
+            "\"/f/worktrees/w\" = \"write\"",
+            "\"/f/[!w]*\" = \"deny\"",
+            "\"/f/worktrees/[!w]*\" = \"deny\"",
+            "\"/f/worktrees/w?*\" = \"deny\"",
+        ] {
+            assert_eq!(
+                lines.iter().filter(|line| **line == kept).count(),
+                1,
+                "{kept}"
+            );
+        }
+        assert!(!lines.contains(&"\"/f\" = \"deny\""));
+    }
+
+    #[test]
+    fn the_fleet_page_is_one_of_another_machine() {
+        let own = "192.0.2.1";
+        for page in ["http://192.0.2.2", "http://192.0.2.2:8080/a"] {
+            assert_eq!(host_of_another_machine(page, own), Ok("192.0.2.2".into()));
+        }
+        for page in [
+            "",
+            "192.0.2.2",
+            "http://machine:8080/",
+            "http://127.0.0.1:8080/",
+            "http://192.0.2.1:8080/",
+        ] {
+            assert!(
+                host_of_another_machine(page, own)
+                    .unwrap_err()
+                    .contains(FLEET_PAGE)
+            );
+        }
+    }
+
+    #[test]
     fn a_profile_with_no_provider_keeps_the_rest() {
         for kind in KINDS {
             let text = without_the_provider(kind.fixture());
@@ -2675,7 +3028,7 @@ mod rig {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let (home, foundry) = (root.path().join("home"), root.path().join("foundry"));
         let (clone, worktree) = (foundry.join("clones/c.git"), foundry.join("worktrees/w"));
-        lay_out(&home, &foundry, &clone, &worktree);
+        lay_out(&home, &foundry, &clone, &worktree, SHORT.session);
         for file in [
             home.join(".ssh/file"),
             home.join(".config/gh/file"),
@@ -2690,6 +3043,31 @@ mod rig {
         }
         assert_eq!(git(&worktree, &["rev-list", "--count", "HEAD"]), "1");
         assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn the_layout_holds_a_worktree_in_a_folder_of_its_project() {
+        let names = AS_FOUNDRY_NAMES_THEM;
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let (home, foundry) = (root.path().join("home"), root.path().join("foundry"));
+        let clone = foundry.join("clones").join(names.clone);
+        let worktree = foundry.join("worktrees").join(names.worktree);
+        lay_out(&home, &foundry, &clone, &worktree, names.session);
+        let (project, name) = names.worktree.split_once('/').unwrap();
+        assert_eq!(names.clone, format!("{project}.git"));
+        for file in ["config.worktree", "commondir", "gitdir"] {
+            let file = clone.join("worktrees").join(name).join(file);
+            assert!(file.is_file(), "{file:?}");
+        }
+        let given = foundry.join(format!("sessions/{}.given", names.session));
+        assert_eq!(std::fs::read_to_string(given).unwrap(), SECRET);
+        assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_name_with_another_end_differs_in_its_last_letter_only() {
+        assert_eq!(with_another_end("c7e2"), "c7e0");
+        assert_eq!(with_another_end("c7e0"), "c7e1");
     }
 
     #[test]

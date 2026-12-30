@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -414,7 +414,7 @@ pub(super) struct BuildPlaces<'a> {
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
     if !cfg!(target_os = "linux") {
-        return Ok(files);
+        return closed_beside_the_granted(files).map_err(SessionError::Refused);
     }
     match places.walk {
         Some(walk) => walk
@@ -423,6 +423,93 @@ pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionErro
         None => around_the_denied(files),
     }
     .map_err(SessionError::Refused)
+}
+
+pub fn closed_beside_the_granted(
+    mut files: BTreeMap<String, &'static str>,
+) -> Result<BTreeMap<String, &'static str>, String> {
+    let of = |denied: bool| {
+        let named = files
+            .iter()
+            .filter(move |(_, at)| (**at == "deny") == denied);
+        named.map(|(path, _)| PathBuf::from(path))
+    };
+    let granted: Vec<PathBuf> = of(false).collect();
+    let within = |path: &Path, folder: &Path| path != folder && path.starts_with(folder);
+    let mut kept: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut split = Vec::new();
+    for shut in of(true) {
+        let inside: Vec<&PathBuf> = granted.iter().filter(|path| within(path, &shut)).collect();
+        let outermost = inside
+            .iter()
+            .filter(|path| !inside.iter().any(|outer| within(path, outer)));
+        for grant in outermost {
+            for path in grant.ancestors().take_while(|path| *path != shut) {
+                if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+                    let names = kept.entry(folder.to_path_buf()).or_default();
+                    names.insert(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if !inside.is_empty() {
+            split.push(shut);
+        }
+    }
+    for shut in split {
+        if shut.to_string_lossy().contains(PATTERN_LETTERS) {
+            return Err(cannot_close_beside(&shut.to_string_lossy()));
+        }
+        files.remove(shut.to_string_lossy().as_ref());
+    }
+    for (folder, names) in kept {
+        for pattern in beside(&names)? {
+            let pattern = folder.join(pattern).to_string_lossy().into_owned();
+            files.insert(format!("{pattern}/**"), "deny");
+            files.insert(pattern, "deny");
+        }
+    }
+    Ok(files)
+}
+
+const PATTERN_LETTERS: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
+
+fn cannot_close_beside(name: &str) -> String {
+    format!(
+        "{name:?} holds a letter that a pattern of a Codex build's profile cannot hold, so the \
+         profile cannot close what is beside it."
+    )
+}
+
+fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    let mut follow: BTreeMap<&str, BTreeSet<char>> = BTreeMap::new();
+    for name in names {
+        let held = |letter: char| letter == ' ' || letter.is_ascii_graphic();
+        if name.contains(PATTERN_LETTERS) || !name.chars().all(held) {
+            return Err(cannot_close_beside(name));
+        }
+        for (at, letter) in name.char_indices() {
+            follow.entry(&name[..at]).or_default().insert(letter);
+        }
+        follow.entry(name).or_default();
+    }
+    let mut patterns = Vec::new();
+    for (start, mut letters) in follow {
+        let granted = names.contains(start);
+        if !granted && !["", ".", ".."].contains(&start) {
+            patterns.push(start.to_owned());
+        }
+        if letters.is_empty() {
+            patterns.push(format!("{start}?*"));
+            continue;
+        }
+        if granted {
+            letters.insert('/');
+        }
+        let dash = if letters.remove(&'-') { "-" } else { "" };
+        let letters: String = letters.into_iter().collect();
+        patterns.push(format!("{start}[!{letters}{dash}]*"));
+    }
+    Ok(patterns)
 }
 
 fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
@@ -1050,7 +1137,6 @@ pub(crate) mod tests {
         within.is_some_and(|at| at != root && root.starts_with(at)) && !root.starts_with(path)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn build_profile(
         codex: &[String],
         home: &Path,
@@ -1342,28 +1428,30 @@ pub(crate) mod tests {
             }
             let mut table = filled(shown.parse().unwrap());
             table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
-            if cfg!(target_os = "linux") {
-                let files = &mut table["permissions"][BUILD_PERMISSIONS]["filesystem"];
-                let named = files
-                    .as_table()
-                    .unwrap()
-                    .iter()
-                    .map(|(path, access)| {
-                        let access = match access.as_str().unwrap() {
-                            "deny" => "deny",
-                            "write" => "write",
-                            _ => "read",
-                        };
-                        (path.clone(), access)
-                    })
-                    .collect();
-                let opened = around_the_denied(named).unwrap();
-                *files = opened
-                    .into_iter()
-                    .map(|(path, access)| (path, Value::from(access)))
-                    .collect::<Table>()
-                    .into();
-            }
+            let files = &mut table["permissions"][BUILD_PERMISSIONS]["filesystem"];
+            let named = files
+                .as_table()
+                .unwrap()
+                .iter()
+                .map(|(path, access)| {
+                    let access = match access.as_str().unwrap() {
+                        "deny" => "deny",
+                        "write" => "write",
+                        _ => "read",
+                    };
+                    (path.clone(), access)
+                })
+                .collect();
+            let ruled = match cfg!(target_os = "linux") {
+                true => around_the_denied(named),
+                false => closed_beside_the_granted(named),
+            };
+            *files = ruled
+                .unwrap()
+                .into_iter()
+                .map(|(path, access)| (path, Value::from(access)))
+                .collect::<Table>()
+                .into();
             table
         }
 
@@ -1492,7 +1580,57 @@ pub(crate) mod tests {
             assert!(!is_a_builds(&path("gone")));
         }
 
+        fn class_holds(class: &[char], letter: char) -> bool {
+            match class {
+                [] => false,
+                [first, '-', last, rest @ ..] => {
+                    (*first..=*last).contains(&letter) || class_holds(rest, letter)
+                }
+                [one, rest @ ..] => *one == letter || class_holds(rest, letter),
+            }
+        }
+
+        fn pattern_covers(pattern: &[char], path: &[char]) -> bool {
+            let inside_a_name = |path: &[char]| {
+                let ends = path.iter().position(|letter| *letter == '/');
+                0..=ends.unwrap_or(path.len())
+            };
+            match pattern {
+                [] => path.is_empty(),
+                ['*', '*', '/', rest @ ..] => {
+                    pattern_covers(rest, path)
+                        || (0..path.len())
+                            .any(|at| path[at] == '/' && pattern_covers(rest, &path[at + 1..]))
+                }
+                ['*', '*', rest @ ..] => {
+                    (0..=path.len()).any(|at| pattern_covers(rest, &path[at..]))
+                }
+                ['*', rest @ ..] => inside_a_name(path).any(|at| pattern_covers(rest, &path[at..])),
+                ['?', rest @ ..] => {
+                    path.first().is_some_and(|letter| *letter != '/')
+                        && pattern_covers(rest, &path[1..])
+                }
+                ['[', '!', rest @ ..] => {
+                    let ends = rest.iter().position(|letter| *letter == ']').unwrap();
+                    path.first()
+                        .is_some_and(|letter| !class_holds(&rest[..ends], *letter))
+                        && pattern_covers(&rest[ends + 1..], &path[1..])
+                }
+                [letter, rest @ ..] => {
+                    path.first() == Some(letter) && pattern_covers(rest, &path[1..])
+                }
+            }
+        }
+
         fn closed(files: &Files, path: &Path) -> bool {
+            let letters: Vec<char> = text(path).chars().collect();
+            let by_pattern = files
+                .iter()
+                .filter(|(named, access)| **access == "deny" && named.contains(['*', '?', '[']))
+                .any(|(named, _)| pattern_covers(&named.chars().collect::<Vec<_>>(), &letters));
+            if by_pattern {
+                return true;
+            }
             let under = |named: &str| path.starts_with(named);
             let nearest = files
                 .iter()
@@ -1621,9 +1759,11 @@ pub(crate) mod tests {
                 assert!(!closed(&files, &machinery.program.join("codex")));
                 assert_ne!(files.get(text(&codex)), Some(&"read"));
             }
-            let listed = machinery.files();
-            if cfg!(target_os = "linux") {
-                assert!(closed(&listed, &codex.join("config.toml")));
+            let patterned = closed_beside_the_granted(machinery.named()).unwrap();
+            for files in [machinery.files(), patterned] {
+                for name in ["config.toml", "sessions/x", "made-later"] {
+                    assert!(closed(&files, &codex.join(name)), "{name}");
+                }
             }
         }
 
@@ -1659,6 +1799,360 @@ pub(crate) mod tests {
                 matches!(&refused, SessionError::Refused(why) if why.contains("is a path no build may read")),
                 "{refused}"
             );
+        }
+
+        mod beside_the_granted {
+            use super::*;
+
+            const FOUNDRY: &str = "/f";
+
+            fn ruled(granted: &[&str], denied: &[&str]) -> Files {
+                let entries = denied.iter().map(|path| ((*path).to_owned(), "deny"));
+                let grants = granted.iter().map(|path| ((*path).to_owned(), "write"));
+                let named = [(":root".to_owned(), "read")].into_iter();
+                closed_beside_the_granted(named.chain(entries).chain(grants).collect()).unwrap()
+            }
+
+            fn beside(granted: &[&str]) -> Files {
+                let granted: Vec<_> = granted
+                    .iter()
+                    .map(|name| format!("{FOUNDRY}/{name}"))
+                    .collect();
+                ruled(
+                    &granted.iter().map(String::as_str).collect::<Vec<_>>(),
+                    &[FOUNDRY],
+                )
+            }
+
+            fn shut(files: &Files, name: &str) -> bool {
+                let entry = closed(files, &Path::new(FOUNDRY).join(name));
+                let within = closed(files, &Path::new(FOUNDRY).join(name).join("a/.b"));
+                assert_eq!(entry, within, "{name} and what is in it");
+                entry
+            }
+
+            fn splits(granted: &[&str], others: &[&str]) {
+                let files = beside(granted);
+                assert!(!files.contains_key(FOUNDRY));
+                assert!(!closed(&files, Path::new(FOUNDRY)), "the folder itself");
+                for name in granted {
+                    assert!(!shut(&files, name), "{name} is closed in {granted:?}");
+                    assert_eq!(files[&format!("{FOUNDRY}/{name}")], "write");
+                }
+                for name in others {
+                    assert!(shut(&files, name), "{name} is open in {granted:?}");
+                }
+            }
+
+            #[test]
+            fn one_name_is_kept_by_the_patterns_that_were_run_on_a_mac() {
+                let files = beside(&["w1"]);
+
+                let denied: Vec<&str> = files
+                    .iter()
+                    .filter(|(_, access)| **access == "deny")
+                    .map(|(path, _)| path.as_str())
+                    .collect();
+                assert_eq!(
+                    denied,
+                    [
+                        "/f/[!w]*",
+                        "/f/[!w]*/**",
+                        "/f/w",
+                        "/f/w/**",
+                        "/f/w1?*",
+                        "/f/w1?*/**",
+                        "/f/w[!1]*",
+                        "/f/w[!1]*/**",
+                    ]
+                );
+                assert_eq!(files[":root"], "read");
+                assert_eq!(files["/f/w1"], "write");
+            }
+
+            #[test]
+            fn every_other_name_is_closed_and_no_granted_one_is() {
+                splits(
+                    &["w1"],
+                    &[
+                        "w", "w12", "w2", "W1", "1", "w1.given", "x", ".w1", "é", "w é",
+                    ],
+                );
+                splits(
+                    &["5e36a729-1197-4cbf-8ace-8bb5c52ce44f"],
+                    &[
+                        "5e36a729-1197-4cbf-8ace-8bb5c52ce44f.given",
+                        "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
+                        "5e36a729-1197-4cbf-8ace-8bb5c52ce440",
+                        "5E36A729-1197-4CBF-8ACE-8BB5C52CE44F",
+                        "5e36a729",
+                        "5e36a72901197-4cbf-8ace-8bb5c52ce44f",
+                        "0d13a729-1197-4cbf-8ace-8bb5c52ce44f",
+                    ],
+                );
+            }
+
+            #[test]
+            fn a_program_under_dot_codex_opens_nothing_beside_it() {
+                let codex = "/h/.codex";
+                let files = ruled(
+                    &["/h/.codex/packages/standalone"],
+                    &[codex, "/h/.codex/auth.json"],
+                );
+
+                assert!(!files.contains_key(codex));
+                for name in [
+                    "auth.json",
+                    "config.toml",
+                    "sessions/x",
+                    "pack",
+                    "packages/other",
+                    "packages/standalone-2",
+                    "made-later",
+                ] {
+                    assert!(closed(&files, &Path::new(codex).join(name)), "{name}");
+                }
+                let program = Path::new(codex).join("packages/standalone/codex");
+                assert!(!closed(&files, &program));
+            }
+
+            #[test]
+            fn names_that_share_a_start_are_each_kept() {
+                splits(
+                    &["cache", "clones", "codex-home", "git-askpass", "gh"],
+                    &[
+                        "c",
+                        "ca",
+                        "caches",
+                        "cl",
+                        "clone",
+                        "co",
+                        "codex",
+                        "codex-homes",
+                        "g",
+                        "gi",
+                        "git",
+                        "ghost",
+                        "accounts",
+                        "secrets.json",
+                        "store",
+                    ],
+                );
+                splits(
+                    &["a-b", "a.b", "a^b", "a!b", "a,b"],
+                    &["a", "a+b", "ab", "a-", "a-bc"],
+                );
+            }
+
+            #[test]
+            fn a_dash_among_the_letters_that_follow_is_a_dash_and_not_a_range() {
+                splits(
+                    &["a+b", "a-b", "a0b"],
+                    &["a,b", "a.b", "a", "a1b", "a*b", "a-", "a-0"],
+                );
+                splits(&["w-1", "wa", "w0"], &["w5", "w9", "wA", "w_", "w.1", "w"]);
+            }
+
+            #[test]
+            fn a_granted_name_that_starts_another_is_kept_with_all_that_is_in_it() {
+                splits(
+                    &["w", "w1", "w12"],
+                    &["w2", "w11", "w123", "v", "w1.given", "w-"],
+                );
+                let files = beside(&["w", "w1"]);
+                for inside in ["w/2", "w/1/2", "w/w2", "w1/2"] {
+                    let path = Path::new(FOUNDRY).join(inside);
+                    assert!(!closed(&files, &path), "{inside} is closed");
+                }
+            }
+
+            #[test]
+            fn a_name_that_starts_with_a_dot_closes_the_other_ones_and_not_the_folder() {
+                splits(&[".a"], &["a", ".b", ".ab", "..a", "...", ".a.a"]);
+                splits(&["..a"], &["a", ".a", "..b", "..ab", "..."]);
+                splits(&["...", ".a"], &["....", "..a", ".b", "a"]);
+                for granted in [".a", "..a", "..."] {
+                    for named in beside(&[granted]).keys().filter(|path| *path != ":root") {
+                        assert!(
+                            !named.split('/').any(|name| [".", ".."].contains(&name)),
+                            "{named}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn each_folder_on_the_way_to_a_grant_closes_what_is_beside_it() {
+                let files = beside(&["worktrees/p/w1", "clones/c.git/objects", "cache"]);
+
+                for open in [
+                    "worktrees",
+                    "worktrees/p",
+                    "worktrees/p/w1/src/main.rs",
+                    "clones/c.git",
+                    "clones/c.git/objects/ab/cd",
+                    "cache/x",
+                ] {
+                    let path = Path::new(FOUNDRY).join(open);
+                    assert!(!closed(&files, &path), "{open} is closed");
+                }
+                for other in [
+                    "secrets.json",
+                    "accounts/key",
+                    "worktrees/q",
+                    "worktrees/p/w12",
+                    "worktrees/p/w",
+                    "worktrees/pp/w1",
+                    "clones/other.git",
+                    "clones/c.git/config",
+                    "clones/c.git.bak",
+                    "caches",
+                ] {
+                    assert!(shut(&files, other), "{other} is open");
+                }
+            }
+
+            #[test]
+            fn a_grant_inside_a_grant_closes_nothing_of_the_outer_one() {
+                let files = beside(&["clone", "clone/hooks", "clone/refs/replace"]);
+
+                for open in ["clone/config", "clone/refs/heads/x", "clone/hooks/y"] {
+                    let path = Path::new(FOUNDRY).join(open);
+                    assert!(!closed(&files, &path), "{open} is closed");
+                }
+            }
+
+            #[test]
+            fn a_denied_folder_inside_another_is_closed_beside_its_own_grant() {
+                let files = ruled(
+                    &["/f/accounts/key/check", "/f/w1"],
+                    &["/f", "/f/accounts", "/f/secrets.json", "/elsewhere"],
+                );
+
+                assert!(!files.contains_key("/f/accounts"));
+                assert!(!closed(&files, Path::new("/f/accounts/key/check/x")));
+                for other in ["accounts/one", "accounts/key/auth.json", "secrets.json"] {
+                    assert!(shut(&files, other), "{other} is open");
+                }
+                assert_eq!(files["/f/secrets.json"], "deny");
+                assert_eq!(files["/elsewhere"], "deny");
+            }
+
+            #[test]
+            fn a_profile_with_no_grant_inside_a_denied_folder_is_left_as_it_is() {
+                let named = Files::from([
+                    (":root".to_owned(), "read"),
+                    ("/h/.ssh".to_owned(), "deny"),
+                    ("/h/a[b".to_owned(), "deny"),
+                    ("/h/.sshd".to_owned(), "read"),
+                    ("/work*".to_owned(), "write"),
+                ]);
+
+                assert_eq!(closed_beside_the_granted(named.clone()).unwrap(), named);
+            }
+
+            #[test]
+            fn a_name_that_a_pattern_cannot_hold_stops_the_start_and_says_which() {
+                for letter in ['*', '?', '[', ']', '{', '}', '\\', 'é', '\n'] {
+                    let odd = format!("w{letter}1");
+                    for (shut, granted) in [
+                        (FOUNDRY.to_owned(), format!("{FOUNDRY}/{odd}")),
+                        (FOUNDRY.to_owned(), format!("{FOUNDRY}/{odd}/tree")),
+                        (FOUNDRY.to_owned(), format!("{FOUNDRY}/worktrees/{odd}")),
+                    ] {
+                        let named = Files::from([(shut, "deny"), (granted.clone(), "write")]);
+                        let why = closed_beside_the_granted(named).unwrap_err();
+
+                        assert!(why.contains(&format!("{odd:?}")), "{granted}: {why}");
+                        assert!(why.contains("cannot close what is beside it"), "{why}");
+                    }
+                }
+                for letter in ['*', '?', '[', ']', '{', '}', '\\'] {
+                    let shut = format!("/f{letter}");
+                    let granted = format!("{shut}/w1");
+                    let named = Files::from([(shut.clone(), "deny"), (granted, "write")]);
+
+                    let why = closed_beside_the_granted(named).unwrap_err();
+
+                    assert!(why.contains(&format!("{shut:?}")), "{why}");
+                }
+                let named = Files::from([("/é f".to_owned(), "deny"), ("/é f/w 1".into(), "read")]);
+                let files = closed_beside_the_granted(named).unwrap();
+                assert!(closed(&files, Path::new("/é f/w 2")));
+                assert!(!closed(&files, Path::new("/é f/w 1/x")));
+            }
+
+            #[test]
+            fn a_builds_own_folders_stay_open_and_the_rest_of_foundrys_closed() {
+                let machinery = machinery();
+                let named = machinery.named();
+                let files = closed_beside_the_granted(named.clone()).unwrap();
+
+                for (path, access) in &named {
+                    if *access != "deny" {
+                        assert_eq!(files[path], *access);
+                        assert!(!closed(&files, &Path::new(path).join("x")), "{path}");
+                    }
+                }
+                let data = &machinery.data;
+                assert!(!files.contains_key(text(data)));
+                for way in [
+                    data.clone(),
+                    data.join("worktrees"),
+                    data.join("worktrees/p"),
+                ] {
+                    assert!(!closed(&files, &way), "{} is closed", way.display());
+                }
+                let mut session = machinery.folder.file_name().unwrap().to_owned();
+                session.push("2");
+                for shut in [
+                    "secrets.json".into(),
+                    "accounts/one/auth.json".into(),
+                    "made-later".into(),
+                    "SECRETS.JSON".into(),
+                    "worktrees/p/w12/file".into(),
+                    "worktrees/q".into(),
+                    "clones/other.git".into(),
+                    "sessions/other/messages".into(),
+                    Path::new("sessions").join(session),
+                ] {
+                    let path: PathBuf = data.join::<PathBuf>(shut);
+                    assert!(closed(&files, &path), "{} is open", path.display());
+                }
+                assert!(closed(&files, &machinery.given()));
+            }
+
+            #[test]
+            fn the_check_writes_the_files_a_build_gets() {
+                let machinery = machinery();
+                let home = machinery.data.join("codex-home");
+                std::fs::create_dir_all(&home).unwrap();
+                let program = machinery.program.join("codex");
+                std::fs::write(&program, "").unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let codex = vec![text(&program).to_owned()];
+                let sources = || BuildSources {
+                    user_home: Some(machinery.home.clone()),
+                    ..BuildSources::default()
+                };
+                let files = |profile: String| {
+                    let profile = machinery.without_other_tests(profile.parse().unwrap());
+                    profile["permissions"][BUILD_PERMISSIONS]["filesystem"].clone()
+                };
+
+                let check = build_check(&codex, &home, &sources()).unwrap();
+                let shown = home.join("foundry-build-check.config.toml");
+                let runs = files(std::fs::read_to_string(shown).unwrap());
+                drop(check);
+
+                let gets = files(build_profile(&codex, &home, sources()).unwrap());
+                assert_eq!(runs, gets);
+                let named = text(&machinery.data);
+                assert!(runs.get(named).is_none());
+                let patterns = runs.as_table().unwrap().keys();
+                let patterns = patterns.filter(|path| path.contains("[!")).count();
+                assert_eq!(patterns > 0, !cfg!(target_os = "linux"));
+            }
         }
 
         struct Disk {
