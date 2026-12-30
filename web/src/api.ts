@@ -478,18 +478,20 @@ export const MAX_FILE = MAX_FILE_BYTES;
 
 export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
 
-export async function sendFile(id: string, file: File): Promise<string> {
-  const response = await reach(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+async function upload(owner: string, file: File, signal?: AbortSignal): Promise<string> {
+  const response = await reach(`${owner}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
-  return String(json.path);
+  if (typeof json.path !== "string" || json.path.trim() === "") throw new ApiError("The daemon's answer did not say where it kept the file. Try again.", status);
+  return json.path;
+}
+
+export async function sendFile(id: string, file: File): Promise<string> {
+  return upload(`/api/terminals/${id}`, file);
 }
 
 export async function sendWorkspaceFile(id: string, file: File, signal?: AbortSignal): Promise<string> {
-  const response = await reach(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal });
-  const { status, json } = await answered(response);
-  if (status !== 201) throw refused(status, json);
-  return String(json.path);
+  return upload(`/api/workspaces/${id}`, file, signal);
 }
 
 export async function factoryOverview(): Promise<FactoryOverview> {

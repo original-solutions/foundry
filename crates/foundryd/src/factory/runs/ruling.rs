@@ -1368,7 +1368,7 @@ impl Arbiter<'_, '_> {
         poster: Poster,
     ) -> Result<GateStep, RunError> {
         let tracker = self.ctx.tracker()?;
-        let issue = tracker.issue(self.ctx.repo(), self.run.issue())?;
+        let issue_body = self.ctx.issue_with_instructor_comments(self.run.issue())?;
         let (title, pull_request_body) = tracker.pull_request_text(self.ctx.repo(), self.pr)?;
         let login = if self.unforgeable(&poster.login)? {
             poster.login
@@ -1382,7 +1382,7 @@ impl Arbiter<'_, '_> {
             login,
             repo: self.ctx.repo().to_owned(),
             pull_request: self.pr,
-            issue_body: issue.body,
+            issue_body,
             title,
             pull_request_body,
             findings,
