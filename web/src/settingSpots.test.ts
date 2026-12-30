@@ -441,6 +441,11 @@ describe("a council list in the settings search", () => {
     ]);
   });
 
+  it("lists a seat whose lens this build does not know, and every seat after it", () => {
+    const all = settingsToFind({ ...base, council: { seats: [{ lens: "unknown", model: "opus" }, { lens: "intent" }] } });
+    expect(all.filter((s) => s.where === "Council").map((s) => s.label)).toEqual(["Unknown lens model", "Unknown lens effort", "Intent model", "Intent effort"]);
+  });
+
   it("reads a seat's place in the list as a spot, only for a field of an open agent", () => {
     expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
     for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toBeUndefined();

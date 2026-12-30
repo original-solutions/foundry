@@ -43,6 +43,8 @@ type AgentPart = Exclude<CouncilPart, "model" | "effort">;
 type SeatShown = Omit<SeatRow, "seat">;
 type Body = Record<string, SeatSent> | { seats: ({ lens: CouncilLens } & SeatSent)[] };
 
+const lensChoices = (lens: CouncilLens) => (councilLenses.some((l) => l.lens === lens) ? councilLenses : [lensNamed(lens), ...councilLenses]);
+
 const lensOrder = (seats: { lens: CouncilLens }[]) => seats.map((s) => s.lens).join();
 
 const seatTexts = (council: CouncilSettings): CouncilTexts => ({ ...councilTexts(council), ...Object.fromEntries(councilSeats(council).map(({ id, lens }) => [`${id}_lens`, lens])) });
@@ -325,7 +327,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
               sub={lensNamed(lens).help}
               className="mb-6"
               action={
-                <button type="button" disabled={!access.editable || shown.length === 1} onClick={() => remove(seat)} className={button}>
+                <button type="button" aria-label={`Remove seat ${label}`} disabled={!access.editable || shown.length === 1} onClick={() => remove(seat)} className={button}>
                   Remove seat
                 </button>
               }
@@ -333,7 +335,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
               <Row label="Lens" htmlFor={`${id}-${lensKey}`} help="What this seat looks for." {...mark(lensKey, (v) => (v ? lensNamed(v as CouncilLens).label : ""))}>
                 <Locked access={access}>
                   <select id={`${id}-${lensKey}`} value={lens} onChange={(e) => set(lensKey, e.target.value)} className={field}>
-                    {councilLenses.map((l) => (
+                    {lensChoices(lens).map((l) => (
                       <option key={l.lens} value={l.lens}>
                         {l.label}
                       </option>

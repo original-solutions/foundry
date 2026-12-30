@@ -454,6 +454,8 @@ pub enum CouncilLens {
     Correctness,
     ShippingRisk,
     Intent,
+    #[serde(other)]
+    Unknown,
 }
 
 impl CouncilLens {
@@ -468,6 +470,7 @@ impl CouncilLens {
             CouncilLens::Correctness => "correctness",
             CouncilLens::ShippingRisk => "shipping_risk",
             CouncilLens::Intent => "intent",
+            CouncilLens::Unknown => "unknown",
         }
     }
 
@@ -606,6 +609,7 @@ impl From<CouncilSettings> for CouncilSent {
                 CouncilLens::Correctness => sent.correctness = seat,
                 CouncilLens::ShippingRisk => sent.shipping_risk = seat,
                 CouncilLens::Intent => sent.intent = seat,
+                CouncilLens::Unknown => {}
             }
         }
         sent
@@ -8770,6 +8774,7 @@ pub(crate) mod tests {
     }
 
     mod council_list {
+        use super::council::settings_with_council;
         use super::*;
 
         fn on(lens: CouncilLens, model: &str) -> LensSeat {
@@ -8898,6 +8903,33 @@ pub(crate) mod tests {
                 assert_eq!(council.seats().len(), lenses.len());
                 assert_round_trip(&council);
             }
+        }
+
+        #[test]
+        fn a_lens_from_a_later_build_reads_as_unknown_and_keeps_the_rest_of_the_copy() {
+            let held = settings_with_council();
+            let mut sent = serde_json::to_value(&held).unwrap();
+            sent["council"] = serde_json::json!({ "seats": [
+                { "lens": "correctness", "model": "opus" },
+                { "lens": "performance", "model": "sonnet" },
+                { "lens": "intent" },
+            ] });
+            let read: SharedSettings = serde_json::from_value(sent).unwrap();
+            assert_eq!(read.machines, held.machines);
+            assert_eq!(
+                read.council.seats(),
+                [
+                    on(CouncilLens::Correctness, "opus"),
+                    on(CouncilLens::Unknown, "sonnet"),
+                    LensSeat {
+                        lens: CouncilLens::Intent,
+                        seat: CouncilSeat::default(),
+                    },
+                ]
+            );
+            assert!(!read.council.one_per_lens());
+            assert_eq!(read.council.labels(), ["correctness", "unknown", "intent"]);
+            assert_round_trip(&read.council);
         }
 
         #[test]

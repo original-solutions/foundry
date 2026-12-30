@@ -46,7 +46,7 @@ export type CliUpdate = { provider: Provider, installed: string, latest: string,
 
 export type CompactAt = number;
 
-export type CouncilLens = "correctness" | "shipping_risk" | "intent";
+export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown";
 
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 

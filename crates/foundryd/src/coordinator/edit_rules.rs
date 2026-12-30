@@ -59,6 +59,17 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Edit::SetCouncil { settings } = edit
+        && settings
+            .seats()
+            .iter()
+            .any(|entry| entry.lens == CouncilLens::Unknown)
+    {
+        return Ok(Verdict::Breaks(Refusal::of(
+            "names a lens this build does not know",
+            Some("council"),
+        )));
+    }
+    if let Edit::SetCouncil { settings } = edit
         && let Some(provider) = adds_seat_agent(held, settings)
         && let Some(why) = behind(
             Runs::Agent(provider),
@@ -282,14 +293,6 @@ fn has_codex_seat(council: &CouncilSettings) -> bool {
         .any(|entry| entry.seat.codex.is_some())
 }
 
-fn seats_added<T: PartialEq>(
-    held: &CouncilSettings,
-    council: &CouncilSettings,
-    runs: fn(&CouncilSeat) -> Option<&T>,
-) -> bool {
-    first_added(held, council, runs).is_some()
-}
-
 fn first_added<'a, T: PartialEq>(
     held: &CouncilSettings,
     council: &'a CouncilSettings,
@@ -313,7 +316,7 @@ fn first_added<'a, T: PartialEq>(
 }
 
 fn sets_codex_seat(held: &SharedSettings, council: &CouncilSettings) -> bool {
-    seats_added(&held.council, council, |seat| seat.codex.as_ref())
+    first_added(&held.council, council, |seat| seat.codex.as_ref()).is_some()
 }
 
 fn seat_agent(council: &CouncilSettings) -> Option<Provider> {

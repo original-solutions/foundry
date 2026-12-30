@@ -417,6 +417,7 @@ fn lens_line(lens: CouncilLens) -> &'static str {
         CouncilLens::Intent => {
             "Your lens is intent: does the change do what the issue asked, and nothing else?"
         }
+        CouncilLens::Unknown => "Your lens is one this build does not know.",
     }
 }
 

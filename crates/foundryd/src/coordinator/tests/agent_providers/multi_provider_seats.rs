@@ -295,6 +295,25 @@ mod council_list {
     }
 
     #[tokio::test]
+    async fn a_seat_whose_lens_this_build_does_not_know_is_refused() {
+        let edit = set(seats(&[
+            (CouncilLens::Correctness, claude()),
+            (CouncilLens::Unknown, claude()),
+        ]));
+        let (_dir, coordinator) =
+            acting_here(stored(CouncilSettings::default()), Some(COUNCIL_LIST_SINCE));
+        let before = coordinator.held().await.unwrap();
+        for from in [None, Some(id(B))] {
+            let answer = said(made(&coordinator, from, edit.clone()).await);
+            assert!(
+                answer.contains("names a lens this build does not know"),
+                "{answer}"
+            );
+        }
+        assert_eq!(coordinator.held().await.unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn one_seat_per_lens_is_taken_in_every_fleet_whatever_is_stored() {
         for held in [
             CouncilSettings::default(),

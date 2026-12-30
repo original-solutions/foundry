@@ -824,7 +824,7 @@ describe("a council of any number of seats", () => {
   const names = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
   const at = (name: string) => within(screen.getByRole("region", { name }));
   const select = (name: string, label: string) => at(name).getByLabelText(label) as HTMLSelectElement;
-  const remove = (name: string) => fireEvent.click(at(name).getByRole("button", { name: "Remove seat" }));
+  const remove = (name: string) => fireEvent.click(at(name).getByRole("button", { name: `Remove seat ${name}` }));
   const add = () => fireEvent.click(screen.getByRole("button", { name: "Add seat" }));
   const edited = () => within(bar()!).getAllByRole("listitem").map((li) => li.textContent?.replace(/^ · /, ""));
   const body = (calls: { method: string; body: unknown }[]) => posted(calls)[0]!.body;
@@ -845,6 +845,27 @@ describe("a council of any number of seats", () => {
       ["intent", "Intent"],
     ]);
     expect(bar()).toBeNull();
+  });
+
+  it("names each Remove seat button by its seat, and shows the same two words on every one", async () => {
+    await show(FIVE, loading);
+    const buttons = screen.getAllByRole("button", { name: /^Remove seat/ });
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Remove seat Correctness 1", "Remove seat Correctness 2", "Remove seat Shipping risk", "Remove seat Intent 1", "Remove seat Intent 2"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(Array(5).fill("Remove seat"));
+  });
+
+  it("shows a seat whose lens this build does not know, and lets a person choose another", async () => {
+    const { calls } = await show({ seats: [{ lens: "unknown", model: "opus" }, { lens: "intent" }] }, loading, json(200, { settings: { seats: [{ lens: "correctness", model: "opus" }, { lens: "intent" }] } }));
+    expect(names()).toEqual(["Unknown lens", "Intent"]);
+    expect(screen.getByRole("region", { name: "Unknown lens" }).textContent).toContain("This build does not know this lens. Choose another before you save.");
+    expect(select("Unknown lens", "Lens").value).toBe("unknown");
+    expect([...select("Unknown lens", "Lens").options].map((o) => o.textContent)).toEqual(["Unknown lens", "Correctness", "Shipping risk", "Intent"]);
+    expect([...select("Intent", "Lens").options].map((o) => o.textContent)).toEqual(["Correctness", "Shipping risk", "Intent"]);
+    fireEvent.change(select("Unknown lens", "Lens"), { target: { value: "correctness" } });
+    expect(names()).toEqual(["Correctness", "Intent"]);
+    expect(edited()).toEqual(["Correctness lens Unknown lens → Correctness"]);
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", model: "opus" }, { lens: "intent" }] });
   });
 
   it("adds a seat on correctness with Factory's model and effort at the end, and posts the list", async () => {
@@ -904,7 +925,7 @@ describe("a council of any number of seats", () => {
   it("removes down to one seat and no further", async () => {
     const { calls } = await show(undefined, loading, json(200, { settings: { seats: [{ lens: "intent" }] } }));
     remove("Correctness");
-    const gone = () => at("Intent").getByRole("button", { name: "Remove seat" }) as HTMLButtonElement;
+    const gone = () => at("Intent").getByRole("button", { name: "Remove seat Intent" }) as HTMLButtonElement;
     expect(gone().disabled).toBe(false);
     remove("Shipping risk");
     expect(names()).toEqual(["Intent"]);
@@ -970,7 +991,7 @@ describe("a council of any number of seats", () => {
     const state = { ...emptyState, synced: true, settings: settings({ council: FIVE }), protocols: { "machine-2": COUNCIL_SETTINGS_SINCE - 1 }, protocol: COUNCIL_SETTINGS_SINCE };
     await renderApp(<SettingsCouncil {...pageProps({ state, machines: [view("machine-1"), view("machine-2", true)], here: "machine-1" })} />);
     await screen.findByRole("heading", { name: "Council" });
-    for (const button of [...screen.getAllByRole("button", { name: "Remove seat" }), screen.getByRole("button", { name: "Add seat" })]) expect((button as HTMLButtonElement).disabled).toBe(true);
+    for (const button of [...screen.getAllByRole("button", { name: /^Remove seat / }), screen.getByRole("button", { name: "Add seat" })]) expect((button as HTMLButtonElement).disabled).toBe(true);
     expect((select("Intent 2", "Lens").closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
   });
 

@@ -8,7 +8,7 @@ import { factoryKey } from "./factory";
 import { factoryFields, factorySpots, factoryTexts } from "./factoryFields";
 import { ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, GROK_SEATS_OPEN } from "./generated/limits";
 import type { MachineView } from "./fleet";
-import type { AccountSettings, CouncilSeat, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import type { AccountSettings, CouncilLens, CouncilSeat, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
@@ -83,8 +83,6 @@ export const councilLenses = [
   { lens: "intent", label: "Intent", help: "Does the change do what the issue asked, and nothing else?" },
 ] as const;
 
-export type CouncilLens = (typeof councilLenses)[number]["lens"];
-
 export type CouncilPart = "model" | "effort" | "agent" | "codex_model" | "codex_effort" | "grok_model" | "grok_effort" | "antigravity_model";
 
 export const councilParts: { part: CouncilPart; label: string }[] = [
@@ -100,7 +98,7 @@ export const councilParts: { part: CouncilPart; label: string }[] = [
 
 export type CouncilTexts = Record<string, string | undefined>;
 
-export const lensNamed = (lens: CouncilLens) => councilLenses.find((l) => l.lens === lens)!;
+export const lensNamed = (lens: CouncilLens) => councilLenses.find((l) => l.lens === lens) ?? { lens, label: "Unknown lens", help: "This build does not know this lens. Choose another before you save." };
 
 export function seatLabels(lenses: readonly CouncilLens[]): string[] {
   return lenses.map((lens, i) => {

@@ -925,6 +925,7 @@ mod tests {
             let served = Served::new().await;
             for (entry, field) in [
                 (serde_json::json!({ "lens": "speed" }), "seats_1_lens"),
+                (serde_json::json!({ "lens": "unknown" }), "seats_1_lens"),
                 (serde_json::json!({}), "seats_1_lens"),
                 (
                     serde_json::json!({ "lens": "correctness", "model": "two words" }),

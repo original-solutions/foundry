@@ -148,7 +148,7 @@ use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
-    EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1137,6 +1137,11 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
 }
 
 fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
+    if seat.lens == CouncilLens::Unknown {
+        return Err(unprocessable(
+            "a council seat names a lens this build does not know".to_owned(),
+        ));
+    }
     if let Some(why) = open.shut(seat.provider) {
         return Err(unprocessable(why.to_owned()));
     }
@@ -16857,6 +16862,26 @@ mod council_review_routes {
             for provider in [Provider::Claude, Provider::Codex, Provider::Grok] {
                 assert!(refusal(provider, "", OPEN).is_some(), "{provider:?}");
             }
+        }
+    }
+
+    mod unknown_lens {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_council_with_a_seat_of_a_lens_this_build_does_not_know_is_not_begun() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+
+            let later = council(|body| body["seats"][1]["lens"] = "performance".into());
+            let (status, said) = answer(&api, Worker::Council(id), later).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                said.contains("a council seat names a lens this build does not know"),
+                "{said}"
+            );
+            assert!(!api.councils.has(id, "9-1-a1", HEAD));
         }
     }
 
