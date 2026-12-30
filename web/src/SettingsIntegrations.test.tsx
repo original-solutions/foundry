@@ -201,7 +201,7 @@ describe("SettingsIntegrations", () => {
       await show();
       type("vCPU limit", "12");
       await incoming(vims({ vcpu_limit: 10 }));
-      expect(row("vCPU limit").getAttribute("data-stale")).toBe("true");
+      expect(row("vCPU limit").getAttribute("data-moved")).toBe("true");
       expect(row("vCPU limit").textContent).toContain("This changed elsewhere, to 10, since you edited it.");
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
       fireEvent.click(screen.getByRole("button", { name: "Look again" }));
@@ -256,7 +256,7 @@ describe("SettingsIntegrations", () => {
       type("vCPU limit", "12");
       await incoming(vims({ login: "other" }));
       expect((screen.getByLabelText("Login") as HTMLInputElement).value).toBe("other");
-      expect(row("Login").getAttribute("data-stale")).toBeNull();
+      expect(row("Login").getAttribute("data-moved")).toBeNull();
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
     });
   });

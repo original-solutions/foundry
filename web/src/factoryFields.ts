@@ -1,6 +1,7 @@
 import type { FactorySettings, PoolMode } from "./api";
+import { inUnits } from "./dial";
 import type { MachineView } from "./fleet";
-import { CODEX_OPEN, EFFORTS, FACTORY_DEFAULTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { CODEX_OPEN, EFFORTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, MachineHeld, Provider } from "./generated/wire";
 import type { Field } from "./reviewDiff";
 
@@ -71,46 +72,54 @@ export function factoryTexts(s: FactorySettings) {
 }
 export type FactoryTexts = ReturnType<typeof factoryTexts>;
 
-export const factoryDefaults = factoryTexts(FACTORY_DEFAULTS);
 
 export const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
-  { value: "ignore", text: "Claim as usual" },
-  { value: "defer_bulk", text: "Hold back issues without priority:high" },
+  { value: "ignore", text: "Nothing" },
+  { value: "defer_bulk", text: "Issues without priority:high" },
 ];
+
+export type FactoryGroup = "runs" | "pool" | "timing";
 
 export interface FactoryField extends Field<FactoryTexts> {
   name?: string;
   help: string;
   kind?: "switch" | "select" | "model" | "effort";
+  group?: FactoryGroup;
   required?: true;
   step?: number;
-  reads?: "slots" | "every";
+  unit?: string;
+  scale?: number;
+  uses?: "runs" | "gates";
   also?: string;
-  byDefault?: (value: FactoryTexts[keyof FactoryTexts]) => string;
 }
 
+const blankOr = (show: (v: unknown) => string) => (v: unknown) => (String(v).trim() === "" ? "" : show(v));
+const inMinutes = blankOr((v) => `${inUnits(Number(v), 60)} min`);
+
 export const everyFactoryField: FactoryField[] = [
-  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), byDefault: (v) => (v ? "Paused" : "Claiming"), also: "pause claims paused" },
+  { key: "paused", label: "Claim new issues", help: "Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
+  { key: "model", label: "Model", help: "The model a run's session starts with. The Director always uses fable.", kind: "model", group: "runs" },
+  { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "effort", group: "runs" },
+  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", show: agentText, group: "runs" },
+  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", required: true, group: "runs" },
+  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", required: true, group: "runs" },
+  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time across the fleet.", numeric: true, step: 1, uses: "runs", group: "runs" },
+  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, uses: "gates", group: "runs" },
   {
     key: "pool",
-    label: "When the model pool is spent",
-    help: "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
+    label: "Hold back",
+    help: "Leaves matching issues unclaimed while every account is cooling down, or none is enabled. A gateway that can't be read holds nothing back.",
     kind: "select",
     show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
+    group: "pool",
+    also: "when the model pool is spent",
   },
-  { key: "model", label: "Model", help: "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.", kind: "model" },
-  { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "effort" },
-  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", show: agentText },
-  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", required: true },
-  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", required: true },
-  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true, step: 1, reads: "slots" },
-  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, reads: "slots" },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, reads: "every" },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true, step: 60, reads: "every" },
+  { key: "poll_seconds", label: "Look for issues every", name: "Poll seconds", help: `From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, unit: "s", show: blankOr((v) => `${String(v)} s`), group: "timing", also: "poll interval" },
+  { key: "feedback_seconds", label: "Check PRs for feedback every", name: "Feedback minutes", help: "How long it waits between looks at a pull request.", numeric: true, step: 60, unit: "min", scale: 60, show: inMinutes, group: "timing", also: "feedback interval" },
 ];
 
 const codexHelp: Partial<Record<keyof FactoryTexts, string>> = {
-  model: "Review and gate sessions run on this model and effort. Builds run on Codex, with the model and effort set for it. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.",
+  model: "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it. The Director always uses fable.",
   effort: "The effort review and gate sessions start with. A build starts with the Codex effort.",
 };
 
@@ -121,9 +130,4 @@ export function factoryFields(saved: FactoryTexts | undefined, shown = saved): F
   return everyFactoryField
     .filter((f) => spots.includes(f.key) && (!f.required || shown?.agent === "codex"))
     .map((f) => ({ ...f, help: (saved?.agent === "codex" && codexHelp[f.key]) || f.help }));
-}
-
-export function defaultText(def: FactoryField) {
-  const value = factoryDefaults[def.key];
-  return (def.byDefault ?? def.show ?? String)(value);
 }

@@ -182,5 +182,6 @@
 - [180. A council review keeps the seats it started with](0180-a-council-review-keeps-the-seats-it-started-with.md)
 - [181. A merge queue on Automatic asks nobody](0181-a-merge-queue-on-automatic-asks-nobody.md)
 - [182. A Mac's Codex build closes what is beside each grant with patterns](0182-a-mac-codex-build-closes-what-is-beside-each-grant-with-patterns.md)
-- [183. The daemon merges a base that changed a closed folder](0183-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
+- [183. A project can set its own model and effort](0183-a-project-can-set-its-own-model-and-effort.md)
+- [184. The daemon merges a base that changed a closed folder](0184-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
 - [185. Text GitHub shows, hidden secrets and a host record have one owner](0185-text-github-shows-hidden-secrets-and-a-host-record-have-one-owner.md)

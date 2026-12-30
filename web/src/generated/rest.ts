@@ -94,6 +94,8 @@ export type FileChange = { path: string, from: string | null, status: FileStatus
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
+export type FollowsAsk = { login?: boolean, on?: boolean, priority?: boolean, };
+
 export type FoundIssue = { project: string, number: number, title: string, url: string, kind: FoundKind, state: FoundState, draft?: boolean, };
 
 export type FoundKind = "issue" | "pull_request";
@@ -142,7 +144,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, warnin
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, model?: string, effort?: string, follows?: FollowsAsk, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 

@@ -1,20 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
-import { ChevronIcon } from "./accountIcons";
 import { providerLabel } from "./accounts";
 import { factoryOverview, post, refused, refusedField } from "./api";
-import { EffortPicker } from "./EffortPicker";
 import { factoryKey } from "./factory";
 import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
 import type { CouncilSaved } from "./generated/rest";
 import { CODEX_OPEN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, CouncilLens, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
 import { useLanding } from "./landing";
-import { button, field, fieldLook } from "./Modal";
+import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Change, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
+import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
 import {
   councilLenses,
@@ -284,7 +283,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
       const value = values[`${seat}_${part}`] ?? "";
       const pick = (model: string) => setAgent(seat, { [part]: model });
       if (offered.length > 0) return <OfferedSelect id={control} value={value} offered={offered} unset={CHOOSE_MODEL} onPick={pick} />;
-      return <input id={control} autoComplete="off" spellCheck={false} value={value} onChange={(e) => pick(e.target.value)} className={`${field} font-mono`} />;
+      return <SettingInput id={control} value={value} onChange={(e) => pick(e.target.value)} />;
     });
 
   return (
@@ -322,24 +321,12 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
             >
               <Row label="Lens" htmlFor={`${id}-${lensKey}`} help="What this seat looks for." {...mark(lensKey, (v) => (v ? lensNamed(v as CouncilLens).label : ""))}>
                 <Locked access={access}>
-                  <select id={`${id}-${lensKey}`} value={lens} onChange={(e) => set(lensKey, e.target.value)} className={field}>
-                    {lensChoices(lens).map((l) => (
-                      <option key={l.lens} value={l.lens}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
+                  <SettingSelect id={`${id}-${lensKey}`} value={lens} onChange={(e) => set(lensKey, e.target.value)} options={lensChoices(lens).map((l) => ({ value: l.lens, label: l.label }))} />
                 </Locked>
               </Row>
               {seatsChooseAgent() &&
                 agentRow(seat, "agent", "Agent", "The agent this seat reviews on.", (control) => (
-                  <select id={control} value={agent} onChange={(e) => setAgent(seat, { agent: e.target.value })} className={field}>
-                    {seatAgents().map((a) => (
-                      <option key={a} value={a}>
-                        {providerLabel(a)}
-                      </option>
-                    ))}
-                  </select>
+                  <SettingSelect id={control} value={agent} onChange={(e) => setAgent(seat, { agent: e.target.value })} options={seatAgents().map((a) => ({ value: a, label: providerLabel(a) }))} />
                 ))}
               {agent === "codex" && (
                 <>
@@ -351,13 +338,13 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                 <>
                   {modelRow(seat, "grok_model", "Grok model", "The model this seat reviews with on Grok.")}
                   {agentRow(seat, "grok_effort", "Grok effort", "The effort this seat reviews at on Grok.", (control) => (
-                    <EffortPicker
+                    <SettingEffort
                       id={control}
                       disabled={!access.editable}
                       value={values[`${seat}_grok_effort`] ?? ""}
                       unset="Choose an effort"
                       onChange={(effort) => setAgent(seat, { grok_effort: effort })}
-                      className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`}
+                      className="font-mono"
                     />
                   ))}
                 </>
@@ -378,10 +365,9 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                         onModel={(model) => set(modelKey, model)}
                         disabled={!access.editable}
                         trigger={() => (
-                          <button type="button" id={modelControl} className={`${field} flex items-center gap-2 text-left font-mono`}>
-                            <span className="min-w-0 flex-1 truncate">{ownModel ?? fallback(factoryModel)}</span>
-                            <ChevronIcon className="shrink-0 text-(--set-muted)" />
-                          </button>
+                          <SettingPick id={modelControl} className="font-mono">
+                            {ownModel ?? fallback(factoryModel)}
+                          </SettingPick>
                         )}
                       />
                       {ownModel && <UseDefault label={modelLabel} onUse={() => set(modelKey, undefined)} />}
@@ -395,13 +381,13 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                     {...mark(effortKey, (v) => councilShown("effort", v))}
                   >
                     <Locked access={access}>
-                      <EffortPicker
+                      <SettingEffort
                         id={effortControl}
                         disabled={!access.editable}
                         value={ownEffort ?? ""}
                         unset={fallback(factoryEffort)}
                         onChange={(effort) => set(effortKey, effort)}
-                        className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`}
+                        className="font-mono"
                       />
                       {ownEffort && <UseDefault label={effortLabel} onUse={() => set(effortKey, undefined)} />}
                     </Locked>

@@ -86,7 +86,7 @@ The card and the peek already show a ruling (#1842, on `main`). M10's change of 
 - **Search (SC15).** The Disputed finding mode gets an entry in `settingSpots.ts`.
 - **Refused before Save (SC12).** Nothing to add: the mode has no gate of its own (Cut 2).
 - **The note (SC7, SC8).** M2's sentence shows in SC7's "In effect" block, read from `FactoryConfig.arbiter_set`. `foundryd factory check` prints it as `note: factory.arbiter: …` and exits 0.
-- **Model (SC4, SC5).** Every Director session, a ruling among them, runs on `ARBITER_MODEL` (`fable`) at Settings → Factory's effort.
+- **Model (SC4, SC5).** Every Director session runs on `ARBITER_MODEL` (`fable`) at Settings → Factory's effort, or for a ruling or a drafted answer the project's own effort when it sets one ([P2-factory.md](P2-factory.md)).
 - **Machine pause (SC10).** A ruling placed on a machine before it was paused carries on there, a resent start included (M6). No new ruling is placed on a paused machine.
 - **`docs/specs/README.md`.** Both pull requests add rows at the same place in the specs table, and the second to merge conflicts. All three rows are kept: One Director, The Director thread and Settings clarity.
 - **Words.** Where settings-clarity's person-facing text says "arbiter" (SC4, SC10, its acceptance criterion 5 and its Pause test), it says Director.

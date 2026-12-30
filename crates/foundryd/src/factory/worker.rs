@@ -2057,6 +2057,7 @@ struct FakeState {
     council_starts: Vec<CouncilReviewStart>,
     start_release_manager: VecDeque<Result<(), WorkerError>>,
     release_manager_starts: Vec<ReleaseManagerStart>,
+    arbiter_starts: Vec<RulingStart>,
     release_manager_state: VecDeque<Result<ReleaseManagerRead, WorkerError>>,
     archive: VecDeque<Result<(), WorkerError>>,
     advance: VecDeque<Result<(), WorkerError>>,
@@ -2241,6 +2242,10 @@ impl FakeWorker {
     pub fn on_start_release_manager(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().start_release_manager.push_back(answer);
         self
+    }
+
+    pub fn arbiter_starts(&self) -> Vec<RulingStart> {
+        self.lock().arbiter_starts.clone()
     }
 
     pub fn release_manager_starts(&self) -> Vec<ReleaseManagerStart> {
@@ -2503,11 +2508,13 @@ impl Worker for FakeWorker {
     }
 
     fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
-        self.lock().calls.push(Call::StartArbiter {
+        let mut state = self.lock();
+        state.calls.push(Call::StartArbiter {
             workspace,
-            run: start.run,
-            head: start.head,
+            run: start.run.clone(),
+            head: start.head.clone(),
         });
+        state.arbiter_starts.push(start);
         Ok(())
     }
 

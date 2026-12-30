@@ -7,7 +7,7 @@ import type { Access } from "./settingAccess";
 
 export function useLeaveGuard(dirty: boolean) {
   useBlocker({
-    shouldBlockFn: () => !window.confirm("You have unsaved changes. Leave and lose them?"),
+    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !window.confirm("You have unsaved changes. Leave and lose them?"),
     disabled: !dirty,
     enableBeforeUnload: dirty,
   });
@@ -136,15 +136,12 @@ export function ReviewBar({
   access?: Access;
 }) {
   const why = useId();
-  const [refusals, setRefusals] = useState<Refusal[]>([]);
+  const [answered, setAnswered] = useState<{ refusals: Refusal[]; shape?: string }>({ refusals: [] });
+  const { refusals } = answered;
   const [saving, setSaving] = useState(false);
   const [looked, setLooked] = useState("");
   const shape = changes.map((c) => `${c.key}\0${c.before}\0${c.after}`).join("\n");
-  const [shown, setShown] = useState(shape);
-  if (shape !== shown) {
-    setShown(shape);
-    setRefusals([]);
-  }
+  if (refusals.length > 0 && answered.shape !== shape) setAnswered({ refusals: answered.shape === undefined ? refusals : [], shape });
   const staleNow = stale.join(",");
   if (staleNow === "" && looked !== "") setLooked("");
   const [ended, setEnded] = useState("");
@@ -183,7 +180,7 @@ export function ReviewBar({
     setSaving(true);
     setEnded("Changes saved.");
     try {
-      setRefusals(await onSave());
+      setAnswered({ refusals: await onSave() });
     } finally {
       setSaving(false);
     }

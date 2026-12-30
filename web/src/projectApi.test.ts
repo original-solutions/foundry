@@ -396,3 +396,35 @@ describe("one login comparison, trimmed and in any case, as the daemon's", () =>
     expect(pausedHostBlocks(paused, stored, next)).toBe(false);
   });
 });
+
+describe("saveProjectFactory and the project's model and effort", () => {
+  const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
+  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });
+
+  it("sends the model and effort trimmed only when given, empty meaning the fleet's", async () => {
+    const calls = mockFetch(answer({ model: "sonnet", effort: "low" }), answer());
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, model: " sonnet ", effort: "low" });
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, model: "", effort: "" });
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], model: "sonnet", effort: "low" });
+    expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["bot"], model: "", effort: "" });
+  });
+
+  it("leaves both out when neither is given", async () => {
+    const calls = mockFetch(answer());
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false });
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+  });
+
+  it("keeps what was sent, else what the caller holds, when the answer is unreadable", async () => {
+    mockFetch(unreadable(), unreadable());
+    const sent = await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, model: "sonnet" }, undefined, { model: "opus", effort: "max" });
+    expect([sent.model, sent.effort]).toEqual(["sonnet", "max"]);
+    const held = await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false });
+    expect([held.model ?? "", held.effort ?? ""]).toEqual(["", ""]);
+  });
+
+  it("maps a refusal naming the model or the effort to that field", () => {
+    expect(factoryRefusalField("model")).toBe("model");
+    expect(factoryRefusalField("effort")).toBe("effort");
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
 import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
 
 const PEER = "machine-2";
@@ -18,6 +18,8 @@ const since: Record<Family, number> = {
   pause: MACHINE_PAUSE_SINCE,
   council: COUNCIL_SETTINGS_SINCE,
   away: AWAY_SINCE,
+  project_model: PROJECT_MODEL_SINCE,
+  project_defaults: PROJECT_DEFAULTS_SINCE,
 };
 
 const reason: Record<Family, string> = {
@@ -32,13 +34,15 @@ const reason: Record<Family, string> = {
   pause: `A machine pause can be edited once the acting coordinator speaks protocol ${MACHINE_PAUSE_SINCE}`,
   council: `A council setting can be edited once the acting coordinator speaks protocol ${COUNCIL_SETTINGS_SINCE}`,
   away: `A notification setting can be edited once the acting coordinator speaks protocol ${AWAY_SINCE}`,
+  project_model: `A project's own model or effort can be edited once the acting coordinator speaks protocol ${PROJECT_MODEL_SINCE}`,
+  project_defaults: `A default for every project can be edited once the acting coordinator speaks protocol ${PROJECT_DEFAULTS_SINCE}`,
 };
 
 const peer = { machine: PEER, here: false };
 
 describe("settingAccess", () => {
   it("lists each family the daemon gates", () => {
-    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "director", "factory", "host", "learning", "lesson", "pause", "schedule", "skill"]);
+    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "director", "factory", "host", "learning", "lesson", "pause", "project_defaults", "project_model", "schedule", "skill"]);
   });
 
   describe.each(FAMILIES)("the %s family", (family) => {

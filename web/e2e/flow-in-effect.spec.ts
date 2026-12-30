@@ -66,7 +66,7 @@ test("an open project in Settings → Projects reads what its next run uses In e
   await fake(page, board, project.id);
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/projects`);
 
-  await page.getByRole("button", { name: `Runs for ${project.name}`, exact: true }).click();
+  await page.getByRole("button", { name: `Edit ${project.name}`, exact: true }).click();
   const effect = page.getByRole("region", { name: "In effect", exact: true });
   await expect(effect).toBeVisible();
 

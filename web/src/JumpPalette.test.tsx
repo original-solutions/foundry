@@ -1259,11 +1259,11 @@ describe("settings in the palette", () => {
   it("lists a setting under Settings with its page and its value once its words are typed", async () => {
     daemon();
     const { dialog, input } = await showSettings();
-    expect(listed(dialog).queryByRole("option", { name: /Poll interval/ })).toBeNull();
-    fireEvent.change(input, { target: { value: "poll interval" } });
-    const option = listed(dialog).getByRole("option", { name: /Poll interval/ });
+    expect(listed(dialog).queryByRole("option", { name: /Look for issues every/ })).toBeNull();
+    fireEvent.change(input, { target: { value: "look for issues" } });
+    const option = listed(dialog).getByRole("option", { name: /Look for issues every/ });
     expect(option.textContent).toContain("Factory");
-    expect(option.textContent).toContain("45");
+    expect(option.textContent).toContain("45 s");
     expect(within(dialog).getByText("Settings", { selector: "[role=presentation]" })).toBeDefined();
   });
 
@@ -1288,7 +1288,7 @@ describe("settings in the palette", () => {
     const heads = rows.filter((r) => r.getAttribute("role") === "presentation").map((h) => h.textContent);
     expect(heads).toContain("More settings");
     expect(heads).not.toContain("Settings");
-    expect(rows[rows.findIndex((r) => r.textContent === "More settings") + 1].textContent).toContain("Poll interval");
+    expect(rows[rows.findIndex((r) => r.textContent === "More settings") + 1].textContent).toContain("Look for issues every");
   });
 
   it("opens the setting's page at its field on Enter, and closes", async () => {

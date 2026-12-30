@@ -319,7 +319,7 @@ describe("Composer draft", () => {
   });
 
   it("chooses a project added in Settings when the box is back and the project has arrived", async () => {
-    mockFetch(json(201, { id: "p9" }));
+    fakeDaemon({ "GET /api/factory": () => json(500, { error: "down" }) }, json(201, { id: "p9" }));
     await renderApp(<Trip initial={[demo]} />);
     expect(radio("demo").checked).toBe(true);
 

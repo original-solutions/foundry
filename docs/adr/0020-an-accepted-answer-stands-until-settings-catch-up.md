@@ -17,6 +17,6 @@ The factory `Form` adopts the known model and effort when the overview changes, 
 - `web/src/factory.ts`: `keepAnswer`
 - `web/src/factory.ts`: `stillKept`
 - `web/src/SettingsProjects.tsx`: `SettingsProjects`
-- `web/src/SettingsProjects.tsx`: `saveOne`
-- `web/src/SettingsProjects.tsx`: `sendHost`
+- `web/src/useProjectsDraft.ts`: `saveOne`
+- `web/src/useProjectsDraft.ts`: `sendHost`
 - `web/src/SettingsFactory.tsx`: `Form`

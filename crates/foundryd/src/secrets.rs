@@ -271,6 +271,10 @@ pub fn lists_login(logins: &[String], login: &str) -> bool {
         .any(|listed| listed.eq_ignore_ascii_case(login))
 }
 
+pub fn same_logins(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 /// The logins a GitHub token is held for, sorted. A `github:` name whose rest is no login is
 /// not listed.
 pub fn github_logins(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
