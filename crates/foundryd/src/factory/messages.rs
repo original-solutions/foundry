@@ -6112,10 +6112,12 @@ mod arbiter_ruled {
                 read_with: None,
             };
             for kind in [FeedbackKind::Conflict, FeedbackKind::QueueChecks] {
-                let mut items = vec![item(kind, "merge it".into())];
-                items.resize_with(2 * BODY_LIMIT / INSTRUCTION_LIMIT, || {
-                    item(FeedbackKind::PrComment, "x".repeat(INSTRUCTION_LIMIT))
-                });
+                let wide = "\u{1f980}".repeat(INSTRUCTION_LIMIT);
+                assert!(wide.len() > BODY_LIMIT);
+                let items = [
+                    item(kind, "merge it".into()),
+                    item(FeedbackKind::PrComment, wide),
+                ];
                 let (first, _) = reviewed_feedback(
                     "o/r",
                     7,
