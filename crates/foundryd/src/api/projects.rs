@@ -714,39 +714,7 @@ mod tests {
         /// `peer` says hello and sends nothing, so it is heard from, then its link drops: it
         /// acts, and an edit has nowhere to go.
         async fn hear(&self, peer: MachineId) {
-            let (ours, theirs) = Conn::pair();
-            let accepting = tokio::spawn({
-                let peers = self.peers.clone();
-                async move { peers.accept(ours).await }
-            });
-            let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
-                machine: peer,
-                versions: BTreeMap::new(),
-                factory_versions: BTreeMap::new(),
-                newer_kinds: None,
-            };
-            let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
-                records: Vec::new(),
-            };
-            for message in [hello, nothing] {
-                theirs
-                    .send
-                    .send(serde_json::to_string(&message).unwrap())
-                    .await
-                    .unwrap();
-            }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            while !self.peers.online().contains(&peer) {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the peer was not heard"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            drop(theirs);
-            accepting.await.unwrap();
+            crate::test_peer::hear(&self.peers, peer).await;
         }
 
         /// `peer`, which acts by the settings, links and stays linked, answering every edit
