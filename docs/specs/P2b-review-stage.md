@@ -164,7 +164,7 @@ Known gap (#1148): review-gate can post a round whose result the run never reads
 
 A person settles the disputed findings on the pull request from their own login (a `settle <id>: <reason>` comment, or the extension's button), or fixes them, and readies the issue again. That starts a new run on the open pull request, as readying any stuck issue does. Its session reports, the head is gated and then reviewed:
 
-- A head the session or the person changed is reviewed as any head. `pr-state` brings the settles in, so a settled finding is not raised again unless its lines change.
+- A head the session or the person changed is reviewed as any head, except one that only resolved a conflict ("Feedback rounds"). `pr-state` brings the settles in, so a settled finding is not raised again unless its lines change.
 - An unchanged head whose open findings a person has all settled runs one round on an empty narrow diff (step 3). It saves `done` unless the panel raises a new blocker or action.
 - An unchanged head with findings still open is `review-no-change` again, except when its saved round is `open` and step 3 can print it: the new run has saved no round for that head, so it sends that round's open findings back once and spends a review round (exit 14 above). To avoid that, settle or fix the findings first.
 
@@ -173,6 +173,17 @@ A run stopped `arbiter-unsure` asks a question, and `factory:ready` starts no ru
 ### Feedback rounds
 
 A feedback round's new head is gated and then reviewed the same way. `review_rounds` and the no-progress comparison start again for the round, as `gate_retries` does.
+
+One round is the exception (#2579, [ADR 0178](../adr/0178-a-review-is-carried-through-a-round-that-only-resolved-a-conflict.md)): a round that only resolved a conflict with the default branch carries the review instead. The new head is gated as any head is. Once its required checks are green the run goes to `factory:pr-open` with no review, no review session and no council. This holds under `review-gate`, `shadow` and `council`, and whether the merge queue, the factory or a press on **Resolve conflicts** started the round. All of these must be true, and a head that fails any of them is reviewed as any head:
+
+- the round was asked for the conflict alone. A round that also carries an instructor's feedback, or that the queue asked for because checks failed, is reviewed;
+- the head before the round had passed its review, or its review had itself been carried;
+- no instructor's comment and no edit of the issue's body reached the session during the round;
+- the session's turn was not started again after it stopped stuck;
+- the session did not change the branch again after the first head it reported, unless GitHub still found a conflict on that head. A head whose checks failed and that the session then changed is reviewed;
+- the new head holds both the head before the round and the default branch's commit the round was asked to merge in. A rebased or force-pushed branch does not hold them.
+
+The ledger keeps two steps for it. `resolve-conflicts-from <n> <head> <base>` is written when the round is decided. `review-carried <attempt> <reviewed> <head>` is written when the checks pass, and stands in for the review's own pass on that head. After a second conflict `<reviewed>` is still the head a reviewer read. A build that does not know the step reads the head as not reviewed. The results comment says ``Review carried from `<reviewed>` after a conflict was resolved. No reviewer read `<head>`.``
 
 ## review-gate's change
 
