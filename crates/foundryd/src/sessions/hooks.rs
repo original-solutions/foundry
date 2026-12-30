@@ -2091,9 +2091,11 @@ const CODEX_TURN_KINDS: [&str; 2] = ["sampling", "foreground_compaction"];
 
 const CODEX_LOST_CONNECTION: &str = "Connection failed: error sending request";
 
+const CODEX_CUT_OFF_ANSWER: &str = "stream disconnected before completion: ";
+
 const CODEX_PASSING_TEXTS: [&str; 3] = [
     CODEX_LOST_CONNECTION,
-    "stream disconnected before completion: idle timeout waiting for SSE",
+    CODEX_CUT_OFF_ANSWER,
     "We’re currently experiencing high demand, which may cause temporary errors.",
 ];
 
@@ -2138,9 +2140,16 @@ fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static st
         Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
-        _ if passing_texts.contains(&message) => SERVER_ERROR,
+        _ if says_the_failure_passes(message, passing_texts) => SERVER_ERROR,
         _ => UNKNOWN,
     }
+}
+
+fn says_the_failure_passes(message: &str, passing_texts: &[&str]) -> bool {
+    passing_texts.iter().any(|text| match *text {
+        CODEX_CUT_OFF_ANSWER => message.starts_with(CODEX_CUT_OFF_ANSWER),
+        whole => message == whole,
+    })
 }
 
 fn codex_status(message: &str) -> Option<u16> {
