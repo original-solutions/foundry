@@ -79,7 +79,8 @@ use std::time::Duration;
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     AccountRecord, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey,
-    Keyboard, ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
+    Keyboard, ManualWorkspace, MergeQueue, NotHolding, Priority, ProjectDefaults, RunId,
+    SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -1075,6 +1076,26 @@ fn idle(
 
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
+fn priority_word(priority: Priority) -> &'static str {
+    match priority {
+        Priority::High => "high",
+        Priority::Normal => "normal",
+        Priority::Low => "low",
+    }
+}
+
+fn defaults_text(defaults: &ProjectDefaults) -> String {
+    let login = match defaults.login.as_str() {
+        "" => "no login".to_owned(),
+        login => format!("login {login}"),
+    };
+    format!(
+        ", projects default to {login}, {}, {} priority",
+        if defaults.on { "enabled" } else { "disabled" },
+        priority_word(defaults.priority)
+    )
+}
+
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
@@ -1109,7 +1130,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             format!("{sessions}, {load}, {disk}")
         }
         Some(SettingValue::Factory(factory)) => format!(
-            "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort",
+            "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort{}",
             if factory.paused {
                 "claims paused, "
             } else {
@@ -1120,7 +1141,12 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             factory.poll_seconds,
             factory.feedback_seconds,
             factory.model,
-            factory.effort
+            factory.effort,
+            factory
+                .project_defaults
+                .as_ref()
+                .map(defaults_text)
+                .unwrap_or_default()
         ),
         Some(SettingValue::ProjectFactory(factory)) => {
             let mut text = if factory.on { "on" } else { "off" }.to_owned();
@@ -1129,6 +1155,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             if factory.paused {
                 text.push_str(", claims paused");
+            }
+            if factory.priority != Priority::Normal {
+                text.push_str(&format!(", {} priority", priority_word(factory.priority)));
+            }
+            for (name, own) in [("model", &factory.model), ("effort", &factory.effort)] {
+                if !own.is_empty() {
+                    text.push_str(&format!(", own {name} {own}"));
+                }
+            }
+            let followed: Vec<&str> = [
+                (factory.follows.login, "login"),
+                (factory.follows.on, "factory"),
+                (factory.follows.priority, "priority"),
+            ]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+            if !followed.is_empty() {
+                text.push_str(&format!(", follows the default {}", followed.join(", ")));
             }
             if let Some(allowed) = factory.allowed_machines() {
                 let names: Vec<String> = allowed.iter().map(|id| fleet.name(*id)).collect();
@@ -2890,6 +2935,81 @@ mod tests {
                 format!("on, allowed machines {name}")
             );
             assert!(!name.contains(&world.peer.to_string()), "{name}");
+        }
+
+        #[test]
+        fn two_values_that_differ_only_in_what_a_project_owns_or_follows_read_differently() {
+            use foundry_proto::factory::{FactorySettings, Follows, Priority, ProjectDefaults};
+
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                accounts: Vec::new(),
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            let own = |factory: ProjectFactory| {
+                value_text(&fleet, Some(&SettingValue::ProjectFactory(factory)))
+            };
+            assert_eq!(
+                own(ProjectFactory {
+                    model: "sonnet".into(),
+                    ..Default::default()
+                }),
+                "off, own model sonnet"
+            );
+            assert_eq!(
+                own(ProjectFactory {
+                    effort: "low".into(),
+                    priority: Priority::High,
+                    ..Default::default()
+                }),
+                "off, high priority, own effort low"
+            );
+            assert_eq!(
+                own(ProjectFactory {
+                    follows: Follows::ALL,
+                    ..Default::default()
+                }),
+                "off, follows the default login, factory, priority"
+            );
+            assert_eq!(
+                own(ProjectFactory {
+                    follows: Follows {
+                        priority: true,
+                        ..Follows::default()
+                    },
+                    ..Default::default()
+                }),
+                "off, follows the default priority"
+            );
+            let fleets = |defaults: Option<ProjectDefaults>| {
+                value_text(
+                    &fleet,
+                    Some(&SettingValue::Factory(FactorySettings {
+                        project_defaults: defaults,
+                        ..FactorySettings::default()
+                    })),
+                )
+            };
+            let without = fleets(None);
+            for (defaults, said) in [
+                (
+                    ProjectDefaults {
+                        login: "ops".into(),
+                        on: true,
+                        priority: Priority::Low,
+                    },
+                    "projects default to login ops, enabled, low priority",
+                ),
+                (
+                    ProjectDefaults::default(),
+                    "projects default to no login, disabled, normal priority",
+                ),
+            ] {
+                assert_eq!(fleets(Some(defaults)), format!("{without}, {said}"));
+            }
         }
     }
 

@@ -12927,6 +12927,26 @@ exec cat
         }
 
         #[test]
+        fn a_seat_with_no_model_of_its_own_takes_the_fleets_whatever_its_project_sets() {
+            let project = ProjectId::random();
+            let own = foundry_proto::factory::ProjectFactory {
+                model: "sonnet".into(),
+                effort: "low".into(),
+                ..Default::default()
+            };
+            let settings = SharedSettings {
+                factory: Some(factory_settings("opus", "high")),
+                project_factory: [(project, own)].into(),
+                ..SharedSettings::default()
+            };
+            let starts = CouncilStart::for_seats(project, &settings);
+            assert!(!starts.is_empty());
+            for start in starts {
+                assert_eq!((&*start.model, &*start.effort), ("opus", "high"));
+            }
+        }
+
+        #[test]
         fn a_seat_with_its_model_and_effort_set_runs_on_both() {
             let project = ProjectId::random();
             let mut settings = SharedSettings {

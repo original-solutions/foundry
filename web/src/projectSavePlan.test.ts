@@ -28,6 +28,10 @@ describe("planSave", () => {
     expect(order({ "p:follows_priority": false }, ["fleet:priority", "p:follows_priority"])).toEqual({ before: [], after: ["p"], refused: ["p"] });
   });
 
+  it("reads a login that differs from the new default only in case as the new default", () => {
+    expect(order({ "fleet:login": "docs-bot", "p:follows_login": false, "p:logins": "Docs-bot" }, ["fleet:login", "p:follows_login", "p:logins"])).toEqual({ before: [], after: ["p"], refused: ["p"] });
+  });
+
   it("sends a project with an override of each kind both before and after", () => {
     const over = { "p:follows_priority": false, "p:priority": "low", "p:follows_login": false };
     const changed = ["fleet:priority", "fleet:login", "p:follows_priority", "p:priority", "p:follows_login"];

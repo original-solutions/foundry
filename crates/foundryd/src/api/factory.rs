@@ -61,7 +61,7 @@
 //!   answers. A stop carried here that finds no lease held, or asked where no holder is
 //!   believed, is `409` with the reason, and nothing is written.
 //! - `POST /api/factory/settings` with every field of the fleet's factory settings: sent
-//!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
+//!   through the coordinator as every shared setting is, `200 {settings}`. `project_defaults` left out keeps the held ones. Any other field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
 //! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, arbiter}`: the factory
@@ -72,18 +72,18 @@
 //!   `null` or empty, which names none. Turning a project on is `422` unless
 //!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
 //!   scope. A login is letters, digits, `-` and `_`. Turning a project on with no login named takes the
-//!   acting coordinator's default login at that moment (`foundryd github default`), and is `422`
-//!   when it names none, `503` when its secret store cannot be read. Only that machine's secret
+//!   default login it follows (`docs/specs/project-defaults.md`), or else the acting coordinator's own (`foundryd github default`), and is `422`
+//!   when neither names one, `503` when its secret store cannot be read. Only that machine's secret
 //!   store holds it, so such a request is carried there and decided there, against its copy as the
 //!   request reads it; one carried to a machine that no longer acts is `503`, never carried on. A
-//!   project that is on acts as its login, so an edit that keeps it on and names none is `422`, and
+//!   project that is on acts as its login, so an edit that keeps it on and names none is `422` unless it sends `follows.login` true, and
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
-//!   was made, which `GET /api/factory` then shows. A turn-on that took the default login answers
+//!   was made, which `GET /api/factory` then shows. A turn-on that took the coordinator's own default login answers
 //!   it as `default_login`, hidden like any other string while the store reads and given in the clear
 //!   only when the answer is `unreadable`; an edit that named logins answers none.
 //!   A refusal's answer is `{error, field}`, `field` the key of the field it names: `logins` for
 //!   `login` and `logins` sent together, a login that is not one (`secrets::LOGIN_RULE`), a project that is on with none
-//!   named, and a turn-on the coordinator has no default login for; `on` for a turn-on of a repo
+//!   named, and a turn-on with no default login to take; `on` for a turn-on of a repo
 //!   that is not on GitHub over HTTPS, and for the coordinator's `409` of the factory turned off while a host run has not ended;
 //!   its `409` of an edit that keeps the project on beside the host switch with logins not `host:vims.login` alone names `logins`. A body of another shape, a project not held and a `503` name none. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.

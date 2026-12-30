@@ -1,4 +1,5 @@
 import type { FollowsAsk } from "./generated/rest";
+import { parseLogins, sameLogins } from "./projectApi";
 
 export type Values = Record<string, boolean | string>;
 export type Followed = "login" | "on" | "priority";
@@ -37,7 +38,10 @@ export function planSave(values: Values, changed: string[]): SavePlan {
   const planOf = (id: string): ProjectPlan => {
     const moving = FOLLOWED.filter((setting) => isChanged.has(defaultKey[setting]) && isChanged.has(keyFollows(id, setting)));
     const follows = (setting: Followed) => values[keyFollows(id, setting)] === true;
-    const equalsNew = (setting: Followed) => String(values[valueKey[setting](id)]) === String(values[defaultKey[setting]]);
+    const equalsNew = (setting: Followed) => {
+      const [own, next] = [String(values[valueKey[setting](id)]), String(values[defaultKey[setting]])];
+      return setting === "login" ? sameLogins(parseLogins(own), parseLogins(next)) : own === next;
+    };
     const taking = moving.filter(follows);
     const overriding = moving.filter((setting) => !follows(setting));
     const takingKeys = keysOf(id, taking);

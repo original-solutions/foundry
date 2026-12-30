@@ -1676,6 +1676,19 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(screen.getByRole("button", { name: "Model for all projects" }).textContent).toBe("sonnet");
   });
 
+  it.each([
+    ["Factory for all projects", "true", { on: false }, { login: "bot", on: true, priority: "normal" as const }],
+    ["Factory for all projects", "false", { on: true }, { login: "bot", on: false, priority: "normal" as const }],
+    ["Default GitHub login", "ops", { on: true }, { login: "ops", on: true, priority: "normal" as const }],
+  ])("sends the %s picked, as %s, with the other defaults as they are", async (label, picked, held, sent) => {
+    const calls = mockFetch(json(200, { settings: { ...FACTORY_DEFAULTS, project_defaults: sent } }));
+    await show({ factory: both, fleetFactory: seeded(held) });
+    fireEvent.change(screen.getByLabelText(label), { target: { value: picked } });
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(posts(calls)[0].body).toMatchObject({ project_defaults: sent });
+  });
+
   it("saves a changed Factory, Priority or login default as the project defaults, and shows a refusal of them over the list", async () => {
     const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(422, { error: "foundry cannot follow that default: its repo is not on GitHub", field: "project_defaults" }) });
     await show({ factory: both, fleetFactory: seeded() });
@@ -1695,6 +1708,16 @@ describe("SettingsProjects: the list and the defaults", () => {
 });
 
 describe("SettingsProjects: a project's own settings", () => {
+  it("marks the row Override or Use default was pressed in, and shows there why the save failed", async () => {
+    mockFetch(json(503, { error: "the coordinator did not answer" }));
+    await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, follows: following }, p2: { ...both.p2, follows: following } } }, "demo");
+    press("demo", "Priority", "Override");
+    expect(settingRow("demo", "Priority").getAttribute("data-changed")).toBe("true");
+    expect(settingRow("demo", "Factory").getAttribute("data-changed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    expect(await within(settingRow("demo", "Priority")).findByText("the coordinator did not answer")).toBeDefined();
+  });
+
   it("starts an override from the default's value and saves it with the project no longer following, though the value is the default's", async () => {
     const calls = mockFetch(json(200, { factory: { ...both.p1, follows: { ...following, priority: false } } }));
     await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, follows: following }, p2: { ...both.p2, follows: following } } }, "demo");

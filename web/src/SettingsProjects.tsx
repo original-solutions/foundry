@@ -832,10 +832,10 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       </p>
     );
 
-  const noteOf = (pid: string, key: string) => {
+  const noteOf = (pid: string, keys: string[]) => {
     const note = refused[pid];
-    const refusal = note?.key === key ? note.message : undefined;
-    return refusal ? <p className="mt-1 text-xs text-red-400">{refusal}</p> : changedNote(key);
+    const refusal = note?.key !== undefined && keys.includes(note.key) ? note.message : undefined;
+    return refusal ? <p className="mt-1 text-xs text-red-400">{refusal}</p> : changedNote(keys.find((key) => stale.includes(key)) ?? keys[0]);
   };
 
   const overrideControl = (p: Project, setting: Setting) => {
@@ -933,7 +933,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const unended = note?.runs ? unendedRuns(note.runs, status, nameOf) : [];
     const listRuns = unended.length > 0;
     const isStale = (key: string) => stale.includes(key);
-    const noteFor = (key: string) => noteOf(p.id, key);
+    const noteFor = (...keys: string[]) => noteOf(p.id, keys);
     const overflow = values[keyVims(p.id)] === true;
     const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
     const idle = status?.idle;
@@ -1000,11 +1000,11 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             </thead>
             <tbody className="@max-xl:block">
               {SETTINGS.map((setting) => {
-                const key = settingKey[setting](p.id);
+                const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
                 const inherited = followsIn(p.id, setting, values);
                 const overridden = !inherited && hasDefault(setting);
                 const byDefault = hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET;
-                const mark = changeMark({ changed: isChanged(key), stale: isStale(key) });
+                const mark = changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) });
                 return (
                   <tr key={setting} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
                     <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
@@ -1012,7 +1012,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                       <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
                       {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
                       {setting === "login" && !inherited && loginHint(valueOf(p.id, setting))}
-                      {noteFor(key)}
+                      {noteFor(...keys)}
                     </td>
                     <td className="px-2 py-4 align-middle @max-xl:p-0">
                       <span className="flex items-center gap-3">
