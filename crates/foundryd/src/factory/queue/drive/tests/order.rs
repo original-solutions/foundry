@@ -1,3 +1,4 @@
+use super::direct::that_wait;
 use super::*;
 use crate::factory::github::read::{IssueSnapshot, SnapshotIssue};
 
@@ -14,8 +15,8 @@ pub(super) fn waits_for(number: u64, blocker: u64) -> SnapshotIssue {
 }
 
 #[test]
-fn one_whose_issue_blocks_others_is_built_before_an_older_one() {
-    let mut queue = Queue::with(&[12, 13, 14]);
+fn one_whose_issue_blocks_others_is_ahead_of_an_older_one() {
+    let mut queue = that_wait(&[12, 13, 14]);
     queue.rig.snapshot = Some(Arc::new(IssueSnapshot {
         read_at: std::time::Duration::ZERO,
         label_writes: 0,
@@ -32,13 +33,11 @@ fn one_whose_issue_blocks_others_is_built_before_an_older_one() {
         [place(14), place(13), place(12)],
         [Some(1), Some(2), Some(3)]
     );
-    assert_eq!(queue.built(14).unwrap().3, TIP);
-    assert_eq!(queue.built(13).unwrap().3, queue.built(14).unwrap().1);
 }
 
 #[test]
-fn one_marked_merge_next_is_built_first_and_its_card_says_so() {
-    let queue = Queue::with(&[12, 13, 14, 15]);
+fn one_marked_merge_next_is_first_and_its_card_says_so() {
+    let queue = that_wait(&[12, 13, 14, 15]);
     let records = queue.rig.ledger.queue_records();
     records.next(project_id(), &run_of(15, 1)).unwrap();
     let board = queue.pass();
@@ -46,13 +45,11 @@ fn one_marked_merge_next_is_built_first_and_its_card_says_so() {
     assert!(card.next, "{card:?}");
     assert_eq!(card.place, Some(1));
     assert!(!queue.card(&board, 12).next);
-    assert_eq!(queue.built(15).unwrap().3, TIP);
-    assert_eq!(queue.built(12), None);
 }
 
 #[test]
-fn two_marked_merge_next_are_built_in_the_order_they_were_marked() {
-    let queue = Queue::with(&[12, 13, 14, 15]);
+fn two_marked_merge_next_are_first_in_the_order_they_were_marked() {
+    let queue = that_wait(&[12, 13, 14, 15]);
     let records = queue.rig.ledger.queue_records();
     records.next(project_id(), &run_of(15, 1)).unwrap();
     records.next(project_id(), &run_of(14, 1)).unwrap();
@@ -62,7 +59,4 @@ fn two_marked_merge_next_are_built_in_the_order_they_were_marked() {
         assert!(card.next, "{card:?}");
         assert_eq!(card.place, Some(place), "#{pull}");
     }
-    let on = queue.built(15).unwrap().1;
-    assert_eq!(queue.built(14).unwrap().3, on);
-    assert_eq!(queue.built(12), None);
 }

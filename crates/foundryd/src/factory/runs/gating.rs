@@ -322,6 +322,7 @@
 //! fleet is an error and is not counted.
 
 mod archive;
+mod carrying;
 mod ci;
 pub use ci::read_required_checks;
 mod reviewing;
@@ -528,6 +529,11 @@ pub(super) struct CouncilPass {
 
 pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
     let log = Log::read(events);
+    if log.carried(attempt, sha).is_some() {
+        let before = carrying::before_the_round(events)?;
+        let pass = read_progress(before).pass?;
+        return reviewed_files(before, pass.attempt, &pass.sha);
+    }
     let raw = foundry_proto::hex::decode(log.passing_facts(attempt, sha)?)?;
     council::diff_facts(&raw).ok()
 }
@@ -585,6 +591,7 @@ pub(in crate::factory) fn gate_pass(
     let log = Log::read(events);
     let reviewed = match review {
         config::Review::Off => false,
+        _ if log.carried(pass.attempt, &pass.sha).is_some() => true,
         config::Review::ReviewGate | config::Review::Shadow => {
             log.passed_review(pass.attempt, &pass.sha).is_some()
         }
@@ -1197,6 +1204,7 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
+    carried: BTreeMap<u32, carrying::Carried>,
     review_facts: BTreeMap<u32, (String, Option<String>)>,
     settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
@@ -1391,6 +1399,7 @@ impl Log {
                         log.note(attempt, 0);
                     }
                 }
+                name if carrying::is_word_event(name) => log.drop_carried(),
                 names::GATE_CLEANUP_FAILED => {
                     if let Some(Event::GateCleanupFailed { dir, error }) = decoded() {
                         // The gate's output, in a field the ledger cuts on its own, under the
@@ -1877,6 +1886,7 @@ impl Log {
             | Step::ResumeTurnShown { .. }
             | Step::FeedbackRead { .. }
             | Step::ConflictsAsked
+            | Step::ConflictsRound { .. }
             | Step::ClaimMoved { .. }
             | Step::ClaimMovedGivenUp { .. }
             | Step::LaunchSending
@@ -1906,7 +1916,6 @@ impl Log {
             | Step::StuckStop { .. }
             | Step::StuckDetail { .. }
             | Step::QuestionsCommenting { .. }
-            | Step::SendIntent { .. }
             | Step::SendRefused { .. }
             | Step::SendTyped { .. }
             | Step::TurnRead { .. }
@@ -1923,12 +1932,26 @@ impl Log {
             | Step::CommentDropped { .. }
             | Step::BodyEditRefused { .. }
             | Step::BodyEditDropped { .. }
-            | Step::BodyEditForwarded { .. }
             | Step::ClaimRepairedFinished
             | Step::ClaimRepairedReleased
             | Step::ClaimAssigning
             | Step::TurnModeRelay => {}
+            step @ (Step::SendIntent { .. } | Step::BodyEditForwarded { .. }) => {
+                if carrying::brings_words(&step) {
+                    self.drop_carried();
+                }
+            }
             Step::Unknown(text) => self.unread_needs_person(&text),
+            Step::ReviewCarried {
+                attempt,
+                reviewed,
+                head,
+            } => {
+                self.note(attempt, 0);
+                self.posted = Some((attempt, head.clone()));
+                self.carried
+                    .insert(attempt, carrying::Carried { reviewed, head });
+            }
             Step::ReviewRequested {
                 attempt,
                 k,
@@ -4426,8 +4449,10 @@ impl Gate<'_, '_> {
             names if names.is_empty() && ci => &log.ci_passed_checks(pass.attempt),
             names => names,
         };
-        let local_session =
-            self.ctx.config.review_gate && !ci && log.session_req(pass.attempt).is_some();
+        let local_session = self.ctx.config.review_gate
+            && !ci
+            && log.session_req(pass.attempt).is_some()
+            && log.carried(pass.attempt, &pass.sha).is_none();
         let wanted = !required.is_empty()
             && !local_session
             && seen.checks_passed.as_deref() != Some(&pass.sha);
@@ -4669,7 +4694,13 @@ impl Gate<'_, '_> {
                 "{comment}\n\n{}",
                 gate::review_line(saved.round, &saved.score, &saved.comment)
             ),
-            None => comment,
+            None => match log.carried(pass.attempt, &pass.sha) {
+                Some(carried) => format!(
+                    "{comment}\n\n{}",
+                    gate::carried_line(&carried.reviewed, &carried.head)
+                ),
+                None => comment,
+            },
         };
         let needs = log
             .passing_receipt(pass.attempt, &pass.sha)
