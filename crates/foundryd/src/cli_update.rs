@@ -442,6 +442,7 @@ fn version_in(provider: Provider, answer: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(macos_check, allow(dead_code))]
 impl CliUpdates {
     pub(crate) fn none() -> Self {
         Self::new(

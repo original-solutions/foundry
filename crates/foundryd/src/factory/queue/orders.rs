@@ -136,6 +136,7 @@ pub(super) fn paths(change: &PullChange) -> Vec<ChangedPath> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::factory::github::PullFile;

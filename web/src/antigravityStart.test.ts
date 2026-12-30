@@ -114,6 +114,14 @@ describe("antigravityRefusal", () => {
     for (const v of ["1.6.4", "1.6.10", "1.10.0", "2.0.0", "2"]) expect(version(v, true)).toBeUndefined();
   });
 
+  it("refuses an early build of 1.6.4", () => {
+    for (const v of ["1.6.4-rc.1", "1.6.4-rc.1+build.7"]) expect(version(v, true)).toEqual(tooOld(v));
+  });
+
+  it("takes a rebuild of 1.6.4 and an early build of a later version", () => {
+    for (const v of ["1.6.4+build.7", "1.6.4+build-7", "1.6.5-rc.1", "1.10.0"]) expect(version(v, true)).toBeUndefined();
+  });
+
   it("names the version before the sign-in", () => {
     expect(version("1.6.3", false)).toEqual(tooOld("1.6.3"));
     expect(version("1.6.10", false)).toEqual({ words: "Antigravity is not signed in on studio.", signIn: true });
