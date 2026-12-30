@@ -5283,6 +5283,24 @@ mod tests {
         }
 
         #[test]
+        fn a_round_asked_again_after_a_closed_file_stopped_the_merge_ends_stuck() {
+            let mut world = decided_on("release-7");
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            world.rig.view = session_view(SessionState::Idle, None);
+            world.rig.worker.on_merge_base(Ok(BaseMerge::Closed {
+                paths: vec![CLOSED.into()],
+            }));
+            let step = world.go();
+            let FeedbackStep::Stuck { reason } = step else {
+                panic!("{step:?}")
+            };
+            assert!(reason.contains(CLOSED), "{reason}");
+            assert_eq!(world.sends(), vec![]);
+            assert!(world.rig.finished(&world.run));
+        }
+
+        #[test]
         fn a_round_that_answers_a_review_merges_nothing() {
             let mut world = World::reviewed();
             world.round();

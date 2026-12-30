@@ -1476,7 +1476,11 @@ pub(in crate::factory::runs::gating::tests) mod a_failure_owed_to_a_session_that
         go(rig, run)
     }
 
-    fn show_resumed(rig: &mut Rig, run: &RunId, resumed: Option<SessionState>) {
+    pub(in crate::factory::runs::gating::tests) fn show_resumed(
+        rig: &mut Rig,
+        run: &RunId,
+        resumed: Option<SessionState>,
+    ) {
         let mut view = gate_machine(StoreView::builder())
             .session(session_record(
                 builder(),

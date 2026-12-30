@@ -1,5 +1,6 @@
 use super::recovery::a_failure_owed_to_a_session_that_has_ended::{
     firsts, placed, resume_workspace, resumed_session, says_once_what_to_do_about_a_closed_folder,
+    show_resumed,
 };
 use super::*;
 use crate::factory::runs::resume::{self, ResumeStep};
@@ -130,17 +131,16 @@ fn a_conflict_in_a_closed_folder_ends_the_run_stuck_naming_the_file_and_sends_no
 }
 
 #[test]
-fn a_failed_check_whose_base_cannot_be_merged_for_a_closed_file_is_sent_back_naming_it() {
+fn a_failed_check_whose_base_changed_a_closed_file_that_cannot_be_merged_ends_the_run_stuck() {
     let (rig, run, step) = check_failed(Ok(closed()));
-    assert_eq!(step, GateStep::SentBack { attempt: 1 });
-    let told = told(&rig);
-    assert!(
-        told.contains("The factory could not merge origin/main"),
-        "{told}"
-    );
-    assert!(told.contains(CLOSED), "{told}");
-    assert!(told.contains("FACTORY-STOP: stuck"), "{told}");
-    assert!(!rig.finished(&run));
+    let GateStep::Stuck { reason } = step else {
+        panic!("{step:?}")
+    };
+    assert!(reason.contains(CLOSED), "{reason}");
+    assert!(reason.contains("main"), "{reason}");
+    assert_eq!(sends(&rig), vec![]);
+    assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    assert!(rig.finished(&run));
 }
 
 #[test]
@@ -229,5 +229,20 @@ fn a_resumed_session_owed_a_conflict_in_a_closed_folder_is_not_started() {
     };
     assert!(reason.contains(CLOSED), "{reason}");
     assert_eq!(firsts(&rig), []);
+    assert!(rig.finished(&run));
+}
+
+#[test]
+fn a_resumed_session_asked_again_after_a_closed_file_stopped_the_merge_ends_stuck() {
+    let (mut rig, run, step) = owed_a_conflict(BaseMerge::NotNeeded);
+    assert!(matches!(step, ResumeStep::Started { .. }), "{step:?}");
+    show_resumed(&mut rig, &run, Some(SessionState::Idle));
+    rig.worker.on_merge_base(Ok(closed()));
+    let step = resume::advance(&rig.ctx(), &run).unwrap();
+    let ResumeStep::Stuck { reason } = step else {
+        panic!("{step:?}")
+    };
+    assert!(reason.contains(CLOSED), "{reason}");
+    assert_eq!(sends(&rig), vec![]);
     assert!(rig.finished(&run));
 }
