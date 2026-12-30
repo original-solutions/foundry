@@ -470,6 +470,19 @@ impl CouncilLens {
             CouncilLens::Intent => "intent",
         }
     }
+
+    pub fn labels(lenses: &[CouncilLens]) -> Vec<String> {
+        let count =
+            |lens: CouncilLens, of: &[CouncilLens]| of.iter().filter(|l| **l == lens).count();
+        lenses
+            .iter()
+            .enumerate()
+            .map(|(at, lens)| match count(*lens, lenses) {
+                1 => lens.as_str().to_owned(),
+                _ => format!("{} {}", lens.as_str(), count(*lens, &lenses[..=at])),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,47 +527,134 @@ impl CouncilSeat {
             (None, None) => None,
         }
     }
+
+    pub fn model_and_effort(&self, factory: &FactorySettings) -> (String, String) {
+        (
+            self.model.clone().unwrap_or_else(|| factory.model.clone()),
+            self.effort
+                .clone()
+                .unwrap_or_else(|| factory.effort.clone()),
+        )
+    }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct LensSeat {
+    pub lens: CouncilLens,
+    #[serde(flatten)]
+    pub seat: CouncilSeat,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), ts(rename = "CouncilSettings"))]
+pub struct CouncilSent {
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    correctness: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    shipping_risk: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    intent: CouncilSeat,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<LensSeat>>"))]
+    seats: Vec<LensSeat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), ts(as = "CouncilSent"))]
+#[serde(from = "CouncilSent", into = "CouncilSent")]
 pub struct CouncilSettings {
-    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
-    pub correctness: CouncilSeat,
-    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
-    pub shipping_risk: CouncilSeat,
-    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
-    pub intent: CouncilSeat,
+    seats: Vec<LensSeat>,
+}
+
+impl Default for CouncilSettings {
+    fn default() -> Self {
+        CouncilSent::default().into()
+    }
+}
+
+impl From<CouncilSent> for CouncilSettings {
+    fn from(sent: CouncilSent) -> Self {
+        if !sent.seats.is_empty() {
+            return Self::of(sent.seats);
+        }
+        let seat = |lens, seat| LensSeat { lens, seat };
+        Self {
+            seats: vec![
+                seat(CouncilLens::Correctness, sent.correctness),
+                seat(CouncilLens::ShippingRisk, sent.shipping_risk),
+                seat(CouncilLens::Intent, sent.intent),
+            ],
+        }
+    }
+}
+
+impl From<CouncilSettings> for CouncilSent {
+    fn from(council: CouncilSettings) -> Self {
+        let mut sent = Self::default();
+        if !council.one_per_lens() {
+            sent.seats = council.seats;
+            return sent;
+        }
+        for LensSeat { lens, seat } in council.seats {
+            match lens {
+                CouncilLens::Correctness => sent.correctness = seat,
+                CouncilLens::ShippingRisk => sent.shipping_risk = seat,
+                CouncilLens::Intent => sent.intent = seat,
+            }
+        }
+        sent
+    }
 }
 
 impl CouncilSettings {
+    pub fn of(seats: Vec<LensSeat>) -> Self {
+        if seats.is_empty() {
+            return Self::default();
+        }
+        let mut council = Self { seats };
+        if council.one_per_lens() {
+            council.seats.sort_by_key(|entry| entry.lens as u8);
+        }
+        council
+    }
+
+    pub fn with(mut self, lens: CouncilLens, seat: CouncilSeat) -> Self {
+        match self.seats.iter_mut().find(|entry| entry.lens == lens) {
+            Some(entry) => entry.seat = seat,
+            None => self.seats.push(LensSeat { lens, seat }),
+        }
+        Self::of(self.seats)
+    }
+
+    pub fn seats(&self) -> &[LensSeat] {
+        &self.seats
+    }
+
+    pub fn labels(&self) -> Vec<String> {
+        CouncilLens::labels(
+            &self
+                .seats
+                .iter()
+                .map(|entry| entry.lens)
+                .collect::<Vec<_>>(),
+        )
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    pub fn seat(&self, lens: CouncilLens) -> &CouncilSeat {
-        match lens {
-            CouncilLens::Correctness => &self.correctness,
-            CouncilLens::ShippingRisk => &self.shipping_risk,
-            CouncilLens::Intent => &self.intent,
-        }
-    }
-
-    pub fn model_and_effort(
-        &self,
-        lens: CouncilLens,
-        factory: &FactorySettings,
-    ) -> (String, String) {
-        let seat = self.seat(lens);
-        (
-            seat.model.clone().unwrap_or_else(|| factory.model.clone()),
-            seat.effort
-                .clone()
-                .unwrap_or_else(|| factory.effort.clone()),
-        )
+    pub fn one_per_lens(&self) -> bool {
+        self.seats.len() == CouncilLens::ALL.len()
+            && CouncilLens::ALL
+                .iter()
+                .all(|lens| self.seats.iter().any(|entry| entry.lens == *lens))
     }
 }
 
@@ -8693,7 +8793,10 @@ pub(crate) mod tests {
             ] });
             let read: CouncilSettings = serde_json::from_value(sent.clone()).unwrap();
             assert_eq!(
-                read.seats().iter().map(|seat| seat.lens).collect::<Vec<_>>(),
+                read.seats()
+                    .iter()
+                    .map(|seat| seat.lens)
+                    .collect::<Vec<_>>(),
                 [
                     CouncilLens::Correctness,
                     CouncilLens::Intent,
