@@ -2748,7 +2748,7 @@ pub const PR_FEEDBACK_QUERY: &str = concat!(
     "fullDatabaseId state body submittedAt author { __typename login } ",
     "lastEditedAt editor { __typename login } ",
     "userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } ",
-    "comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } ",
+    "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } ",
     "lastEditedAt } } } } ",
     "comments(last: 100) { totalCount pageInfo { startCursor } nodes { ",
     "fullDatabaseId body createdAt author { __typename login } ",
@@ -2765,7 +2765,7 @@ pub const REVIEWS_BEFORE_QUERY: &str = concat!(
     "fullDatabaseId state body submittedAt author { __typename login } ",
     "lastEditedAt editor { __typename login } ",
     "userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } ",
-    "comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } ",
+    "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } ",
     "lastEditedAt } } } } } } }",
 );
 
@@ -3428,6 +3428,8 @@ struct FeedbackInline {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    full_database_id: Option<DatabaseId>,
+    #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     path: Option<String>,
@@ -3605,14 +3607,11 @@ const FEEDBACK_STATES: [&str; 4] = ["CHANGES_REQUESTED", "COMMENTED", "APPROVED"
 
 /// The id of a review or comment as the decimal digits GitHub gave, or `None` when it is not a
 /// number.
-fn database_id(id: Option<&DatabaseId>) -> Option<String> {
+fn database_id(id: Option<&DatabaseId>) -> Option<u64> {
     match id? {
         // A JSON number is read only as a whole number JavaScript also holds exactly.
-        DatabaseId::Number(number) => number
-            .as_u64()
-            .filter(|id| *id < (1 << 53))
-            .map(|id| id.to_string()),
-        DatabaseId::Text(text) => digits::<u64>(text).map(|id| id.to_string()),
+        DatabaseId::Number(number) => number.as_u64().filter(|id| *id < (1 << 53)),
+        DatabaseId::Text(text) => digits(text),
     }
 }
 
@@ -3669,6 +3668,7 @@ pub enum FeedbackKind {
 /// A comment a review left on a line of the pull request's diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineComment {
+    pub id: Option<u64>,
     pub path: String,
     /// The line it is on, or was on when the diff changed; `None` when GitHub gives neither.
     pub line: Option<u64>,
@@ -4219,6 +4219,7 @@ pub fn pr_feedback<G: Gh + ?Sized>(
                 }
             }
             inline.push(InlineComment {
+                id: database_id(c.full_database_id.as_ref()),
                 path: c.path.clone().unwrap_or_default(),
                 line: c.line.or(c.original_line),
                 body: c.body.clone().unwrap_or_default(),

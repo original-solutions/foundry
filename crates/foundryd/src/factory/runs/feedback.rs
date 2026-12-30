@@ -1531,7 +1531,7 @@ fn read_and_decide(
             body,
             inline: vec![],
             inline_unread: 0,
-            read_with: vec![],
+            read_with: None,
         });
         ids.push(CONFLICTS_ITEM.into());
     }
@@ -1792,17 +1792,25 @@ fn to_message(repo: &str, issue: u64, pr: u64, item: &Item) -> messages::Feedbac
     };
     messages::Feedback {
         author: item.author.clone(),
-        read_with: messages::feedback_commands(repo, issue, pr, &kind, &item.id),
+        read_with: messages::feedback_command(repo, issue, pr, &kind, &item.id),
         kind,
         body: item.body.clone(),
         inline: item
             .inline
             .iter()
-            .map(|ItemInline { path, line, body }| messages::InlineComment {
-                path: path.clone(),
-                line: *line,
-                body: body.clone(),
-            })
+            .map(
+                |ItemInline {
+                     id,
+                     path,
+                     line,
+                     body,
+                 }| messages::InlineComment {
+                    path: path.clone(),
+                    line: *line,
+                    body: body.clone(),
+                    read_with: id.map(|id| messages::read_inline_comment(repo, id)),
+                },
+            )
             .collect(),
         inline_unread: usize::try_from(item.inline_unread).unwrap_or(usize::MAX),
     }

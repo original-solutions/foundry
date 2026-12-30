@@ -599,8 +599,13 @@ pub fn directed_launch(
     )
 }
 
-/// The note that ends feedback cut to fit the body when even its fixed words do not.
-const FEEDBACK_CUT_NOTE: &str = "[The factory cut this feedback to fit its message.]";
+const FEEDBACK_CUT_STEP: usize = 500;
+
+fn feedback_cut_note(first_missing: usize, total: usize) -> String {
+    format!(
+        "\n\n[The factory cut this feedback to fit its message. Everything from item {first_missing} of {total} on is missing. Say so in your reply.]"
+    )
+}
 
 /// The first message of a feedback round on the pull request at `pr_url`, whose branch is
 /// `branch`: the resumed launch, the words to end with, then the feedback. Feedback that would
@@ -668,10 +673,16 @@ fn feedback_within(
     let room = limit.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
     if text.len() > room {
-        let (mut fits, mut over) = (0, INSTRUCTION_LIMIT);
+        let fits_at = |limit| feedback_text_at(pr_url, items, limit).len() <= room;
+        let mut fits = (0..INSTRUCTION_LIMIT)
+            .step_by(FEEDBACK_CUT_STEP)
+            .rev()
+            .find(|limit| fits_at(*limit))
+            .unwrap_or(0);
+        let mut over = fits + FEEDBACK_CUT_STEP;
         while over - fits > 1 {
             let mid = fits + (over - fits) / 2;
-            if feedback_text_at(pr_url, items, mid).len() <= room {
+            if fits_at(mid) {
                 fits = mid;
             } else {
                 over = mid;
@@ -680,9 +691,14 @@ fn feedback_within(
         text = feedback_text_at(pr_url, items, fits);
     }
     if text.len() > room {
-        let kept = head_bytes(&text, room.saturating_sub(FEEDBACK_CUT_NOTE.len() + 2));
-        let whole_lines = kept.rfind('\n').map_or(kept, |end| &kept[..end]);
-        text = format!("{whole_lines}\n\n{FEEDBACK_CUT_NOTE}");
+        let total = items.len();
+        let longest_note = feedback_cut_note(total, total);
+        let kept = head_bytes(&text, room.saturating_sub(longest_note.len()));
+        let whole_items = kept
+            .rfind(FEEDBACK_ITEM_START)
+            .map_or(kept, |end| &kept[..end]);
+        let shown = whole_items.matches(FEEDBACK_ITEM_START).count();
+        text = format!("{whole_items}{}", feedback_cut_note(shown + 1, total));
     }
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
@@ -863,6 +879,10 @@ fn one_line(text: &str, max: usize) -> String {
 
 fn read_comment(repo: &str, id: u64) -> String {
     format!("gh api repos/{repo}/issues/comments/{id} --jq .body")
+}
+
+pub fn read_inline_comment(repo: &str, id: u64) -> String {
+    format!("gh api repos/{repo}/pulls/comments/{id} --jq .body")
 }
 
 fn read_issue_body(repo: &str, issue: u64) -> String {
@@ -1176,6 +1196,7 @@ pub struct InlineComment {
     pub path: String,
     pub line: Option<u64>,
     pub body: String,
+    pub read_with: Option<String>,
 }
 
 /// A piece of instructor feedback as the factory forwards it. `inline_unread` counts a review's
@@ -1187,34 +1208,30 @@ pub struct Feedback {
     pub body: String,
     pub inline: Vec<InlineComment>,
     pub inline_unread: usize,
-    pub read_with: Vec<String>,
+    pub read_with: Option<String>,
 }
 
-pub fn feedback_commands(
+pub fn feedback_command(
     repo: &str,
     issue: u64,
     pr: u64,
     kind: &FeedbackKind,
     id: &str,
-) -> Vec<String> {
+) -> Option<String> {
     let number = id.split_once(':').and_then(|(_, n)| digits::<u64>(n));
     match (kind, number) {
-        (FeedbackKind::IssueBody, _) => vec![read_issue_body(repo, issue)],
+        (FeedbackKind::IssueBody, _) => Some(read_issue_body(repo, issue)),
         (FeedbackKind::PrComment | FeedbackKind::IssueComment, Some(comment)) => {
-            vec![read_comment(repo, comment)]
+            Some(read_comment(repo, comment))
         }
-        (FeedbackKind::Review { .. }, Some(review)) => {
-            let path = format!("repos/{repo}/pulls/{pr}/reviews/{review}");
-            vec![
-                format!("gh api {path} --jq .body"),
-                format!("gh api --paginate {path}/comments --jq '.[] | {{path, diff_hunk, body}}'"),
-            ]
-        }
+        (FeedbackKind::Review { .. }, Some(review)) => Some(format!(
+            "gh api repos/{repo}/pulls/{pr}/reviews/{review} --jq .body"
+        )),
         (FeedbackKind::Conflict | FeedbackKind::QueueChecks, _)
         | (
             FeedbackKind::PrComment | FeedbackKind::IssueComment | FeedbackKind::Review { .. },
             None,
-        ) => Vec::new(),
+        ) => None,
     }
 }
 
@@ -1236,6 +1253,8 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
     }
 }
 
+const FEEDBACK_ITEM_START: &str = "\n\nFeedback ";
+
 /// The block of new feedback from instructors: fixed words, then each item numbered with
 /// author, kind, text and, for a review, each inline comment's path and line. GitHub text is
 /// cleaned and fenced so none of it can leave its place. Texts are cut together at
@@ -1250,34 +1269,38 @@ pub fn feedback_text(pr_url: &str, items: &[Feedback]) -> String {
 fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
     let mut left = limit;
     let mut cut = false;
-    // `raw` cleaned and fenced, `(none)` when empty, `(cut)` when the budget is spent, else cut
-    // to what is left.
-    let mut budgeted = |raw: &str, cut: &mut bool| -> String {
+    let mut budgeted = |raw: &str, read_with: Option<&String>| -> String {
         let text = sanitize(&trimmed(raw), true);
         if text.is_empty() {
             return "(none)".to_string();
         }
-        if left == 0 {
-            *cut = true;
-            return "(cut)".to_string();
+        let head = head_chars(&text, left);
+        left -= head.chars().count();
+        let shown = if head.is_empty() {
+            "(cut)".to_string()
+        } else {
+            code_block(head)
+        };
+        if head.len() == text.len() {
+            return shown;
         }
-        let shown = head_chars(&text, left);
-        *cut |= shown.len() < text.len();
-        left -= shown.chars().count();
-        code_block(shown)
+        cut = true;
+        match read_with {
+            Some(command) => format!("{shown}\n[Read all of this text with: {command}]"),
+            None => shown,
+        }
     };
     let total = items.len();
     let mut blocks = vec![format!(
         "The factory forwards new feedback from instructors on the pull request {pr_url} and its issue. Address every item, then push to the same branch."
     )];
     for (i, item) in items.iter().enumerate() {
-        let mut item_cut = false;
         let mut block = format!(
             "Feedback {} of {total}\nAuthor: {}\nKind: {}\nText:\n{}",
             i + 1,
             login_text(&item.author),
             feedback_kind(&item.kind),
-            budgeted(&item.body, &mut item_cut)
+            budgeted(&item.body, item.read_with.as_ref())
         );
         for comment in &item.inline {
             // Cut with no `…`: the runner's case pins `<path>:<line>` at 200 characters.
@@ -1289,7 +1312,7 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
             };
             block.push_str(&format!(
                 "\nInline comment: {place}\n{}",
-                budgeted(&comment.body, &mut item_cut)
+                budgeted(&comment.body, comment.read_with.as_ref())
             ));
         }
         match item.inline_unread {
@@ -1299,13 +1322,6 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
                 "\n[{n} inline comments of this review were not read by the factory.]"
             )),
         }
-        if (item_cut || item.inline_unread > 0) && !item.read_with.is_empty() {
-            block.push_str(&format!(
-                "\n[Read all of this item with: {}]",
-                item.read_with.join(" && ")
-            ));
-        }
-        cut |= item_cut;
         blocks.push(block);
     }
     if cut {
