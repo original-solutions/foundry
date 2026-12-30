@@ -1580,6 +1580,16 @@ pub(crate) mod tests {
             assert!(!is_a_builds(&path("gone")));
         }
 
+        fn class_holds(class: &[char], letter: char) -> bool {
+            match class {
+                [] => false,
+                [first, '-', last, rest @ ..] => {
+                    (*first..=*last).contains(&letter) || class_holds(rest, letter)
+                }
+                [one, rest @ ..] => *one == letter || class_holds(rest, letter),
+            }
+        }
+
         fn pattern_covers(pattern: &[char], path: &[char]) -> bool {
             let inside_a_name = |path: &[char]| {
                 let ends = path.iter().position(|letter| *letter == '/');
@@ -1603,7 +1613,7 @@ pub(crate) mod tests {
                 ['[', '!', rest @ ..] => {
                     let ends = rest.iter().position(|letter| *letter == ']').unwrap();
                     path.first()
-                        .is_some_and(|letter| !rest[..ends].contains(letter))
+                        .is_some_and(|letter| !class_holds(&rest[..ends], *letter))
                         && pattern_covers(&rest[ends + 1..], &path[1..])
                 }
                 [letter, rest @ ..] => {
@@ -1906,6 +1916,15 @@ pub(crate) mod tests {
                     &["a-b", "a.b", "a^b", "a!b", "a,b"],
                     &["a", "a+b", "ab", "a-", "a-bc"],
                 );
+            }
+
+            #[test]
+            fn a_dash_among_the_letters_that_follow_is_a_dash_and_not_a_range() {
+                splits(
+                    &["a+b", "a-b", "a0b"],
+                    &["a,b", "a.b", "a", "a1b", "a*b", "a-", "a-0"],
+                );
+                splits(&["w-1", "wa", "w0"], &["w5", "w9", "wA", "w_", "w.1", "w"]);
             }
 
             #[test]
