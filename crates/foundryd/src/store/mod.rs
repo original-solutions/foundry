@@ -501,11 +501,8 @@ impl Store {
     }
 
     pub fn raise_own_versions(&mut self, records: u64, factory: u64) -> Result<bool, StoreError> {
-        let own: i64 = self
-            .db
-            .read("SELECT version FROM own_version")?
-            .query_row([], |row| row.get(0))?;
-        if records <= from_sql(own) && factory <= factory::own_factory_version(&self.db)? {
+        let (own, own_factory) = self.own_versions()?;
+        if records <= own && factory <= own_factory {
             return Ok(false);
         }
         let records = to_sql("version", records)?;
@@ -515,6 +512,43 @@ impl Store {
             factory::raise_own_factory_version(tx, factory)
         })?;
         Ok(true)
+    }
+
+    fn own_versions(&self) -> Result<(u64, u64), StoreError> {
+        let own: i64 = self
+            .db
+            .read("SELECT version FROM own_version")?
+            .query_row([], |row| row.get(0))?;
+        Ok((from_sql(own), factory::own_factory_version(&self.db)?))
+    }
+
+    pub fn own_left_below(
+        &self,
+        me: MachineId,
+        records: u64,
+        factory: u64,
+    ) -> Result<(u64, u64), StoreError> {
+        let (own, own_factory) = self.own_versions()?;
+        let held = |rises: bool, sql: &str| -> Result<u64, StoreError> {
+            if !rises {
+                return Ok(0);
+            }
+            let count: i64 = self
+                .db
+                .read(sql)?
+                .query_row([me.to_string()], |row| row.get(0))?;
+            Ok(from_sql(count))
+        };
+        Ok((
+            held(
+                records > own,
+                "SELECT COUNT(*) FROM records WHERE owner = ?1",
+            )?,
+            held(
+                factory > own_factory,
+                "SELECT COUNT(*) FROM factory_records WHERE owner = ?1",
+            )?,
+        ))
     }
 
     pub fn write_own(

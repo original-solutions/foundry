@@ -659,17 +659,38 @@ async fn raise_own_versions(inner: &Inner, open: &Open) -> Result<(), String> {
         0
     };
     let held = open.newer_kinds.map_or(0, |newer| newer.held);
-    let records = usable("records", open.sent);
-    let factory = usable("factory records", open.factory_sent.max(held));
+    let (said, factory_said) = (open.sent, open.factory_sent.max(held));
+    let records = usable("records", said);
+    let factory = usable("factory records", factory_said);
+    let me = inner.me;
     let raised = on_store(&inner.store, move |store| {
-        store.raise_own_versions(records, factory)
+        let left = store.own_left_below(me, records, factory)?;
+        let rose = store.raise_own_versions(records, factory)?;
+        Ok::<_, crate::store::StoreError>(rose.then_some(left))
     })
     .await;
     match raised {
-        Ok(true) => tracing::warn!(
-            "sync: {peer} holds newer records of this machine than its store: records up to version {records}, factory records up to {factory}; this machine now writes above them"
-        ),
-        Ok(false) => {}
+        Ok(Some((left, factory_left))) => {
+            let named = |version: u64| {
+                if version < UNUSABLE_VERSION {
+                    version.to_string()
+                } else {
+                    "(ignored)".to_owned()
+                }
+            };
+            let mut warning = format!(
+                "sync: {peer} says it holds this machine's records up to version {}, factory records up to {}, and at least one is above what this store wrote; new records now go above them",
+                named(said),
+                named(factory_said),
+            );
+            if left + factory_left > 0 {
+                warning.push_str(&format!(
+                    "; {left} records and {factory_left} factory records already in this store keep lower versions and may not reach {peer} until they are written again"
+                ));
+            }
+            tracing::warn!("{warning}");
+        }
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!(
                 "sync: cannot raise the versions this machine writes above those {peer} holds: {error}"

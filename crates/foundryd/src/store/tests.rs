@@ -5931,4 +5931,26 @@ mod raise_own_versions {
         assert!(!store.raise_own_versions(3, 4).unwrap());
         assert_eq!(store.revision().unwrap(), raised);
     }
+    #[test]
+    fn the_records_a_raise_leaves_below_are_this_machines_own_and_only_where_a_counter_rises() {
+        let (_dir, mut store) = open();
+        let (me, other) = (MachineId::random(), MachineId::random());
+        for owner in [me, other] {
+            for version in 1..=2 {
+                let mut record = workspace(owner, version);
+                if let AnyRecord::Workspace(record) = &mut record {
+                    record.body.id = WorkspaceId::random();
+                }
+                assert_eq!(store.apply(&record, owner).unwrap(), Applied::Stored);
+            }
+        }
+        store.raise_own_versions(2, 3).unwrap();
+
+        assert_eq!(store.own_left_below(me, 3, 4).unwrap(), (2, 0));
+        assert_eq!(store.own_left_below(me, 2, 3).unwrap(), (0, 0));
+        assert_eq!(
+            store.own_left_below(MachineId::random(), 500, 700).unwrap(),
+            (0, 0)
+        );
+    }
 }
