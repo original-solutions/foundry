@@ -728,6 +728,7 @@ mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec![],
+                left: vec![],
                 message: String::new(),
             },
         );
@@ -968,6 +969,7 @@ mod interrupted_the_cap {
             n,
             branch: BRANCH.into(),
             items: vec![format!("comment-{n}")],
+            left: vec![],
             message: "Address the review.".into(),
         };
         rig.write(run, relaunching());
@@ -2859,6 +2861,7 @@ mod foundry {
                         n,
                         branch: PR_BRANCH.into(),
                         items: vec![],
+                        left: vec![],
                         message: String::new(),
                     },
                 );
@@ -7930,8 +7933,6 @@ mod director {
     fn an_in_attempt_resume_carries_the_director_s_answer_again() {
         let (rig, run, stopped) = resumed_to_the_end(Some("director-accepted"));
         let paragraph = messages::director_paragraph(
-            REPO,
-            ISSUE,
             &stopped,
             &Sent::Person {
                 machine: "foundry-w2",

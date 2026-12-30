@@ -49,6 +49,7 @@ A status is one of:
 | [Grok sessions](grok.md) | built | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 | [Agent providers](agent-providers.md) | building | none | `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/coordinator/`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 | [Antigravity sessions](antigravity.md) | built | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
+| [Splitting foundryd into crates](foundryd-crates.md) | draft | none | `crates/foundryd/src/`, `crates/foundryd/tests/module_graph.rs`, `crates/foundryd/tests/no_comments.rs` |
 
 Steps that are not code and are still open:
 

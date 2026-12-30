@@ -40,7 +40,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-Each field on **Factory**, **Director** and **Council** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Agent**, **Codex model** and **Codex effort** of a council seat have neither.
+Each field on **Factory**, **Director** and **Council** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
 
@@ -82,9 +82,12 @@ Three read-only sessions review each pull request on their own, one per lens, an
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
 
-**Agent** sets what a seat runs on: **Claude**, or **Codex**. A seat on Codex has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` The seat keeps its Claude model and effort for when you set it back. A seat runs on Codex on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
+**Agent** sets what a seat runs on: **Claude**, **Codex** or **Grok**. The seat keeps its Claude model and effort for when you set it back.
 
-Update every machine in the fleet before you set a seat to Codex. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
+- A seat on **Codex** has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` It runs on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
+- A seat on **Grok** has a **Grok model** and a **Grok effort** in the same way: a save without one is refused with `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs all three seats of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine has them, a run of a project with **Allowed machines** ticked [waits until one of those can take it](#projects). A run of any other project tries again after longer and longer waits, and then is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When the machine already chosen for a review loses one of them before its seats start, the review waits for that machine.
+
+Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
 The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
 
@@ -365,7 +368,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ## AI accounts
 
-Which model new sessions start with, and which accounts they run on. Factory builds run on Claude.
+Which model new sessions start with, and which accounts they run on. Factory builds run on Claude. A council seat runs on the agent you pick for it under [Council](#council).
 
 Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
 
@@ -420,7 +423,7 @@ Under **Antigravity**, each machine has a row:
 
 ### Grok
 
-A Grok plan runs the sessions you start on one machine. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for the factory.
+A Grok plan runs the sessions you start on one machine, and the council seats you set to Grok when they run there. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for a build or a scheduled task. For a council seat it does. When a machine has several **Ready** accounts, it takes one by an internal id, not by the order shown here, and you cannot choose which. So any Grok account on a machine that runs reviews may be used.
 
 **One plan is for one person.** xAI's terms do not let people share an account. Anyone who can open this fleet can start a session on every Grok account in it. So a fleet that several people share must not run Grok on one person's plan. [xAI's terms](../specs/grok.md#xais-terms) says what this rests on.
 
@@ -449,7 +452,7 @@ A Grok account never shows **At limit**. Grok reports a busy server and a used-u
 
 **A `config.toml` can change what pays.** The account's folder is `<home>/accounts/<id>` on its machine, where `<home>` is `FOUNDRY_HOME`, or `~/.local/share/foundry`, and its `config.toml` is Grok's and yours: Foundry writes none. If you put an API key or another sign-in command in it, that pays for the sessions, not the plan you signed in with, and Foundry does not notice.
 
-**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Council seats, factory builds and scheduled tasks do not run on it.
+**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Factory builds and scheduled tasks do not run on it. A council seat can: pick Grok for it under [Council](#council). It starts with nobody at the terminal, and xAI's terms do not say whether a plan may be used that way.
 
 A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
 

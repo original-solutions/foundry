@@ -121,7 +121,8 @@ pub const MULTI_PROVIDER_SEATS_SINCE: u16 = 72;
 pub const REVIEW_SETTLES_SINCE: u16 = 73;
 pub const CODEX_SEATS_OPEN_SINCE: u16 = 74;
 pub const CLI_UPDATE_SINCE: u16 = 75;
-pub const COUNCIL_REOPENS_SINCE: u16 = 76;
+pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
+pub const COUNCIL_REOPENS_SINCE: u16 = 77;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2364,12 +2365,23 @@ mod cli_update {
 }
 
 #[cfg(test)]
+mod grok_seats_open {
+    use super::*;
+
+    #[test]
+    fn a_seat_set_to_grok_is_newer_than_an_agent_cli_update() {
+        assert_eq!(GROK_SEATS_OPEN_SINCE, CLI_UPDATE_SINCE + 1);
+        const { assert!(PROTOCOL >= GROK_SEATS_OPEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod council_reopens {
     use super::*;
 
     #[test]
     fn closed_findings_sent_to_a_council_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_REOPENS_SINCE, CLI_UPDATE_SINCE + 1);
+        assert_eq!(COUNCIL_REOPENS_SINCE, GROK_SEATS_OPEN_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_REOPENS_SINCE);
     }
 }

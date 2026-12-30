@@ -11,6 +11,7 @@ use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
 use super::directing::known_apps;
+use super::feedback::left_for_the_next_run;
 use super::gating;
 use super::progress::{
     Seen, is_lost, launched_workspace, read_progress, resumed_in_place, run_machine, step_text,
@@ -404,7 +405,7 @@ pub fn first_message(
         .issue_comments(repo, issue)?
         .into_iter()
         .find(|comment| comment.id == id)
-        .map(|comment| messages::asking_comment(repo, issue, &comment.body));
+        .map(|comment| messages::asking_comment(repo, id, &comment.body));
     Ok(messages::resume_first(said.as_deref()))
 }
 
@@ -870,6 +871,11 @@ fn missing(
     if !has(events, names::COMMENT_FLOOR) {
         let at = floor(ctx, ask.run.issue(), before)?;
         missing.push((Event::CommentFloor { at }, cause.clone()));
+    }
+    if !has(events, names::FEEDBACK_LEFT)
+        && let Some(left) = left_for_the_next_run(before)
+    {
+        missing.push((left, cause.clone()));
     }
     if !has(events, names::STATE_CHANGED) {
         missing.push((
