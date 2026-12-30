@@ -1511,6 +1511,23 @@ mod factory_check {
             "help: {help}"
         );
     }
+
+    #[test]
+    fn its_help_says_only_an_older_builds_queue_makes_the_branches_it_notes() {
+        let out = foundryd(&["factory", "check", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(
+            help.contains(
+                "The merge queue of this build makes no such branch: only a machine on an older build that coordinates the fleet builds candidates there."
+            ),
+            "help: {help}"
+        );
+        assert!(
+            !help.contains("where the merge queue builds a candidate"),
+            "help: {help}"
+        );
+    }
 }
 
 mod lessons_switch {

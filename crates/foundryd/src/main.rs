@@ -151,7 +151,8 @@ enum FactoryCommand {
             when any prints. Each key the factory reads and ignores prints a note, which leaves the exit \
             code alone. A merge setting the factory will not act on prints a note too. \
             So does each workflow of the repository the file is in that runs on a push to a \
-            `foundry-queue-build/` branch, where the merge queue builds a candidate. \
+            `foundry-queue-build/` branch. The merge queue of this build makes no such branch: \
+            only a machine on an older build that coordinates the fleet builds candidates there. \
             The check exits 0 when the file loads.\n\n\
             It cannot check rules that compare the file with the fleet's settings, such as a \
             project's logins against its `instructors`. It reads no network and no secret."
