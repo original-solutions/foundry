@@ -198,6 +198,11 @@ fn steps() -> Vec<Step> {
             head: head(),
         },
         waiting(5),
+        Step::ReviewCarried {
+            attempt: 5,
+            reviewed: head(),
+            head: next(),
+        },
         Step::GateReadyMarked { attempt: 5 },
     ]
 }
