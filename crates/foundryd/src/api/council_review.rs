@@ -3120,6 +3120,69 @@ mod tests {
         }
     }
 
+    mod unreadable_sites {
+        use super::*;
+
+        const SITE: &str = "docs/feature-map/settings-director.md";
+
+        #[tokio::test]
+        async fn a_site_seat_three_wrote_with_no_line_costs_no_verdict_and_is_carried_as_text() {
+            let repo = repo();
+            let line = format!("FINDING: c1 | - | {SITE}: The step is stale.");
+            let host = Scripted::new(
+                &repo,
+                vec![
+                    answers(yes(), Some(yes())),
+                    answers(yes(), Some(yes())),
+                    answers(
+                        no_with(&format!("FINDING: new | {SITE} | The step is stale.")),
+                        Some(no_with(&line)),
+                    ),
+                ],
+            );
+
+            let (_, read) = review(&host, &repo).await;
+
+            let done = done(read);
+            assert!(!done.clean_pass);
+            assert_eq!(done.next_free, 2);
+            assert_eq!(done.seats.len(), 3);
+            for seat in &done.seats {
+                assert_eq!(seat.verdicts.len(), 2, "{:?}", seat.lens);
+            }
+            for seat in &done.seats[..2] {
+                assert!(seat.verdicts.iter().all(|verdict| verdict.ready));
+            }
+            let [one, two] = &done.seats[2].verdicts[..] else {
+                panic!("{:?}", done.seats[2]);
+            };
+            assert!(!one.ready);
+            assert_eq!(one.findings.len(), 1);
+            assert_eq!(one.findings[0].id, "c1");
+            assert_eq!(one.findings[0].site, None);
+            assert_eq!(one.findings[0].text, format!("{SITE}: The step is stale."));
+            assert_eq!(two.findings, one.findings);
+            let sent = host.sent();
+            assert_eq!(sent.len(), 3);
+            let ready = "COUNCIL-READY: yes\nWIN: high\nRISK: low".to_owned();
+            let blocks = [
+                ready.clone(),
+                ready,
+                format!("COUNCIL-READY: no\nWIN: medium\nRISK: medium\n{line}"),
+            ];
+            for (_, message) in &sent {
+                assert_eq!(
+                    *message,
+                    Message::new(
+                        council::FOLLOW_UP_LINE.to_owned(),
+                        council::follow_up(&blocks)
+                    )
+                );
+            }
+            all_started_are_ended(&host);
+        }
+    }
+
     mod could_not_run {
         use super::*;
 
