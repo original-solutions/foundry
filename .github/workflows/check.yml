@@ -40,13 +40,14 @@
 #   web      npm --prefix web run check
 #   macos-check  cargo clippy on the macOS targets, and the tests of the code that behaves
 #            differently on macOS, on one macOS runner, or on Linux with nothing to do when the
-#            macos flag is false. Clippy covers every #[cfg(target_os = "macos")] line (Linux lint
-#            already clippies --workspace --all-targets). The tests are the foundryd library
+#            macos flag is false. Clippy covers every #[cfg(target_os = "macos")] line outside the
+#            library's own tests, which only the tests' build compiles (Linux lint already clippies
+#            --workspace --all-targets). The tests are the foundryd library
 #            modules that hold such code or drive processes and terminals (MACOS_MODULES), the
 #            daemon, cli, service and update test binaries, and the holder's tests; the rest
 #            (including platform-neutral foundry-proto) run in the test job. A module that gains
 #            macOS-only code joins MACOS_MODULES in this job and in changes, or, when its tests need
-#            not run on macOS, MACOS_CODE in changes, so that clippy covers it. The job sets the
+#            not run on macOS, MACOS_CODE in changes, so that this job builds it. The job sets the
 #            macos_check cfg, which leaves the tests of the factory and api modules out of the
 #            build: MACOS_MODULES selects none of them, and compiling them made the runner swap. A
 #            new test module or test-only helper in those two folders carries
