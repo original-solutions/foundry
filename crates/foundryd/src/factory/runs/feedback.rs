@@ -328,7 +328,7 @@ pub const NO_SLOT: &str = "no run slot is free";
 /// Why a round does not start when placement gives no reason of its own.
 pub const NO_MACHINE: &str = "no machine can take the round";
 
-const CONFLICTS_ITEM: &str = "resolve-conflicts";
+pub(in crate::factory::runs) const CONFLICTS_ITEM: &str = "resolve-conflicts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictsAsk {
@@ -1576,11 +1576,11 @@ fn read_and_decide(
         ..Round::default()
     };
     let from = conflicts_round(ctx, events, &round, &pull.head_sha, &pull.base_ref)?;
-    ctx.held()?;
-    record_decision(ctx, run, &round)?;
     if let Some(from) = from {
         note_step(ctx, run, RoundKind::Feedback, &from, "conflicts-round")?;
     }
+    ctx.held()?;
+    record_decision(ctx, run, &round)?;
     ctx.reads().forget_pull_request(run);
     note_step(
         ctx,
@@ -4641,6 +4641,35 @@ mod tests {
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             assert_eq!(world.decisions().len(), 2, "one round, decided once");
             assert_eq!(records(&world).len(), 1);
+        }
+
+        fn just_before_the_decision(world: &World) -> Option<String> {
+            let events = world.events();
+            let decided = events
+                .iter()
+                .position(|event| event.event == names::FEEDBACK_RELAUNCHING)?;
+            step_text(&events[decided.checked_sub(1)?])
+        }
+
+        #[test]
+        fn is_recorded_just_before_it_is_decided() {
+            let world = asked(World::new(), None);
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(
+                just_before_the_decision(&world),
+                Some(format!("resolve-conflicts-from 1 {SHA} {TIP}"))
+            );
+        }
+
+        #[test]
+        fn is_recorded_again_when_the_decision_was_cut_off_after_its_record() {
+            let world = asked(World::new(), None);
+            let cut_off = format!("resolve-conflicts-from 1 {SHA} {}", "b".repeat(40));
+            world.rig.step(&world.run, &cut_off);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            let decided_on = format!("resolve-conflicts-from 1 {SHA} {TIP}");
+            assert_eq!(records(&world), [cut_off, decided_on.clone()]);
+            assert_eq!(just_before_the_decision(&world), Some(decided_on));
         }
 
         #[test]

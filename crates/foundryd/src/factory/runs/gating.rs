@@ -1399,7 +1399,7 @@ impl Log {
                         log.note(attempt, 0);
                     }
                 }
-                names::COMMENT_FORWARDED | names::FEEDBACK_FORWARDING => log.drop_carried(),
+                name if carrying::is_word_event(name) => log.drop_carried(),
                 names::GATE_CLEANUP_FAILED => {
                     if let Some(Event::GateCleanupFailed { dir, error }) = decoded() {
                         // The gate's output, in a field the ledger cuts on its own, under the

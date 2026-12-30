@@ -29,6 +29,7 @@ fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
     let step = |text: String| queue.rig.step(&run, &text);
     queue.heads.borrow_mut().insert(12, now.clone());
     queue.opened(12);
+    step(format!("resolve-conflicts-from 1 {was} {TIP}"));
     queue.rig.write(
         &run,
         Event::FeedbackRelaunching {
@@ -38,7 +39,6 @@ fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
             message: "Resolve the conflicts.".into(),
         },
     );
-    step(format!("resolve-conflicts-from 1 {was} {TIP}"));
     queue.told(
         &run,
         "session_launched",

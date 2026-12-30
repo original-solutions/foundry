@@ -1,14 +1,22 @@
-use super::council::{BOT, Flow, NEXT, begin, checks, configure, one_small_change, passed};
+use super::council::{
+    BOT, Flow, NEXT, begin, checks, configure, one_small_change, passed, publish,
+};
+use super::gate_sessions::gate_session_in_ci::{PASSING, built_at, gsession, receipt_on};
 use super::review_sessions::review_session::result;
 use super::*;
 use crate::factory::config::Review;
-use crate::factory::github::read::{CheckState, Comparison, Feedback, FeedbackKind};
+use crate::factory::github::fake::{FakeMerge, FakePull, Op};
+use crate::factory::github::read::{
+    ChangedFile, CheckState, ComparedFile, Comparison, Feedback, FeedbackKind, MAX_COMPARED_FILES,
+};
 use crate::factory::placing::Reserved;
 use crate::factory::runs::feedback::{self, FeedbackStep};
 use crate::factory::runs::gating::{gate_pass, reviewed_files};
 use crate::factory::worker::{FileRead, ReviewRead, ReviewState};
 
 const THIRD: &str = "0000000000000000000000000000000000000003";
+const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const STRANGER: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const REVIEWS: [Review; 3] = [Review::ReviewGate, Review::Shadow, Review::Council];
 
 fn asks(review: Review) -> &'static str {
@@ -83,6 +91,10 @@ fn decided(flow: &Flow) {
         "{step:?} {:#?}",
         flow.steps()
     );
+    launched(flow);
+}
+
+fn launched(flow: &Flow) {
     flow.rig.write(
         &flow.run,
         Event::SessionLaunched {
@@ -104,23 +116,60 @@ fn sent_to_resolve(flow: &Flow) {
     decided(flow);
 }
 
-fn compared(flow: &Flow, base: &str, head: &str, holds_base: bool) {
+fn merged(flow: &Flow, head: &str, branch: &str, base: &str) {
+    flow.rig.fake.put_commit(REPO, head, &[branch, base]);
+}
+
+fn resolved_to(flow: &mut Flow, head: &str) {
+    merged(flow, head, &flow.head, BASE_TIP);
+    flow.pushes(head);
+}
+
+fn the_base_moved_to(flow: &Flow, tip: &str) {
+    let fake = &flow.rig.fake;
+    fake.put_commit(REPO, tip, &[BASE_TIP]);
+    fake.put_file(REPO, ".dw/config.yml", tip, DEFAULT_CONFIG);
+    fake.set_tip(REPO, "main", tip);
+}
+
+fn conflicts_again(flow: &mut Flow) {
+    the_base_moved_to(flow, LATER);
+    flow.rig
+        .fake
+        .put_merge(REPO, LATER, HEAD, FakeMerge::Conflict);
+    flow.rig
+        .fake
+        .put_merge(REPO, LATER, NEXT, FakeMerge::Conflict);
+    flow.rig.worker.on_send(Ok(1));
+    let step = settles(flow);
+    assert!(
+        matches!(step, GateStep::SentBack { .. }),
+        "{step:?} {:#?}",
+        flow.steps()
+    );
+    assert!(flow.has("gate-failing 2 conflict"), "{:#?}", flow.steps());
+    flow.rig.fake.forget_merges(REPO);
+}
+
+fn changed(flow: &Flow, base: &str, head: &str, files: Vec<ComparedFile>) {
     flow.rig.fake.put_comparison(
         REPO,
         base,
         head,
         Comparison {
-            files: vec![],
+            files,
             complete: true,
-            holds_base,
+            holds_base: head == NEXT,
         },
     );
 }
 
-fn resolved_to(flow: &mut Flow, head: &str) {
-    compared(flow, &flow.head, head, true);
-    compared(flow, BASE_TIP, head, true);
-    flow.pushes(head);
+fn file(name: &str) -> ComparedFile {
+    ComparedFile {
+        filename: name.into(),
+        previous_filename: None,
+        status: "modified".into(),
+    }
 }
 
 fn carried_to(flow: &mut Flow, head: &str) {
@@ -234,6 +283,27 @@ mod a_resolved_conflict {
     }
 
     #[test]
+    fn is_carried_when_the_first_head_pushed_conflicts_again() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        merged(&flow, NEXT, HEAD, BASE_TIP);
+        flow.pushes(NEXT);
+        conflicts_again(&mut flow);
+        merged(&flow, THIRD, NEXT, LATER);
+        flow.pushes(THIRD);
+        the_base_moved_to(&flow, LATER);
+        flow.gate_passes();
+        assert_eq!(
+            settles(&mut flow),
+            GateStep::Passed { pr: 12 },
+            "{:#?}",
+            flow.steps()
+        );
+        assert!(flow.has(&format!("review-carried 3 {HEAD} {THIRD}")));
+        assert_eq!(flow.count("council-requested "), 1);
+    }
+
+    #[test]
     fn names_the_files_the_review_really_read() {
         let mut flow = reviewed_by(Review::Council);
         let read = reviewed_files(&flow.rig.events(&flow.run), 1, HEAD);
@@ -317,6 +387,85 @@ mod required_checks {
         }
     }
 
+    fn sees(flow: &mut Flow, setup: G) {
+        let mut view = built_at(&flow.run, SessionState::Idle, None, None, flow.turn);
+        for (workspace, terminal) in gate_records(&flow.run, &[setup]) {
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        flow.rig.view = view.build();
+    }
+
+    fn gated_on_a_machine(flow: &mut Flow) {
+        let setup = flow.last_k() + 1;
+        flow.rig.worker.on_create(Ok(gate_ws(setup)));
+        assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+        assert!(flow.has(&format!("gate-requested 2 {setup} {NEXT} ")));
+        sees(flow, running(setup));
+        assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+        sees(flow, exited(setup, 0));
+        flow.rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        flow.k = setup + 1;
+        flow.rig.worker.on_create(Ok(gate_ws(flow.k)));
+        flow.rig.worker.on_start_session(Ok(gsession(flow.k)));
+        assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+        flow.gate_is(SessionState::Working);
+        flow.gate_is(SessionState::Idle);
+        flow.rig
+            .worker
+            .on_factory_file(Ok(receipt_on(PASSING, NEXT)));
+        flow.go();
+    }
+
+    #[test]
+    fn hold_a_carried_head_whose_suite_ran_on_a_machine() {
+        let set_ups: [fn(&mut Flow); 2] = [
+            |flow| flow.rig.config.gate_in_ci = false,
+            |flow| {
+                let mut pull = FakePull::new(12, BRANCH, NEXT);
+                pull.title = "Make it faster".into();
+                pull.body = "Closes #8".into();
+                pull.closes = vec![8];
+                pull.files = vec![ChangedFile {
+                    filename: ".github/workflows/x.yml".into(),
+                    previous_filename: None,
+                }];
+                flow.rig.fake.put_pull(REPO, pull);
+            },
+        ];
+        for on_a_machine in set_ups {
+            for state in [CheckState::Passed, CheckState::Failed] {
+                let mut flow = reviewed_by(Review::Council);
+                sent_to_resolve(&flow);
+                resolved_to(&mut flow, NEXT);
+                on_a_machine(&mut flow);
+                checks(&flow.rig.fake, NEXT, CheckState::Pending);
+                gated_on_a_machine(&mut flow);
+                let step = settles(&mut flow);
+                assert!(!matches!(step, GateStep::Passed { .. }), "{step:?}");
+                assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
+                still_building(&flow);
+                checks(&flow.rig.fake, NEXT, state);
+                flow.rig.worker.on_send(Ok(1));
+                let step = settles(&mut flow);
+                if state == CheckState::Passed {
+                    assert_eq!(step, GateStep::Passed { pr: 12 });
+                } else {
+                    assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+                    still_building(&flow);
+                }
+                assert_eq!(flow.count("council-requested "), 1);
+            }
+        }
+    }
+
+    fn still_building(flow: &Flow) {
+        assert_eq!(flow.count("gate-ready-marked"), 1);
+        assert_eq!(
+            read_progress(&flow.rig.events(&flow.run)).state,
+            Some(State::Building)
+        );
+    }
+
     fn carried_then_red() -> Flow {
         let mut flow = reviewed_by(Review::Council);
         resolved(&mut flow, Some(CheckState::Pending));
@@ -352,10 +501,7 @@ mod required_checks {
     fn that_failed_and_were_answered_with_a_change_get_that_change_reviewed() {
         let mut flow = carried_then_red();
         let carried = flow.count("review-carried ");
-        compared(&flow, HEAD, THIRD, true);
-        compared(&flow, NEXT, THIRD, true);
-        compared(&flow, BASE_TIP, THIRD, true);
-        flow.pushes(THIRD);
+        resolved_to(&mut flow, THIRD);
         let before = flow.count("council-requested ");
         flow.gate_passes();
         flow.until("council-requested ", before);
@@ -458,6 +604,99 @@ mod a_round_that_did_more {
         assert_eq!(flow.count("review-carried "), 1);
     }
 
+    #[test]
+    fn and_a_check_read_from_before_the_review_does_not_stand_for_one_after_it() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        resolved_to(&mut flow, NEXT);
+        checks(&flow.rig.fake, NEXT, CheckState::Pending);
+        flow.gate_passes();
+        settles(&mut flow);
+        assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
+        flow.rig.write(
+            &flow.run,
+            Event::CommentForwarded {
+                comment_id: "31".into(),
+            },
+        );
+        checks(&flow.rig.fake, NEXT, CheckState::Passed);
+        let before = flow.count("council-started ");
+        flow.until("council-started ", before);
+        checks(&flow.rig.fake, NEXT, CheckState::Failed);
+        let ready = flow.count("gate-ready-marked");
+        flow.rig.worker.on_send(Ok(1));
+        flow.rig.worker.on_council_state(Ok(passed()));
+        let step = flow.go();
+        assert!(!matches!(step, GateStep::Passed { .. }), "{step:?}");
+        assert_eq!(flow.count("gate-ready-marked"), ready);
+        assert_eq!(
+            read_progress(&flow.rig.events(&flow.run)).state,
+            Some(State::Building)
+        );
+    }
+
+    #[test]
+    fn on_a_head_pushed_after_the_review_passed_is_reviewed() {
+        let mut flow = reviewed_by(Review::Council);
+        publish(&mut flow.rig, THIRD);
+        sent_to_resolve(&flow);
+        merged(&flow, THIRD, HEAD, STRANGER);
+        assert!(flow.has(&format!("resolve-conflicts-from 1 {THIRD} {BASE_TIP}")));
+        merged(&flow, NEXT, THIRD, BASE_TIP);
+        flow.pushes(NEXT);
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
+    fn whose_earlier_head_was_sent_to_review_is_reviewed() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        changed(&flow, BASE_TIP, NEXT, vec![file("src/stray.rs")]);
+        resolved_to(&mut flow, NEXT);
+        is_reviewed_again(&mut flow);
+        conflicts_again(&mut flow);
+        merged(&flow, THIRD, HEAD, BASE_TIP);
+        flow.pushes(THIRD);
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
+    fn whose_record_belongs_to_a_decision_never_made_is_reviewed() {
+        for between in [None, Some("round-machine-noted")] {
+            let mut flow = reviewed_by(Review::Council);
+            flow.rig.step(
+                &flow.run,
+                &format!("resolve-conflicts-from 1 {HEAD} {BASE_TIP}"),
+            );
+            if let Some(step) = between {
+                flow.rig.step(&flow.run, step);
+            }
+            let items: &[&str] = match between {
+                None => &["resolve-conflicts", "pr-comment:31"],
+                Some(_) => &["resolve-conflicts"],
+            };
+            flow.rig.write(
+                &flow.run,
+                Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: BRANCH.into(),
+                    items: items.iter().map(|&item| item.to_owned()).collect(),
+                    message: String::new(),
+                },
+            );
+            flow.rig.write(
+                &flow.run,
+                Event::StateChanged {
+                    from: State::PrOpen,
+                    to: State::Building,
+                },
+            );
+            launched(&flow);
+            resolved_to(&mut flow, NEXT);
+            is_reviewed_again(&mut flow);
+        }
+    }
+
     enum Reached {
         Step(&'static str),
         Comment(&'static str),
@@ -481,27 +720,269 @@ mod a_round_that_did_more {
     }
 }
 
-mod a_head_that_does_not_hold_both {
+mod a_head_that_is_not_only_the_resolution {
     use super::*;
 
+    fn pushed_as(shape: impl Fn(&Flow)) -> Flow {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        shape(&flow);
+        flow.pushes(NEXT);
+        flow
+    }
+
+    #[track_caller]
+    fn is_carried(mut flow: Flow) {
+        flow.gate_passes();
+        assert_eq!(
+            settles(&mut flow),
+            GateStep::Passed { pr: 12 },
+            "{:#?}",
+            flow.steps()
+        );
+        assert_eq!(flow.count("council-requested "), 1);
+        assert!(flow.has(&format!("review-carried 2 {HEAD} {NEXT}")));
+    }
+
     #[test]
-    fn the_reviewed_head_and_the_merged_base_is_reviewed() {
-        for (reviewed, base) in [(false, true), (true, false), (false, false)] {
-            let mut flow = reviewed_by(Review::Council);
-            sent_to_resolve(&flow);
-            compared(&flow, HEAD, NEXT, reviewed);
-            compared(&flow, BASE_TIP, NEXT, base);
-            flow.pushes(NEXT);
+    fn because_it_is_not_a_merge_of_the_reviewed_head_and_the_base_is_reviewed() {
+        let shapes: [&[&str]; 6] = [
+            &[],
+            &[HEAD],
+            &[BASE_TIP],
+            &[STRANGER, BASE_TIP],
+            &[HEAD, STRANGER],
+            &[HEAD, BASE_TIP, STRANGER],
+        ];
+        for parents in shapes {
+            let mut flow = pushed_as(|flow| flow.rig.fake.put_commit(REPO, NEXT, parents));
             is_reviewed_again(&mut flow);
         }
     }
 
     #[test]
-    fn because_github_no_longer_knows_a_commit_is_reviewed() {
+    fn because_a_commit_was_added_before_or_after_the_merge_is_reviewed() {
+        let mut after = pushed_as(|flow| {
+            merged(flow, THIRD, HEAD, BASE_TIP);
+            flow.rig.fake.put_commit(REPO, NEXT, &[THIRD]);
+        });
+        is_reviewed_again(&mut after);
+        let mut before = pushed_as(|flow| {
+            flow.rig.fake.put_commit(REPO, THIRD, &[HEAD]);
+            merged(flow, NEXT, THIRD, BASE_TIP);
+        });
+        is_reviewed_again(&mut before);
+    }
+
+    #[test]
+    fn because_it_merges_a_commit_that_is_not_on_the_base_branch_is_reviewed() {
+        let mut flow = pushed_as(|flow| {
+            flow.rig.fake.put_commit(REPO, STRANGER, &[BASE_TIP]);
+            merged(flow, NEXT, HEAD, STRANGER);
+        });
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
+    fn because_the_reviewed_head_no_longer_merges_the_base_it_was_asked_to_is_reviewed() {
+        let mut flow = pushed_as(|flow| {
+            flow.rig.fake.put_commit(REPO, BASE_TIP, &[LATER]);
+            merged(flow, NEXT, HEAD, LATER);
+        });
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
+    fn is_still_carried_when_it_merges_a_later_commit_of_the_base_branch() {
         let mut flow = reviewed_by(Review::Council);
         sent_to_resolve(&flow);
-        compared(&flow, HEAD, NEXT, true);
+        merged(&flow, NEXT, HEAD, LATER);
         flow.pushes(NEXT);
-        is_reviewed_again(&mut flow);
+        the_base_moved_to(&flow, LATER);
+        is_carried(flow);
+    }
+
+    #[test]
+    fn is_still_carried_after_a_few_merges_and_reviewed_after_more() {
+        for (merges, carried) in [(5, true), (6, false)] {
+            let mut flow = pushed_as(|flow| {
+                let mut from = HEAD.to_owned();
+                for n in 1..merges {
+                    let next = format!("{:040x}", 0xe000 + n);
+                    merged(flow, &next, &from, BASE_TIP);
+                    from = next;
+                }
+                merged(flow, NEXT, &from, BASE_TIP);
+            });
+            if carried {
+                is_carried(flow);
+            } else {
+                is_reviewed_again(&mut flow);
+            }
+        }
+    }
+
+    struct Files {
+        branch: Vec<ComparedFile>,
+        base: Vec<ComparedFile>,
+        left: Vec<ComparedFile>,
+        brought: Vec<ComparedFile>,
+    }
+
+    impl Files {
+        fn of_a_resolution() -> Self {
+            let list = |names: [&str; 2]| names.map(file).to_vec();
+            Self {
+                branch: list(["src/ours.rs", "src/both.rs"]),
+                base: list(["src/theirs.rs", "src/both.rs"]),
+                left: list(["src/ours.rs", "src/both.rs"]),
+                brought: list(["src/theirs.rs", "src/both.rs"]),
+            }
+        }
+
+        fn pushed(self) -> Flow {
+            pushed_as(move |flow| {
+                merged(flow, NEXT, HEAD, BASE_TIP);
+                changed(flow, BASE_TIP, HEAD, self.branch.clone());
+                changed(flow, HEAD, BASE_TIP, self.base.clone());
+                changed(flow, BASE_TIP, NEXT, self.left.clone());
+                changed(flow, HEAD, NEXT, self.brought.clone());
+            })
+        }
+    }
+
+    type Change = fn(&mut Files, ComparedFile);
+
+    #[test]
+    fn is_still_carried_when_each_file_came_from_a_side_that_changed_it() {
+        is_carried(Files::of_a_resolution().pushed());
+    }
+
+    #[test]
+    fn because_it_changes_a_file_its_side_did_not_is_reviewed() {
+        let renamed = ComparedFile {
+            previous_filename: Some("src/theirs.rs".into()),
+            ..file("src/both.rs")
+        };
+        let more: [(&str, Change, ComparedFile); 5] = [
+            (
+                "a file neither side changed",
+                |files, more| {
+                    files.left.push(more.clone());
+                    files.brought.push(more);
+                },
+                file("src/stray.rs"),
+            ),
+            (
+                "a file only the branch changed",
+                |files, more| files.brought.push(more),
+                file("src/ours.rs"),
+            ),
+            (
+                "a file only the base changed",
+                |files, more| files.left.push(more),
+                file("src/theirs.rs"),
+            ),
+            (
+                "the name a file had",
+                |files, more| files.left.push(more),
+                renamed.clone(),
+            ),
+            (
+                "a file brought in under another name",
+                |files, more| files.brought.push(more),
+                ComparedFile {
+                    previous_filename: Some("src/ours.rs".into()),
+                    ..renamed
+                },
+            ),
+        ];
+        for (what, change, more) in more {
+            let mut files = Files::of_a_resolution();
+            change(&mut files, more);
+            let mut flow = files.pushed();
+            eprintln!("{what}");
+            is_reviewed_again(&mut flow);
+        }
+    }
+
+    #[test]
+    fn because_github_cut_a_list_of_files_short_is_reviewed() {
+        let many: Vec<ComparedFile> = (0..MAX_COMPARED_FILES)
+            .map(|n| file(&format!("src/f{n}.rs")))
+            .collect();
+        let sides: [fn(&mut Files, Vec<ComparedFile>); 2] = [
+            |files, many| files.branch = many,
+            |files, many| files.base = many,
+        ];
+        for side in sides {
+            let mut files = Files {
+                left: vec![],
+                brought: vec![],
+                ..Files::of_a_resolution()
+            };
+            side(&mut files, many.clone());
+            is_reviewed_again(&mut files.pushed());
+        }
+    }
+
+    #[test]
+    fn because_a_file_it_changes_is_a_link_is_reviewed() {
+        for (at, links) in [
+            (NEXT, Some(&["src/both.rs"][..])),
+            (BASE_TIP, Some(&["src/ours.rs"][..])),
+            (NEXT, None),
+            (BASE_TIP, None),
+        ] {
+            let mut flow = Files::of_a_resolution().pushed();
+            flow.rig.fake.put_links(REPO, at, links);
+            is_reviewed_again(&mut flow);
+        }
+    }
+
+    #[test]
+    fn is_still_carried_when_the_links_are_files_it_leaves_alone() {
+        let flow = Files::of_a_resolution().pushed();
+        for at in [NEXT, BASE_TIP] {
+            flow.rig
+                .fake
+                .put_links(REPO, at, Some(&["docs/link", "src/theirs.rs"]));
+        }
+        is_carried(flow);
+    }
+
+    #[test]
+    fn because_github_cannot_compare_its_commits_is_reviewed() {
+        for (base, head) in [
+            (BASE_TIP, HEAD),
+            (HEAD, BASE_TIP),
+            (BASE_TIP, NEXT),
+            (HEAD, NEXT),
+        ] {
+            let mut flow = Files::of_a_resolution().pushed();
+            flow.rig.fake.lose_comparison(REPO, base, head);
+            is_reviewed_again(&mut flow);
+        }
+    }
+
+    #[test]
+    fn is_carried_once_github_answers_again() {
+        for op in [Op::CommitShape, Op::CompareCommits, Op::TreeLinks] {
+            let mut flow = Files::of_a_resolution().pushed();
+            flow.gate_passes();
+            flow.gate_is(SessionState::Finished);
+            flow.rig.fake.fail(op, 1);
+            let mut failed = 0;
+            for _ in 0..8 {
+                match flow.try_go() {
+                    Ok(GateStep::Passed { .. }) => break,
+                    Ok(_) => flow.gate_is(SessionState::Finished),
+                    Err(_) => failed += 1,
+                }
+            }
+            assert_eq!(failed, 1, "{op:?}");
+            assert!(flow.has(&format!("review-carried 2 {HEAD} {NEXT}")));
+            assert_eq!(flow.count("council-requested "), 1);
+        }
     }
 }
