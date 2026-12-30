@@ -1,5 +1,8 @@
 import { useEffect, useState, type ComponentType } from "react";
+import { within } from "./api";
 import { reloadIfStale } from "./fresh";
+
+const ANSWER_WITHIN = 5_000;
 
 export type LazyPart<P extends object> = ComponentType<P> & { preload: () => Promise<void> };
 
@@ -31,8 +34,10 @@ export function lazyPart<P extends object>(load: () => Promise<ComponentType<P>>
         },
         async (error: unknown) => {
           if (left) return;
-          const reloading = await reloadIfStale();
-          if (!left && !reloading) setFailure({ error });
+          const reloading = await within(ANSWER_WITHIN, undefined, (signal) => reloadIfStale(undefined, signal));
+          if (left || reloading) return;
+          if (ready) setPart(() => ready);
+          else setFailure({ error });
         },
       );
       return () => {
