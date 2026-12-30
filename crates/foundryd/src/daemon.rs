@@ -2680,6 +2680,17 @@ chmod 755 "$bin/grok"
             let home = tempfile::tempdir().unwrap();
             std::fs::create_dir(home.path().join("data")).unwrap();
             let node = built(home.path()).await;
+            {
+                let mut store = node.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects = vec![foundry_proto::settings::Project {
+                    id: ProjectId::random(),
+                    name: "p".into(),
+                    repo: "https://github.com/acme/p.git".into(),
+                }];
+                store.apply_settings(held).unwrap();
+            }
             let seeded = || {
                 let held = node.store.lock().unwrap().settings().unwrap();
                 held.factory
