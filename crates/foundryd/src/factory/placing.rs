@@ -106,6 +106,15 @@ pub struct GateWait<'s> {
     pub since: Option<u64>,
     pub now: u64,
     pub provider: Provider,
+    pub floor: Floor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Floor {
+    #[default]
+    Any,
+    Settles,
+    UnnamedRuling,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,8 +144,7 @@ pub struct For<'a> {
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
-    settles: bool,
-    unnamed: bool,
+    floor: Floor,
 }
 
 impl<'a> For<'a> {
@@ -150,8 +158,7 @@ impl<'a> For<'a> {
             grok_seats: None,
             antigravity_seats: None,
             codex_build: None,
-            settles: false,
-            unnamed: false,
+            floor: Floor::Any,
         }
     }
 
@@ -198,18 +205,8 @@ impl<'a> For<'a> {
         }
     }
 
-    pub fn settling(self) -> Self {
-        For {
-            settles: true,
-            ..self
-        }
-    }
-
-    pub fn unnamed(self) -> Self {
-        For {
-            unnamed: true,
-            ..self
-        }
+    pub fn above(self, floor: Floor) -> Self {
+        For { floor, ..self }
     }
 
     fn unheard(&self, held: Option<&MachineHeld>, need: Need) -> bool {
@@ -517,13 +514,17 @@ pub struct Refused {
     pub gates: usize,
     pub all_gates: bool,
     pub unheard: bool,
-    pub reader_away: bool,
+    pub reader: Reach,
     pub allowed: Allowed,
 }
 
 impl Refused {
     pub fn waits(&self) -> bool {
-        self.busy || self.paused || self.unheard || self.reader_away || self.allowed != Allowed::Any
+        self.busy
+            || self.paused
+            || self.unheard
+            || self.reader == Reach::Away
+            || self.allowed != Allowed::Any
     }
 
     pub fn of_allowed_machines(&self) -> Option<String> {
@@ -641,10 +642,11 @@ pub fn could_take<'a>(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettlesReader {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
     Ready,
     Away,
+    #[default]
     None,
 }
 
@@ -653,8 +655,20 @@ pub fn settles_reader<'a>(
     settings: &SharedSettings,
     who: impl Into<For<'a>>,
     need: Need,
-) -> SettlesReader {
-    let who = who.into().settling();
+) -> Reach {
+    reach(view, settings, who.into().above(Floor::Settles), need)
+}
+
+pub fn unnamed_ruler<'a>(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    who: impl Into<For<'a>>,
+) -> Reach {
+    let who = who.into().above(Floor::UnnamedRuling);
+    reach(view, settings, who, Need::Arbiter)
+}
+
+fn reach(view: &dyn FleetView, settings: &SharedSettings, who: For<'_>, need: Need) -> Reach {
     let allowed = who.allowed(need);
     let paused = paused(settings);
     let listed = |id: MachineId| settings.machine(id).is_some();
@@ -669,15 +683,11 @@ pub fn settles_reader<'a>(
         }
         let target = Target::Machine(machine);
         if view.online(target) {
-            return SettlesReader::Ready;
+            return Reach::Ready;
         }
         away |= listed(machine) && !gate::is_gone(view.unreachable_for(target));
     }
-    if away {
-        SettlesReader::Away
-    } else {
-        SettlesReader::None
-    }
+    if away { Reach::Away } else { Reach::None }
 }
 
 pub fn place_check<'a>(
@@ -956,7 +966,7 @@ fn pick(
         busy,
         paused,
         unheard,
-        reader_away: false,
+        reader: Reach::None,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
             None => Allowed::Any,
@@ -1063,7 +1073,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
                 .or_else(|| below(speaks, REVIEW_SESSION_SINCE, "REVIEW_SESSION_SINCE")),
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE").or_else(|| {
-            who.unnamed
+            (who.floor == Floor::UnnamedRuling)
                 .then(|| below(speaks, RULING_UNNAMED_SINCE, "RULING_UNNAMED_SINCE"))
                 .flatten()
         })),
@@ -1080,7 +1090,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         ),
         Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
-    if who.settles && matches!(need, Need::Gate | Need::GateSession | Need::Council) {
+    if who.floor == Floor::Settles && matches!(need, Need::Gate | Need::GateSession | Need::Council)
+    {
         why.extend(below(speaks, REVIEW_SETTLES_SINCE, "REVIEW_SETTLES_SINCE"));
     }
     let runs_claude = match need {
@@ -4470,12 +4481,15 @@ mod tests {
             };
             assert_eq!(ruler(For::any(LOGIN), RULING_UNNAMED_SINCE), Ok(mac));
             assert_eq!(
-                ruler(For::any(LOGIN).unnamed(), RULING_UNNAMED_SINCE),
+                ruler(
+                    For::any(LOGIN).above(Floor::UnnamedRuling),
+                    RULING_UNNAMED_SINCE
+                ),
                 Ok(vps)
             );
             let why = format!("speaks protocol {old}, below RULING_UNNAMED_SINCE");
             assert_eq!(
-                ruler(For::any(LOGIN).unnamed(), old),
+                ruler(For::any(LOGIN).above(Floor::UnnamedRuling), old),
                 Err((false, vec![format!("mac: {why}"), format!("vps: {why}")]))
             );
         }
@@ -4648,7 +4662,7 @@ mod tests {
             let reader = |view: &StoreView, settings: &SharedSettings| {
                 settles_reader(view, settings, LOGIN, Need::GateSession)
             };
-            assert_eq!(reader(&online, &settings), SettlesReader::Ready);
+            assert_eq!(reader(&online, &settings), Reach::Ready);
             let mut paused = settings.clone();
             paused.paused.insert(mac);
             let mut no_sessions = settings.clone();
@@ -4661,9 +4675,9 @@ mod tests {
                 },
             );
             for stopped in [paused, no_sessions] {
-                assert_eq!(reader(&online, &stopped), SettlesReader::None);
-                assert_eq!(reader(&away(mac, 1), &stopped), SettlesReader::None);
-                assert_eq!(reader(&away(vps, 1), &stopped), SettlesReader::Away);
+                assert_eq!(reader(&online, &stopped), Reach::None);
+                assert_eq!(reader(&away(mac, 1), &stopped), Reach::None);
+                assert_eq!(reader(&away(vps, 1), &stopped), Reach::Away);
             }
         }
 
@@ -4673,9 +4687,9 @@ mod tests {
             let reader = |settings: &SharedSettings| {
                 settles_reader(&away(mac, 0), settings, LOGIN, Need::GateSession)
             };
-            assert_eq!(reader(&settings), SettlesReader::Away);
+            assert_eq!(reader(&settings), Reach::Away);
             settings.machines.retain(|machine| machine.id != mac);
-            assert_eq!(reader(&settings), SettlesReader::None);
+            assert_eq!(reader(&settings), Reach::None);
         }
 
         #[test]
@@ -4684,13 +4698,13 @@ mod tests {
             let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
             assert_eq!(
                 settles_reader(&view.build(), &settings, LOGIN, Need::GateSession),
-                SettlesReader::None
+                Reach::None
             );
             let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
             let view = known(view, vps, 0.1, REVIEW_SETTLES_SINCE).online(vps);
             assert_eq!(
                 settles_reader(&view.build(), &settings, LOGIN, Need::GateSession),
-                SettlesReader::Ready
+                Reach::Ready
             );
         }
 
@@ -4698,10 +4712,10 @@ mod tests {
         fn a_reader_just_gone_offline_is_away_until_it_is_taken_as_gone() {
             let (mac, _, settings) = two();
             for (minutes, reader) in [
-                (0, SettlesReader::Away),
-                (4, SettlesReader::Away),
-                (5, SettlesReader::None),
-                (60, SettlesReader::None),
+                (0, Reach::Away),
+                (4, Reach::Away),
+                (5, Reach::None),
+                (60, Reach::None),
             ] {
                 assert_eq!(
                     settles_reader(&away(mac, minutes), &settings, LOGIN, Need::GateSession),
@@ -4720,7 +4734,7 @@ mod tests {
                 .build();
             assert_eq!(
                 settles_reader(&view, &settings, LOGIN, Need::GateSession),
-                SettlesReader::Away
+                Reach::Away
             );
         }
 
@@ -4741,11 +4755,11 @@ mod tests {
             let limited = For::project(LOGIN, &settings, project);
             assert_eq!(
                 settles_reader(&view, &settings, limited, Need::GateSession),
-                SettlesReader::None
+                Reach::None
             );
             assert_eq!(
                 settles_reader(&view, &settings, "someone-else", Need::GateSession),
-                SettlesReader::None
+                Reach::None
             );
             let no_review = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
@@ -4755,7 +4769,7 @@ mod tests {
                 .build();
             assert_eq!(
                 settles_reader(&no_review, &settings, LOGIN, Need::GateSession),
-                SettlesReader::None
+                Reach::None
             );
         }
 
@@ -4772,12 +4786,15 @@ mod tests {
             for need in REVIEWS {
                 assert_eq!(placed(LOGIN.into(), need), Ok(mac), "{need:?}");
                 assert_eq!(
-                    placed(For::from(LOGIN).settling(), need),
+                    placed(For::from(LOGIN).above(Floor::Settles), need),
                     Ok(vps),
                     "{need:?}"
                 );
             }
-            assert_eq!(placed(For::from(LOGIN).settling(), Need::Run), Ok(mac));
+            assert_eq!(
+                placed(For::from(LOGIN).above(Floor::Settles), Need::Run),
+                Ok(mac)
+            );
         }
 
         #[test]
@@ -4789,7 +4806,7 @@ mod tests {
             let refused = place_check(
                 &view,
                 &settings,
-                For::from(LOGIN).settling(),
+                For::from(LOGIN).above(Floor::Settles),
                 Need::GateSession,
                 &|_| 0,
                 &ForGates::default(),

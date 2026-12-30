@@ -699,7 +699,7 @@ mod tests {
             gates: 0,
             all_gates: false,
             unheard: false,
-            reader_away: false,
+            reader: crate::factory::placing::Reach::None,
         });
         assert_eq!(
             desk.ask(),

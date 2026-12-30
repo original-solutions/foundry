@@ -27,7 +27,7 @@ use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepared};
-use crate::factory::placing::{self, SettlesReader, Slots};
+use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
     CreateWorkspace, RulingStart, RulingState, RulingStop, Target, WorkerError,
@@ -52,6 +52,8 @@ const UNNAMED_RULER_OLD: &str = "a build session of the project can hold the log
      or name a Director login in Settings → Projects";
 const SETTLES_READER_AWAY: &str = "waiting for its machine: every machine that can take its \
      reviews and speaks REVIEW_SETTLES_SINCE is offline";
+const UNNAMED_RULER_AWAY: &str = "waiting for its machine: every machine that can take the \
+                                  Director and speaks RULING_UNNAMED_SINCE is offline";
 const UNSURE_REASON: &str =
     "The Director could not settle every disputed finding, so nothing was settled.";
 const RULED_AGAIN_REASON: &str =
@@ -839,6 +841,7 @@ impl Arbiter<'_, '_> {
         log: &Log,
         room: &dyn placing::GateRoom,
         has_room: bool,
+        floor: Floor,
     ) -> Result<placing::InLine, RunError> {
         let attempt = log.sending.map_or(0, |(attempt, _)| attempt);
         let since = log.queued.map(|(_, ms)| ms);
@@ -851,6 +854,7 @@ impl Arbiter<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
             provider: Provider::Claude,
+            floor,
         });
         let events = self.ctx.ledger.read(self.run)?;
         if since.is_none() || read_progress(&events).clock_runs() {
@@ -894,9 +898,9 @@ impl Arbiter<'_, '_> {
         }
     }
 
-    fn settles_reader(&self, shared: &SharedSettings) -> SettlesReader {
+    fn settles_reader(&self, shared: &SharedSettings) -> Reach {
         if !self.ctx.settings.project.director.is_empty() {
-            return SettlesReader::Ready;
+            return Reach::Ready;
         }
         placing::settles_reader(
             self.ctx.view,
@@ -928,9 +932,9 @@ impl Arbiter<'_, '_> {
             return self.withheld(log, ask, UNNAMED_RULER_OLD).map(Some);
         }
         match self.settles_reader(shared) {
-            SettlesReader::Ready => Ok(None),
-            SettlesReader::Away => Ok(Some(GateStep::Running)),
-            SettlesReader::None => self.withheld(log, ask, NO_SETTLES_READER).map(Some),
+            Reach::Ready => Ok(None),
+            Reach::Away => Ok(Some(GateStep::Running)),
+            Reach::None => self.withheld(log, ask, NO_SETTLES_READER).map(Some),
         }
     }
 
@@ -1075,13 +1079,13 @@ impl Arbiter<'_, '_> {
             return self.not_on_record();
         }
         match self.settles_reader(shared) {
-            SettlesReader::Ready => {}
-            SettlesReader::Away => {
+            Reach::Ready => {}
+            Reach::Away => {
                 return Ok(GateStep::Waiting {
                     reason: SETTLES_READER_AWAY.into(),
                 });
             }
-            SettlesReader::None => return self.refused(NO_SETTLES_READER),
+            Reach::None => return self.refused(NO_SETTLES_READER),
         }
         let poster = match self.poster(None, log.waiting, log.next_k(), GateStep::NotReady)? {
             Ok(poster) => poster,
@@ -1092,17 +1096,18 @@ impl Arbiter<'_, '_> {
             Err(step) => return Ok(step),
         };
         if slots.gates_free == 0 {
-            self.queue(log, room, false)?;
+            self.queue(log, room, false, Floor::Any)?;
             return Ok(GateStep::Queued);
         }
         let k = log.next_k() + u32::from(earlier.is_some() && reusing.is_none());
         let named = self.unforgeable(&poster.login)?;
         let who = placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id);
-        let asked_of = if named {
-            who.clone()
+        let floor = if named {
+            Floor::Any
         } else {
-            who.clone().unnamed()
+            Floor::UnnamedRuling
         };
+        let asked_of = who.clone().above(floor);
         let could_take = |who: placing::For<'_>| {
             let paused = placing::paused(shared);
             !placing::could_take(self.ctx.view, &paused, who, placing::Need::Arbiter).is_empty()
@@ -1117,7 +1122,7 @@ impl Arbiter<'_, '_> {
         ) {
             Ok(machine) => Target::Machine(machine),
             Err(refused) if refused.waits() => {
-                let line = self.queue(log, room, true)?;
+                let line = self.queue(log, room, true, floor)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
                         "waiting for room, {} of {} in the gate queue; {}{}",
@@ -1132,10 +1137,20 @@ impl Arbiter<'_, '_> {
                     ),
                 });
             }
-            Err(_) if !could_take(asked_of) && could_take(who) => {
-                return self.refused(NO_UNNAMED_RULER);
+            Err(_) => {
+                let reach = if named {
+                    Reach::Ready
+                } else {
+                    placing::unnamed_ruler(self.ctx.view, shared, who.clone())
+                };
+                return match reach {
+                    Reach::Away => Ok(GateStep::Waiting {
+                        reason: UNNAMED_RULER_AWAY.into(),
+                    }),
+                    Reach::None if could_take(who) => self.refused(NO_UNNAMED_RULER),
+                    Reach::Ready | Reach::None => self.could_not_rule(&Failure::NoMachine, None),
+                };
             }
-            Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
         let base = self.base_tip(seen)?;
         slots.gates_free -= 1;

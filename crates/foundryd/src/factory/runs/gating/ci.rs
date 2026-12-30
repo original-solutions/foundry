@@ -837,7 +837,13 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, self.session_need(), false)?;
+            self.queue(
+                log,
+                attempt,
+                self.session_need(),
+                false,
+                crate::factory::placing::Floor::Any,
+            )?;
             return Ok(GateStep::Queued);
         }
         let (_, now) = self.fresh()?;

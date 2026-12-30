@@ -18,7 +18,7 @@ use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, NoPoster, Tracker};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
-use crate::factory::placing::{self, SettlesReader};
+use crate::factory::placing;
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
 use crate::factory::worker::{Guard, StoreView};
 use crate::factory::{Leases, Watched, config, issue_url, watched};
@@ -426,7 +426,7 @@ impl Desk {
         let who = placing::For::project(&watched.login, &settings, watched.project);
         let reader =
             placing::settles_reader(&view, &settings, who, placing::Need::of_review(review));
-        Ok(reader != SettlesReader::None)
+        Ok(reader != placing::Reach::None)
     }
 
     fn behind(&self) -> Result<Option<String>, String> {

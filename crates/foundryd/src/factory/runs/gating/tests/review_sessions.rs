@@ -6305,6 +6305,28 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(creates_of(&flow.rig).len(), before);
                     }
 
+                    #[derive(Default)]
+                    struct Lined(std::sync::Mutex<Vec<(placing::Need, placing::Floor)>>);
+
+                    impl placing::GateRoom for Lined {
+                        fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+                            self.0.lock().unwrap().push((wait.need, wait.floor));
+                            Alone.wait(wait)
+                        }
+
+                        fn place(
+                            &self,
+                            view: &dyn crate::factory::worker::FleetView,
+                            settings: &SharedSettings,
+                            who: placing::For<'_>,
+                            need: placing::Need,
+                            run: &RunId,
+                            name: &str,
+                        ) -> Result<MachineId, placing::Refused> {
+                            Alone.place(view, settings, who, need, run, name)
+                        }
+                    }
+
                     mod on_a_machine_that_needs_a_name {
                         use super::*;
                         use foundry_proto::messages::{REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE};
@@ -6450,6 +6472,115 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             speaking(&mut flow, &[1], RULING_UNNAMED_SINCE);
                             assert_eq!(pass(&flow), GateStep::Running);
                             assert_eq!(arbiter_calls(&flow), 2);
+                        }
+
+                        fn online_beside_an_older_one(
+                            flow: &mut Flow,
+                            gone: Option<Duration>,
+                            load: f64,
+                        ) {
+                            fleet_speaking(
+                                flow,
+                                Some(2),
+                                SessionState::Idle,
+                                &[],
+                                gone,
+                                load,
+                                None,
+                                RULING_UNNAMED_SINCE,
+                            );
+                            flow.rig.view = std::mem::take(&mut flow.rig.view)
+                                .speaking(builder(), RULING_UNNAMED_SINCE - 1);
+                        }
+
+                        #[test]
+                        fn a_ruling_waits_for_that_machine_until_it_has_been_gone_too_long() {
+                            let mut flow = undirected_as(LOGIN, LOGIN_TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            let before = creates_of(&flow.rig).len();
+                            let gone = crate::factory::gate::MACHINE_GONE_AFTER;
+                            let just_under = gone - Duration::from_secs(1);
+                            online_beside_an_older_one(&mut flow, Some(just_under), 0.0);
+                            let step = rule(&flow, &asked);
+                            let GateStep::Waiting { reason } = &step else {
+                                panic!("the ruling did not wait: {step:?}");
+                            };
+                            assert!(reason.contains("RULING_UNNAMED_SINCE"), "{reason}");
+                            assert!(reason.contains("offline"), "{reason}");
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                            online_beside_an_older_one(&mut flow, Some(gone), 0.0);
+                            let step = rule(&flow, &asked);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            assert!(comment.contains("RULING_UNNAMED_SINCE"), "{comment}");
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            assert_eq!(creates_of(&flow.rig).len(), before);
+                        }
+
+                        #[test]
+                        fn a_ruling_that_names_its_login_does_not_wait_for_it() {
+                            let mut flow = undirected_as(BOT, TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            let gone = Some(Duration::from_secs(60));
+                            online_beside_an_older_one(&mut flow, gone, 0.0);
+                            assert_eq!(rule(&flow, &asked), GateStep::Running);
+                            assert_eq!(flow.arbiter.arbiter_starts()[0].login, BOT);
+                        }
+
+                        #[test]
+                        fn a_ruling_that_names_its_login_stops_when_the_machine_online_has_no_room_for_it()
+                         {
+                            let mut flow = undirected_as(BOT, TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            let gone = Some(Duration::from_secs(60));
+                            online_beside_an_older_one(&mut flow, gone, 0.0);
+                            let mut settings = shared();
+                            let mut no_disk = settings.limits[&machine()].clone();
+                            no_disk.min_free_disk = Bytes(u64::MAX);
+                            settings.limits.insert(builder(), no_disk);
+                            let step = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &settings,
+                                &mut open_slots(),
+                                &Alone,
+                                &Ruling::Ask(asked),
+                            )
+                            .unwrap();
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            assert!(comment.contains("no machine could take"), "{comment}");
+                            assert_eq!(arbiter_calls(&flow), 0);
+                        }
+
+                        #[test]
+                        fn a_ruling_with_no_room_there_joins_the_queue_for_it_alone() {
+                            for (login, token, floor) in [
+                                (LOGIN, LOGIN_TOKEN, placing::Floor::UnnamedRuling),
+                                (BOT, TOKEN, placing::Floor::Any),
+                            ] {
+                                let mut flow = undirected_as(login, token);
+                                let (_, asked) = to_ask(&mut flow);
+                                online_beside_an_older_one(&mut flow, None, 100.0);
+                                let mut settings = shared();
+                                let mut no_load = settings.limits[&machine()].clone();
+                                no_load.max_load_per_core = 0.0;
+                                settings.limits.insert(builder(), no_load);
+                                let room = Lined::default();
+                                let step = ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &settings,
+                                    &mut open_slots(),
+                                    &room,
+                                    &Ruling::Ask(asked),
+                                )
+                                .unwrap();
+                                assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+                                assert_eq!(
+                                    *room.0.lock().unwrap(),
+                                    [(placing::Need::Arbiter, floor)],
+                                    "{login}"
+                                );
+                            }
                         }
                     }
 
@@ -6789,6 +6920,21 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 "{step:?}"
                             );
                         }
+                        let room = Lined::default();
+                        let step = advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut open_slots(),
+                            &room,
+                        )
+                        .unwrap();
+                        let lined = room.0.lock().unwrap().clone();
+                        assert_eq!(
+                            lined.last().map(|(_, floor)| *floor),
+                            Some(placing::Floor::Settles),
+                            "{step:?}"
+                        );
                         assert!(placed_since(&flow, before).is_empty());
                         assert!(!has_step(&flow.rig, &flow.run, "stuck"));
                         only_an_older_one_online(&mut flow, 300);
@@ -6888,8 +7034,22 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                         ("test", "completed", Some("success"), ACTIONS_APP_ID),
                                     ],
                                 );
-                                let step = flow.go();
+                                let room = Lined::default();
+                                let step = advance(
+                                    &flow.rig.ctx(),
+                                    &flow.run,
+                                    &shared(),
+                                    &mut open_slots(),
+                                    &room,
+                                )
+                                .unwrap();
                                 assert!(placed_since(&flow, before).is_empty(), "{step:?}");
+                                let lined = room.0.lock().unwrap().clone();
+                                assert_eq!(
+                                    lined.last().map(|(_, floor)| *floor),
+                                    Some(placing::Floor::Settles),
+                                    "{step:?}"
+                                );
                                 reader_at(&mut flow, 0.1);
                                 flow.accepted();
                                 assert_eq!(

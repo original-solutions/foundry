@@ -91,7 +91,7 @@ fn each_form_of_the_machine_reason_gains_vims_s_why() {
         gates: 2,
         all_gates,
         unheard: false,
-        reader_away: false,
+        reader: crate::factory::placing::Reach::None,
         allowed: placing::Allowed::Any,
     };
     assert_eq!(
@@ -134,7 +134,7 @@ mod machine_pause {
             gates: 0,
             all_gates: false,
             unheard: false,
-            reader_away: false,
+            reader: crate::factory::placing::Reach::None,
             allowed: placing::Allowed::Any,
         };
         assert_eq!(

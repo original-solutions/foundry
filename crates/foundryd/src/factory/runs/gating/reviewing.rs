@@ -630,6 +630,7 @@ impl Gate<'_, '_> {
                 since: Some(since),
                 now: self.ctx.ledger.now_ms(),
                 provider: self.provider,
+                floor: placing::Floor::Any,
             });
         }
         Ok(Some(GateStep::Waiting {

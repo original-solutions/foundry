@@ -14,7 +14,7 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
-use crate::factory::placing::{self, SettlesReader};
+use crate::factory::placing::{self, Reach};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::settings::SharedSettings;
@@ -242,7 +242,7 @@ fn waive(
             shared,
             placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id),
             placing::Need::of_review(ctx.config.review),
-        ) == SettlesReader::None
+        ) == Reach::None
     {
         return Ok(Err(ruling::NO_SETTLES_READER.into()));
     }
