@@ -28,7 +28,7 @@ For factory runs, much of that answer already exists:
 - `limits.minutes` time-boxes a run, and a run that overruns ends `factory:stuck` with a reason posted;
 - the attention list raises "Run stuck", "Run needs info" and "Gate could not run";
 - every step is a `run_event` in the ledger;
-- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. There are two exceptions. [council.md](council.md) CN8 is one: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence. A project's merge queue is the other ([merge-queue.md](merge-queue.md)): on `auto` it merges a pull request it has tested and nothing holds, and on `press` only one a person pressed for.
+- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. There are two exceptions. [council.md](council.md) CN8 is one: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence. A project's merge queue is the other ([merge-queue.md](merge-queue.md)): on `auto` it merges a pull request whose own head passed the gate and the required checks and that nothing holds, and on `press` only one a person pressed for. It does not test how pull requests work together before it merges them.
 
 For scheduled sessions, almost none of it exists:
 

@@ -4,47 +4,49 @@ use std::sync::atomic::AtomicBool;
 use foundry_proto::factory::{FactorySettings, MergeQueue};
 use foundry_proto::settings::Limits;
 
-use super::landing::OTHER_TREE;
+use super::direct::{github_says, joins_and_waits, landed, that_wait};
 use super::*;
 use crate::factory::council;
-use crate::factory::github::fake::{FakeGitHub, FakeMerge, Stopped};
-use crate::factory::github::{
-    Actor, ComparedFile, Comparison, LatestReview, ReviewState, SquashMerge, TreeCommit, Word,
-    WordsRead,
-};
+use crate::factory::github::fake::{FakeGitHub, Stopped};
+use crate::factory::github::read::Mergeable;
+use crate::factory::github::{Actor, LatestReview, ReviewState, SquashMerge, Word, WordsRead};
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::runs::{self, testing::HeldFor};
 
-const THIRD_TREE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const WAITING_13: &str = "Waiting for GitHub to merge #13 onto main";
 const CONFIG_PATH: &str = ".dw/config.yml";
-const PAST: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
-const LANDED_UNTESTED: &str = "#12 landed on a commit it was not tested on";
 const NOT_SAID: &str = "GitHub did not say whether it merged.";
 
-fn first() -> Queue {
-    let queue = Queue::with(&[12]);
-    queue.passes(1);
-    queue.candidate_says(12, "success");
+fn all_mergeable(queue: Queue, prs: &[u64]) -> Queue {
+    for pr in prs {
+        joins_and_waits(&queue, *pr);
+        github_says(&queue, *pr, Mergeable::Mergeable);
+    }
     queue
+}
+
+fn alone() -> Queue {
+    Queue::with(&[12])
+}
+
+fn first() -> Queue {
+    all_mergeable(that_wait(&[12]), &[12])
 }
 
 fn both() -> Queue {
-    let queue = Queue::with(&[12, 13]);
-    queue.passes(2);
-    queue.candidate_says(12, "success");
-    queue.candidate_says(13, "success");
-    queue
+    let queue = that_wait(&[12, 13]);
+    queue.passes(1);
+    all_mergeable(queue, &[12, 13])
 }
 
 fn second() -> Queue {
-    let queue = both();
+    let queue = that_wait(&[12, 13]);
+    queue.passes(1);
+    let queue = all_mergeable(queue, &[12]);
     queue.pass();
-    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
-    assert_eq!(queue.landed_as(13), None);
-    queue
+    assert_eq!(landed(&queue), [12], "{:?}", queue.steps(12));
+    all_mergeable(queue, &[13])
 }
 
 fn sent(queue: &Queue, pr: u64) -> Vec<String> {
@@ -298,7 +300,7 @@ const CONDITIONS: [(&str, Op, Change); 23] = [
     ),
 ];
 
-const FRONTS: [(fn() -> Queue, u64); 2] = [(first, 12), (second, 13)];
+const FRONTS: [(fn() -> Queue, u64); 3] = [(alone, 12), (first, 12), (second, 13)];
 
 #[test]
 fn a_condition_that_changes_just_before_it_is_judged_again_stops_the_send() {
@@ -380,26 +382,25 @@ fn a_setting_that_changes_just_before_it_is_judged_again_stops_the_send() {
     }
 }
 
-fn first_pressed() -> Queue {
-    let mut queue = Queue::with(&[12]);
+fn pressed(prs: &[u64]) -> Queue {
+    let mut queue = that_wait(prs);
     queue.rig.settings.project.merge_queue = MergeQueue::Press;
-    queue.press(12, &[]);
+    for pr in prs {
+        queue.press(*pr, &["press"]);
+    }
     queue.passes(1);
-    queue.candidate_says(12, "success");
     queue
 }
 
+fn first_pressed() -> Queue {
+    all_mergeable(pressed(&[12]), &[12])
+}
+
 fn second_pressed() -> Queue {
-    let mut queue = Queue::with(&[12, 13]);
-    queue.rig.settings.project.merge_queue = MergeQueue::Press;
-    queue.press(12, &[]);
-    queue.press(13, &[]);
-    queue.passes(2);
-    queue.candidate_says(12, "success");
-    queue.candidate_says(13, "success");
+    let queue = all_mergeable(pressed(&[12, 13]), &[12]);
     queue.pass();
-    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
-    queue
+    assert_eq!(landed(&queue), [12], "{:?}", queue.steps(12));
+    all_mergeable(queue, &[13])
 }
 
 #[test]
@@ -517,36 +518,6 @@ fn a_run_record_that_changes_just_before_it_is_read_again_stops_the_send() {
 }
 
 #[test]
-fn what_the_candidate_changes_is_judged_again_before_the_send() {
-    let compared = |path: &str, complete| Comparison {
-        files: vec![ComparedFile {
-            filename: path.into(),
-            previous_filename: None,
-            status: "modified".into(),
-        }],
-        complete,
-        holds_base: true,
-    };
-    for (opens, pr) in FRONTS {
-        for comparison in [
-            compared(".github/workflows/check.yml", true),
-            compared("src/lib.rs", false),
-        ] {
-            let queue = changed_with_the_queue(opens, pr, Op::HasPullLabel, |queue| {
-                let (_, commit, _, on) = queue.built(pr).unwrap();
-                let reads = queue.rig.reads.clone();
-                move |fake: &FakeGitHub| {
-                    reads.lock().unwrap().queue.compared.clear();
-                    fake.put_comparison(REPO, &on, &commit, comparison);
-                }
-            });
-            assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}");
-            assert_eq!(merge_steps(&queue, pr), Vec::<String>::new());
-        }
-    }
-}
-
-#[test]
 fn a_condition_github_does_not_answer_for_when_judged_again_stops_the_send() {
     for op in [
         Op::DefaultBranch,
@@ -568,7 +539,7 @@ fn a_condition_github_does_not_answer_for_when_judged_again_stops_the_send() {
 #[test]
 fn a_queue_turned_off_or_set_to_wait_for_a_press_since_the_pass_began_sends_nothing() {
     let queue = first();
-    queue.tests_only(|| drop(queue.pass()));
+    queue.turned_off_since(|| drop(queue.pass()));
     assert_eq!(sent(&queue, 12), Vec::<String>::new());
     let mut queue = first();
     queue.rig.settings.project.merge_queue = MergeQueue::Press;
@@ -577,72 +548,32 @@ fn a_queue_turned_off_or_set_to_wait_for_a_press_since_the_pass_began_sends_noth
 }
 
 #[test]
-fn a_landing_tree_that_changes_just_before_it_is_read_stops_the_send() {
-    let queue = changed_before_its_last_read(second, 13, Op::MergeIntoQueueRef, |fake| {
-        let tip = fake.branch_tip(REPO, "main").unwrap();
-        let other = FakeMerge::Tree(OTHER_TREE.into());
-        fake.put_merge(REPO, &tip, &head(13), other);
-    });
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-}
-
-#[test]
-fn a_tip_that_moves_just_before_the_last_read_stops_the_send() {
+fn a_tip_that_moves_just_before_the_last_read_does_not_stop_the_send() {
     for (opens, pr) in FRONTS {
         let queue = changed_before_its_last_read(opens, pr, Op::BranchTip, moves_main);
-        assert_eq!(sent(&queue, pr), Vec::<String>::new());
-        queue.main_says(MOVED, "success");
-        let before = queue.built(pr).unwrap().0;
-        queue.passes(2);
-        let (k, _, _, on) = queue.built(pr).unwrap();
-        assert_eq!((k, on.as_str()), (before + 1, MOVED));
-        queue.candidate_says(pr, "success");
-        queue.pass();
-        assert_eq!(sent(&queue, pr).len(), 1);
+        assert_eq!(sent(&queue, pr).len(), 1, "{:?}", queue.steps(pr));
+        assert!(queue.landed_as(pr).is_some(), "{:?}", queue.steps(pr));
     }
 }
 
 #[test]
-fn the_conditions_are_read_first_then_the_landing_tree_and_the_tip_last() {
-    let last = |reads: &[Op], op: Op| reads.iter().rposition(|read| *read == op);
-    let first_ = reads_before_the_send(first, 12);
-    assert!(!first_.contains(&Op::MergeIntoQueueRef), "{first_:?}");
-    assert_eq!(first_.last(), Some(&Op::BranchTip));
-    assert!(last(&first_, Op::PullToMerge) < last(&first_, Op::BranchTip));
-    let reads = reads_before_the_send(second, 13);
-    let landing = last(&reads, Op::MergeIntoQueueRef).unwrap();
-    for (what, op, _) in CONDITIONS {
-        assert!(last(&reads, op) < Some(landing), "{what}: {reads:?}");
-    }
-    assert_eq!(
-        reads[landing - 1..],
-        [
+fn every_condition_is_read_again_before_the_message_and_the_tip_and_nothing_is_built() {
+    for (opens, pr) in FRONTS {
+        let reads = reads_before_the_send(opens, pr);
+        let message = reads.len() - 2;
+        assert_eq!(reads[message..], [Op::SquashMessage, Op::BranchTip]);
+        for (what, op, _) in CONDITIONS {
+            let last = reads.iter().rposition(|read| *read == op);
+            assert!(last.is_some_and(|last| last < message), "{what}: {reads:?}");
+        }
+        let builds = [
             Op::CreateQueueRef,
             Op::MergeIntoQueueRef,
+            Op::CommitTree,
             Op::DeleteQueueRef,
-            Op::BranchTip
-        ]
-    );
-}
-
-#[test]
-fn the_landing_merge_is_made_at_the_tip_on_its_own_ref_which_is_deleted() {
-    let queue = second();
-    let tip = queue.rig.fake.branch_tip(REPO, "main").unwrap();
-    queue.pass();
-    assert_eq!(sent(&queue, 13).len(), 1);
-    let scratch = "foundry-queue-build/13-1-tip";
-    let made = queue.calls(Op::CreateQueueRef);
-    assert_eq!(made.last(), Some(&format!("{scratch} {tip}")), "{made:?}");
-    let merged = queue.calls(Op::MergeIntoQueueRef);
-    let asked = merged.last().unwrap();
-    assert!(
-        asked.contains(scratch) && asked.contains(&head(13)),
-        "{asked}"
-    );
-    let deleted = queue.calls(Op::DeleteQueueRef);
-    assert!(deleted.iter().any(|line| line == scratch), "{deleted:?}");
-    assert!(!queue.refs().contains(&scratch.to_owned()));
+        ];
+        assert!(!reads.iter().any(|op| builds.contains(op)), "{reads:?}");
+    }
 }
 
 fn merge_steps(queue: &Queue, pr: u64) -> Vec<String> {
@@ -651,35 +582,8 @@ fn merge_steps(queue: &Queue, pr: u64) -> Vec<String> {
     steps
 }
 
-fn landing_gets(queue: &Queue, pr: u64, answer: FakeMerge) {
-    let tip = queue.rig.fake.branch_tip(REPO, "main").unwrap();
-    queue.rig.fake.put_merge(REPO, &tip, &head(pr), answer);
-}
-
 fn said(board: &Board) -> Option<&str> {
     board.line.as_ref()?.line.as_deref()
-}
-
-#[test]
-fn a_landing_merge_with_no_answer_or_a_server_error_is_asked_again_on_the_next_pass() {
-    let faults: [fn(&Queue); 2] = [
-        |queue| landing_gets(queue, 13, FakeMerge::NoAnswer),
-        |queue| queue.rig.fake.fail(Op::MergeIntoQueueRef, 2),
-    ];
-    for fault in faults {
-        let queue = second();
-        fault(&queue);
-        queue.try_pass().unwrap();
-        queue.later(MINUTE / 2);
-        let board = queue.try_pass().unwrap();
-        assert_eq!(said(&board), Some(WAITING_13));
-        assert_eq!(sent(&queue, 13), Vec::<String>::new());
-        queue.rig.fake.forget_merges(REPO);
-        queue.later(MINUTE / 2);
-        queue.pass();
-        assert_eq!(sent(&queue, 13).len(), 1, "{:?}", queue.steps(13));
-        assert_ne!(said(&queue.pass()), Some(WAITING_13));
-    }
 }
 
 fn is_held(queue: &Queue, board: &Board, pr: u64, key: &str, text: &str) {
@@ -687,18 +591,6 @@ fn is_held(queue: &Queue, board: &Board, pr: u64, key: &str, text: &str) {
     assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(pr));
     assert_eq!(keys(&card), [key]);
     assert_eq!(card.holds[0].text, text);
-}
-
-fn passes_until_its_tested(queue: &Queue, pr: u64) {
-    for _ in 0..4 {
-        queue.later(MINUTE / 2);
-        queue.try_pass().unwrap();
-        let landed = queue.rig.fake.branch_tip(REPO, "main").unwrap();
-        queue.main_says(&landed, "success");
-        if queue.built(pr).is_some() {
-            queue.candidate_says(pr, "success");
-        }
-    }
 }
 
 fn a_press_that_names_it_lets_it_merge(queue: &Queue, pr: u64, key: &str) {
@@ -709,81 +601,9 @@ fn a_press_that_names_it_lets_it_merge(queue: &Queue, pr: u64, key: &str) {
     assert_eq!(queue.card(&board, pr).state, RunQueueState::Person);
     assert_eq!(sent(queue, pr).len(), sends);
     queue.press(pr, &[key]);
-    passes_until_its_tested(queue, pr);
+    queue.passes(2);
     assert!(queue.landed_as(pr).is_some(), "{:?}", queue.steps(pr));
     assert_eq!(sent(queue, pr).len(), sends + 1);
-}
-
-#[test]
-fn after_10_minutes_without_a_landing_merge_a_person_has_it_and_the_next_goes_on() {
-    let queue = Queue::with(&[12, 13, 14]);
-    queue.passes(3);
-    for pr in [12, 13, 14] {
-        queue.candidate_says(pr, "success");
-    }
-    queue.pass();
-    landing_gets(&queue, 13, FakeMerge::NoAnswer);
-    let mut waited = 0;
-    let board = loop {
-        let board = queue.try_pass().unwrap();
-        if queue.words(13).contains(&"queue-held".to_owned()) {
-            break board;
-        }
-        if waited > 0 {
-            assert_eq!(said(&board), Some(WAITING_13), "after {waited} minutes");
-        }
-        assert!(waited < 20, "{:?}", queue.steps(13));
-        queue.later(MINUTE);
-        waited += 1;
-    };
-    assert_eq!(waited, 11);
-    let text = "GitHub did not merge it onto main for 10 minutes.";
-    is_held(&queue, &board, 13, "no-landing:1", text);
-    passes_until_its_tested(&queue, 14);
-    assert!(queue.landed_as(14).is_some(), "{:?}", queue.steps(14));
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-    a_press_that_names_it_lets_it_merge(&queue, 13, "no-landing:1");
-}
-
-#[test]
-fn a_landing_merge_that_conflicts_sends_it_back_for_the_conflict() {
-    let queue = second();
-    landing_gets(&queue, 13, FakeMerge::Conflict);
-    queue.passes(3);
-    let back = format!("queue-sent-back {} conflict", head(13));
-    assert!(queue.steps(13).contains(&back), "{:?}", queue.steps(13));
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-}
-
-#[test]
-fn a_landing_with_another_tree_builds_it_again_on_the_tip_and_that_one_merges() {
-    let queue = second();
-    landing_gets(&queue, 13, FakeMerge::Tree(OTHER_TREE.into()));
-    let tip = queue.rig.fake.branch_tip(REPO, "main").unwrap();
-    queue.passes(2);
-    let (k, _, tree, on) = queue.built(13).unwrap();
-    assert_eq!((k, tree.as_str(), on), (2, OTHER_TREE, tip));
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-    queue.candidate_says(13, "success");
-    queue.pass();
-    let landed = queue.landed_as(13).unwrap();
-    let shape = queue.rig.fake.commit_shape(REPO, &landed).unwrap();
-    assert_eq!(shape.tree, OTHER_TREE);
-}
-
-#[test]
-fn one_built_on_the_same_tip_that_differs_again_waits_for_a_person_with_both_trees() {
-    let queue = second();
-    landing_gets(&queue, 13, FakeMerge::Tree(OTHER_TREE.into()));
-    queue.pass();
-    landing_gets(&queue, 13, FakeMerge::Tree(THIRD_TREE.into()));
-    let board = queue.passes(2);
-    let text = format!(
-        "GitHub's merge of it onto main has tree {OTHER_TREE}, and its candidate built there has tree {THIRD_TREE}."
-    );
-    is_held(&queue, &board, 13, "other-tree:2", &text);
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-    a_press_that_names_it_lets_it_merge(&queue, 13, "other-tree:2");
 }
 
 #[test]
@@ -819,16 +639,10 @@ fn a_refusal_with_a_moved_tip_keeps_its_place_and_the_same_head_is_sent_again() 
     queue.config_at(MOVED, CONFIG);
     queue.rig.fake.move_tip_during_send(REPO, "main", MOVED);
     let board = queue.pass();
-    assert_eq!(queue.landed_as(12), None);
-    assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
-    queue.main_says(MOVED, "success");
-    let board = queue.passes(3);
-    let places = [12, 13].map(|pr| queue.card(&board, pr).place);
-    assert!(places[0] < places[1], "{places:?}");
-    let (k, _, _, on) = queue.built(12).unwrap();
-    assert_eq!((k, on.as_str()), (2, MOVED));
+    assert_eq!(landed(&queue), [13]);
+    let card = queue.card(&board, 12);
+    assert_eq!((card.state, card.place), (RunQueueState::Waiting, Some(1)));
     assert!(!queue.words(12).contains(&"queue-held".to_owned()));
-    queue.candidate_says(12, "success");
     queue.pass();
     let sends = sent(&queue, 12);
     assert_eq!(sends.len(), 2);
@@ -846,7 +660,7 @@ fn any_other_refusal_waits_for_a_person_with_githubs_reason() {
     let board = queue.passes(2);
     let text = "GitHub refused the merge: At least 1 approving review is required";
     is_held(&queue, &board, 12, "merge-refused:1", text);
-    passes_until_its_tested(&queue, 13);
+    queue.passes(2);
     assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
     assert_eq!(sent(&queue, 12).len(), 1);
     queue.rig.fake.accept_merge(REPO, 12);
@@ -861,7 +675,7 @@ fn a_lost_answer_to_a_merge_that_was_not_made_waits_for_a_person() {
     let board = queue.passes(2);
     let text = "GitHub did not say whether it merged.";
     is_held(&queue, &board, 12, "answer-lost:1", text);
-    passes_until_its_tested(&queue, 13);
+    queue.passes(2);
     assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
     assert_eq!(sent(&queue, 12).len(), 1);
     a_press_that_names_it_lets_it_merge(&queue, 12, "answer-lost:1");
@@ -931,7 +745,7 @@ fn a_coordinator_stopped_at_the_send_never_sends_that_head_twice() {
 fn a_coordinator_that_loses_its_turn_before_any_step_leaves_a_state_the_next_one_finishes() {
     let mut merged = 0;
     let mut waited = 0;
-    for turns in 0..80 {
+    for turns in 0..200 {
         let mut queue = both();
         queue.rig.guard = Box::new(HeldFor::new(turns));
         let ended = queue.try_pass();
@@ -971,7 +785,7 @@ fn a_coordinator_that_loses_its_turn_around_a_refusal_never_sends_that_head_agai
     let reason = "At least 1 approving review is required";
     let refused = format!("GitHub refused the merge: {reason}");
     let mut held = BTreeSet::new();
-    for turns in 0..80 {
+    for turns in 0..200 {
         let mut queue = both();
         queue.rig.fake.refuse_merge(REPO, 12, reason);
         queue.rig.guard = Box::new(HeldFor::new(turns));
@@ -1029,196 +843,6 @@ fn a_comment_that_was_posted_is_never_posted_again() {
     }
 }
 
-#[test]
-fn a_merge_that_lands_as_tested_keeps_those_behind_and_counts_the_tip_as_green() {
-    let queue = both();
-    let built = queue.built(13).unwrap();
-    queue.pass();
-    let landed = queue.landed_as(12).unwrap();
-    assert_eq!(queue.built(13), Some(built));
-    let board = queue.pass();
-    assert_eq!(said(&board), None);
-    let shape = queue
-        .rig
-        .fake
-        .commit_shape(REPO, &queue.landed_as(13).unwrap());
-    assert_eq!(shape.unwrap().parents, [landed]);
-}
-
-#[test]
-fn a_tip_whose_own_push_run_fails_is_red_and_the_next_is_built_on_it_alone() {
-    let queue = Queue::with(&[12, 13, 14]);
-    queue.passes(3);
-    queue.candidate_says(12, "success");
-    queue.passes(2);
-    let landed = queue.landed_as(12).unwrap();
-    let built = queue.built(13).unwrap();
-    assert_eq!(queue.built(14).unwrap().3, built.1);
-    queue.main_says(&landed, "failure");
-    let board = queue.passes(2);
-    assert_eq!(said(&board), Some("main is red: lint"));
-    assert_eq!(queue.built(13), Some(built));
-    assert_eq!(queue.built(14).unwrap().3, landed);
-}
-
-#[test]
-fn a_merge_that_lands_on_its_own_parent_with_another_tree_stops_the_queue() {
-    let queue = both();
-    let built = queue.built(13);
-    queue.rig.fake.before(Op::SquashMerge, |fake| {
-        let other = FakeMerge::Tree(OTHER_TREE.into());
-        fake.put_merge(REPO, TIP, &head(12), other);
-    });
-    let board = queue.pass();
-    let landed = queue.landed_as(12).unwrap();
-    let shape = queue.rig.fake.commit_shape(REPO, &landed).unwrap();
-    assert_eq!(
-        (shape.parents, shape.tree),
-        (vec![TIP.into()], OTHER_TREE.into())
-    );
-    let text = "Stopped: #12 landed with content that was not tested.";
-    assert_eq!(said(&board), Some(text));
-    assert_eq!(said(&queue.passes(3)), Some(text));
-    assert_eq!(sent(&queue, 13), Vec::<String>::new());
-    assert_eq!(queue.built(13), built);
-    assert_eq!(sent(&queue, 12).len(), 1);
-}
-
-fn a_fix_lands_on(queue: &Queue, onto: &str) -> String {
-    let fake = &queue.rig.fake;
-    let made = fake.quietly(|| {
-        let tree = fake.commit_shape(REPO, onto).unwrap().tree;
-        fake.commit_tree(REPO, &tree, onto, "a fix").unwrap()
-    });
-    let TreeCommit::Made { sha } = made else {
-        panic!("{made:?}")
-    };
-    queue.main_is_at(&sha);
-    queue.main_says(&sha, "success");
-    sha
-}
-
-#[test]
-fn a_stop_tried_again_stays_cleared_when_main_moves_and_the_coordinator_restarts() {
-    let text = "Stopped: #12 landed with content that was not tested.";
-    let mut cases = Vec::new();
-    for pressed_first in [false, true] {
-        for passes_between in [0, 1] {
-            for fixes in [1, 2] {
-                cases.extend([false, true].map(|e| (pressed_first, passes_between, fixes, e)));
-            }
-        }
-    }
-    for case @ (pressed_first, passes_between, fixes, ended) in cases {
-        let mut queue = both();
-        queue.rig.fake.before(Op::SquashMerge, |fake| {
-            let other = FakeMerge::Tree(OTHER_TREE.into());
-            fake.put_merge(REPO, TIP, &head(12), other);
-        });
-        assert_eq!(said(&queue.pass()), Some(text), "{case:?}");
-        let landed = queue.landed_as(12).unwrap();
-        queue.main_says(&landed, "success");
-        if ended {
-            queue.ends(&queue.run(12));
-        }
-        let press = |queue: &Queue| {
-            let records = queue.rig.ledger.queue_records();
-            records.ask_try_again(project_id()).unwrap();
-        };
-        if pressed_first {
-            press(&queue);
-            if passes_between > 0 {
-                queue.passes(passes_between);
-            }
-        }
-        let mut tip = landed;
-        for _ in 0..fixes {
-            tip = a_fix_lands_on(&queue, &tip);
-        }
-        if !pressed_first {
-            if passes_between > 0 {
-                assert_eq!(said(&queue.passes(passes_between)), Some(text), "{case:?}");
-            }
-            press(&queue);
-        }
-        assert_eq!(said(&queue.passes(2)), None, "{case:?}");
-        queue.restart();
-        assert_eq!(said(&queue.passes(2)), None, "{case:?}: restarted");
-        assert_eq!(queue.built(13).unwrap().3, tip, "{case:?}");
-    }
-}
-
-#[test]
-fn a_merge_whose_tip_moved_unseen_stands_and_the_window_is_built_on_it() {
-    let queue = both();
-    queue.config_at(MOVED, CONFIG);
-    queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
-    let board = queue.pass();
-    let landed = queue.landed_as(12).unwrap();
-    let shape = queue.rig.fake.commit_shape(REPO, &landed).unwrap();
-    assert_eq!(shape.parents, [MOVED]);
-    let text = "#12 landed on a commit it was not tested on";
-    assert_eq!(said(&board), Some(text));
-    assert_eq!(said(&queue.passes(2)), Some(text));
-    let (k, _, _, on) = queue.built(13).unwrap();
-    assert_eq!((k, on), (2, landed.clone()));
-    assert_eq!(sent(&queue, 12).len(), 1);
-    queue.main_says(&landed, "running");
-    assert_eq!(said(&queue.pass()), Some(text));
-    queue.main_says(&landed, "success");
-    assert_eq!(said(&queue.passes(2)), None);
-    queue.candidate_says(13, "success");
-    queue.pass();
-    assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
-}
-
-fn landed_untested_then_main_moves_on() -> (Queue, String) {
-    let queue = both();
-    queue.config_at(MOVED, CONFIG);
-    queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
-    let board = queue.pass();
-    assert_eq!(said(&board), Some(LANDED_UNTESTED));
-    let landed = queue.landed_as(12).unwrap();
-    queue.main_is_at(PAST);
-    queue.main_says(PAST, "success");
-    (queue, landed)
-}
-
-#[test]
-fn an_untested_landing_main_has_moved_past_is_said_until_its_own_checks_finish() {
-    let (queue, landed) = landed_untested_then_main_moves_on();
-    queue.main_says(&landed, "running");
-    assert_eq!(said(&queue.passes(3)), Some(LANDED_UNTESTED));
-    queue.main_says(&landed, "success");
-    assert_eq!(said(&queue.passes(2)), None);
-}
-
-#[test]
-fn an_untested_landing_main_has_moved_past_with_no_run_is_said_for_the_checks_minutes() {
-    let (queue, _) = landed_untested_then_main_moves_on();
-    let checks = queue.rig.config.limits.checks_minutes * MINUTE;
-    assert_eq!(said(&queue.pass()), Some(LANDED_UNTESTED));
-    queue.later(checks - MINUTE);
-    assert_eq!(said(&queue.pass()), Some(LANDED_UNTESTED));
-    queue.later(MINUTE);
-    assert_eq!(said(&queue.pass()), None);
-}
-
-#[test]
-fn an_untested_landing_on_a_red_tip_is_said_by_the_pass_that_made_it() {
-    let queue = Queue::with(&[12]);
-    queue.main_says(TIP, "failure");
-    let board = queue.passes(3);
-    assert_eq!(said(&board), Some("main is red: lint"));
-    queue.config_at(MOVED, CONFIG);
-    queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
-    queue.candidate_says(12, "success");
-    let board = queue.pass();
-    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
-    let text = "#12 landed on a commit it was not tested on";
-    assert_eq!(said(&board), Some(text));
-}
-
 fn a_person_merges(queue: &Queue, pr: u64) -> String {
     let fake = &queue.rig.fake;
     let merged = fake.quietly(|| fake.squash_merge(REPO, pr, &head(pr), "by hand"));
@@ -1227,22 +851,19 @@ fn a_person_merges(queue: &Queue, pr: u64) -> String {
 }
 
 #[test]
-fn a_merge_a_person_makes_in_mid_window_builds_the_rest_again_and_blames_nobody() {
-    let queue = Queue::with(&[12, 13, 14]);
-    queue.passes(3);
-    let before = [12, 14].map(|pr| queue.built(pr).unwrap().0);
-    let landed = a_person_merges(&queue, 13);
-    queue.main_says(&landed, "success");
-    let board = queue.passes(4);
-    for (pr, before) in [12, 14].into_iter().zip(before) {
-        let (k, ..) = queue.built(pr).unwrap();
-        assert!(k > before, "{:?}", queue.steps(pr));
-        assert_eq!(queue.card(&board, pr).state, RunQueueState::Testing);
-        let blamed = ["queue-sent-back", "queue-held", "queue-failed"];
+fn a_merge_a_person_makes_by_hand_holds_up_nobody_and_blames_nobody() {
+    let queue = that_wait(&[12, 13, 14]);
+    queue.passes(1);
+    a_person_merges(&queue, 13);
+    let queue = all_mergeable(queue, &[12, 14]);
+    queue.passes(2);
+    for pr in [12, 14] {
+        assert_eq!(sent(&queue, pr).len(), 1, "{:?}", queue.steps(pr));
+        assert!(queue.landed_as(pr).is_some(), "{:?}", queue.steps(pr));
+        let blamed = ["queue-sent-back", "queue-held"];
         let words = queue.words(pr);
         assert!(!words.iter().any(|word| blamed.contains(&word.as_str())));
     }
-    assert_eq!(queue.built(12).unwrap().3, landed);
     assert_eq!(sent(&queue, 13), Vec::<String>::new());
 }
 
@@ -1376,7 +997,7 @@ mod after_a_send_with_no_answer {
     }
 
     #[test]
-    fn nothing_is_sent_or_built_while_github_has_not_said_what_a_send_did() {
+    fn nothing_is_sent_while_github_has_not_said_what_a_send_did() {
         for made in [false, true] {
             let queue = both();
             let fake = &queue.rig.fake;
@@ -1386,16 +1007,12 @@ mod after_a_send_with_no_answer {
                 fake.fail(Op::SquashMerge, 1);
             }
             queue.try_pass().unwrap();
-            let built = [12, 13].map(|pr| queue.built(pr));
-            let refs = queue.refs();
             fake.fail(Op::PullToMerge, 1);
             queue.later(MINUTE / 2);
             let board = queue.try_pass().unwrap();
             assert_eq!(said(&board), Some("Waiting for GitHub to answer"));
             assert_eq!(queue.calls(Op::SquashMerge).len(), 1, "made: {made}");
-            assert_eq!([12, 13].map(|pr| queue.built(pr)), built);
-            assert_eq!(queue.refs(), refs);
-            queue.tests_only(|| drop(queue.pass()));
+            queue.pass();
             assert_eq!(sent(&queue, 12).len(), 1, "made: {made}");
             if made {
                 let landed = queue.landed_as(12).unwrap();
@@ -1410,21 +1027,16 @@ mod after_a_send_with_no_answer {
 
     #[test]
     fn on_a_red_tip_a_lost_answer_sends_no_other_pull_request_in_the_same_pass() {
-        let queue = Queue::with(&[12, 13, 14]);
-        queue.passes(3);
-        queue.candidate_says(12, "success");
-        queue.pass();
-        let landed = queue.landed_as(12).unwrap();
-        queue.main_says(&landed, "failure");
-        queue.passes(2);
-        assert_ne!(queue.built(13).unwrap().3, landed);
-        assert_eq!(queue.built(14).unwrap().3, landed);
-        queue.candidate_says(13, "success");
-        queue.candidate_says(14, "success");
-        queue.rig.fake.fail(Op::SquashMerge, 1);
-        queue.try_pass().unwrap();
-        assert_eq!(sent(&queue, 13).len(), 1);
-        assert_eq!(sent(&queue, 14), Vec::<String>::new());
+        for red in [false, true] {
+            let queue = both();
+            if red {
+                queue.main_says(TIP, "failure");
+            }
+            queue.rig.fake.fail(Op::SquashMerge, 1);
+            queue.try_pass().unwrap();
+            assert_eq!(sent(&queue, 12).len(), 1, "red: {red}");
+            assert_eq!(sent(&queue, 13), Vec::<String>::new(), "red: {red}");
+        }
     }
 
     #[test]
@@ -1468,7 +1080,23 @@ mod after_a_send_with_no_answer {
         queue.rig.fake.accept_merge(REPO, 12);
         queue.passes(2);
         assert!(!queue.words(12).contains(&"queue-held".to_owned()));
-        passes_until_its_tested(&queue, 12);
+        queue.passes(2);
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        assert_eq!(sent(&queue, 12).len(), 2);
+    }
+
+    #[test]
+    fn a_refusal_whose_pull_request_cannot_be_read_then_is_read_again_on_the_next_pass() {
+        let queue = both();
+        let reason = "Pull Request is not mergeable";
+        queue.rig.fake.refuse_merge(REPO, 12, reason);
+        let unread = |fake: &FakeGitHub| fake.fail(Op::PullToMerge, 1);
+        queue.rig.fake.before(Op::SquashMerge, unread);
+        queue.try_pass().unwrap();
+        assert!(!queue.words(12).contains(&"queue-held".to_owned()));
+        assert_eq!(landed(&queue), [13]);
+        queue.rig.fake.accept_merge(REPO, 12);
+        queue.pass();
         assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
         assert_eq!(sent(&queue, 12).len(), 2);
     }
@@ -1484,7 +1112,7 @@ mod after_a_send_with_no_answer {
         queue.main_says(MOVED, "success");
         queue.passes(2);
         assert!(!queue.words(12).contains(&"queue-held".to_owned()));
-        passes_until_its_tested(&queue, 12);
+        queue.passes(2);
         assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
         assert_eq!(sent(&queue, 12).len(), 2);
     }
@@ -1515,5 +1143,74 @@ mod after_a_send_with_no_answer {
             "{:?}",
             queue.steps(12)
         );
+    }
+}
+
+mod a_conflict {
+    use super::*;
+
+    fn conflicting() -> Queue {
+        let queue = Queue::with(&[12]);
+        github_says(&queue, 12, Mergeable::Conflicting);
+        queue
+    }
+
+    fn sent_back(queue: &Queue) -> Vec<String> {
+        let mut steps = queue.rig.steps(&run_of(12, 1));
+        steps.retain(|step| {
+            step.starts_with("queue-sent-back") || step.starts_with("resolve-conflicts-asked")
+        });
+        steps
+    }
+
+    fn reads(op: Op) -> usize {
+        let queue = conflicting();
+        let begun = queue.calls(op).len();
+        queue.pass();
+        assert_eq!(sent_back(&queue).len(), 2, "{:?}", queue.steps(12));
+        queue.calls(op).len() - begun
+    }
+
+    #[test]
+    fn asks_for_no_round_once_a_setting_has_changed() {
+        for (what, change) in SETTINGS {
+            let queue = conflicting();
+            queue.settings_change.set(Some(change));
+            queue.pass();
+            assert!(queue.settings_change.get().is_none(), "{what}: not read");
+            assert_eq!(sent_back(&queue), Vec::<String>::new(), "{what}");
+        }
+    }
+
+    #[test]
+    fn asks_for_no_round_once_a_condition_has_changed() {
+        for (what, op, change) in CONDITIONS {
+            let nth = reads(op);
+            assert!(nth > 0, "{what}: {op:?} is not read");
+            let queue = conflicting();
+            before_call(&queue.rig.fake, op, nth, move |fake| change(fake, 12));
+            drop(queue.try_pass());
+            assert_eq!(queue.calls(op).len(), nth, "{what}");
+            assert_eq!(sent_back(&queue), Vec::<String>::new(), "{what}");
+        }
+    }
+
+    #[test]
+    fn of_a_head_that_did_not_join_asks_for_no_round() {
+        let nth = reads(Op::PullToMerge);
+        let queue = conflicting();
+        let changed = Arc::new(AtomicBool::new(false));
+        let told = changed.clone();
+        before_call(&queue.rig.fake, Op::PullToMerge, nth - 1, move |fake| {
+            let joined = fake.pull_request(REPO, 12).unwrap().unwrap();
+            let mut other = joined.clone();
+            other.head_sha = MOVED.into();
+            fake.set_pull(REPO, other);
+            fake.before(Op::PullToMerge, move |fake| fake.set_pull(REPO, joined));
+            told.store(true, Ordering::SeqCst);
+        });
+        queue.pass();
+        assert!(changed.load(Ordering::SeqCst));
+        assert_eq!(sent_back(&queue), Vec::<String>::new());
     }
 }

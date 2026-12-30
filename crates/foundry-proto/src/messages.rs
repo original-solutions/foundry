@@ -123,7 +123,8 @@ pub const CODEX_SEATS_OPEN_SINCE: u16 = 74;
 pub const CLI_UPDATE_SINCE: u16 = 75;
 pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
 pub const RULING_UNNAMED_SINCE: u16 = 77;
-pub const COUNCIL_LIST_SINCE: u16 = 78;
+pub const COUNCIL_REOPENS_SINCE: u16 = 78;
+pub const COUNCIL_LIST_SINCE: u16 = 79;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2381,9 +2382,20 @@ mod ruling_unnamed {
     use super::*;
 
     #[test]
-    fn a_ruling_start_that_names_no_login_is_newer_than_a_seat_set_to_grok() {
+    fn a_ruling_start_that_names_no_login_is_newer_than_a_grok_seat() {
         assert_eq!(RULING_UNNAMED_SINCE, GROK_SEATS_OPEN_SINCE + 1);
         const { assert!(PROTOCOL >= RULING_UNNAMED_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_reopens {
+    use super::*;
+
+    #[test]
+    fn closed_findings_sent_to_a_council_are_newer_than_a_ruling_that_names_no_login() {
+        assert_eq!(COUNCIL_REOPENS_SINCE, RULING_UNNAMED_SINCE + 1);
+        const { assert!(PROTOCOL >= COUNCIL_REOPENS_SINCE) };
     }
 }
 
@@ -2393,7 +2405,7 @@ mod council_list {
 
     #[test]
     fn a_council_of_any_number_of_seats_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_LIST_SINCE, RULING_UNNAMED_SINCE + 1);
+        assert_eq!(COUNCIL_LIST_SINCE, COUNCIL_REOPENS_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_LIST_SINCE);
     }
 }

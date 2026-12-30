@@ -1,4 +1,4 @@
-# 177. A council review keeps the seats it started with
+# 180. A council review keeps the seats it started with
 
 Status: accepted, 2026-12-30
 

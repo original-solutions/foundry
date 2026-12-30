@@ -1,11 +1,15 @@
+use super::direct::{github_says, landed, that_wait};
 use super::failing::in_the_store;
 use super::*;
+use crate::factory::github::read::Mergeable;
 use crate::store::Store;
 
 fn turned_off() -> Queue {
-    let mut queue = Queue::with(&[12, 13]);
-    queue.passes(2);
-    assert_eq!(queue.refs(), ["foundry-queue/12-1", "foundry-queue/13-1"]);
+    let mut queue = that_wait(&[12, 13]);
+    queue.pass();
+    for pull in [12, 13] {
+        queue.built_by_an_older_build(pull, 1);
+    }
     queue.rig.settings.project.merge_queue = MergeQueue::Off;
     queue
 }
@@ -49,13 +53,15 @@ fn a_branch_left_when_the_queue_is_turned_off_is_deleted_on_a_later_pass() {
 }
 
 #[test]
-fn a_queue_turned_on_again_starts_from_the_tip_with_a_new_build() {
+fn a_queue_turned_on_again_goes_on_with_what_waited() {
     let mut queue = turned_off();
     queue.pass();
     queue.rig.settings.project.merge_queue = MergeQueue::Auto;
-    queue.passes(2);
-    let (k, _, _, on) = queue.built(12).unwrap();
-    assert_eq!((k, on.as_str()), (2, TIP));
+    for pull in [12, 13] {
+        github_says(&queue, pull, Mergeable::Mergeable);
+    }
+    queue.pass();
+    assert_eq!(landed(&queue), [12, 13]);
 }
 
 fn rows_read(queue: &Queue) -> usize {
@@ -122,22 +128,9 @@ fn a_new_coordinator_deletes_the_branches_the_last_one_left() {
 }
 
 #[test]
-fn a_queue_turned_off_a_second_time_clears_what_it_built_since() {
-    let mut queue = turned_off();
-    queue.pass();
-    queue.rig.settings.project.merge_queue = MergeQueue::Auto;
-    queue.passes(2);
-    assert_eq!(queue.refs().len(), 2);
-    queue.rig.settings.project.merge_queue = MergeQueue::Off;
-    queue.pass();
-    assert_eq!(queue.refs(), Vec::<String>::new());
-}
-
-#[test]
 fn one_whose_leaving_is_not_written_leaves_on_the_next_pass() {
-    let mut queue = Queue::with(&[12, 13, 14, 15]);
+    let mut queue = that_wait(&[12, 13, 14, 15]);
     queue.pass();
-    assert_eq!(queue.built(15), None);
     queue.rig.settings.project.merge_queue = MergeQueue::Off;
     let full = format!(
         "CREATE TRIGGER full BEFORE INSERT ON factory_records \

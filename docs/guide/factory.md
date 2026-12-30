@@ -197,13 +197,13 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 
 ## Merge through a queue
 
-A project can merge its pull requests through a queue. The queue tests each one together with what merges before it, so two pull requests that are green alone and break together do not both land. It is off for every project until you turn it on.
+A project can merge its pull requests through a queue. The queue merges each one that has passed its gate straight onto the default branch, one after another, and sends one that conflicts back to its session by itself. It is off for every project until you turn it on.
 
-For each pull request the queue makes a candidate: one commit that holds what the default branch will hold once the pull request is squashed onto it. It puts the candidate on a branch named `foundry-queue/<pull request>-<build>`, where the project's required checks run. Three are tested at once, the second built on the first and the third on the second.
+It tests nothing a second time. The required checks and the review have already passed on the pull request's own commit, and the queue makes no branch and starts no run on GitHub. A pull request that is alone and merges cleanly is merged on the pass it joins.
 
-A pull request at the front whose own branch already holds the default branch's newest commit needs no such branch: its head is the candidate. You find no `foundry-queue/` branch and no new run for it on GitHub, because the queue uses the required checks that already ran on the pull request. If the default branch moves before the merge, the queue looks again, and makes a branch when the head no longer holds the newest commit.
+Two pull requests can merge cleanly and still break each other, such as when one renames what the other calls. The queue does not find that. The default branch's own checks do, after the merge, and the line under the header of **Ready for merge** then says `<branch> is red: <checks>`.
 
-A pull request merges only when the content GitHub is about to make is the content that passed every required check. The merge is a squash, and the factory comments on the pull request with the command that undoes it.
+The merge is a squash, only of the commit that passed the gate, and the factory comments on the pull request with the command that undoes it.
 
 Set the mode in the project's open row in [Settings → Projects](settings.md#projects):
 
@@ -211,7 +211,7 @@ Set the mode in the project's open row in [Settings → Projects](settings.md#pr
 - `When I press`. Nothing joins until a person presses **Add to queue** on its card.
 - `Automatic`. A pull request joins by itself once it is ready, unless something on it [waits for a person](#what-still-waits-for-a-person).
 
-While the mode is not `Off`, the queue is the only way Foundry merges for that project. Its cards have the [queue's buttons](board.md#a-project-with-a-merge-queue) in place of **Merge**, and an old page that still sends a merge is refused with `This project merges through its queue.` You can still merge on GitHub: the queue then builds again what it was testing, and sends nothing back for it.
+While the mode is not `Off`, the queue is the only way Foundry merges for that project. Its cards have the [queue's buttons](board.md#a-project-with-a-merge-queue) in place of **Merge**, and an old page that still sends a merge is refused with `This project merges through its queue.` You can still merge on GitHub.
 
 ### Before you turn the queue on
 
@@ -222,11 +222,7 @@ Foundry refuses `When I press` and `Automatic` until all of these hold, and says
 - At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count. A private repo on GitHub's free plan has no rulesets, so name its checks in `required_checks`. GitHub does not refuse a merge there: Foundry's own checks are the only guard.
 - No active ruleset on the default branch lets the login that merges bypass it, and none requires branches to be up to date before merging.
 
-Foundry does not check the next three for you:
-
-- Classic branch protection on the default branch must not require branches to be up to date. Foundry cannot read it, and GitHub would then refuse every pull request after the first.
-- Every required check must run on a push to `foundry-queue/**`. Add that branch pattern to the push trigger of its workflow.
-- No workflow should run on a push to `foundry-queue-build/**`, the short-lived branches the queue makes a candidate on. `foundryd factory check` [names each workflow that would](../install.md#check-a-dwconfigyml-before-it-merges).
+Foundry does not check one more for you. Classic branch protection on the default branch must not require branches to be up to date: Foundry cannot read it, and GitHub would then refuse every pull request after the first.
 
 The queue checks its conditions as it runs too. When one stops holding, it stops, and the line under the header of **Ready for merge** says why.
 
@@ -249,38 +245,34 @@ A press covers the holds its card showed, for that commit only. A new commit, or
 
 ### The order
 
-The pull requests in the first three places are being tested, and nothing moves one of them. The others wait, in this order:
+The queue takes the pull requests in this order:
 
 1. The ones you marked **Merge next**, the earliest mark first.
 2. Any that has waited over 4 hours, the longest first.
 3. The one whose issue blocks the most open issues.
 4. The one that has been ready the longest.
 
-With **Release Manager orders the queue** on, which is the default, a session orders the ones that wait in place of rules 3 and 4. It starts when at least two are waiting and not yet being tested, and one has joined, left or changed its commit since its last answer. It reads the code and what each pull request changes, and answers with an order and a reason for each, which the card shows. It holds no GitHub token, and it cannot add, remove or hold back a pull request. The queue never waits for it: with no answer, or one it cannot use, the rules above decide.
+With **Release Manager orders the queue** on, which is the default, a session orders the ones that wait in place of rules 3 and 4. It starts when at least two are waiting, and one has joined, left without being merged, or changed its commit since its last answer. It reads the code and what each pull request changes, and answers with an order and a reason for each, which the card shows. It holds no GitHub token, and it cannot add, remove or hold back a pull request. The queue never waits for it: with no answer, or one it cannot use, the rules above decide.
 
-### When a check fails
+### When a pull request conflicts
 
-A candidate that fails a required check is built once more, because some failures are chance. When it fails again, the pull request goes back to its build session with the failed checks named, but only when the failure is its own. When it failed on top of one ahead of it that has not merged, it leaves its place and waits for that one. If that one merges as it was tested, the failure counts, and the pull request goes back to its build session with no new test. If that one leaves the queue instead, or the default branch moves in another way, the failure is forgotten and the pull request is tested again. A conflict with the default branch goes back at once.
+A pull request GitHub says conflicts with the default branch goes back to its build session to resolve it, as **Resolve conflicts** does, with no press. The others go on. Once its new commit has passed the gate, the pull request joins again: by itself with `Automatic`, and after a press with `When I press`. There is no limit on how often this happens. A session that cannot resolve the conflict ends the run as stuck.
 
-The queue sends a pull request back at most twice, counted over all its runs. After that it waits for a press, in both modes, and a retry does not start the count again.
+When GitHub has not worked out yet whether a pull request merges cleanly, the queue asks again on the next pass and goes on with the others.
+
+GitHub can refuse a merge. When the default branch had just moved, or the pull request had come to conflict, the queue reads it again on the next pass. For any other reason the pull request waits for you with GitHub's words, and the others go on.
 
 ### When the queue stops or waits
 
 One line under the header of **Ready for merge** says it:
 
-- `Stopped: <check> did not run on a foundry-queue/ branch.` The check did not run, or was cancelled, on two candidates. See that its workflow runs on `foundry-queue/**`, then press **Try again**.
-- `Stopped: <check> did not run on <branch>.` The default branch's own push run gave no answer for a required check, so the queue cannot tell whether the tip is green. See that the check's workflow runs on a push to the default branch, not only on `foundry-queue/**`, then press **Try again**. A new commit on the default branch starts the queue again too.
-- `Stopped: #<n> landed with content that was not tested.` The queue merged the pull request, and the commit GitHub made has the right parent but not the tree of the candidate that passed. Before you press **Try again**, compare that commit on the default branch with the pull request's candidate, and see that the default branch's own checks pass on it: the queue goes on building on top of it.
-- `<branch> is red: <checks>`. A required check fails on the default branch itself. The queue tests each pull request alone on it, and merges the first that is green, which is the one that fixes it.
-- `Waiting for <check> for <n> minutes`. A check has run for longer than `limits.checks_minutes`.
-- `Waiting for GitHub to merge #<n> onto <branch>`. Before it merges the front pull request, the queue asks GitHub what the merge onto the tip would hold, and GitHub has not answered. After 10 minutes the pull request leaves the front and waits for a person.
+- `<branch> is red: <checks>`. A required check has failed on the default branch's newest commit. The queue goes on merging, so that the pull request that repairs the branch can land. Look at that check: two pull requests that were green alone may have broken each other.
 - `Waiting for GitHub to answer`. A call the queue made to GitHub got no answer, or an error. The next pass tries again.
 - `Waiting: the last pass could not finish`. The last pass stopped part way for a reason other than GitHub, such as the machine's own store. The next pass tries again.
-- `#<n> landed on a commit it was not tested on`. Someone merged to the default branch between the queue's last read and its merge. The merge stands, the queue tests again what it was testing, and the line stays while the default branch's own checks run on that commit.
-- `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue builds and merges nothing, and keeps every place and press for when the pause ends.
+- `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue merges nothing and sends nothing back, and keeps every place and press for when the pause ends.
 - The condition that fails, such as `` `factory.autonomy` is not `pr` ``, or `Waits for <machines> to update.` The queue cannot run until it is put right. See [Before you turn the queue on](#before-you-turn-the-queue-on).
 
-When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, the queue deletes its branches on its next pass, and **Merge** is back on the cards.
+When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, **Merge** is back on the cards after the next pass.
 
 ## Which GitHub credential a project uses
 
@@ -299,7 +291,7 @@ To see which credential a project uses, read the **GitHub credential** line in t
 
 They are in **Settings → Factory**. They apply to every project.
 
-- **Claim new issues**. Off stops every project from claiming new issues. Runs already going carry on. A project's [merge queue](#merge-through-a-queue) builds and merges nothing until it is on again.
+- **Claim new issues**. Off stops every project from claiming new issues. Runs already going carry on. A project's [merge queue](#merge-through-a-queue) merges nothing until it is on again.
 - **When the model pool is spent**. What the factory does while the model pool behind the gateway is spent. **Claim as usual**, the default, claims as it always has. **Hold back issues without priority:high** leaves a ready issue that is not labelled `priority:high` in **Up next** while the gateway of the machine holding the project's lease reads every account cooling down, or none enabled, and claims it once that reading clears. An issue labelled `priority:high` is still claimed. A gateway that cannot be read, or whose last reading is more than 30 seconds old, never holds a claim back, and neither does a machine with no gateway. Gates, feedback rounds and runs already going are never held back. The pool line in each project's section shows the pool's state under either setting, so you can watch it before you turn this on.
 - **Model** and **Effort**. What each build, review and gate session starts with. Pick the model from the list, or type another as one word. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. The effort is one of `low`, `medium`, `high`, `xhigh` and `max`.
 - **Runs at once**. How many issues the factory works on at once, from its claim until its pull request.

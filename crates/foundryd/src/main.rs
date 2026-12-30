@@ -151,7 +151,8 @@ enum FactoryCommand {
             when any prints. Each key the factory reads and ignores prints a note, which leaves the exit \
             code alone. A merge setting the factory will not act on prints a note too. \
             So does each workflow of the repository the file is in that runs on a push to a \
-            `foundry-queue-build/` branch, where the merge queue builds a candidate. \
+            `foundry-queue-build/` branch. The merge queue of this build makes no such branch: \
+            only a machine on an older build that coordinates the fleet builds candidates there. \
             The check exits 0 when the file loads.\n\n\
             It cannot check rules that compare the file with the fleet's settings, such as a \
             project's logins against its `instructors`. It reads no network and no secret."
@@ -230,7 +231,7 @@ fn factory_init(login: &str, gate: &[String], base: &str) -> ExitCode {
 fn workflow_notes(path: &Path) {
     for workflow in config::workflows_on_queue_build(path) {
         println!(
-            "note: {workflow}: runs on a push to a foundry-queue-build/ branch; leave those branches out before you turn the merge queue on"
+            "note: {workflow}: runs on a push to a foundry-queue-build/ branch; this build makes none, so leave those branches out only while a machine on an older build can coordinate the fleet"
         );
     }
 }

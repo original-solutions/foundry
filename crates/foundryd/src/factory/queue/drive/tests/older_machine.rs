@@ -2,7 +2,9 @@ use foundry_proto::hex::Hex;
 use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::Machine;
 
+use super::direct::{github_says, landed, that_wait};
 use super::*;
+use crate::factory::github::read::Mergeable;
 
 const WAITS: &str = "Waits for trilogy-mac to update.";
 
@@ -29,37 +31,37 @@ fn line(board: &Board) -> &str {
     line.unwrap_or_default()
 }
 
-fn tested() -> Queue {
-    let queue = Queue::with(&[12, 13]);
+fn about_to_merge() -> Queue {
+    let queue = that_wait(&[12, 13]);
     queue.passes(2);
-    queue.candidate_says(12, "success");
-    queue.candidate_says(13, "success");
+    for pull in [12, 13] {
+        github_says(&queue, pull, Mergeable::Mergeable);
+    }
     queue
 }
 
 fn stopped_by(protocol: Option<u16>) -> Queue {
-    let mut queue = tested();
+    let mut queue = about_to_merge();
     joins(&mut queue.shared);
     if let Some(protocol) = protocol {
         links(&queue, protocol);
     }
-    let (steps, refs) = (queue.steps(12), queue.refs());
+    let steps = queue.steps(12);
     let board = queue.passes(3);
     assert_eq!(line(&board), WAITS);
     for pull in [12, 13] {
         let card = queue.card(&board, pull);
-        assert_eq!(card.state, RunQueueState::Testing, "#{pull}");
+        assert_eq!(card.state, RunQueueState::Waiting, "#{pull}");
     }
     assert_eq!(queue.steps(12), steps);
-    assert_eq!(queue.refs(), refs);
-    assert_eq!(queue.landed_as(12), None);
+    assert_eq!(landed(&queue), Vec::<u64>::new());
     queue
 }
 
 fn goes_on(queue: &Queue) {
     let board = queue.passes(3);
     assert_eq!(line(&board), "");
-    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+    assert_eq!(landed(queue), [12, 13], "{:?}", queue.steps(12));
 }
 
 #[test]
@@ -79,18 +81,18 @@ fn an_older_machine_that_leaves_the_fleet_lets_the_queue_go_on() {
 }
 
 #[test]
-fn nothing_joins_or_is_built_while_an_older_machine_is_in_the_fleet() {
+fn nothing_joins_or_merges_while_an_older_machine_is_in_the_fleet() {
     let mut queue = Queue::with(&[12]);
     joins(&mut queue.shared);
     let board = queue.passes(2);
     assert_eq!(line(&board), WAITS);
-    assert_eq!(queue.built(12), None);
-    assert_eq!(queue.refs(), Vec::<String>::new());
+    assert_eq!(queue.steps(12), Vec::<String>::new());
+    assert_eq!(landed(&queue), Vec::<u64>::new());
 }
 
 #[test]
 fn an_older_machine_that_joins_just_before_the_send_stops_it() {
-    let queue = tested();
+    let queue = about_to_merge();
     for _ in 0..3 {
         queue.settings_change.set(Some(joins));
         queue.pass();
@@ -106,5 +108,6 @@ fn a_queue_is_turned_off_while_an_older_machine_stops_it() {
     queue.rig.settings.project.merge_queue = MergeQueue::Off;
     let board = queue.pass();
     assert_eq!(line(&board), "");
-    assert_eq!(queue.refs(), Vec::<String>::new());
+    let left = format!("queue-left {} the queue was turned off", head(12));
+    assert!(queue.steps(12).contains(&left), "{:?}", queue.steps(12));
 }
