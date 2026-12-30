@@ -445,7 +445,7 @@ A Grok account never shows **At limit**. Grok reports a busy server and a used-u
 
 **A `config.toml` can change what pays.** The account's folder is `<home>/accounts/<id>` on its machine, where `<home>` is `FOUNDRY_HOME`, or `~/.local/share/foundry`, and its `config.toml` is Grok's and yours: Foundry writes none. If you put an API key or another sign-in command in it, that pays for the sessions, not the plan you signed in with, and Foundry does not notice.
 
-**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Council seats, factory builds and scheduled tasks do not run on it.
+**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Factory builds and scheduled tasks do not run on it. A council seat can: pick Grok for it under **Settings → Council**. It starts with nobody at the terminal, and xAI's terms do not say whether a plan may be used that way.
 
 A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
 

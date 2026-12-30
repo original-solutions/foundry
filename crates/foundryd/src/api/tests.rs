@@ -10177,7 +10177,6 @@ mod machine_storage {
 
 mod grok {
     use foundry_proto::factory::{IdentityKey, Provider};
-    use foundry_proto::settings::CouncilLens;
     use serde_json::{Value, json};
 
     use super::*;
@@ -10260,7 +10259,7 @@ mod grok {
     }
 
     #[tokio::test]
-    async fn a_build_and_a_council_seat_on_it_are_still_refused() {
+    async fn a_build_on_it_is_still_refused() {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let project = daemon.project();
@@ -10275,33 +10274,10 @@ mod grok {
             "run": "octocat__spoon-knife__9__1",
             "provider": "grok",
         });
-        let seats = CouncilLens::ALL.map(
-            |lens| json!({ "lens": lens, "provider": "grok", "model": "m", "effort": "high" }),
-        );
-        let council = json!({
-            "project": project,
-            "repo": "octocat/spoon-knife",
-            "pull_request": 9,
-            "run": "9-1-a1",
-            "review": 1,
-            "base": "a".repeat(40),
-            "head": "b".repeat(40),
-            "issue_body": "",
-            "title": "t",
-            "pull_request_body": "",
-            "findings": [],
-            "next_free": 1,
-            "seats": seats,
-        });
-        for (route, body, said) in [
-            ("session", build, SHUT),
-            ("council", council, "This build cannot run Grok seats yet."),
-        ] {
-            let path = format!("/api/workspaces/{workspace}/factory/{route}");
-            let reply = daemon.settings(&path, &body.to_string(), true).await;
-            assert_eq!(reply.status, 422, "{route}: {}", reply.body);
-            assert_eq!(reply.json()["error"], said, "{route}");
-        }
+        let path = format!("/api/workspaces/{workspace}/factory/session");
+        let reply = daemon.settings(&path, &build.to_string(), true).await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["error"], SHUT);
         assert_eq!(daemon.records(), before);
     }
 

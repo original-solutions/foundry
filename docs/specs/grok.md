@@ -27,7 +27,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 ## Out
 
 - **API keys and endpoints.** A key is what factory work needs (AP-Q3), so it comes with the spec that adds that. A person with only a key keeps using a plain shell until then. It would also need care that a plan does not: Grok's background service hands a key to the commands it runs, and a sign-in made in a session outranks the key.
-- Factory builds, scheduled tasks and any other start with nobody at the terminal, except a council seat. A council seat on Grok is built (#2500) and closed: `GROK_SEATS_OPEN` is `false`. [council.md](council.md) CN2 has it.
+- Factory builds, scheduled tasks and any other start with nobody at the terminal, except a council seat. A council seat can run on Grok since 2026-12-30 (#2500). [council.md](council.md) CN2 has it.
 - A shared order, Disable, or one account across machines (GK1).
 - At limit for a Grok account (GK3).
 - Foundry choosing the machine. A person names it, as for Codex.
@@ -88,10 +88,10 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 |---|---|
 | `Provider`, `crates/foundry-proto/src/factory.rs` | variant `Grok`, written `grok`. An older build reads it as `Unknown` and leaves the record alone |
 | `GROK_OPEN`, same file | One `bool` constant, `false` until issue G. While it is `false` the web shows nothing new, and a start, a resume or a sign-in is refused with "This build cannot run Grok yet." |
-| `GROK_SEATS_OPEN`, same file | One `bool` constant, `false`. While it is `false` a council seat on Grok is refused with "This build cannot run Grok seats yet." ([council.md](council.md), CN2) |
+| `GROK_SEATS_OPEN`, same file | One `bool` constant, `true` since 2026-12-30. Were it `false`, a council seat on Grok is refused with "This build cannot run Grok seats yet." ([council.md](council.md), CN2) |
 
 - **An older machine.** A start, a resume, a sign-in or a Remove for a machine below `GROK_SINCE` is not sent: "\<machine> runs an older Foundry, which cannot run Grok. Update it first." A machine below `INSTALL_GROK_SINCE` cannot install `grok`, so the web offers it for a sign-in only when it already has `grok`.
-- **Every place that takes only some providers says so, at the daemon and not only in the web.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine.", both where they are asked and where the coordinator judges an edit. The key route refuses it with "Foundry runs Grok on a plan only." A council seat's `agent` can name it, with a model and an effort ([council.md](council.md), CN1); a save that sets it, and a seat that starts on it, are refused with "This build cannot run Grok seats yet." while `GROK_SEATS_OPEN` is `false`. Builds have no field that could name it, and a scheduled task runs Claude.
+- **Every place that takes only some providers says so, at the daemon and not only in the web.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine.", both where they are asked and where the coordinator judges an edit. The key route refuses it with "Foundry runs Grok on a plan only." A council seat's `agent` can name it, with a model and an effort ([council.md](council.md), CN1); a save that sets it, and a seat that starts on it, are taken since `GROK_SEATS_OPEN` is `true`. Builds have no field that could name it, and a scheduled task runs Claude.
 
 ### What the web shows
 
@@ -149,7 +149,7 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 | The repo's own `.grok/` hooks and MCP servers run, since the worktree is trusted | The same as Claude's and Codex's in a manual session (AP14) |
 | A command the model runs can read the account folder's `auth.json` | The same as Claude's and Codex's sign-ins today: every one of them is a file of the machine's user |
 | **Grok edits files and runs commands without asking.** There is no sandbox, and nobody checks a call before it runs. A wrong command, or one that a file or web page talks the model into, runs with all the rights of the machine's user | Nothing in Foundry stops it. Tom accepted this on 2026-12-28 for sessions that a person starts. Turning asking on in the terminal and a `deny` rule were not tested, so neither counts as a limit (GK6), and a resume starts without asking again. `docs/guide/` tells the person. Builds and scheduled tasks stay out. A council seat has a sandbox and a check before every call ([council.md](council.md), CN2), and `GROK_SEATS_OPEN` keeps it closed |
-| xAI's policy forbids "unauthorized automated or non-human means", and a session that never asks can work for a long time with nobody looking | A person starts each session and gives it its prompts, in the unmodified `grok`. This is not xAI's word that it is allowed. AP-Q3 is still a no: nothing starts a Grok session on its own. A council seat would, so `GROK_SEATS_OPEN` keeps it closed |
+| xAI's policy forbids "unauthorized automated or non-human means", and a session that never asks can work for a long time with nobody looking | A person starts each session and gives it its prompts, in the unmodified `grok`. This is not xAI's word that it is allowed. A council seat does start on its own. Tom opened it on 2026-12-30 knowing that xAI has not said it is allowed; the risk is to his Grok plan. AP-Q3 is still a no for builds and scheduled tasks |
 | Grok loads MCP servers and allow rules from the person's `~/.claude` | It is what `grok` does outside Foundry. A `bypassPermissions` there made Grok edit without asking even with `--permission-mode default`, so a person who turns asking on may still not be asked |
 
 ## Changes to other documents
