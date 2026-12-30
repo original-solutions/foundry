@@ -150,7 +150,7 @@ A change waits in the bar like the others, such as `docs-site allowed machines A
 
 Under the allowed machines, and under the **Vims** block when the project has one, is **Merge queue**, which says how the project's pull requests merge. [Merge through a queue](factory.md#merge-through-a-queue) says what the queue does and what it needs.
 
-- **Mode**. `Off`, the default, leaves merging as it is. With `When I press`, only a person's press adds a pull request to the queue. With `Automatic`, a ready pull request joins by itself, and the row lists what still waits for a person.
+- **Mode**. `Off`, the default, leaves merging as it is. With `When I press`, only a person's press adds a pull request to the queue. With `Automatic`, a pull request that passed its gate and its review joins by itself, and the row lists what still waits for a person.
 - **Release Manager orders the queue**. On by default. The Release Manager decides the order of the pull requests that wait. Off leaves the order to the queue's rules, and stops a session that is choosing one.
 
 `When I press` and `Automatic` cannot be chosen while the queue could not run, and an amber line says why:

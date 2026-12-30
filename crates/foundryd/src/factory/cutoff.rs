@@ -248,7 +248,7 @@ mod tests {
         async fn new() -> Fx {
             let data = tempfile::Builder::new()
                 .prefix("co")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let script = data.path().join("script.yaml");
             std::fs::write(&script, "- wait_input\n").unwrap();

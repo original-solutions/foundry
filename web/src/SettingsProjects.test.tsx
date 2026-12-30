@@ -3013,7 +3013,7 @@ describe("SettingsProjects: the repo field's example", () => {
 
 describe("SettingsProjects: the merge queue", () => {
   const route = "GET /api/projects/:id/merge-queue";
-  const waits = "Still waits for a person: a protected path, a criterion that needs a person, an instructor's words, and a finding settled by a ruling.";
+  const waits = "Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.";
   const queue = () => within(block("foundry")).queryByTestId("merge-queue-block");
   const mode = () => within(queue()!).getByLabelText("Merge queue for foundry") as HTMLSelectElement;
   const orders = () => within(queue()!).getByRole("switch", { name: "Release Manager orders the queue for foundry" }) as HTMLInputElement;

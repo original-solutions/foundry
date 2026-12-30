@@ -1593,7 +1593,7 @@ mod tests {
             // folder on macOS would take most of.
             let data = tempfile::Builder::new()
                 .prefix("ft")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             Setup {
                 data,

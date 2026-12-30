@@ -48,6 +48,13 @@ const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
 const CAP: &str = "the council review ran past its 50-minute cap";
+const SERVER_ERROR: &str = "server_error";
+const SERVER_ERROR_RETRY: &str = "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end your answer with the verdict block.";
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
 
 #[derive(Clone, Debug)]
 pub(crate) struct Files {
@@ -994,7 +1001,11 @@ impl Job {
         let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
         let begun = Instant::now();
         let cap = begun + self.cap;
-        let one = match self.turn(&sessions, 1, begun, cap).await {
+        let mut session_turns = vec![1; sessions.len()];
+        let one = match self
+            .turn(&sessions, &mut session_turns, 1, begun, cap)
+            .await
+        {
             Ok(answers) => answers,
             Err(read) => return read,
         };
@@ -1041,7 +1052,13 @@ impl Job {
                 return read;
             }
         }
-        let two = match self.turn(&sessions, 2, Instant::now(), cap).await {
+        for session_turn in &mut session_turns {
+            *session_turn += 1;
+        }
+        let two = match self
+            .turn(&sessions, &mut session_turns, 2, Instant::now(), cap)
+            .await
+        {
             Ok(answers) => answers,
             Err(read) => return read,
         };
@@ -1076,26 +1093,37 @@ impl Job {
     async fn turn(
         &self,
         sessions: &[SessionId],
+        session_turns: &mut [u64],
         turn: u64,
         from: Instant,
         cap: Instant,
     ) -> Result<Vec<String>, CouncilReviewRead> {
         let until = (from + self.turn_limit).min(cap);
         let mut answers: Vec<Option<String>> = vec![None; sessions.len()];
+        let mut retries = vec![0; sessions.len()];
+        let mut due: Vec<Option<Instant>> = vec![None; sessions.len()];
         loop {
             for (at, session) in sessions.iter().enumerate() {
-                if answers[at].is_some() {
+                if answers[at].is_some() || due[at].is_some() {
                     continue;
                 }
-                match self.host.look(*session, turn).await {
+                match self.host.look(*session, session_turns[at]).await {
                     Ok(Look::Ended(message)) => answers[at] = Some(message),
                     Ok(Look::Running) => {}
                     Err(FailedTurn(cause)) => {
+                        let mut after = String::new();
+                        if cause == SERVER_ERROR {
+                            if let Some(wait) = RETRY_WAITS.get(retries[at]) {
+                                due[at] = Some(Instant::now() + *wait);
+                                continue;
+                            }
+                            after = format!(" after {} retries", RETRY_WAITS.len());
+                        }
                         let seat = at + 1;
                         tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
                         return Err(could(
                             CouncilNoRun::Ended,
-                            format!("seat {seat}'s turn {turn} failed: {cause}"),
+                            format!("seat {seat}'s turn {turn} failed{after}: {cause}"),
                             Some(turn),
                         ));
                     }
@@ -1131,8 +1159,46 @@ impl Job {
                     Some(turn),
                 ));
             }
-            tokio::time::sleep(self.look_every.min(until - now)).await;
+            for (at, session) in sessions.iter().enumerate() {
+                if due[at].is_some_and(|due| due <= now)
+                    && self.retried(*session, turn, at + 1).await?
+                {
+                    due[at] = None;
+                    retries[at] += 1;
+                    session_turns[at] += 1;
+                    tracing::warn!(
+                        %session,
+                        seat = at + 1,
+                        turn,
+                        retry = retries[at],
+                        "a council seat cut off by a server error was asked to carry on"
+                    );
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            tokio::time::sleep(self.look_every.min(left)).await;
         }
+    }
+
+    async fn retried(
+        &self,
+        session: SessionId,
+        turn: u64,
+        seat: usize,
+    ) -> Result<bool, CouncilReviewRead> {
+        let message = Message {
+            line: SERVER_ERROR_RETRY.to_owned(),
+            body: None,
+        };
+        let reason = match self.host.send(session, message).await {
+            Ok(()) => return Ok(true),
+            Err(Unsent::Busy) => return Ok(false),
+            Err(Unsent::Gone) => format!("seat {seat} ended before its turn {turn} answer"),
+            Err(Unsent::Failed(why)) => {
+                format!("seat {seat} was not sent its turn {turn} retry: {why}")
+            }
+        };
+        Err(could(CouncilNoRun::Ended, reason, Some(turn)))
     }
 
     async fn send(
@@ -1444,7 +1510,7 @@ pub(crate) mod review_base_fetch {
         async fn with(refusing: bool) -> Gate {
             let dir = tempfile::Builder::new()
                 .prefix("fb")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
             git(&root, &["init", "-q", "--bare", "remote.git"]);
@@ -4012,16 +4078,9 @@ mod tests {
         }
     }
 
-    mod review_facts {
+    mod diff_facts_of_a_round {
         use super::*;
-        use crate::api::review_round::tests::review_facts::of_a_passed_round;
-        use crate::factory::council::FileFact;
-        use crate::factory::ledger::events::Event;
-        use crate::factory::ledger::steps::{
-            CouncilEnd, CouncilKind, CouncilSeatEnd, ReviewedDiff, Step,
-        };
-        use crate::factory::runs::gating::reviewed_files;
-        use foundry_proto::factory::{RunEvent, RunId};
+        use crate::factory::council::{FileFact, diff_facts};
 
         fn many_kinds() -> Repo {
             let mut repo = repo();
@@ -4064,119 +4123,21 @@ mod tests {
             }
         }
 
-        fn files(steps: &[Step], head: &str) -> Option<Vec<FileFact>> {
-            let events: Vec<RunEvent> = steps
-                .iter()
-                .map(|step| {
-                    let (name, data) = Event::StepChanged {
-                        step: step.to_string(),
-                    }
-                    .parts();
-                    RunEvent {
-                        run: RunId::new("o/foundry", 7, 1).unwrap(),
-                        generation: 1,
-                        ts: String::new(),
-                        ms: 1,
-                        event: name.into(),
-                        data,
-                        cause: None,
-                    }
-                })
-                .collect();
-            reviewed_files(&events, 1, head)
+        fn files(facts: Option<String>) -> Option<Vec<FileFact>> {
+            diff_facts(&foundry_proto::hex::decode(&facts?).unwrap()).ok()
         }
 
         async fn after_a_council(repo: &Repo) -> Option<Vec<FileFact>> {
             let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
             let (_, read) = review(&host, repo).await;
-            let done = done(read);
-            let head = repo.head.clone();
-            let steps = [
-                Step::CouncilRequested {
-                    attempt: 1,
-                    k: 2,
-                    head: head.clone(),
-                    target: "machine".into(),
-                    workspace: "workspace".into(),
-                    review: 1,
-                },
-                Step::council_ended(
-                    2,
-                    CouncilEnd {
-                        seats: CouncilLens::ALL
-                            .into_iter()
-                            .map(|lens| CouncilSeatEnd {
-                                lens,
-                                model: "opus".into(),
-                                effort: "high".into(),
-                                ready: true,
-                                win: None,
-                                risk: None,
-                            })
-                            .collect(),
-                        clean: done.clean_pass,
-                        diff_facts: done.diff_facts,
-                        diff_facts_failed: done.diff_facts_failed,
-                    },
-                ),
-                Step::CouncilSaved {
-                    pr: 12,
-                    kind: CouncilKind::Review,
-                    review: 1,
-                    head: head.clone(),
-                    base: repo.base.clone(),
-                    clean: true,
-                    open: Vec::new(),
-                    closed: Vec::new(),
-                    settled: Vec::new(),
-                },
-                Step::CouncilPosted { k: 2, comment: 99 },
-            ];
-            files(&steps, &head)
-        }
-
-        async fn after_review_gate(repo: &Repo) -> Option<Vec<FileFact>> {
-            let read = of_a_passed_round(&repo.path, &repo.base, &repo.head).await;
-            let head = repo.head.clone();
-            let steps = [
-                Step::ReviewSessionRequested {
-                    attempt: 1,
-                    k: 2,
-                    head: head.clone(),
-                    target: "machine".into(),
-                    workspace: "workspace".into(),
-                },
-                Step::ReviewFacts {
-                    k: 2,
-                    head: head.clone(),
-                    diff: ReviewedDiff {
-                        diff_facts: read.diff_facts,
-                        diff_facts_failed: read.diff_facts_failed,
-                    },
-                },
-                Step::ReviewSaved {
-                    k: 2,
-                    status: "done".into(),
-                    round: 1,
-                    score: "5".into(),
-                    head: head.clone(),
-                    blockers: 0,
-                    actions: 0,
-                    settled: 0,
-                    comment: "https://github.com/o/r/pull/12#issuecomment-77".into(),
-                    ids: Vec::new(),
-                },
-                Step::ReviewPassed { k: 2 },
-            ];
-            files(&steps, &head)
+            files(done(read).diff_facts)
         }
 
         #[tokio::test]
-        async fn both_reviews_answer_the_same_files_for_one_branch() {
+        async fn a_round_answers_every_file_its_branch_changed() {
             let repo = many_kinds();
 
             let council = after_a_council(&repo).await;
-            let review_gate = after_review_gate(&repo).await;
 
             let file = "100644";
             assert_eq!(
@@ -4193,7 +4154,6 @@ mod tests {
                     fact(("logo.bin", "logo.bin"), (file, file), 'M', None),
                 ])
             );
-            assert_eq!(review_gate, council);
         }
 
         #[tokio::test]
@@ -4211,7 +4171,6 @@ mod tests {
             git(&tree, &["checkout", "-q", "--detach", &repo.head]);
 
             let council = after_a_council(&repo).await;
-            let review_gate = after_review_gate(&repo).await;
 
             let names: Vec<&str> = council
                 .as_deref()
@@ -4222,11 +4181,10 @@ mod tests {
             assert!(!names.is_empty());
             assert!(!names.contains(&".dw/x"), "{names:?}");
             assert_eq!(council, before);
-            assert_eq!(review_gate, council);
         }
 
         #[tokio::test]
-        async fn a_branch_that_changes_nothing_is_an_empty_list_after_either_review() {
+        async fn a_branch_that_changes_nothing_is_an_empty_list() {
             let mut repo = repo();
             git(
                 &repo.path,
@@ -4236,7 +4194,6 @@ mod tests {
             repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
 
             assert_eq!(after_a_council(&repo).await, Some(Vec::new()));
-            assert_eq!(after_review_gate(&repo).await, Some(Vec::new()));
         }
     }
 
@@ -4868,6 +4825,590 @@ mod tests {
                     "Codex factory work needs an OpenAI API key or an endpoint on box.".to_owned()
                 )
             );
+        }
+    }
+
+    mod server_error_retries {
+        use super::*;
+        use crate::test_log::Logged;
+
+        const WORDS: &str = "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end your answer with the verdict block.";
+        const FAILS: Turn = Turn::Fails("server_error");
+
+        #[derive(Clone)]
+        enum Turn {
+            Says(String),
+            Fails(&'static str),
+        }
+
+        #[derive(Clone)]
+        struct Seat {
+            turns: Vec<Turn>,
+            takes: Duration,
+            refuses: fn(Duration) -> Option<Unsent>,
+        }
+
+        fn seat(turns: Vec<Turn>) -> Seat {
+            Seat {
+                turns,
+                takes: Duration::ZERO,
+                refuses: |_| None,
+            }
+        }
+
+        fn says(answer: &str) -> Turn {
+            Turn::Says(answer.to_owned())
+        }
+
+        fn unready() -> String {
+            no_with("FINDING: new | a.rs:1 | b is never tested")
+        }
+
+        fn ready_again() -> String {
+            "I looked again.\nCOUNCIL-READY: yes\nWIN: high\nRISK: low".to_owned()
+        }
+
+        fn steady() -> Seat {
+            seat(vec![says(&yes()), says(&yes())])
+        }
+
+        fn failing_in(turn: u64, then: &[Turn]) -> Seat {
+            let before = (turn == 2).then(|| says(&unready()));
+            seat(before.into_iter().chain(then.iter().cloned()).collect())
+        }
+
+        #[derive(Clone)]
+        struct Timed {
+            scripted: Scripted,
+            seats: [Seat; 3],
+            begun: Instant,
+            begins: Arc<Mutex<HashMap<SessionId, Vec<Instant>>>>,
+            sent: Arc<Mutex<Vec<(usize, Duration, Message)>>>,
+            still: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+        }
+
+        impl Timed {
+            fn seat_of(&self, session: SessionId) -> usize {
+                self.scripted
+                    .started()
+                    .iter()
+                    .position(|(id, _, _)| *id == session)
+                    .unwrap()
+            }
+
+            fn ended(&self, session: SessionId, turn: usize) -> Option<Turn> {
+                let seat = &self.seats[self.seat_of(session)];
+                let began = lock(&self.begins)[&session].get(turn - 1).copied()?;
+                (began.elapsed() >= seat.takes)
+                    .then(|| seat.turns.get(turn - 1).cloned())
+                    .flatten()
+            }
+
+            fn answered(&self) -> bool {
+                self.scripted.started().iter().all(|(session, _, _)| {
+                    let turns = lock(&self.begins)[session].len();
+                    matches!(self.ended(*session, turns), Some(Turn::Says(_)))
+                })
+            }
+
+            fn hold_the_clock(&self) {
+                let (held, released) = std::sync::mpsc::channel();
+                tokio::task::spawn_blocking(move || released.recv());
+                *lock(&self.still) = Some(held);
+            }
+
+            fn let_the_clock_run(&self) {
+                *lock(&self.still) = None;
+            }
+        }
+
+        impl CouncilHost for Timed {
+            fn prepare(
+                &self,
+                workspace: WorkspaceId,
+                files: Files,
+            ) -> BoxFuture<'static, Result<(PathBuf, Prepared), Unprepared>> {
+                self.scripted.prepare(workspace, files)
+            }
+
+            fn start(
+                &self,
+                workspace: WorkspaceId,
+                start: CouncilStart,
+                first: Message,
+            ) -> BoxFuture<'static, Result<SessionId, Refused>> {
+                let starting = self.scripted.start(workspace, start, first);
+                let begins = self.begins.clone();
+                Box::pin(async move {
+                    let session = starting.await?;
+                    lock(&begins).insert(session, vec![Instant::now()]);
+                    Ok(session)
+                })
+            }
+
+            fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+                self.scripted.codex_ready()
+            }
+
+            fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+                self.scripted.grok_ready()
+            }
+
+            fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+                self.scripted.antigravity_ready()
+            }
+
+            fn look(
+                &self,
+                session: SessionId,
+                turn: u64,
+            ) -> BoxFuture<'static, Result<Look, FailedTurn>> {
+                if self.answered() {
+                    self.hold_the_clock();
+                } else {
+                    self.let_the_clock_run();
+                }
+                let looked = match self.ended(session, usize::try_from(turn).unwrap()) {
+                    Some(Turn::Says(answer)) => Ok(Look::Ended(answer)),
+                    Some(Turn::Fails(cause)) => Err(FailedTurn(cause.to_owned())),
+                    None => Ok(Look::Running),
+                };
+                Box::pin(async move { looked })
+            }
+
+            fn send(
+                &self,
+                session: SessionId,
+                message: Message,
+            ) -> BoxFuture<'static, Result<(), Unsent>> {
+                let at = self.begun.elapsed();
+                let seat = self.seat_of(session);
+                let turns = lock(&self.begins)[&session].len();
+                let refused = (self.seats[seat].refuses)(at)
+                    .or_else(|| self.ended(session, turns).is_none().then_some(Unsent::Busy));
+                if refused.is_none() {
+                    lock(&self.begins)
+                        .get_mut(&session)
+                        .unwrap()
+                        .push(Instant::now());
+                    lock(&self.sent).push((seat + 1, at, message));
+                }
+                Box::pin(async move { refused.map_or(Ok(()), Err) })
+            }
+
+            fn reads_refused(&self, session: SessionId) -> u32 {
+                self.scripted.reads_refused(session)
+            }
+
+            fn end(&self, session: SessionId) -> BoxFuture<'static, ()> {
+                self.hold_the_clock();
+                self.scripted.end(session)
+            }
+        }
+
+        struct Ran {
+            read: CouncilReviewRead,
+            took: Duration,
+            sent: Vec<(usize, Duration, Message)>,
+            host: Scripted,
+        }
+
+        impl Ran {
+            fn retries(&self) -> Vec<(usize, u64)> {
+                self.sent
+                    .iter()
+                    .filter(|(_, _, message)| message.line == WORDS)
+                    .map(|(seat, at, _)| (*seat, at.as_secs()))
+                    .collect()
+            }
+        }
+
+        async fn council(seats: [Seat; 3]) -> Ran {
+            council_within(seats, TURN_LIMIT, REVIEW_LIMIT).await
+        }
+
+        async fn council_within(seats: [Seat; 3], turn: Duration, cap: Duration) -> Ran {
+            let repo = repo();
+            let scripted = Scripted::new(&repo, vec![Script::default(); 3]);
+            let begun = Instant::now();
+            let host = Timed {
+                scripted: scripted.clone(),
+                seats,
+                begun,
+                begins: Arc::default(),
+                sent: Arc::default(),
+                still: Arc::default(),
+            };
+            host.hold_the_clock();
+            let job = Job {
+                host: Arc::new(host.clone()),
+                look_every: LOOK_EVERY,
+                ..job(&scripted, start(&repo), turn, cap)
+            };
+            job.run(Arc::new(AtomicBool::new(false))).await;
+            let took = begun.elapsed();
+            all_started_are_ended(&scripted);
+            let sent = lock(&host.sent).clone();
+            Ran {
+                read: written(&repo),
+                took,
+                sent,
+                host: scripted,
+            }
+        }
+
+        fn ended_with(ran: &Ran, reason: &str, turn: u64) {
+            assert_eq!(
+                could_not_run(&ran.read),
+                (CouncilNoRun::Ended, reason.to_owned(), Some(turn))
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_seat_cut_off_in_turn_one_carries_on_and_its_turn_two_is_the_one_after_the_follow_up()
+         {
+            let ran = council([
+                steady(),
+                seat(vec![FAILS, says(&unready()), says(&ready_again())]),
+                steady(),
+            ])
+            .await;
+
+            assert_eq!(ran.host.started().len(), 3);
+            let to: Vec<usize> = ran.sent.iter().map(|(seat, _, _)| *seat).collect();
+            assert_eq!(to, [2, 1, 2, 3]);
+            assert_eq!(
+                ran.sent[0].2,
+                Message {
+                    line: WORDS.to_owned(),
+                    body: None
+                }
+            );
+            for (_, _, message) in &ran.sent[1..] {
+                assert_eq!(message.line, council::follow_up_line(3));
+            }
+            let done = done(ran.read);
+            assert!(!done.clean_pass);
+            let second = &done.seats[1];
+            assert_eq!(second.turn_one, unready());
+            assert_eq!(second.turn_two, Some(ready_again()));
+            let ready: Vec<bool> = second.verdicts.iter().map(|v| v.ready).collect();
+            assert_eq!(ready, [false, true]);
+            for steady in [&done.seats[0], &done.seats[2]] {
+                assert_eq!(steady.turn_one, yes());
+                assert_eq!(steady.turn_two, Some(yes()));
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_seat_cut_off_in_turn_two_carries_on_and_its_turn_two_is_the_answer_to_the_retry()
+        {
+            let ran = council([
+                steady(),
+                seat(vec![says(&unready()), FAILS, says(&ready_again())]),
+                steady(),
+            ])
+            .await;
+
+            let to: Vec<usize> = ran.sent.iter().map(|(seat, _, _)| *seat).collect();
+            assert_eq!(to, [1, 2, 3, 2]);
+            assert_eq!(ran.sent[3].2.line, WORDS);
+            let done = done(ran.read);
+            let second = &done.seats[1];
+            assert_eq!(second.turn_one, unready());
+            assert_eq!(second.turn_two, Some(ready_again()));
+            let ready: Vec<bool> = second.verdicts.iter().map(|v| v.ready).collect();
+            assert_eq!(ready, [false, true]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_seat_has_three_retries_in_each_turn_of_the_review() {
+            let ran = council([
+                steady(),
+                seat(vec![
+                    FAILS,
+                    FAILS,
+                    FAILS,
+                    says(&unready()),
+                    FAILS,
+                    FAILS,
+                    FAILS,
+                    says(&ready_again()),
+                ]),
+                steady(),
+            ])
+            .await;
+
+            assert_eq!(ran.retries().len(), 6);
+            let done = done(ran.read);
+            assert_eq!(done.seats[1].turn_one, unready());
+            assert_eq!(done.seats[1].turn_two, Some(ready_again()));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn two_seats_cut_off_together_each_have_their_own_retries() {
+            let ran = council([
+                seat(vec![FAILS, FAILS, says(&yes())]),
+                seat(vec![FAILS, FAILS, FAILS, says(&yes())]),
+                steady(),
+            ])
+            .await;
+
+            assert_eq!(ran.retries(), [(1, 0), (2, 0), (1, 70), (2, 70), (2, 200)]);
+            assert!(done(ran.read).clean_pass);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_retries_go_out_none_one_and_two_minutes_after_the_failure_each_answers() {
+            let ran = council([
+                steady(),
+                Seat {
+                    takes: Duration::from_secs(20),
+                    ..seat(vec![FAILS, FAILS, FAILS, says(&yes())])
+                },
+                steady(),
+            ])
+            .await;
+
+            assert_eq!(ran.retries(), [(2, 20), (2, 100), (2, 240)]);
+            assert_eq!(ran.took, Duration::from_secs(260));
+            assert!(done(ran.read).clean_pass);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_other_seats_are_read_while_one_waits_for_its_retry() {
+            let ran = council([
+                steady(),
+                seat(vec![FAILS, FAILS, says(&yes())]),
+                Seat {
+                    takes: Duration::from_secs(30),
+                    ..seat(vec![Turn::Fails("rate_limit")])
+                },
+            ])
+            .await;
+
+            ended_with(&ran, "seat 3's turn 1 failed: rate_limit", 1);
+            assert_eq!(ran.took, Duration::from_secs(30));
+            assert_eq!(ran.retries(), [(2, 0)]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fourth_server_error_in_a_turn_ends_the_review() {
+            for turn in [1, 2] {
+                let ran = council([
+                    steady(),
+                    failing_in(turn, &[FAILS, FAILS, FAILS, FAILS, says(&yes())]),
+                    steady(),
+                ])
+                .await;
+
+                ended_with(
+                    &ran,
+                    &format!("seat 2's turn {turn} failed after 3 retries: server_error"),
+                    turn,
+                );
+                assert_eq!(ran.retries(), [(2, 0), (2, 70), (2, 200)]);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failure_of_another_kind_ends_the_review_at_once() {
+            for turn in [1, 2] {
+                for kind in [
+                    "rate_limit",
+                    "authentication_failed",
+                    "unknown",
+                    "API Error: server_error",
+                ] {
+                    let ran = council([
+                        steady(),
+                        failing_in(turn, &[Turn::Fails(kind), says(&yes())]),
+                        steady(),
+                    ])
+                    .await;
+
+                    ended_with(&ran, &format!("seat 2's turn {turn} failed: {kind}"), turn);
+                    assert_eq!(ran.retries(), []);
+                    assert_eq!(ran.took, Duration::ZERO);
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn another_kind_after_a_retry_ends_the_review_with_its_own_reason() {
+            let ran = council([
+                steady(),
+                seat(vec![FAILS, Turn::Fails("rate_limit")]),
+                steady(),
+            ])
+            .await;
+
+            ended_with(&ran, "seat 2's turn 1 failed: rate_limit", 1);
+            assert_eq!(ran.retries(), [(2, 0)]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_seat_gone_when_its_retry_is_due_ended_before_its_answer() {
+            for turn in [1, 2] {
+                let ran = council([
+                    steady(),
+                    Seat {
+                        refuses: |at| (at >= Duration::from_secs(5)).then_some(Unsent::Gone),
+                        ..failing_in(turn, &[FAILS, FAILS])
+                    },
+                    steady(),
+                ])
+                .await;
+
+                ended_with(
+                    &ran,
+                    &format!("seat 2 ended before its turn {turn} answer"),
+                    turn,
+                );
+                assert_eq!(ran.took, Duration::from_secs(70));
+                assert_eq!(ran.retries(), [(2, 0)]);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_retry_that_cannot_be_sent_ends_the_review_with_why() {
+            let ran = council([
+                steady(),
+                Seat {
+                    refuses: |_| Some(Unsent::Failed("the terminal is closed".to_owned())),
+                    ..seat(vec![FAILS])
+                },
+                steady(),
+            ])
+            .await;
+
+            ended_with(
+                &ran,
+                "seat 2 was not sent its turn 1 retry: the terminal is closed",
+                1,
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_retry_refused_as_busy_is_sent_at_a_later_look_and_logged_once() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+
+            let ran = council([
+                steady(),
+                Seat {
+                    refuses: |at| (at < Duration::from_secs(25)).then_some(Unsent::Busy),
+                    ..seat(vec![FAILS, says(&yes())])
+                },
+                steady(),
+            ])
+            .await;
+
+            assert_eq!(ran.retries(), [(2, 30)]);
+            assert!(done(ran.read).clean_pass);
+            assert_eq!(logged.text().lines().count(), 1, "{}", logged.text());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_retry_that_waits_does_not_move_the_time_limits() {
+            let short = Duration::from_secs(45);
+            let long = Duration::from_secs(600);
+            let late = "turn 1 did not end in its time";
+            for (turn, cap, reason, at) in [(short, long, late, Some(1)), (long, short, CAP, None)]
+            {
+                let ran = council_within(
+                    [steady(), seat(vec![FAILS, FAILS, says(&yes())]), steady()],
+                    turn,
+                    cap,
+                )
+                .await;
+
+                assert_eq!(
+                    could_not_run(&ran.read),
+                    (CouncilNoRun::TimedOut, reason.to_owned(), at)
+                );
+                assert_eq!(ran.took, short);
+                assert_eq!(ran.retries(), [(2, 0)]);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_retry_refused_as_busy_does_not_move_the_time_limits() {
+            let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+            let late = "turn 1 did not end in its time";
+            for (turn, reason, at, took) in [
+                (TURN_LIMIT, late, Some(1), minutes(20)),
+                (minutes(80), CAP, None, minutes(50)),
+            ] {
+                let ran = council_within(
+                    [
+                        steady(),
+                        Seat {
+                            refuses: |_| Some(Unsent::Busy),
+                            ..seat(vec![FAILS])
+                        },
+                        steady(),
+                    ],
+                    turn,
+                    REVIEW_LIMIT,
+                )
+                .await;
+
+                assert_eq!(
+                    could_not_run(&ran.read),
+                    (CouncilNoRun::TimedOut, reason.to_owned(), at)
+                );
+                assert_eq!(ran.took, took);
+                assert_eq!(ran.sent, []);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_seat_silent_after_its_retry_runs_out_of_the_same_twenty_minutes() {
+            for turn in [1, 2] {
+                let ran =
+                    council([steady(), failing_in(turn, &[FAILS, FAILS, FAILS]), steady()]).await;
+
+                assert_eq!(
+                    could_not_run(&ran.read),
+                    (
+                        CouncilNoRun::TimedOut,
+                        format!("turn {turn} did not end in its time"),
+                        Some(turn)
+                    )
+                );
+                assert_eq!(ran.took, TURN_LIMIT);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn each_retry_writes_one_line_with_the_session_the_seat_the_turn_and_its_number() {
+            for turn in [1, 2] {
+                let logged = Logged::default();
+                let _capture = logged.capture();
+
+                let ran = council([
+                    steady(),
+                    failing_in(turn, &[FAILS, FAILS, FAILS, says(&yes())]),
+                    steady(),
+                ])
+                .await;
+
+                let session = ran.host.started()[1].0;
+                let text = logged.text();
+                let lines: Vec<&str> = text.lines().collect();
+                assert_eq!(lines.len(), 3, "{text}");
+                for (line, retry) in lines.iter().zip(1..) {
+                    for field in [
+                        format!("session={session}"),
+                        "seat=2".to_owned(),
+                        format!("turn={turn}"),
+                        format!("retry={retry}"),
+                    ] {
+                        assert!(line.contains(&field), "{field}: {line}");
+                    }
+                }
+            }
         }
     }
 

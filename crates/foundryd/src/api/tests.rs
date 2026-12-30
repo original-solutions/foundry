@@ -217,7 +217,7 @@ impl Daemon {
         // folder on macOS would take most of.
         let data = tempfile::Builder::new()
             .prefix("fa")
-            .tempdir_in("/tmp")
+            .tempdir_in(crate::test_temp::test_temp_root())
             .unwrap();
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
@@ -9219,8 +9219,61 @@ mod council_seat {
 
         use super::seat_name::seated;
         use super::*;
-        use crate::api::council_review::{CouncilHost, FailedTurn, LiveCouncil};
+        use crate::api::council_review::{CouncilHost, FailedTurn, LiveCouncil, Unsent};
         use crate::api::session_job::Look;
+
+        async fn looked_at(
+            council: &LiveCouncil,
+            seat: SessionId,
+            turn: u64,
+        ) -> Result<Look, FailedTurn> {
+            let mut looked = council.look(seat, turn).await;
+            for _ in 0..400 {
+                if looked != Ok(Look::Running) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                looked = council.look(seat, turn).await;
+            }
+            looked
+        }
+
+        #[tokio::test]
+        async fn a_live_seat_cut_off_by_a_server_error_takes_a_message_and_answers_in_its_next_turn()
+         {
+            let daemon = Daemon::new(
+                "- hook: {event: SessionStart}\n- wait_prompt\n\
+                 - hook: {event: StopFailure, error: server_error, last_assistant_message: \"half\"}\n\
+                 - wait_prompt\n- stop: {last_assistant_message: \"the answer\"}\n- wait_input\n",
+            )
+            .await;
+            let seat = seated(&daemon, CouncilLens::Correctness).await;
+            let council = LiveCouncil::new(daemon.workspaces.clone(), daemon.sessions.clone());
+            assert_eq!(
+                looked_at(&council, seat, 1).await,
+                Err(FailedTurn("server_error".into()))
+            );
+            assert_eq!(council.look(seat, 2).await, Ok(Look::Running));
+
+            let carry_on = crate::factory::messages::Message {
+                line: "Carry on.".into(),
+                body: None,
+            };
+            let mut sent = council.send(seat, carry_on.clone()).await;
+            for _ in 0..400 {
+                if sent != Err(Unsent::Busy) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                sent = council.send(seat, carry_on.clone()).await;
+            }
+
+            assert_eq!(sent, Ok(()));
+            assert_eq!(
+                looked_at(&council, seat, 2).await,
+                Ok(Look::Ended("the answer".into()))
+            );
+        }
 
         #[tokio::test]
         async fn the_live_council_says_why_a_seats_turn_failed() {
@@ -9231,16 +9284,10 @@ mod council_seat {
             let seat = seated(&daemon, CouncilLens::Correctness).await;
             let council = LiveCouncil::new(daemon.workspaces.clone(), daemon.sessions.clone());
 
-            let mut looked = council.look(seat, 1).await;
-            for _ in 0..400 {
-                if looked != Ok(Look::Running) {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                looked = council.look(seat, 1).await;
-            }
-
-            assert_eq!(looked, Err(FailedTurn("server_error".into())));
+            assert_eq!(
+                looked_at(&council, seat, 1).await,
+                Err(FailedTurn("server_error".into()))
+            );
         }
     }
 

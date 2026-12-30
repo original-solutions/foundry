@@ -1,6 +1,6 @@
 # 165. A merge queue on `auto` merges without the council's evidence
 
-Status: accepted, 2026-12-27. Amended by [ADR 0177](0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md): the queue merges the head that passed the gate and tests no combination, so nothing stands in for the base the checks ran against.
+Status: accepted, 2026-12-27. Amended by [ADR 0177](0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md): the queue merges the head that passed the gate and tests no combination, so nothing stands in for the base the checks ran against. Amended by [ADR 0181](0181-a-merge-queue-on-automatic-asks-nobody.md): the four holds, the hold on what cannot be read and the keys a press waives are gone.
 
 ## Context
 
@@ -36,7 +36,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
 
 ## Code
 
-- `crates/foundryd/src/factory/queue/entry.rs`: `project`, `read`, `judge`, `Hold`, `Press`, `may_join`, `settled_by_any_press`, `words_holds`, `unread_holds`, `NOT_AUTONOMY_PR`, `UP_TO_DATE_REQUIRED`, `waits_for`
+- `crates/foundryd/src/factory/queue/entry.rs`: `project`, `read`, `judge`, `Hold`, `Press`, `may_join`, `NOT_AUTONOMY_PR`, `UP_TO_DATE_REQUIRED`, `waits_for`
 - `crates/foundryd/src/factory/queue/drive/merge.rs`: `merge`, `still_stands`, `judged_again`
 - `crates/foundryd/src/factory/queue/rules.rs`: `line`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `QueueOrdered`, `QueueSentBack`

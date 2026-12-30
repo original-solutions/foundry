@@ -15247,7 +15247,7 @@ mod tests {
             async fn start(coordinator: &Coordinator) -> Self {
                 let data = tempfile::Builder::new()
                     .prefix("fc")
-                    .tempdir_in("/tmp")
+                    .tempdir_in(crate::test_temp::test_temp_root())
                     .unwrap();
                 let script = data.path().join("script.yaml");
                 std::fs::write(

@@ -376,14 +376,6 @@ pub struct CouncilSeatEnd {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReviewedDiff {
-    pub diff_facts: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub diff_facts_failed: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CouncilEnd {
     pub seats: Vec<CouncilSeatEnd>,
     pub clean: bool,
@@ -500,14 +492,6 @@ fn is_lower_hex(byte: u8) -> bool {
 
 fn is_facts(text: &str) -> bool {
     text.len().is_multiple_of(2) && text.bytes().all(is_lower_hex)
-}
-
-fn reviewed_diff(text: &str) -> Option<ReviewedDiff> {
-    let diff: ReviewedDiff = serde_json::from_str(text).ok()?;
-    diff.diff_facts
-        .as_deref()
-        .is_none_or(is_facts)
-        .then_some(diff)
 }
 
 fn council_outcome(text: &str) -> Option<CouncilOutcome> {
@@ -726,11 +710,6 @@ pub enum Step {
         attempt: u32,
         reviewed: String,
         head: String,
-    },
-    ReviewFacts {
-        k: u32,
-        head: String,
-        diff: ReviewedDiff,
     },
     RulingRequested {
         k: u32,
@@ -1925,15 +1904,6 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (n, head, base) = numbered_commits(rest)?;
             Some(Step::ConflictsRound { n, head, base })
         }
-        ("review-facts", Some(rest)) => {
-            let mut part = rest.splitn(3, ' ');
-            let (k, head, diff) = (part.next()?, part.next()?, part.next()?);
-            Some(Step::ReviewFacts {
-                k: canonical(k)?,
-                head: is_commit_id(head).then(|| head.to_owned())?,
-                diff: reviewed_diff(diff)?,
-            })
-        }
         ("ruling-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, machine, ids] = part[..] else {
@@ -2505,34 +2475,8 @@ impl FromStr for Step {
 }
 
 pub const FACTS_TOO_LARGE: &str = "the diff's facts were too large to keep";
-const FACTS_NOT_HEX: &str = "the worker's diff facts are not lowercase hex";
 
 impl Step {
-    pub fn review_facts(k: u32, head: &str, facts: Result<String, String>) -> Step {
-        let of = |facts: Result<String, String>| {
-            let (diff_facts, diff_facts_failed) = match facts {
-                Ok(facts) => (Some(facts), String::new()),
-                Err(why) => (None, why),
-            };
-            Step::ReviewFacts {
-                k,
-                head: head.to_owned(),
-                diff: ReviewedDiff {
-                    diff_facts,
-                    diff_facts_failed,
-                },
-            }
-        };
-        if facts.as_deref().is_ok_and(|facts| !is_facts(facts)) {
-            return of(Err(FACTS_NOT_HEX.to_owned()));
-        }
-        let step = of(facts);
-        if step.to_string().len() <= super::OUTPUT_LIMIT {
-            return step;
-        }
-        of(Err(FACTS_TOO_LARGE.to_owned()))
-    }
-
     pub fn council_ended(k: u32, end: CouncilEnd) -> Step {
         let step = Step::CouncilEnded { k, end };
         if step.to_string().len() <= super::OUTPUT_LIMIT {
@@ -2721,10 +2665,6 @@ impl fmt::Display for Step {
                 reviewed,
                 head,
             } => write!(f, "review-carried {attempt} {reviewed} {head}"),
-            Step::ReviewFacts { k, head, diff } => {
-                let json = serde_json::to_string(diff).map_err(|_| fmt::Error)?;
-                write!(f, "review-facts {k} {head} {json}")
-            }
             Step::RulingRequested {
                 k,
                 head,
@@ -3158,7 +3098,7 @@ mod tests {
     mod typed {
         use super::super::{
             CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, MergeHeld,
-            QueuedKind, ReadResult, ReviewedDiff, RoundKind, Step,
+            QueuedKind, ReadResult, RoundKind, Step,
         };
         use super::super::{
             council_forms, director_forms, end_forms, gate_forms, launch_forms, merge_forms,
@@ -3314,7 +3254,6 @@ mod tests {
                 Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
-                Step::ReviewFacts { .. } => "ReviewFacts",
                 Step::CouncilPosted { .. } => "CouncilPosted",
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
@@ -3349,7 +3288,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 141);
+            assert_eq!(distinct.len(), 140);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3536,22 +3475,6 @@ mod tests {
                         clean: true,
                         diff_facts: Some("3a00".into()),
                         diff_facts_failed: String::new(),
-                    },
-                },
-                Step::ReviewFacts {
-                    k: 3,
-                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
-                    diff: ReviewedDiff {
-                        diff_facts: Some("3a00".into()),
-                        diff_facts_failed: String::new(),
-                    },
-                },
-                Step::ReviewFacts {
-                    k: 4,
-                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
-                    diff: ReviewedDiff {
-                        diff_facts: None,
-                        diff_facts_failed: "the copy is shallow".into(),
                     },
                 },
                 Step::CouncilPosted { k: 3, comment: 99 },
@@ -4083,7 +4006,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 141);
+            assert_eq!(named.len(), 140);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5162,67 +5085,19 @@ mod carried_reviews {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-mod review_facts {
+mod retired_review_facts {
     use super::*;
-    use crate::factory::ledger::OUTPUT_LIMIT;
-
-    const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
-
-    fn recorded(facts: Result<String, String>) -> ReviewedDiff {
-        let step = Step::review_facts(3, HEAD, facts);
-        assert_eq!(Step::parse(&step.to_string()), step);
-        match step {
-            Step::ReviewFacts { k: 3, head, diff } if head == HEAD => diff,
-            other => panic!("not the facts of round 3: {other:?}"),
-        }
-    }
-
-    fn failed(why: &str) -> ReviewedDiff {
-        ReviewedDiff {
-            diff_facts: None,
-            diff_facts_failed: why.to_owned(),
-        }
-    }
 
     #[test]
-    fn facts_that_fit_the_ledgers_cut_are_kept_and_one_byte_more_leaves_the_reason() {
-        let bare = Step::review_facts(3, HEAD, Ok(String::new()))
-            .to_string()
-            .len();
-        let room = (OUTPUT_LIMIT - bare) / 2;
-        let fits = "ab".repeat(room);
-        assert!(OUTPUT_LIMIT - (bare + fits.len()) < 2);
-        assert_eq!(recorded(Ok(fits.clone())).diff_facts, Some(fits));
-        assert_eq!(
-            recorded(Ok("ab".repeat(room + 1))),
-            failed("the diff's facts were too large to keep")
-        );
-    }
-
-    #[test]
-    fn a_failure_keeps_its_reason() {
-        assert_eq!(
-            recorded(Err("the copy is shallow".into())),
-            failed("the copy is shallow")
-        );
-    }
-
-    #[test]
-    fn facts_that_are_not_lowercase_hex_are_not_kept() {
-        for text in ["3a0", "3A00", "zz", "3a 0"] {
-            assert_eq!(
-                recorded(Ok(text.into())),
-                failed("the worker's diff facts are not lowercase hex"),
-                "{text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_step_cut_to_its_end_by_the_ledger_is_not_read_as_facts() {
-        let whole = Step::review_facts(3, HEAD, Ok("ab".repeat(40))).to_string();
-        for at in 1..whole.len() {
-            assert_eq!(Step::parse(&whole[at..]), Step::Unknown(whole[at..].into()));
+    fn a_line_an_older_ledger_holds_is_kept_as_it_was_written() {
+        for diff in [
+            r#"{"diff_facts":"3a00"}"#,
+            r#"{"diff_facts":null,"diff_facts_failed":"the copy is shallow"}"#,
+        ] {
+            let line = format!("review-facts 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {diff}");
+            let step = Step::parse(&line);
+            assert_eq!(step, Step::Unknown(line.clone()));
+            assert_eq!(step.to_string(), line);
         }
     }
 }
@@ -7005,7 +6880,6 @@ pub(crate) mod council_forms {
         "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
-        "ReviewFacts",
         "CouncilPosted",
         "CouncilShadowAsked",
         "CouncilShadowChosen",
@@ -7050,18 +6924,6 @@ pub(crate) mod council_forms {
         (
             "CouncilEnded",
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a00"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":""}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":null,"diff_facts_failed":"the copy is shallow"}"#,
         ),
         (
             "CouncilEnded",
@@ -7235,35 +7097,6 @@ pub(crate) mod council_forms {
         (
             "CouncilBase",
             r#"council-base 02 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
-        ),
-        ("ReviewFacts", "review-facts"),
-        (
-            "ReviewFacts",
-            "review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 02 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 nothead {"diff_facts":"3a00"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a0"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3A00"}"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"#,
-        ),
-        (
-            "ReviewFacts",
-            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00","token":"x"}"#,
         ),
         ("CouncilEnded", r#"council-ended 2"#),
         (

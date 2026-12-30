@@ -180,4 +180,5 @@
 - [178. A review is carried through a round that only resolved a conflict](0178-a-review-is-carried-through-a-round-that-only-resolved-a-conflict.md)
 - [179. A machine's setup does not install sccache](0179-a-machine-setup-does-not-install-sccache.md)
 - [180. A council review keeps the seats it started with](0180-a-council-review-keeps-the-seats-it-started-with.md)
-- [181. A project can set its own model and effort](0181-a-project-can-set-its-own-model-and-effort.md)
+- [181. A merge queue on Automatic asks nobody](0181-a-merge-queue-on-automatic-asks-nobody.md)
+- [182. A project can set its own model and effort](0182-a-project-can-set-its-own-model-and-effort.md)

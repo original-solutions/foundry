@@ -1,4 +1,4 @@
-# 181. A project can set its own model and effort
+# 182. A project can set its own model and effort
 
 Status: accepted, 2026-12-30
 
