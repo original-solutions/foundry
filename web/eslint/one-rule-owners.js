@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx", offlineName: "src/fleet.ts", repeatOptions: "src/ScheduleFields.tsx" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx", offlineName: "src/fleet.ts", repeatOptions: "src/ScheduleFields.tsx", lineCounts: "src/LineCounts.tsx" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -125,6 +125,8 @@ const OFFLINE_NAME = /\(offline\)/;
 
 const isLastDot = (node) => node.name.name === "circle" && drawnAt(node, "cx") === "12.5" && drawnAt(node, "cy") === "8";
 
+const colorsRemoved = (node) => memberNamed(unwrap(node.test), "removed") && /\btext-red-/.test(stringOf(node.consequent) ?? "");
+
 export default {
   meta: {
     type: "problem",
@@ -148,6 +150,7 @@ export default {
       icon: `The close, more, sun and moon icons are drawn by CloseIcon, MoreIcon and ThemeIcon in ${OWNERS.icon}.`,
       offlineName: `A machine's name with (offline) after it is written by offlineNamed in ${OWNERS.offlineName}.`,
       repeatOptions: `How often a schedule repeats is offered by RepeatOptions in ${OWNERS.repeatOptions}.`,
+      lineCounts: `The lines a change adds and removes are drawn by LineCounts in ${OWNERS.lineCounts}.`,
       timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
@@ -248,6 +251,7 @@ export default {
         }
       },
       ConditionalExpression(node) {
+        if (!owns("lineCounts") && colorsRemoved(node)) context.report({ node, messageId: "lineCounts" });
         if (stringOf(node.consequent) === "unreachable" || stringOf(node.alternate) === "unreachable") relay(node);
         if (node.parent.type === "ConditionalExpression" && node.parent.alternate === node) return;
         endedBySubject(node, ternaryTests(node));

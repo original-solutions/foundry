@@ -9,6 +9,7 @@ import { branchOf, locate, rows, RUN_ENDED, workspaceIn, type Located, type Mach
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
+import { LineCounts } from "./LineCounts";
 import { MD, useMediaQuery } from "./media";
 import { Now } from "./Now";
 import { chosenText } from "./jumpTask";
@@ -491,7 +492,7 @@ function Changed({ workspace, glyphs, read }: { workspace: string; glyphs: Glyph
       <>
         <p className="flex flex-wrap gap-x-2.5 text-xs text-neutral-400">
           <span className="font-mono">
-            <span className="text-emerald-400">+{t.added}</span> <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>
+            <LineCounts added={t.added} removed={t.removed} />
           </span>
           <span>
             {t.files} file{t.files === 1 ? "" : "s"}
