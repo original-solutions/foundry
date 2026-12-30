@@ -19,6 +19,7 @@ mod skills;
 mod sync;
 #[path = "../../src/test_env.rs"]
 mod test_env;
+mod test_holders;
 mod update;
 mod vims_manual;
 

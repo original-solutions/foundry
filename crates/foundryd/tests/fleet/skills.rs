@@ -109,14 +109,18 @@ mod hub_lessons {
     }
 
     async fn harvest_on_b(fleet: &Fleet) -> Harvest {
-        let b = &fleet.daemons[1];
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        assert!(home.join(".claude/skills").join(SKILL).is_dir());
-
         let data = tempfile::Builder::new()
             .prefix("fh")
             .tempdir_in("/tmp")
             .unwrap();
+        harvest_in(fleet, data).await
+    }
+
+    async fn harvest_in(fleet: &Fleet, data: tempfile::TempDir) -> Harvest {
+        let b = &fleet.daemons[1];
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(home.join(".claude/skills").join(SKILL).is_dir());
+
         let script = data.path().join("script.yaml");
         std::fs::write(&script, SCRIPT).unwrap();
         let claude = appending_claude(data.path());
@@ -306,5 +310,134 @@ mod hub_lessons {
         }
         let (home, gitconfig) = home_with_the_hub_skill(false);
         run_child(module, name, home.path(), &gitconfig, |_| {});
+    }
+
+    mod early_drop {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        use foundry_holder::protocol::Request;
+        use foundry_proto::ids::SessionId;
+        use tokio::sync::oneshot;
+        use tokio::time::timeout;
+
+        use super::*;
+        use crate::test_holders::{MockHolder, already_closed};
+
+        fn running() -> (tokio::task::JoinHandle<()>, oneshot::Receiver<()>) {
+            let (held, ended) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            });
+            (task, ended)
+        }
+
+        fn completed(data: tempfile::TempDir) -> (Harvest, [oneshot::Receiver<()>; 2]) {
+            let (queued, queued_ended) = running();
+            let (server, server_ended) = running();
+            let harvest = Harvest {
+                id: SessionId::random(),
+                data,
+                queued,
+                server,
+            };
+            (harvest, [queued_ended, server_ended])
+        }
+
+        async fn both_end(tasks: [oneshot::Receiver<()>; 2]) {
+            for ended in tasks {
+                assert!(timeout(WAIT, ended).await.unwrap().is_err());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_harvest_dropped_without_stop_closes_its_holder_and_ends_its_tasks() {
+            let data = tempfile::tempdir().unwrap();
+            let folder = data.path().to_path_buf();
+            let holder = MockHolder::listen(&folder.join("terminals"));
+            let (harvest, tasks) = completed(data);
+
+            drop(harvest);
+
+            assert_eq!(holder.received(), [Request::Close.encode()]);
+            both_end(tasks).await;
+            assert!(!folder.exists());
+        }
+
+        #[tokio::test]
+        async fn a_stopped_harvest_closes_its_holder_once() {
+            let data = tempfile::tempdir().unwrap();
+            let folder = data.path().to_path_buf();
+            let holder = MockHolder::listen(&folder.join("terminals"));
+            let (harvest, tasks) = completed(data);
+
+            harvest.stop();
+
+            assert_eq!(holder.received(), [Request::Close.encode()]);
+            both_end(tasks).await;
+            assert!(!folder.exists());
+        }
+
+        #[tokio::test]
+        async fn a_panic_closes_the_holder_beside_sockets_already_closed() {
+            let data = tempfile::tempdir().unwrap();
+            let terminals = data.path().join("terminals");
+            already_closed(&terminals.join("a.sock"));
+            let holder = MockHolder::listen(&terminals);
+            already_closed(&terminals.join("z.sock"));
+            let (harvest, tasks) = completed(data);
+
+            let panicked = catch_unwind(AssertUnwindSafe(move || {
+                let _harvest = harvest;
+                panic!("the test failed");
+            }))
+            .unwrap_err();
+
+            assert_eq!(panicked.downcast_ref(), Some(&"the test failed"));
+            assert_eq!(holder.received(), [Request::Close.encode()]);
+            both_end(tasks).await;
+        }
+
+        #[tokio::test]
+        async fn a_panic_before_any_terminal_starts_ends_the_tasks() {
+            let (harvest, tasks) = completed(tempfile::tempdir().unwrap());
+
+            let panicked = catch_unwind(AssertUnwindSafe(move || {
+                let _harvest = harvest;
+                panic!("the test failed");
+            }))
+            .unwrap_err();
+
+            assert_eq!(panicked.downcast_ref(), Some(&"the test failed"));
+            both_end(tasks).await;
+        }
+
+        async fn setup_dropped_while_it_waits_for_the_fleet_closes_its_holder() {
+            let fleet = Fleet::start_coordinated(3);
+            fleet.cut(0);
+            let data = tempfile::tempdir().unwrap();
+            let holder = MockHolder::listen(&data.path().join("terminals"));
+
+            let setup = timeout(Duration::from_secs(1), harvest_in(&fleet, data)).await;
+
+            assert!(setup.is_err(), "the setup never hears every machine");
+            assert_eq!(holder.received(), [Request::Close.encode()]);
+        }
+
+        #[test]
+        fn a_harvest_dropped_during_setup_closes_its_holder() {
+            let name = "a_harvest_dropped_during_setup_closes_its_holder";
+            let module = module_path!();
+            if ran_in_child(
+                module,
+                name,
+                tokio::runtime::Builder::new_current_thread(),
+                setup_dropped_while_it_waits_for_the_fleet_closes_its_holder,
+            ) {
+                return;
+            }
+            let (home, gitconfig) = home_with_the_hub_skill(false);
+            run_child(module, name, home.path(), &gitconfig, |_| {});
+        }
     }
 }
