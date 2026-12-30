@@ -4751,12 +4751,53 @@ mod the_launch {
         fn a_kept_wrong_ruling_is_posted_by_the_project_connection_when_no_director_is_named() {
             let (mut rig, posted) = directed_rig();
             rig.settings.project.director = String::new();
+            reviewed_by(&mut rig, foundry_proto::messages::REVIEW_SETTLES_SINCE);
             stop(&rig, &asked(&["F1"], &[("F2", false)]));
             rig.sim.comment_as("tom", "settle F1: Keep it.");
             starts(&rig);
             let posted = posted.lock().unwrap();
             assert_eq!(posted.len(), 1, "{posted:?}");
             assert!(posted[0].contains("F2"), "{posted:?}");
+        }
+
+        fn reviewed_by(rig: &mut Rig, speaks: u16) {
+            use foundry_proto::factory::MachineHeld;
+            use foundry_proto::record::{MachineSample, Record};
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .sample(Record {
+                    owner: rig.machine,
+                    version: 1,
+                    deleted: false,
+                    body: MachineSample::fixture(),
+                })
+                .held(
+                    rig.machine,
+                    MachineHeld {
+                        logins: vec![rig.project.fleet_login.clone()],
+                        skill: true,
+                        review: true,
+                        sandbox: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .speaks(rig.machine, speaks)
+                .build();
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_starts_no_run_when_no_machine_would_hand_it_to_the_next_review() {
+            let (mut rig, posted) = directed_rig();
+            rig.settings.project.director = String::new();
+            reviewed_by(&mut rig, foundry_proto::messages::REVIEW_SETTLES_SINCE - 1);
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            let ClaimOutcome::Skipped { reason } = ready(&rig) else {
+                panic!("the run was claimed");
+            };
+            assert!(reason.contains("REVIEW_SETTLES_SINCE"), "{reason}");
+            assert!(posted.lock().unwrap().is_empty());
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
         }
 
         #[test]

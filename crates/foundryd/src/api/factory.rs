@@ -15356,7 +15356,34 @@ mod view_tests {
         async fn waiting_with(director: &str) -> Vec<Served> {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(director)).await;
             unsure(&fleet[0]);
+            reviews(&fleet[0]);
             fleet
+        }
+
+        fn reviews(machine: &Served) {
+            use foundry_proto::factory::MachineHeld;
+            use foundry_proto::record::{AnyRecord, MachineSample, Record};
+            let mut store = machine.store.lock().unwrap();
+            let version = store.own_next_version().unwrap();
+            let sample = AnyRecord::MachineSample(Record {
+                owner: machine.me,
+                version,
+                deleted: false,
+                body: MachineSample::fixture(),
+            });
+            store.apply(&sample, machine.me).unwrap();
+            let held = FactoryRecord {
+                owner: machine.me,
+                version: store.own_next_factory_version().unwrap(),
+                body: FactoryBody::Held(MachineHeld {
+                    logins: vec!["softfac-bot".into()],
+                    skill: true,
+                    review: true,
+                    sandbox: Some(true),
+                    ..Default::default()
+                }),
+            };
+            store.apply_factory(&held, machine.me).unwrap();
         }
 
         async fn waiting() -> Vec<Served> {

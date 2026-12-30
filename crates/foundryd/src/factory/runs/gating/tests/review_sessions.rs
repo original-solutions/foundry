@@ -4821,6 +4821,62 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(!has_step(&flow.rig, &flow.run, "stuck"));
                     }
 
+                    fn asked_undirected(
+                        login: &'static str,
+                        token: &'static str,
+                    ) -> (Flow, u64, GateStep) {
+                        let mut flow = second_attempt();
+                        unname_the_director(&mut flow, login, token);
+                        let id = left_by(&flow, login, HEAD, &[("F1", Verdict::Wrong)]);
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        reads_settles(&mut flow, 2, &[]);
+                        let step = rule(&flow, &asked);
+                        (flow, id, step)
+                    }
+
+                    #[test]
+                    fn an_earlier_attempts_ruling_by_the_app_is_recorded_with_no_director() {
+                        let (flow, id, step) = asked_undirected(BOT, TOKEN);
+                        assert_eq!(step, GateStep::NotReady);
+                        assert_eq!(
+                            requested(&flow),
+                            [format!("ruling-requested 1 {HEAD} - F1")]
+                        );
+                        assert!(
+                            has_step(
+                                &flow.rig,
+                                &flow.run,
+                                &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                            ),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        let rulings = flow
+                            .rig
+                            .sim
+                            .comments()
+                            .iter()
+                            .filter(|body| body.contains("<!-- foundry-arbiter "))
+                            .count();
+                        assert_eq!(rulings, 1);
+                    }
+
+                    #[test]
+                    fn an_earlier_attempts_ruling_by_a_login_a_build_session_holds_is_asked_again()
+                    {
+                        let (flow, _, step) =
+                            asked_undirected(crate::factory::runs::testing::LOGIN, "a-token");
+                        assert_eq!(step, GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
                     #[test]
                     fn an_earlier_attempts_ruling_writes_no_event_in_the_thread() {
                         let mut flow = second_attempt();
@@ -6150,11 +6206,23 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         head
                     }
 
+                    fn placed_since(flow: &Flow, before: usize) -> Vec<Target> {
+                        calls(&flow.rig)[before..]
+                            .iter()
+                            .filter_map(|call| match call {
+                                Call::Create { target, .. } => Some(*target),
+                                _ => None,
+                            })
+                            .collect()
+                    }
+
                     fn next_review_settles(flow: &mut Flow, head: String) -> Vec<ReviewSettle> {
                         flow.turn = 2;
                         flow.head = head;
                         flow.gate = gate_number(flow);
                         view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                        flow.rig.view = std::mem::take(&mut flow.rig.view)
+                            .speaking(machine(), foundry_proto::messages::REVIEW_SETTLES_SINCE);
                         flow.accepted();
                         let before = flow.rig.worker.review_starts().len();
                         flow.show(SessionState::Finished);
@@ -6170,15 +6238,39 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         panic!("no review began in {:?}", calls(&flow.rig));
                     }
 
+                    fn posted_then_lost(
+                        login: &'static str,
+                        token: &'static str,
+                        author: &str,
+                    ) -> (Flow, u64) {
+                        let mut flow = undirected_as(login, token);
+                        asked_as_the_connection(&mut flow);
+                        let head = flow.arbiter.arbiter_starts()[0].head.clone();
+                        let body = crate::factory::arbiter::comment(
+                            &flow.run,
+                            1,
+                            &head,
+                            &[ruling_of(
+                                "F1",
+                                crate::factory::arbiter::Verdict::Stands,
+                                "the case is not covered",
+                            )],
+                        );
+                        let id = flow.rig.sim.comment_as(author, &body);
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        (flow, id)
+                    }
+
                     #[test]
                     fn a_wrong_ruling_posted_by_it_goes_with_the_next_review() {
-                        for (login, token) in [(BOT, TOKEN), (LOGIN, LOGIN_TOKEN)] {
+                        for (login, told, token) in [(BOT, BOT, TOKEN), (LOGIN, "", LOGIN_TOKEN)] {
                             let mut flow = undirected_as(login, token);
                             let head = asked_as_the_connection(&mut flow);
                             let starts = flow.arbiter.arbiter_starts();
                             assert_eq!(
                                 (starts[0].login.as_str(), starts[0].token.as_str()),
-                                (login, token)
+                                (told, token)
                             );
                             assert!(
                                 has_step(&flow.rig, &flow.run, &format!("ruling-login 1 {login}")),
@@ -6325,35 +6417,213 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn a_ruling_it_already_posted_is_found_on_retry() {
-                        for (login, token) in [(BOT, TOKEN), (LOGIN, LOGIN_TOKEN)] {
-                            let mut flow = undirected_as(login, token);
-                            asked_as_the_connection(&mut flow);
-                            let head = flow.arbiter.arbiter_starts()[0].head.clone();
-                            let body = crate::factory::arbiter::comment(
+                    fn a_ruling_the_app_already_posted_is_found_on_retry() {
+                        let (flow, id) = posted_then_lost(BOT, TOKEN, BOT);
+                        pass(&flow);
+                        assert!(
+                            has_step(
+                                &flow.rig,
                                 &flow.run,
-                                1,
-                                &head,
-                                &[ruling_of(
-                                    "F1",
-                                    crate::factory::arbiter::Verdict::Stands,
-                                    "the case is not covered",
-                                )],
+                                &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                            ),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert_eq!(arbiter_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_ruling_by_the_login_the_build_session_holds_is_never_read_back() {
+                        let (flow, _) = posted_then_lost(LOGIN, LOGIN_TOKEN, LOGIN);
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
+                    fn the_login_a_run_was_claimed_as_is_not_read_back_once_the_project_drops_it() {
+                        let (mut flow, _) = posted_then_lost(LOGIN, LOGIN_TOKEN, LOGIN);
+                        flow.rig.project.logins = vec!["another-bot".into()];
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
+                    fn a_ruling_the_app_posted_is_found_after_a_director_is_named() {
+                        let (mut flow, id) = posted_then_lost(BOT, TOKEN, BOT);
+                        let hub = flow.hub.clone();
+                        flow.rig.settings.project.director = ARB.into();
+                        flow.rig.tracker =
+                            Hiding::new(hub, Arc::new(|text: &str| text.to_string()))
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Ok(Poster {
+                                        login: ARB.into(),
+                                        token: ARB_TOKEN.into(),
+                                    })
+                                }));
+                        pass(&flow);
+                        assert!(
+                            has_step(
+                                &flow.rig,
+                                &flow.run,
+                                &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                            ),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert_eq!(arbiter_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_connection_that_can_not_post_stops_with_its_own_reason() {
+                        use crate::factory::github::NoPoster;
+                        let mut flow = undirected();
+                        let (_, asked) = to_ask(&mut flow);
+                        reads_settles(&mut flow, 2, &[]);
+                        flow.rig.tracker =
+                            Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Err(NoPoster::Never("no login here holds a token".into()))
+                                }));
+                        let step = rule(&flow, &asked);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(comment.contains("no login here holds a token"), "{comment}");
+                        assert!(!comment.contains("Director's token"), "{comment}");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                    }
+
+                    fn reader_gone(flow: &mut Flow, placed: &[u32], seconds: u64) {
+                        fleet_speaking(
+                            flow,
+                            Some(2),
+                            SessionState::Idle,
+                            placed,
+                            Some(Duration::from_secs(seconds)),
+                            0.0,
+                            None,
+                            foundry_proto::messages::REVIEW_SETTLES_SINCE,
+                        );
+                    }
+
+                    #[test]
+                    fn a_ruling_waits_for_a_reader_just_gone_offline_and_stops_once_it_is_gone() {
+                        let mut flow = undirected();
+                        let (_, asked) = to_ask(&mut flow);
+                        reader_gone(&mut flow, &[], 60);
+                        let step = rule(&flow, &asked);
+                        let GateStep::Waiting { reason } = &step else {
+                            panic!("the ruling did not wait: {step:?}");
+                        };
+                        assert!(reason.contains("REVIEW_SETTLES_SINCE"), "{reason}");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        reader_gone(&mut flow, &[], 300);
+                        let step = rule(&flow, &asked);
+                        let comment = stuck_as(&flow, &step, "session-stuck");
+                        assert!(comment.contains("REVIEW_SETTLES_SINCE"), "{comment}");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_ruling_asked_before_its_reader_went_offline_is_not_withdrawn() {
+                        let mut flow = undirected();
+                        asked_as_the_connection(&mut flow);
+                        reader_gone(&mut flow, &[1], 60);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                    }
+
+                    #[test]
+                    fn with_no_machine_left_that_reads_it_the_review_goes_on_and_the_ruling_stays_owed()
+                     {
+                        let mut flow = undirected();
+                        let head = asked_as_the_connection(&mut flow);
+                        assert_eq!(
+                            ruled_on(&flow, &head, "ruling F1 wrong: the test covers it"),
+                            GateStep::NotReady
+                        );
+                        flow.turn = 2;
+                        flow.head = head;
+                        flow.gate = gate_number(&flow);
+                        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                        flow.rig.view = std::mem::take(&mut flow.rig.view)
+                            .speaking(machine(), foundry_proto::messages::REVIEW_SETTLES_SINCE - 1);
+                        let before = calls(&flow.rig).len();
+                        flow.accepted();
+                        assert_eq!(placed_since(&flow, before), [Target::Machine(machine())]);
+                        let starts = flow.rig.worker.review_starts().len();
+                        flow.show(SessionState::Finished);
+                        flow.rig.view = std::mem::take(&mut flow.rig.view)
+                            .speaking(machine(), foundry_proto::messages::REVIEW_SETTLES_SINCE - 1);
+                        for _ in 0..4 {
+                            flow.go();
+                        }
+                        let sent = flow.rig.worker.review_starts();
+                        assert_eq!(sent.len(), starts + 1);
+                        assert_eq!(sent.last().unwrap().review.settles, []);
+                        let owed = ruling::owed_rulings(&flow.rig.events(&flow.run), u32::MAX);
+                        assert_eq!(
+                            owed.iter()
+                                .map(|settle| settle.id.as_str())
+                                .collect::<Vec<_>>(),
+                            ["F1"]
+                        );
+                    }
+
+                    #[test]
+                    fn a_review_that_owes_a_ruling_is_placed_on_a_machine_that_reads_it() {
+                        fn reader_at(flow: &mut Flow, load: f64) {
+                            fleet_speaking(
+                                flow,
+                                Some(2),
+                                SessionState::Idle,
+                                &[],
+                                None,
+                                load,
+                                None,
+                                foundry_proto::messages::REVIEW_SETTLES_SINCE,
                             );
-                            let id = flow.rig.sim.comment_as(login, &body);
-                            flow.arbiter
-                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
-                            pass(&flow);
-                            assert!(
-                                has_step(
-                                    &flow.rig,
-                                    &flow.run,
-                                    &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
-                                ),
-                                "{login}: {:?}",
-                                flow.rig.steps(&flow.run)
+                            flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(
+                                builder(),
+                                foundry_proto::messages::REVIEW_SETTLES_SINCE - 1,
                             );
-                            assert_eq!(arbiter_calls(&flow), 1, "{login}");
+                        }
+                        for named in [false, true] {
+                            let mut flow = if named { arbitrated() } else { undirected() };
+                            let head = asked_as_the_connection(&mut flow);
+                            assert_eq!(
+                                ruled_on(&flow, &head, "ruling F1 wrong: the test covers it"),
+                                GateStep::NotReady
+                            );
+                            flow.turn = 2;
+                            flow.head = head.clone();
+                            flow.gate = gate_number(&flow);
+                            let before = calls(&flow.rig).len();
+                            reader_at(&mut flow, 100.0);
+                            if named {
+                                flow.accepted();
+                                assert_eq!(
+                                    placed_since(&flow, before),
+                                    [Target::Machine(builder())]
+                                );
+                            } else {
+                                flow.hub.set_runs(
+                                    &head,
+                                    &[
+                                        ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                                        ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                                    ],
+                                );
+                                let step = flow.go();
+                                assert!(placed_since(&flow, before).is_empty(), "{step:?}");
+                                reader_at(&mut flow, 0.1);
+                                flow.accepted();
+                                assert_eq!(
+                                    placed_since(&flow, before),
+                                    [Target::Machine(machine())]
+                                );
+                            }
                         }
                     }
                 }
