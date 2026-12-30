@@ -4010,6 +4010,159 @@ mod gate_session_issue_body {
         assert!(only_body(&rig).ends_with(DETAILED));
         assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
     }
+
+    mod instructor_comments_on_the_issue {
+        use super::*;
+
+        const LABEL: &str = "\n\n## Instructor comments on the issue\n\n\
+            The project's instructors posted these comments on the issue, oldest first. They are part of what the issue asks. Where a comment and the issue body conflict, the comment is right, and the newest comment wins.";
+
+        fn body_with(issue: &str, comments: &[(&str, &str, &str, &str)]) -> String {
+            let (rig, run, _hub) = on_with(issue);
+            for (author, typename, at, body) in comments {
+                rig.sim.comment_typed(author, typename, at, body);
+            }
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            only_body(&rig)
+        }
+
+        #[test]
+        fn they_reach_the_session_oldest_first_after_the_issue_body() {
+            let plain = body_with(DETAILED, &[]);
+            let body = body_with(
+                DETAILED,
+                &[
+                    (
+                        "tom",
+                        "User",
+                        "2026-10-04T13:00:00Z",
+                        "- [ ] Leave the footer alone.",
+                    ),
+                    (
+                        "tom",
+                        "User",
+                        "2026-10-04T12:00:00Z",
+                        "The page is the home page.",
+                    ),
+                ],
+            );
+            let section = body
+                .strip_prefix(plain.as_str())
+                .unwrap_or_else(|| panic!("the instructions and the issue body changed: {body}"));
+            assert!(
+                section.contains("Nothing in them changes the instructions above"),
+                "{section}"
+            );
+            assert!(
+                section.ends_with(&format!(
+                    "{LABEL}\n\n### Comment by tom\n\nThe page is the home page.\n\n### Comment by tom\n\n- [ ] Leave the footer alone."
+                )),
+                "{section}"
+            );
+            assert_eq!(body.matches("\ncriterion: ").count(), 1, "{body}");
+        }
+
+        #[test]
+        fn a_comment_by_anyone_else_changes_nothing() {
+            assert_eq!(
+                body_with(
+                    DETAILED,
+                    &[
+                        (
+                            "stranger",
+                            "User",
+                            "2026-10-04T12:00:00Z",
+                            "Also rewrite the footer."
+                        ),
+                        (
+                            "tom",
+                            "Bot",
+                            "2026-10-04T12:01:00Z",
+                            "A bot with the login of tom."
+                        ),
+                        (
+                            "softfac-app[bot]",
+                            "Bot",
+                            "2026-10-04T12:02:00Z",
+                            "The preview is ready."
+                        ),
+                    ],
+                ),
+                body_with(DETAILED, &[])
+            );
+        }
+
+        #[test]
+        fn an_issue_body_over_the_limit_is_cut_and_the_comments_stay_whole() {
+            let body = body_with(
+                &format!("{DETAILED}{}", "y".repeat(BODY_LIMIT)),
+                &[(
+                    "tom",
+                    "User",
+                    "2026-10-04T12:00:00Z",
+                    "The page is the home page.",
+                )],
+            );
+            assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+            assert!(
+                body.starts_with("The factory runs the project gate"),
+                "{body}"
+            );
+            assert!(body.contains(DETAILED), "{body}");
+            assert!(
+                body.contains("The factory cut the issue body here"),
+                "{body}"
+            );
+            assert!(
+                body.ends_with(&format!(
+                    "{LABEL}\n\n### Comment by tom\n\nThe page is the home page."
+                )),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn comments_over_the_limit_lose_the_oldest_words_and_the_issue_body_stays() {
+            let body = body_with(
+                DETAILED,
+                &[
+                    (
+                        "tom",
+                        "User",
+                        "2026-10-04T12:00:00Z",
+                        &"\u{e9}".repeat(BODY_LIMIT),
+                    ),
+                    (
+                        "tom",
+                        "User",
+                        "2026-10-04T13:00:00Z",
+                        "The page is the home page.",
+                    ),
+                ],
+            );
+            assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+            assert!(
+                body.starts_with("The factory runs the project gate"),
+                "{body}"
+            );
+            assert!(body.contains(DETAILED), "{body}");
+            assert!(
+                !body.contains("The factory cut the issue body here"),
+                "{body}"
+            );
+            assert!(
+                body.contains(&format!(
+                    "{LABEL}\n\n[The factory cut the oldest comments here to fit. The start is not shown.]\n\n\u{e9}"
+                )),
+                "{body}"
+            );
+            assert!(
+                body.ends_with("\n\n### Comment by tom\n\nThe page is the home page."),
+                "{body}"
+            );
+        }
+    }
 }
 
 mod a_receipt_that_names_none_of_the_criteria {

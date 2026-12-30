@@ -3151,3 +3151,55 @@ mod seat_agent {
         );
     }
 }
+
+mod instructor_comments_on_the_issue {
+    use super::*;
+
+    const LABEL: &str = "\n\n## Instructor comments on the issue\n\n\
+        The project's instructors posted these comments on the issue, oldest first. They are part of what the issue asks. Where a comment and the issue body conflict, the comment is right, and the newest comment wins.";
+
+    fn started_with(comments: &[(u64, (&str, &str), u64, &str)]) -> CouncilReviewStart {
+        let mut flow = begin(Review::Council);
+        for (number, who, at_ms, body) in comments {
+            flow.rig
+                .fake
+                .add_typed_comment(REPO, *number, *who, *at_ms, body);
+        }
+        flow.started();
+        let [start] = &flow.starts()[..] else {
+            panic!("expected one council in {:?}", flow.starts());
+        };
+        start.clone()
+    }
+
+    #[test]
+    fn they_reach_the_council_oldest_first_after_the_issue_body() {
+        let start = started_with(&[
+            (8, ("tom", "User"), 3_000, "Leave the footer alone."),
+            (8, ("Tom", "User"), 2_000, "The page is the home page."),
+        ]);
+        assert_eq!(
+            start.issue_body,
+            format!(
+                "{AC}{LABEL}\n\n### Comment by Tom\n\nThe page is the home page.\n\n### Comment by tom\n\nLeave the footer alone."
+            )
+        );
+    }
+
+    #[test]
+    fn a_comment_by_anyone_else_changes_nothing() {
+        let status = format!(
+            "**Factory status:** building\n\n{}",
+            crate::factory::github::write::STATUS_MARKER
+        );
+        let start = started_with(&[
+            (8, ("stranger", "User"), 1_000, "Also rewrite the footer."),
+            (8, ("tom", "Bot"), 2_000, "A bot with the login of tom."),
+            (8, (BOT, "Bot"), 3_000, "The preview is ready."),
+            (8, ("tom", "User"), 4_000, &status),
+            (8, ("tom", "User"), 5_000, " \r\n"),
+            (12, ("tom", "User"), 6_000, "On the pull request."),
+        ]);
+        assert_eq!(start.issue_body, AC);
+    }
+}

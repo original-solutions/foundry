@@ -4323,6 +4323,73 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                 mod codex_builds;
 
+                mod instructor_comments_on_the_issue {
+                    use super::*;
+
+                    const LABEL: &str = "\n\n## Instructor comments on the issue\n\n\
+                        The project's instructors posted these comments on the issue, oldest first. They are part of what the issue asks. Where a comment and the issue body conflict, the comment is right, and the newest comment wins.";
+
+                    const ISSUE_BODY: &str =
+                        "The page says hello.\n\n## Acceptance criteria\n\n- [ ] It works.\n";
+
+                    fn issue_body_with(comments: &[(&str, &str, &str, &str)]) -> String {
+                        let mut flow = arbitrated();
+                        flow.rig.sim.set_body(ISSUE_BODY);
+                        for (author, typename, at, body) in comments {
+                            flow.rig.sim.comment_typed(author, typename, at, body);
+                        }
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        let starts = flow.arbiter.arbiter_starts();
+                        assert_eq!(starts.len(), 1);
+                        starts[0].issue_body.clone()
+                    }
+
+                    #[test]
+                    fn they_reach_the_arbiter_oldest_first_after_the_issue_body() {
+                        assert_eq!(
+                            issue_body_with(&[
+                                (
+                                    "tom",
+                                    "User",
+                                    "2026-10-04T13:00:00Z",
+                                    "Leave the footer alone."
+                                ),
+                                (
+                                    "tom",
+                                    "User",
+                                    "2026-10-04T12:00:00Z",
+                                    "The page is the home page."
+                                ),
+                            ]),
+                            format!(
+                                "{ISSUE_BODY}{LABEL}\n\n### Comment by tom\n\nThe page is the home page.\n\n### Comment by tom\n\nLeave the footer alone."
+                            )
+                        );
+                    }
+
+                    #[test]
+                    fn a_comment_by_anyone_else_changes_nothing() {
+                        assert_eq!(
+                            issue_body_with(&[
+                                (
+                                    "stranger",
+                                    "User",
+                                    "2026-10-04T12:00:00Z",
+                                    "Also rewrite the footer."
+                                ),
+                                (
+                                    "tom",
+                                    "Bot",
+                                    "2026-10-04T12:01:00Z",
+                                    "A bot with the login of tom."
+                                ),
+                                (BOT, "Bot", "2026-10-04T12:02:00Z", "The preview is ready."),
+                            ]),
+                            ISSUE_BODY
+                        );
+                    }
+                }
+
                 mod the_arbiter_login_from_settings {
                     use super::*;
 

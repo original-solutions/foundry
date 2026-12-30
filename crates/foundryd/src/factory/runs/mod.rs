@@ -2418,6 +2418,7 @@ pub(crate) mod testing {
         closed: bool,
         /// The comments in the order GitHub lists them: id, author, body.
         comments: Vec<(u64, String, String)>,
+        typed: BTreeMap<u64, (String, String)>,
         reviews: Vec<(u64, String, String)>,
         next_comment: u64,
         approval: String,
@@ -2482,6 +2483,7 @@ pub(crate) mod testing {
                     assignees: vec![],
                     closed: false,
                     comments: vec![],
+                    typed: BTreeMap::new(),
                     reviews: vec![],
                     next_comment: 100,
                     approval: approval_answer(LABELED_AT, "tom", &[]),
@@ -2637,6 +2639,13 @@ pub(crate) mod testing {
                 .comments
                 .push((id, author.to_string(), body.to_string()));
             id
+        }
+
+        pub fn comment_typed(&self, author: &str, typename: &str, at: &str, body: &str) {
+            let id = self.comment_as(author, body);
+            self.lock()
+                .typed
+                .insert(id, (typename.to_string(), at.to_string()));
         }
 
         pub fn review_as(&self, author: &str, body: &str) {
@@ -2904,7 +2913,12 @@ pub(crate) mod testing {
                         .comments
                         .iter()
                         .map(|(id, author, body)| {
-                            json!({"id": id, "user": {"login": author}, "body": body, "created_at": created_at(*id)})
+                            let (typename, at) = state
+                                .typed
+                                .get(id)
+                                .cloned()
+                                .unwrap_or_else(|| ("User".to_string(), created_at(*id)));
+                            json!({"id": id, "user": {"login": author, "type": typename}, "body": body, "created_at": at})
                         })
                         .collect();
                     Ok(Value::Array(rows).to_string())
