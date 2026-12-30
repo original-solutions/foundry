@@ -1310,11 +1310,10 @@ impl Coordinator {
         } else {
             needs
         };
-        let needs = held.codex.map_or(needs, |codex| needs.max(codex.needs));
         lock(&self.speaks)
             .get(&acting)
             .copied()
-            .filter(|speaks| *speaks < needs)
+            .filter(|speaks| *speaks < needs || held_back_for_codex(*speaks, held))
     }
 
     fn pool_kept(&self, from: Option<MachineId>, held: &SharedSettings, mut edit: Edit) -> Edit {
