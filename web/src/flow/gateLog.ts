@@ -33,6 +33,8 @@ const FAILED_PART: Record<string, GatePartKey[]> = { command: ["suite"], checks:
 
 const CARRIED: GatePartKey[] = ["suite", "checks", "criteria"];
 
+const REVIEWS: GatePartKey[] = ["review", "council"];
+
 const page = (url: string | undefined) => (url?.startsWith("https://github.com/") ? url : undefined);
 
 const comment = (prUrl: string | undefined, id: string | undefined) => (counted(id ?? "") === undefined ? undefined : page(prUrl && `${prUrl}#issuecomment-${id}`));
@@ -215,6 +217,14 @@ const READS: Record<string, Read> = {
   }),
   "review-passed": reviewAs("passed"),
   "review-dropped": reviewAs("stopped"),
+  "review-carried": numbered(1, (log, [n], [from], ms) => {
+    const had = REVIEWS.filter((key) => log.attempts.some((one) => one.parts.some((part) => part.key === key)));
+    const attempt = log.attempt(n);
+    for (const key of had.length > 0 ? had : REVIEWS.slice(0, 1)) {
+      log.start(attempt, key, ms, { note: `carried from ${from.slice(0, 7)}` });
+      log.settle(attempt, key, "passed", ms);
+    }
+  }),
   "council-requested": numbered(2, (log, [n, k], [head, machine, , review], ms) => {
     log.place(n, k, "council", head, machine, ms);
     log.councils.push({ attempt: log.attempt(n), head, review, ready: false });

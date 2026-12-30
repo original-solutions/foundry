@@ -280,6 +280,24 @@ describe("the gate's record", () => {
     });
   });
 
+  describe("a review carried through a resolved conflict", () => {
+    const round = [step(30, `ci-waiting 2 ${NEXT} 3 99 ${BASE}`), step(31, `review-carried 2 ${HEAD} ${NEXT}`)];
+
+    it("is shown as passed, says which head was reviewed, and leaves nothing to run", () => {
+      const before = [step(0, `ci-waiting 1 ${HEAD} 3 99 ${BASE}`), step(1, `council-requested 1 2 ${HEAD} m2 w1 7`), step(9, "gate-ready-marked 1")];
+      const log = gateLog([...before, ...round]);
+      expect(log[1].parts).toEqual([
+        { key: "checks", state: "running", from: 30 * 60_000 },
+        { key: "council", state: "passed", from: 31 * 60_000, to: 31 * 60_000, note: "carried from 9f3c1ab" },
+      ]);
+      expect(leftOf(log)).toEqual([]);
+    });
+
+    it("is shown as a review when no earlier attempt says which kind it was", () => {
+      expect(parts(round)).toEqual(["checks running", "review passed"]);
+    });
+  });
+
   describe("the steps as the daemon writes them", () => {
     const written = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../generated/gate-steps.json"), "utf8")) as string[];
     const events = written.map((text, i) => step(i, text));
@@ -312,7 +330,11 @@ describe("the gate's record", () => {
           ["review", "stopped", undefined, undefined],
         ]],
         [4, b, undefined, "moved", undefined, [["checks", "stopped", undefined, undefined]]],
-        [5, b, undefined, "ready", undefined, [["checks", "passed", undefined, undefined]]],
+        [5, b, undefined, "ready", undefined, [
+          ["checks", "passed", undefined, undefined],
+          ["review", "passed", "carried from aaaaaaa", undefined],
+          ["council", "passed", "carried from aaaaaaa", undefined],
+        ]],
       ]);
     });
 

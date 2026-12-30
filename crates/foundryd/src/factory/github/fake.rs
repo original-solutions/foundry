@@ -189,7 +189,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -301,6 +301,7 @@ pub enum Op {
     RerunCancelledPullRuns,
     CancelQueueRuns,
     CommitShape,
+    TreeLinks,
     CompareCommits,
     HasPullLabel,
     QueueRefs,
@@ -383,6 +384,7 @@ impl Op {
             | Op::NewestOwn
             | Op::DirectorComments
             | Op::CommitShape
+            | Op::TreeLinks
             | Op::CompareCommits
             | Op::HasPullLabel
             | Op::QueueRefs
@@ -544,6 +546,7 @@ struct Repo {
     labels: Vec<String>,
     label_writes: u64,
     commits: BTreeMap<String, CommitShape>,
+    links: BTreeMap<String, Option<BTreeSet<String>>>,
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
     stacked: BTreeMap<String, String>,
@@ -1501,6 +1504,26 @@ impl FakeGitHub {
             let parents = vec![onto.to_owned()];
             at.commits
                 .insert(head.to_owned(), CommitShape { tree, parents });
+        });
+    }
+
+    pub fn put_commit(&self, repo: &str, sha: &str, parents: &[&str]) {
+        self.edit(repo, |at| {
+            for parent in parents {
+                at.learn(parent);
+            }
+            at.commits.remove(sha);
+            at.learn(sha);
+            if let Some(commit) = at.commits.get_mut(sha) {
+                commit.parents = parents.iter().map(|&parent| parent.to_owned()).collect();
+            }
+        });
+    }
+
+    pub fn put_links(&self, repo: &str, sha: &str, links: Option<&[&str]>) {
+        self.edit(repo, |at| {
+            let links = links.map(|paths| paths.iter().map(|&path| path.to_owned()).collect());
+            at.links.insert(sha.to_owned(), links);
         });
     }
 
@@ -2994,6 +3017,18 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn tree_links(&self, repo: &str, sha: &str) -> Result<Option<BTreeSet<String>>, TrackerError> {
+        full_id(sha)?;
+        self.write(Op::TreeLinks, sha.to_owned(), repo, |at| {
+            at.known(sha).ok_or_else(not_found)?;
+            Ok(at
+                .links
+                .get(sha)
+                .cloned()
+                .unwrap_or_else(|| Some(BTreeSet::new())))
+        })
+    }
+
     fn compare_commits(
         &self,
         repo: &str,
@@ -3339,7 +3374,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4263,7 +4298,7 @@ mod fake_github_typed_calls {
                 ReviewState, InstructorWrote, InstructorWords,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
-                CommitShape, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
+                CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
@@ -5456,6 +5491,8 @@ mod merge_queue {
     }
 
     const SHAPE: &str = "{sha, tree: .tree.sha, parents: [.parents[].sha]}";
+    const LINKS: &str =
+        r#"{truncated, links: [.tree[] | select(.mode == "120000" or .mode == "160000") | .path]}"#;
 
     fn shape_call(sha: &str) -> Vec<String> {
         args(&[
@@ -5464,6 +5501,19 @@ mod merge_queue {
             "--jq",
             SHAPE,
         ])
+    }
+
+    fn links_call(sha: &str) -> Vec<String> {
+        args(&[
+            "api",
+            &format!("repos/{REPO}/git/trees/{sha}?recursive=1"),
+            "--jq",
+            LINKS,
+        ])
+    }
+
+    fn links_answer(truncated: bool, links: &[&str]) -> Answer {
+        Answer::ok(serde_json::json!({ "truncated": truncated, "links": links }).to_string())
     }
 
     fn shape_answer(sha: &str, tree: &str, parents: &[&str]) -> Answer {
@@ -5795,6 +5845,30 @@ mod merge_queue {
                 ask: Box::new(|on| shown(on.commit_shape(REPO, MADE))),
                 says: "Err(NotFound)",
             },
+            Case {
+                name: "the links of a commit",
+                gh: vec![(links_call(TIP), links_answer(false, &["src/link"]))],
+                fake: Box::new(|hub| hub.put_links(REPO, TIP, Some(&["src/link"]))),
+                ask: Box::new(|on| shown(on.tree_links(REPO, TIP))),
+                says: r#"Some({"src/link"})"#,
+            },
+            Case {
+                name: "the links of a tree cut short",
+                gh: vec![(links_call(TIP), links_answer(true, &[]))],
+                fake: Box::new(|hub| hub.put_links(REPO, TIP, None)),
+                ask: Box::new(|on| shown(on.tree_links(REPO, TIP))),
+                says: "None",
+            },
+            Case {
+                name: "the links of no commit",
+                gh: vec![(
+                    links_call(MADE),
+                    Answer::fail(1, "gh: Not Found (HTTP 404)"),
+                )],
+                fake: Box::new(|_| {}),
+                ask: Box::new(|on| shown(on.tree_links(REPO, MADE))),
+                says: "Err(NotFound)",
+            },
         ]
     }
 
@@ -6068,6 +6142,7 @@ mod merge_queue {
                 Box::new(|on| whole(on.commit_tree(REPO, TREE, TIP, "m"))),
             ),
             ("shape", Box::new(|on| whole(on.commit_shape(REPO, TIP)))),
+            ("links", Box::new(|on| whole(on.tree_links(REPO, TIP)))),
             (
                 "compare",
                 Box::new(|on| whole(on.compare_commits(REPO, TIP, HEAD))),
