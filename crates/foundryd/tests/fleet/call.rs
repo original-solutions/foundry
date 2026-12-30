@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::relay::{Keyed, Nowhere, ServedBy, admit, keys};
+use crate::test_holders::{built, close_holders};
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -57,19 +58,6 @@ where
     run_child(module, name, home.path(), &gitconfig, |_| {});
 }
 
-/// `cargo test --workspace` builds the holder and the fake agent beside the test binary's
-/// `deps` folder.
-fn built(name: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().and_then(Path::parent).unwrap().join(name);
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
-}
-
 /// A machine's whole API on a loopback port, over its store and peers: terminals, workspaces
 /// and sessions that run the fake agent. Dropping it stops the servers and closes every holder
 /// left under its data directory.
@@ -83,18 +71,10 @@ struct Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        use std::io::Write as _;
         for server in &self.servers {
             server.abort();
         }
-        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-            }
-        }
+        close_holders(&self.data, "terminals");
     }
 }
 

@@ -73,6 +73,7 @@ use tokio::task::JoinHandle;
 
 pub use github::FakeTracker;
 
+use crate::test_holders::{built, close_holders};
 use crate::{Daemon, Fleet, lock, ran_in_child, run_child, sample, until};
 
 /// The project's repo on GitHub.
@@ -255,19 +256,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// `cargo test --workspace` builds the holder and the fake agent beside the test binary's
-/// `deps` folder.
-fn built(name: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().and_then(Path::parent).unwrap().join(name);
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
 }
 
 /// The `claude` a session runs: it takes the next script the test gave for the run's issue,
@@ -689,18 +677,10 @@ pub struct Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        use std::io::Write as _;
         for server in &self.servers {
             server.abort();
         }
-        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-            }
-        }
+        close_holders(&self.data, "terminals");
     }
 }
 
