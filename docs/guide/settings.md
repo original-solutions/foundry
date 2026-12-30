@@ -13,7 +13,7 @@ No session Foundry starts in a terminal credits the agent in commits or pull req
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 - In the jump palette, type what you want to change, such as `poll`, `max sessions` or `desktop`. A setting whose name matches is listed under **Settings** with its page and its value now. One found only by its page, its help text or its value is listed under **More settings**, after the terminals. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment. The Theme entry opens Appearance.
 
-Some links open one category or page directly. While a release waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
+Some links open one category or page directly. While a release or an agent CLI update waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
 
 Settings takes the place of the Flow board, under the top bar. **Flow** or the Foundry mark in the top bar takes you back. On a phone, **Flow** is in the bottom bar.
 
@@ -212,7 +212,7 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, the install of a waiting release, and the agent CLI updates. Each machine's own settings are on its page.
 
 ![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
 
@@ -268,12 +268,20 @@ Each machine looks for a newer release on its own and keeps it waiting until you
 
 With nothing waiting, the list says `No machine has a release waiting.` [Updates](../install.md#updates) has the rules.
 
+### Update agent CLIs
+
+A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`.
+
+**Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. An offline machine's row reads `Offline` and cannot be ticked.
+
+With nothing waiting, the list says `Every agent CLI is up to date, as far as each machine has checked.`
+
 ### A machine's page
 
 A machine's page has its name as its title, and these sections, in this order:
 
 - **New work**: the **Take new work** switch, which [pauses the machine](#pause-a-machine).
-- **Update**, only while a release waits on the machine.
+- **Update**, only while a release or an agent CLI update waits on the machine.
 - **In the shared settings**: its name and its limits.
 - **Model gateway**: whether the machine's sessions go through a gateway.
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store.
@@ -281,7 +289,7 @@ A machine's page has its name as its title, and these sections, in this order:
 
 ![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
 
-Under **Update**, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back.
+Under **Update**, while a release waits, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back. Each agent CLI with an update has its own row there, with its own **Update** button.
 
 A machine the fleet does not have says so, with a link back to **Settings → Machines**.
 
