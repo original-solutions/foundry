@@ -1144,3 +1144,72 @@ mod after_a_send_with_no_answer {
         );
     }
 }
+
+mod a_conflict {
+    use super::*;
+
+    fn conflicting() -> Queue {
+        let queue = Queue::with(&[12]);
+        github_says(&queue, 12, Mergeable::Conflicting);
+        queue
+    }
+
+    fn sent_back(queue: &Queue) -> Vec<String> {
+        let mut steps = queue.rig.steps(&run_of(12, 1));
+        steps.retain(|step| {
+            step.starts_with("queue-sent-back") || step.starts_with("resolve-conflicts-asked")
+        });
+        steps
+    }
+
+    fn reads(op: Op) -> usize {
+        let queue = conflicting();
+        let begun = queue.calls(op).len();
+        queue.pass();
+        assert_eq!(sent_back(&queue).len(), 2, "{:?}", queue.steps(12));
+        queue.calls(op).len() - begun
+    }
+
+    #[test]
+    fn asks_for_no_round_once_a_setting_has_changed() {
+        for (what, change) in SETTINGS {
+            let queue = conflicting();
+            queue.settings_change.set(Some(change));
+            queue.pass();
+            assert!(queue.settings_change.get().is_none(), "{what}: not read");
+            assert_eq!(sent_back(&queue), Vec::<String>::new(), "{what}");
+        }
+    }
+
+    #[test]
+    fn asks_for_no_round_once_a_condition_has_changed() {
+        for (what, op, change) in CONDITIONS {
+            let nth = reads(op);
+            assert!(nth > 0, "{what}: {op:?} is not read");
+            let queue = conflicting();
+            before_call(&queue.rig.fake, op, nth, move |fake| change(fake, 12));
+            drop(queue.try_pass());
+            assert_eq!(queue.calls(op).len(), nth, "{what}");
+            assert_eq!(sent_back(&queue), Vec::<String>::new(), "{what}");
+        }
+    }
+
+    #[test]
+    fn of_a_head_that_did_not_join_asks_for_no_round() {
+        let nth = reads(Op::PullToMerge);
+        let queue = conflicting();
+        let changed = Arc::new(AtomicBool::new(false));
+        let told = changed.clone();
+        before_call(&queue.rig.fake, Op::PullToMerge, nth - 1, move |fake| {
+            let joined = fake.pull_request(REPO, 12).unwrap().unwrap();
+            let mut other = joined.clone();
+            other.head_sha = MOVED.into();
+            fake.set_pull(REPO, other);
+            fake.before(Op::PullToMerge, move |fake| fake.set_pull(REPO, joined));
+            told.store(true, Ordering::SeqCst);
+        });
+        queue.pass();
+        assert!(changed.load(Ordering::SeqCst));
+        assert_eq!(sent_back(&queue), Vec::<String>::new());
+    }
+}
