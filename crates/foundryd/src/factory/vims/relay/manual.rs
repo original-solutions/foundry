@@ -4058,6 +4058,55 @@ mod tests {
             assert_eq!(now(&rig, record.workspace), record);
         }
 
+        struct SlowLists {
+            vims: Arc<FakeVims>,
+            clock: Arc<FakeClock>,
+            takes: Mutex<Vec<Duration>>,
+        }
+
+        impl Vims for SlowLists {
+            fn call(&self, call: &Call) -> Result<String, VimsError> {
+                if call.command() == "operation list"
+                    && let Some(take) = self.takes.lock().unwrap().pop()
+                {
+                    self.clock.advance(take);
+                }
+                self.vims.call(call)
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_follow_span_counts_the_time_a_pass_spends_in_its_list_call() {
+            let mut rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            for _ in 0..4 {
+                lists(
+                    &rig,
+                    record.workspace,
+                    1,
+                    found(json!([{"id": "op_1", "status": "running"}])),
+                );
+            }
+            let slow: Arc<dyn Vims> = Arc::new(SlowLists {
+                vims: rig.vims.clone(),
+                clock: rig.clock.clone(),
+                takes: Mutex::new(vec![READ_EVERY, FOLLOW_FOR - READ_EVERY]),
+            });
+            Arc::get_mut(&mut rig.relay).unwrap().vims = Box::new(move || Some(slow.clone()));
+            let began = rig.clock.now();
+            rig.clock.advance(SETTLE_AFTER);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                rig.relay.clone().settle_cut_off_after(began),
+            )
+            .await
+            .expect("the follow span did not count the time of the first pass");
+            assert_eq!(list_calls(&rig), 3);
+            assert_eq!(now(&rig, record.workspace), record);
+        }
+
         #[test]
         fn a_named_or_ended_start_keeps_no_attempt() {
             let rig = Rig::new();
