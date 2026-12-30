@@ -4,7 +4,7 @@ Status: accepted, 2026-12-31
 
 ## Context
 
-The factory decides some things from a word in an event's cause: its `reason`, such as `gate-waits-to-hear`, or its `label`, such as `part`. The words were constants and literals in seven files, and ten places each read the key out of the stored JSON in their own way. A changed spelling on one side would have changed a decision with no error.
+The factory decides some things from a word in an event's cause: its `reason`, such as `gate-waits-to-hear`, or its `label`, such as `part`. The words were constants and literals in eight files, and ten places each read the key out of the stored JSON in their own way. A changed spelling on one side would have changed a decision with no error.
 
 An architecture audit asked for a new form of `Step` for each of these facts. A fleet runs two builds during an update, and an older build reads a step text it does not know as `Step::Unknown` and drops the fact. If `ruling-saved` gained a `part` word, an older coordinator would see no saved ruling and could ask for it again. The login of a ruling met the same question before, and `ruling-requested` kept its four parts.
 
@@ -13,6 +13,7 @@ An architecture audit asked for a new form of `Step` for each of these facts. A 
 - A fact that only narrows a step an older build already acts on goes in the step's cause. The older build still reads the step, and misses only the extra fact.
 - A fact that stands alone goes in a step of its own, which an older build keeps and ignores.
 - `causes` in `ledger/events.rs` names each word that is read back, and writes and reads the label of a ruling's turn. The writer and the reader use the same name.
+- The code of a stuck stop is also a `reason` that is read back. `StuckCode` in `crates/foundry-proto/src/factory.rs` names it, not `causes`, and its text is never reworded either.
 - `cause_reason` and `cause_label` read the stored JSON as it is. They do not decode it as a `Cause`, so a cause with a `step` this build does not know still gives its words.
 - A word in `causes` is never reworded, because ledgers hold it. `GATE_PASSED_CLEAN` has no writer now, and stays because older ledgers hold it.
 
