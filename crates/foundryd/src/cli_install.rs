@@ -192,6 +192,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_update_is_given_the_names_an_install_exports() {
+        let (_, exported) = INSTALL_FIRST.split_once("export ").unwrap();
+        let (exported, _) = exported.split_once(';').unwrap();
+        let home = std::env::var("HOME").unwrap();
+        let given: Vec<_> = update_vars()
+            .into_iter()
+            .map(|(name, value)| format!("{name}={}", value.to_str().unwrap()))
+            .collect();
+        let exported = exported.replace("$HOME", &home).replace('"', "");
+        assert_eq!(exported.split(' ').collect::<Vec<_>>(), given);
+    }
+
+    #[test]
     fn each_clis_latest_version_is_read_from_its_vendors_own_address() {
         let of = |provider| LATEST.of(provider);
         assert_eq!(
