@@ -6340,6 +6340,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         fn a_machine_that_can_rule_for_no_one_is_not_told_to_update() {
                             let mut flow = undirected_as(LOGIN, LOGIN_TOKEN);
                             let (_, asked) = to_ask(&mut flow);
+                            flow.rig.project.logins = vec!["another-bot".into()];
+                            flow.rig.project.fleet_login = "another-bot".into();
+                            flow.rig.settings.project.director = LOGIN.into();
                             speaking(&mut flow, &[], RULING_UNNAMED_SINCE - 1);
                             flow.rig.view = std::mem::take(&mut flow.rig.view)
                                 .holding(builder(), MachineHeld::default())
@@ -6355,6 +6358,42 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 "{:?}",
                                 flow.rig.sim.comments()
                             );
+                        }
+
+                        #[test]
+                        fn machines_out_of_disk_are_not_told_to_update() {
+                            for (login, token) in [(LOGIN, LOGIN_TOKEN), (BOT, TOKEN)] {
+                                let mut flow = undirected_as(login, token);
+                                let (_, asked) = to_ask(&mut flow);
+                                speaking(&mut flow, &[], RULING_UNNAMED_SINCE);
+                                let mut settings = shared();
+                                for full in [builder(), machine()] {
+                                    settings.limits.insert(
+                                        full,
+                                        MachineLimits {
+                                            max_sessions: 4,
+                                            max_load_per_core: 4.0,
+                                            min_free_disk: Bytes(u64::MAX),
+                                        },
+                                    );
+                                }
+                                let step = ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &settings,
+                                    &mut open_slots(),
+                                    &Alone,
+                                    &Ruling::Ask(asked),
+                                )
+                                .unwrap();
+                                assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                                let comments = flow.rig.sim.comments();
+                                assert!(
+                                    comments.iter().all(|c| !c.contains("RULING_UNNAMED_SINCE")),
+                                    "{login}: {comments:?}"
+                                );
+                                assert_eq!(arbiter_calls(&flow), 0);
+                            }
                         }
 
                         #[test]
@@ -6755,6 +6794,54 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         only_an_older_one_online(&mut flow, 300);
                         flow.accepted();
                         assert_eq!(placed_since(&flow, before), [Target::Machine(builder())]);
+                    }
+
+                    #[test]
+                    fn a_review_that_owes_a_ruling_does_not_wait_for_an_online_reader_out_of_disk()
+                    {
+                        let mut flow = undirected();
+                        let head = asked_as_the_connection(&mut flow);
+                        assert_eq!(
+                            ruled_on(&flow, &head, "ruling F1 wrong: the test covers it"),
+                            GateStep::NotReady
+                        );
+                        flow.turn = 2;
+                        flow.head = head.clone();
+                        flow.gate = gate_number(&flow);
+                        flow.hub.set_runs(
+                            &head,
+                            &[
+                                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                                ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                            ],
+                        );
+                        fleet_speaking(
+                            &mut flow,
+                            Some(2),
+                            SessionState::Idle,
+                            &[],
+                            None,
+                            0.0,
+                            None,
+                            foundry_proto::messages::REVIEW_SETTLES_SINCE,
+                        );
+                        flow.rig.view = std::mem::take(&mut flow.rig.view)
+                            .speaking(builder(), foundry_proto::messages::REVIEW_SETTLES_SINCE - 1);
+                        let mut settings = shared();
+                        settings.limits.get_mut(&machine()).unwrap().min_free_disk =
+                            Bytes(u64::MAX);
+                        let before = calls(&flow.rig).len();
+                        let step = advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &settings,
+                            &mut open_slots(),
+                            &Alone,
+                        )
+                        .unwrap();
+                        assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+                        assert_eq!(step_count(&flow.rig, &flow.run, "gate-could-not-run "), 1);
+                        assert!(placed_since(&flow, before).is_empty());
                     }
 
                     #[test]

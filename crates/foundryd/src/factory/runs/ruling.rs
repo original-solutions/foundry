@@ -1098,14 +1098,19 @@ impl Arbiter<'_, '_> {
         let k = log.next_k() + u32::from(earlier.is_some() && reusing.is_none());
         let named = self.unforgeable(&poster.login)?;
         let who = placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id);
+        let asked_of = if named {
+            who.clone()
+        } else {
+            who.clone().unnamed()
+        };
+        let could_take = |who: placing::For<'_>| {
+            let paused = placing::paused(shared);
+            !placing::could_take(self.ctx.view, &paused, who, placing::Need::Arbiter).is_empty()
+        };
         let target = match room.place(
             self.ctx.view,
             shared,
-            if named {
-                who.clone()
-            } else {
-                who.clone().unnamed()
-            },
+            asked_of.clone(),
             placing::Need::Arbiter,
             self.run,
             &gate::arbiter_name(self.run, k),
@@ -1127,16 +1132,7 @@ impl Arbiter<'_, '_> {
                     ),
                 });
             }
-            Err(_)
-                if !named
-                    && !placing::could_take(
-                        self.ctx.view,
-                        &placing::paused(shared),
-                        who,
-                        placing::Need::Arbiter,
-                    )
-                    .is_empty() =>
-            {
+            Err(_) if !could_take(asked_of) && could_take(who) => {
                 return self.refused(NO_UNNAMED_RULER);
             }
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),

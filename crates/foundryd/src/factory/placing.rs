@@ -657,7 +657,7 @@ pub fn settles_reader<'a>(
     let who = who.into().settling();
     let allowed = who.allowed(need);
     let paused = paused(settings);
-    let listed = |id: MachineId| settings.machines.iter().any(|machine| machine.id == id);
+    let listed = |id: MachineId| settings.machine(id).is_some();
     let mut away = false;
     for sample in newest(view.samples()) {
         let machine = sample.owner;
