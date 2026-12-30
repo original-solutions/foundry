@@ -2502,6 +2502,24 @@ mod runs_of_issue {
             [inside_the_key_range]
         );
     }
+
+    #[test]
+    fn runs_of_issue_keeps_out_the_same_issue_of_a_repo_whose_name_ends_in_that_issue() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let plain = run_id("rawphp/softfac", 8, 1);
+        let lookalike = run_id("rawphp/softfac__8", 8, 1);
+        for (version, run) in (1..).zip([&plain, &lookalike]) {
+            store
+                .apply_factory(&run_event(owner, version, run, 1, 1), owner)
+                .unwrap();
+        }
+        assert_eq!(store.runs_of_issue("rawphp/softfac", 8).unwrap(), [plain]);
+        assert_eq!(
+            store.runs_of_issue("rawphp/softfac__8", 8).unwrap(),
+            [lookalike]
+        );
+    }
 }
 
 #[test]
