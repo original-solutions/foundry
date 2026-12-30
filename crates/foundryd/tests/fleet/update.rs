@@ -7,15 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use foundryd::api::{self, Api};
-use foundryd::sessions::{self, Sessions};
+use foundryd::api;
 use foundryd::sync::call::{STOP_WITHIN, Stop};
-use foundryd::terminals::Terminals;
-use foundryd::workspaces::Workspaces;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+use crate::inert_api::inert_api;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -72,41 +70,8 @@ impl Served {
         .unwrap();
         std::fs::write(home.path().join("update.json"), r#"{"ready":"v999.0.0"}"#).unwrap();
 
-        let me = daemon.id;
-        let store = daemon.store.clone();
         let data = home.path().join("data");
-        let terminals = Arc::new(Terminals::new(
-            me,
-            store.clone(),
-            &data,
-            data.join("foundry-holder"),
-        ));
-        let workspaces = Arc::new(Workspaces::new(me, store.clone(), &data, terminals.clone()));
-        let sessions = Arc::new(Sessions::new(
-            me,
-            store.clone(),
-            terminals.clone(),
-            &data,
-            sessions::Config {
-                codex: vec!["codex".into()],
-                agy: vec!["agy".into()],
-                grok: vec!["grok".into()],
-                foundryd: "foundryd".into(),
-                claude: vec!["false".into()],
-                claude_json: data.join(".claude.json"),
-                hook_port: 9,
-                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
-                sandbox: None,
-            },
-        ));
-        let api = Api::new(
-            store,
-            daemon.peers.clone(),
-            terminals,
-            workspaces,
-            sessions,
-            Vec::new(),
-        );
+        let api = inert_api(daemon.id, daemon.store.clone(), daemon.peers.clone(), &data);
         let stops = Arc::new(AtomicUsize::new(0));
         let counting = stops.clone();
         let from_current = stopped.is_some();

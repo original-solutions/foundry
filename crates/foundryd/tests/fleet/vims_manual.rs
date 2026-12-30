@@ -7,19 +7,17 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Project;
-use foundryd::api::{self, Api};
+use foundryd::api;
 use foundryd::clock;
 use foundryd::factory::vims::admission::{AskKind, RoomAsk};
 use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::relay::Relay;
 use foundryd::factory::vims::{FakeVims, Reply, Vims};
-use foundryd::sessions::{self, Sessions};
-use foundryd::terminals::Terminals;
-use foundryd::workspaces::Workspaces;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+use crate::inert_api::inert_api;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -44,43 +42,7 @@ impl Served {
         let me = daemon.id;
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let terminals = Arc::new(Terminals::new(
-            me,
-            daemon.store.clone(),
-            &data,
-            data.join("foundry-holder"),
-        ));
-        let workspaces = Arc::new(Workspaces::new(
-            me,
-            daemon.store.clone(),
-            &data,
-            terminals.clone(),
-        ));
-        let sessions = Arc::new(Sessions::new(
-            me,
-            daemon.store.clone(),
-            terminals.clone(),
-            &data,
-            sessions::Config {
-                codex: vec!["codex".into()],
-                agy: vec!["agy".into()],
-                grok: vec!["grok".into()],
-                foundryd: "foundryd".into(),
-                claude: vec!["false".into()],
-                claude_json: data.join(".claude.json"),
-                hook_port: 9,
-                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
-                sandbox: None,
-            },
-        ));
-        let mut api = Api::new(
-            daemon.store.clone(),
-            daemon.peers.clone(),
-            terminals,
-            workspaces,
-            sessions,
-            Vec::new(),
-        );
+        let mut api = inert_api(me, daemon.store.clone(), daemon.peers.clone(), &data);
         let asker = foundryd::api::factory::room_asker(
             daemon.peers.clone(),
             daemon.coordinator(),
