@@ -3312,7 +3312,7 @@ describe("SettingsProjects: factory config", () => {
       const [first, second] = lines();
       expect(first.textContent).toBe(NOTE);
       expect(second.textContent).toBe(OTHER);
-      expect(first.className).toBe("mt-2 text-xs text-neutral-400");
+      expect(first.className).toBe("mt-2 text-xs text-(--set-muted)");
       expect(first.closest('[role="alert"]')).toBeNull();
       const arbiter = within(block("foundry")).getByText((_, el) => el?.tagName === "P" && /factory\.arbiter/.test(el.textContent ?? ""));
       expect(arbiter.nextElementSibling).toBe(first);

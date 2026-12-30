@@ -12247,41 +12247,55 @@ mod tests {
             }
         }
 
-        fn stale_copy_from_b(
+        fn copy_edited_on_b(
             held: &SharedSettings,
             project: &Project,
             value: ProjectFactory,
         ) -> SharedSettings {
-            let mut older = held.for_protocol(BEFORE_DEFAULTS);
-            if let Some(fleet) = older.factory.as_mut() {
-                fleet.project_defaults = None;
-            }
-            for factory in older.project_factory.values_mut() {
-                factory.follows = Follows::default();
-            }
-            numbered(&older, &edit_of(project, value), id(B))
+            numbered(&stripped(held), &edit_of(project, value), id(B))
+        }
+
+        fn low_then_high(p: &Project) -> [SharedSettings; 2] {
+            let before = held_with(
+                &[(
+                    p.clone(),
+                    factory(&["bot"], true, Priority::Low, priority_only()),
+                )],
+                defaults("bot", true, Priority::Low),
+            );
+            let held = numbered(
+                &before,
+                &set_defaults(defaults("bot", true, Priority::High)),
+                id(A),
+            );
+            [before, held]
+        }
+
+        fn renamed_on_b(before: &SharedSettings, p: &Project) -> SharedSettings {
+            ["one", "two"]
+                .into_iter()
+                .fold(stripped(before), |copy, director| {
+                    let factory = ProjectFactory {
+                        director: director.into(),
+                        ..factory_of(&copy, p)
+                    };
+                    numbered(&copy, &edit_of(p, factory), id(B))
+                })
         }
 
         #[test]
         fn a_copy_from_an_older_machine_with_a_stale_value_leaves_the_flag_on_and_the_value_at_the_default()
          {
             let p = on_github(7, "p");
-            let held = held_with(
-                &[(
-                    p.clone(),
-                    factory(&["bot"], true, Priority::High, priority_only()),
-                )],
-                defaults("bot", true, Priority::High),
-            );
-            let older = stale_copy_from_b(
+            let [before, held] = low_then_high(&p);
+            let (merged, _) = with_copy_among(
                 &held,
-                &p,
-                factory(&["bot"], true, Priority::Low, Follows::default()),
+                BEFORE_DEFAULTS,
+                renamed_on_b(&before, &p),
+                &a_new_b_old(),
             );
-            let speaks =
-                BTreeMap::from([(id(A), PROJECT_DEFAULTS_SINCE), (id(B), BEFORE_DEFAULTS)]);
-            let (merged, _) = with_copy_among(&held, BEFORE_DEFAULTS, older, &speaks);
             assert_eq!(factory_of(&merged, &p).follows, priority_only());
+            assert_eq!(factory_of(&merged, &p).director, "two");
             assert_eq!(defaults_of(&merged), defaults_of(&held));
             let next = normalized(&merged, id(A)).expect("the follower is put back");
             assert_eq!(factory_of(&next, &p).priority, Priority::High);
@@ -12289,25 +12303,141 @@ mod tests {
             assert!(normalized(&next, id(A)).is_none());
         }
 
+        #[test]
+        fn a_value_a_person_changed_on_an_older_machine_that_had_the_current_one_holds() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let was = factory_of(&held, &p);
+            for (changed, follows) in [
+                (
+                    ProjectFactory {
+                        paused: true,
+                        ..was.clone()
+                    },
+                    Follows {
+                        on: false,
+                        ..Follows::ALL
+                    },
+                ),
+                (
+                    ProjectFactory {
+                        logins: vec!["own".into()],
+                        ..was.clone()
+                    },
+                    Follows {
+                        login: false,
+                        ..Follows::ALL
+                    },
+                ),
+                (
+                    ProjectFactory {
+                        priority: Priority::Low,
+                        ..was.clone()
+                    },
+                    Follows {
+                        priority: false,
+                        ..Follows::ALL
+                    },
+                ),
+                (
+                    ProjectFactory {
+                        director: "dora".into(),
+                        ..was.clone()
+                    },
+                    Follows::ALL,
+                ),
+            ] {
+                let wanted = ProjectFactory {
+                    follows,
+                    ..changed.clone()
+                };
+                let theirs = copy_edited_on_b(&held, &p, changed);
+                let (merged, _) =
+                    with_copy_among(&held, BEFORE_DEFAULTS, theirs.clone(), &a_new_b_old());
+                assert_eq!(factory_of(&merged, &p), wanted);
+                assert!(normalized(&merged, id(A)).is_none());
+                let (again, _) = with_copy_among(&merged, BEFORE_DEFAULTS, theirs, &a_new_b_old());
+                assert_eq!(again, merged);
+                for (first, second) in [(&merged, &held), (&held, &merged)] {
+                    let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                    assert_eq!(factory_of(&met, &p), wanted);
+                }
+            }
+        }
+
+        #[test]
+        fn a_project_turned_off_on_an_older_machine_stays_off_beside_a_later_edit_that_did_not_see_it()
+         {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let was = factory_of(&held, &p);
+            let paused = ProjectFactory {
+                paused: true,
+                ..was.clone()
+            };
+            let theirs = copy_edited_on_b(&held, &p, paused);
+            let (off, _) = with_copy_among(&held, BEFORE_DEFAULTS, theirs, &a_new_b_old());
+            let unaware = ["one", "two"].into_iter().fold(held, |copy, director| {
+                let factory = ProjectFactory {
+                    director: director.into(),
+                    ..was.clone()
+                };
+                numbered(&copy, &edit_of(&p, factory), id(9))
+            });
+            for (first, second) in [(&off, &unaware), (&unaware, &off)] {
+                let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                let met = normalized(&met, id(A)).unwrap_or(met);
+                assert!(!factory_of(&met, &p).enabled());
+                assert_eq!(factory_of(&met, &p).director, "two");
+            }
+        }
+
+        #[test]
+        fn a_follower_whose_login_an_older_copy_of_the_same_change_lost_still_follows() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let mut theirs = stripped(&held);
+            theirs
+                .project_factory
+                .get_mut(&p.id)
+                .unwrap()
+                .logins
+                .clear();
+            let (merged, _) = with_copy_among(&held, BEFORE_DEFAULTS, theirs, &a_new_b_old());
+            assert_eq!(factory_of(&merged, &p).follows, Follows::ALL);
+            let settled = normalized(&merged, id(A)).unwrap_or(merged);
+            assert_eq!(factory_of(&settled, &p), factory_of(&held, &p));
+        }
+
+        #[test]
+        fn copies_passed_to_and_from_an_older_machine_keep_their_number_once_seeded() {
+            let held = one_follower(&on_github(7, "p"));
+            let (mut newer, mut older) = (held.clone(), stripped(&held));
+            for exchange in 0..5 {
+                older = stripped(&merge(&older, &stripped(&newer)));
+                newer = with_copy(&newer, BEFORE_DEFAULTS, older.clone());
+                assert_eq!(newer, held, "exchange {exchange}");
+                assert_eq!(older.seq, held.seq, "exchange {exchange}");
+            }
+        }
+
         #[tokio::test]
         async fn the_acting_machine_puts_a_follower_back_when_it_takes_an_older_copy() {
             let p = on_github(7, "p");
             let (_dir, coordinator) = seeded_with(std::slice::from_ref(&p));
+            let mut copies = Vec::new();
             for edit in [
+                set_defaults(defaults("bot", true, Priority::Low)),
+                edit_of(&p, factory(&["bot"], true, Priority::Low, priority_only())),
                 set_defaults(defaults("bot", true, Priority::High)),
-                edit_of(&p, factory(&["bot"], true, Priority::High, priority_only())),
             ] {
                 coordinator
                     .edit_from(None, Instant::now(), EditId::random(), edit)
                     .await
                     .unwrap();
+                copies.push(coordinator.held().await.unwrap());
             }
-            let held = coordinator.held().await.unwrap();
-            let older = stale_copy_from_b(
-                &held,
-                &p,
-                factory(&["bot"], true, Priority::Low, Follows::default()),
-            );
+            let older = renamed_on_b(&copies[1], &p);
             coordinator
                 .take_settings(id(B), BEFORE_DEFAULTS, older)
                 .await
@@ -12315,7 +12445,10 @@ mod tests {
             let after = coordinator.held().await.unwrap();
             assert_eq!(
                 factory_of(&after, &p),
-                factory(&["bot"], true, Priority::High, priority_only())
+                ProjectFactory {
+                    director: "two".into(),
+                    ..factory(&["bot"], true, Priority::High, priority_only())
+                }
             );
             followers_hold_their_defaults(&after);
         }
@@ -13738,7 +13871,7 @@ mod tests {
                             if unsound(project, &value) {
                                 continue;
                             }
-                            let older = stale_copy_from_b(&held, project, value);
+                            let older = copy_edited_on_b(&held, project, value);
                             let speaks = BTreeMap::from([
                                 (id(A), PROJECT_DEFAULTS_SINCE),
                                 (id(B), BEFORE_DEFAULTS),

@@ -12,4 +12,4 @@ This order first served `docs/specs/P2c-vims-host.md`, which refuses turning Vim
 
 ## Code
 
-- `web/src/SettingsProjects.tsx`: `saveOne`
+- `web/src/useProjectsDraft.ts`: `saveOne`

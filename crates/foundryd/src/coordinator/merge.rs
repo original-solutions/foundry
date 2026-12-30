@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    Follows, PoolMode, Priority, ProjectDefaults, ProjectFactory, ProjectQueue, Provider,
+    FactorySettings, Follows, PoolMode, Priority, ProjectDefaults, ProjectFactory, ProjectQueue,
+    Provider,
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
@@ -538,6 +539,8 @@ pub(super) fn with_copy_among(
             |theirs, ours| theirs.follows = ours.follows,
         ));
         copy.own_stamps.clone_from(&held.own_stamps);
+        copy.defaults_stamp = held.defaults_stamp;
+        unfollow_what_was_changed(held, &mut copy);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -680,35 +683,51 @@ pub(super) fn known(settings: &SharedSettings, provider: Provider, entry: &Retur
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
-    let pool = pool_of(held);
-    if let (Some(theirs), Some(pool)) = (copy.factory.as_mut(), pool) {
-        theirs.pool = pool;
-    }
     copy.pool_stamp = held.pool_stamp;
+    keep_in_fleet(held, copy, |theirs, ours| theirs.pool = ours.pool);
+}
+
+fn keep_in_fleet(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    keep: impl Fn(&mut FactorySettings, &FactorySettings),
+) {
+    let Some(live) = held.factory.as_ref() else {
+        return;
+    };
+    if let Some(theirs) = copy.factory.as_mut() {
+        keep(theirs, live);
+    }
     let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
         return;
     };
     for (theirs, ours) in overwritten_sides(held, &SettingKey::Factory, theirs) {
-        let pool = match ours {
-            Some(SettingValue::Factory(ours)) => Some(ours.pool),
-            _ => pool,
+        let ours = match ours {
+            Some(SettingValue::Factory(ours)) => ours,
+            _ => live,
         };
-        if let (Some(SettingValue::Factory(theirs)), Some(pool)) = (theirs, pool) {
-            theirs.pool = pool;
+        if let Some(SettingValue::Factory(theirs)) = theirs {
+            keep(theirs, ours);
         }
     }
 }
 
-fn keep_overwritten_defaults(held: &SharedSettings, copy: &mut SharedSettings) {
-    let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
-        return;
-    };
-    for (theirs, ours) in overwritten_sides(held, &SettingKey::Factory, theirs) {
-        if let Some(SettingValue::Factory(theirs)) = theirs {
-            theirs.project_defaults = match ours {
-                Some(SettingValue::Factory(ours)) => ours.project_defaults.clone(),
-                _ => defaults_of(held).cloned(),
-            };
+fn unfollow_what_was_changed(held: &SharedSettings, copy: &mut SharedSettings) {
+    let seen = family_seen(copy, Family::Factory);
+    for (project, theirs) in &mut copy.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let was = stamp(held, &key);
+        let at = copy.stamps.get(&key).copied().unwrap_or(Stamp::NONE);
+        let Some(ours) = held.project_factory.get(project) else {
+            continue;
+        };
+        if at <= was || !covers(&seen, was) {
+            continue;
+        }
+        let follows = still_followed(ours, theirs);
+        if follows != theirs.follows {
+            theirs.follows = follows;
+            copy.own_stamps.insert(*project, at);
         }
     }
 }
@@ -748,10 +767,10 @@ fn keep_in_factories(
         let at = stamp(copy, &StampKey::Setting(SettingKey::Factory));
         if !taken(SettingKey::Factory, at) {
             refused.insert(SettingKey::Factory);
-        } else if let Some(theirs) = copy.factory.as_mut() {
-            theirs.project_defaults = defaults_of(held).cloned();
         }
-        keep_overwritten_defaults(held, copy);
+        keep_in_fleet(held, copy, |theirs, ours| {
+            theirs.project_defaults.clone_from(&ours.project_defaults);
+        });
     }
     let at = |project: &ProjectId| {
         stamps

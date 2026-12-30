@@ -64,9 +64,9 @@
 //!   through the coordinator as every shared setting is, `200 {settings}`. `project_defaults`, `pool` and `codex` left out keep the held ones. Any other field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
-//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, arbiter}`: the factory
-//!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
-//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `logins`
+//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, director, machines, merge_queue, release_manager, model, effort, follows}`: the factory
+//!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or `low`, and any other value is `422`. It, `model` and `effort` keep the stored one when left out or `null`; an empty `model` or `effort` follows the fleet's, and a refusal can name either in `field`.
+//!   `follows` is any of `{login, on, priority}`: true follows the fleet's default, false keeps the project's own, and a flag left out is kept unless the edit changes that value, which turns it off. `logins`
 //!   is the logins in order (duplicates, compared without case, drop all but the first; `login`,
 //!   one login, is still read from older clients, and sending both is `422`); it may be left out,
 //!   `null` or empty, which names none. Turning a project on is `422` unless
