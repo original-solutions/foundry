@@ -1223,12 +1223,16 @@ fn newest(samples: &[Record<MachineSample>]) -> Vec<Record<MachineSample>> {
 #[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::{MachineHeld, RunId};
-    use foundry_proto::record::{MachineSample, Record};
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::record::{MachineSample, Record, Workspace};
     use foundry_proto::settings::{Limits, Machine};
+    use foundry_proto::state::TerminalState;
+    use std::time::Duration;
 
     use super::*;
     use crate::factory::lifecycle::state::State;
-    use crate::factory::worker::StoreView;
+    use crate::factory::worker::{HostSource, StoreView};
     use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
@@ -1307,6 +1311,42 @@ mod tests {
     fn two() -> (MachineId, MachineId, SharedSettings) {
         let [mac, vps] = [MachineId::random(), MachineId::random()];
         (mac, vps, settings(&[(mac, "mac"), (vps, "vps")]))
+    }
+
+    fn plain() -> MachineHeld {
+        holds(&[LOGIN], false)
+    }
+
+    fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
+        StoreView::builder()
+            .sample(sample(machine, sessions, 0.1))
+            .held(machine, held)
+            .online(machine)
+            .speaks(machine, speaks)
+            .build()
+    }
+
+    fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
+        let (mac, _, settings) = two();
+        let view = one(mac, 0, held, PROTOCOL);
+        (mac, view, settings)
+    }
+
+    struct VimsHost;
+
+    impl HostSource for VimsHost {
+        fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+            Vec::new()
+        }
+        fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> Duration {
+            Duration::ZERO
+        }
     }
 
     #[test]
@@ -3026,17 +3066,6 @@ mod tests {
             }
         }
 
-        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
-            let (mac, _, settings) = two();
-            let view = StoreView::builder()
-                .sample(sample(mac, 0, 0.1))
-                .held(mac, held)
-                .online(mac)
-                .speaks(mac, PROTOCOL)
-                .build();
-            (mac, view, settings)
-        }
-
         #[test]
         fn a_run_a_gate_session_and_a_council_gate_are_refused_with_the_reason() {
             let (mac, view, settings) = one_machine(able(false));
@@ -3202,17 +3231,6 @@ mod tests {
                 }),
                 ..holds(&[LOGIN], true)
             }
-        }
-
-        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
-            let (mac, _, settings) = two();
-            let view = StoreView::builder()
-                .sample(sample(mac, 0, 0.1))
-                .held(mac, held)
-                .online(mac)
-                .speaks(mac, PROTOCOL)
-                .build();
-            (mac, view, settings)
         }
 
         fn reasons_of(held: MachineHeld) -> [Result<Target, Vec<String>>; 3] {
@@ -3382,19 +3400,6 @@ mod tests {
     mod arbiter {
         use super::*;
         use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE};
-
-        fn plain() -> MachineHeld {
-            holds(&[LOGIN], false)
-        }
-
-        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
-            StoreView::builder()
-                .sample(sample(machine, sessions, 0.1))
-                .held(machine, held)
-                .online(machine)
-                .speaks(machine, speaks)
-                .build()
-        }
 
         fn arbiter(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Refused> {
             place_check(
@@ -4185,19 +4190,6 @@ mod tests {
             COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL, SANDBOX_SINCE,
         };
 
-        fn plain() -> MachineHeld {
-            holds(&[LOGIN], false)
-        }
-
-        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
-            StoreView::builder()
-                .sample(sample(machine, sessions, 0.1))
-                .held(machine, held)
-                .online(machine)
-                .speaks(machine, speaks)
-                .build()
-        }
-
         fn seat(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Refused> {
             place_check(
                 view,
@@ -4438,26 +4430,9 @@ mod tests {
 
     mod director {
         use super::*;
-        use crate::factory::worker::{HostSource, HostedView};
+        use crate::factory::worker::HostedView;
         use foundry_proto::factory::HostKind;
-        use foundry_proto::ids::{ProjectId, TerminalId};
         use foundry_proto::messages::{ARBITER_SINCE, DIRECTOR_SINCE, SANDBOX_SINCE};
-        use foundry_proto::record::Workspace;
-        use foundry_proto::state::TerminalState;
-        use std::time::Duration;
-
-        fn plain() -> MachineHeld {
-            holds(&[LOGIN], false)
-        }
-
-        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
-            StoreView::builder()
-                .sample(sample(machine, sessions, 0.1))
-                .held(machine, held)
-                .online(machine)
-                .speaks(machine, speaks)
-                .build()
-        }
 
         fn director(view: &dyn FleetView, settings: &SharedSettings) -> Result<MachineId, Refused> {
             place_check(
@@ -4468,23 +4443,6 @@ mod tests {
                 &|_| 0,
                 &ForGates::default(),
             )
-        }
-
-        struct VimsHost;
-
-        impl HostSource for VimsHost {
-            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
-                Vec::new()
-            }
-            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
-                None
-            }
-            fn online(&self) -> bool {
-                true
-            }
-            fn unreachable_for(&self) -> Duration {
-                Duration::ZERO
-            }
         }
 
         #[test]
@@ -5037,26 +4995,9 @@ mod tests {
 
     mod release_manager {
         use super::*;
-        use crate::factory::worker::{HostSource, HostedView};
+        use crate::factory::worker::HostedView;
         use foundry_proto::factory::HostKind;
-        use foundry_proto::ids::{ProjectId, TerminalId};
         use foundry_proto::messages::{RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
-        use foundry_proto::record::Workspace;
-        use foundry_proto::state::TerminalState;
-        use std::time::Duration;
-
-        fn plain() -> MachineHeld {
-            holds(&[LOGIN], false)
-        }
-
-        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
-            StoreView::builder()
-                .sample(sample(machine, sessions, 0.1))
-                .held(machine, held)
-                .online(machine)
-                .speaks(machine, speaks)
-                .build()
-        }
 
         fn picked(
             view: &dyn FleetView,
@@ -5072,23 +5013,6 @@ mod tests {
                 &ForGates::default(),
             )
             .map_err(|refused| refused.reasons)
-        }
-
-        struct VimsHost;
-
-        impl HostSource for VimsHost {
-            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
-                Vec::new()
-            }
-            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
-                None
-            }
-            fn online(&self) -> bool {
-                true
-            }
-            fn unreachable_for(&self) -> Duration {
-                Duration::ZERO
-            }
         }
 
         #[test]
@@ -5162,13 +5086,9 @@ mod tests {
 
     mod director_thread {
         use super::*;
-        use crate::factory::worker::{HostSource, HostedView};
+        use crate::factory::worker::HostedView;
         use foundry_proto::factory::HostKind;
-        use foundry_proto::ids::{ProjectId, TerminalId};
         use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
-        use foundry_proto::record::Workspace;
-        use foundry_proto::state::TerminalState;
-        use std::time::Duration;
 
         fn fleet(machines: &[(MachineId, u32, u16)]) -> StoreView {
             let mut view = StoreView::builder();
@@ -5195,23 +5115,6 @@ mod tests {
                 &|_| 0,
                 &ForGates::default(),
             )
-        }
-
-        struct VimsHost;
-
-        impl HostSource for VimsHost {
-            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
-                Vec::new()
-            }
-            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
-                None
-            }
-            fn online(&self) -> bool {
-                true
-            }
-            fn unreachable_for(&self) -> Duration {
-                Duration::ZERO
-            }
         }
 
         #[test]
