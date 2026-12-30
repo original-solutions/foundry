@@ -242,6 +242,14 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(kept, { ...a1, machines: ["m3"] })).toBe(false);
   });
 
+  it("tells apart two settings that differ only in their model, their effort or what they follow", () => {
+    for (const own of [{ model: "sonnet" }, { effort: "low" }, { follows: { login: true, on: false, priority: false } }]) {
+      const kept = keepAnswer(undefined, { ...a1, ...own }, a1);
+      expect(stillKept(kept, a1)).toBe(true);
+      expect(stillKept(kept, { ...a1, ...own })).toBe(false);
+    }
+  });
+
   it("keeps the newest answer of a chain while the settings catch up to an answer before it", () => {
     const first = keepAnswer(undefined, a1, s0);
     const second = keepAnswer(first, a2, s0);

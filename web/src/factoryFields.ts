@@ -1,6 +1,6 @@
 import type { FactorySettings, PoolMode } from "./api";
 import type { MachineView } from "./fleet";
-import { CODEX_OPEN, EFFORTS, FACTORY_DEFAULTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { CODEX_OPEN, EFFORTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, MachineHeld, Provider } from "./generated/wire";
 import type { Field } from "./reviewDiff";
 
@@ -71,7 +71,6 @@ export function factoryTexts(s: FactorySettings) {
 }
 export type FactoryTexts = ReturnType<typeof factoryTexts>;
 
-export const factoryDefaults = factoryTexts(FACTORY_DEFAULTS);
 
 export const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
   { value: "ignore", text: "Nothing" },

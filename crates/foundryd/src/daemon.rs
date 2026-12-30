@@ -669,6 +669,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
+    tokio::spawn(crate::coordinator::seed_project_defaults(
+        coordinator.clone(),
+    ));
     {
         let (home, store) = (home.clone(), store.clone());
         tokio::task::spawn_blocking(move || {

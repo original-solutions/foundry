@@ -27953,6 +27953,8 @@ mod overflow {
 
 mod allowed_machines;
 
+mod a_projects_own_model;
+
 mod not_heard_from_the_coordinator;
 
 mod why_a_ready_issue_waits_on_both_hosts;

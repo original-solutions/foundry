@@ -1164,8 +1164,17 @@ fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) 
 
 fn run_settings(world: &World<'_>) -> RunSettings {
     let project = world.project.id;
+    let mut fleet = world.shared.factory.clone().unwrap_or_default();
+    if let Some(own) = world.shared.project_factory.get(&project) {
+        if !own.model.is_empty() {
+            fleet.model.clone_from(&own.model);
+        }
+        if !own.effort.is_empty() {
+            fleet.effort.clone_from(&own.effort);
+        }
+    }
     RunSettings {
-        fleet: world.shared.factory.clone().unwrap_or_default(),
+        fleet,
         // A project on a host is paused by its host setting, where a fleet project is paused by
         // its factory setting.
         project: match world.project.host {

@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = REVIEW_SETTLES_SINCE;
+pub const PROTOCOL: u16 = PROJECT_DEFAULTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -119,6 +119,8 @@ pub const CODEX_BUILDS_SINCE: u16 = 70;
 pub const INSTALL_GROK_SINCE: u16 = 71;
 pub const MULTI_PROVIDER_SEATS_SINCE: u16 = 72;
 pub const REVIEW_SETTLES_SINCE: u16 = 73;
+pub const PROJECT_MODEL_SINCE: u16 = 74;
+pub const PROJECT_DEFAULTS_SINCE: u16 = 75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2333,6 +2335,28 @@ mod review_settles {
     #[test]
     fn settles_sent_to_a_review_are_the_newest_thing_this_build_speaks() {
         assert_eq!(REVIEW_SETTLES_SINCE, MULTI_PROVIDER_SEATS_SINCE + 1);
-        assert_eq!(PROTOCOL, REVIEW_SETTLES_SINCE);
+        const { assert!(PROTOCOL >= REVIEW_SETTLES_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_model {
+    use super::*;
+
+    #[test]
+    fn a_projects_own_model_and_effort_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(PROJECT_MODEL_SINCE, REVIEW_SETTLES_SINCE + 1);
+        const { assert!(PROTOCOL >= PROJECT_MODEL_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_defaults {
+    use super::*;
+
+    #[test]
+    fn the_projects_defaults_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE + 1);
+        assert_eq!(PROTOCOL, PROJECT_DEFAULTS_SINCE);
     }
 }

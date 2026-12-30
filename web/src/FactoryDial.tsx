@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { numberIn, stepped } from "./dial";
 import { Switch } from "./Switch";
 
-export function ClaimBanner({ id, paused, summary, changed, onChange }: { id: string; paused: boolean; summary: string; changed: boolean; onChange: (paused: boolean) => void }) {
+export function ClaimBanner({ id, paused, summary, changed, disabled = false, onChange }: { id: string; paused: boolean; summary: string; changed: boolean; disabled?: boolean; onChange: (paused: boolean) => void }) {
   const on = !paused;
   return (
     <div
@@ -18,7 +18,7 @@ export function ClaimBanner({ id, paused, summary, changed, onChange }: { id: st
       <div className="flex flex-col items-end gap-1.5 max-sm:w-full">
         <span className="flex items-center gap-3">
           <span className={`text-sm font-semibold ${on ? "text-(--set-ok)" : "text-(--set-err)"}`}>{on ? "On" : "Off"}</span>
-          <Switch id={id} label="Claim new issues" tone="status" checked={on} onChange={(claiming) => onChange(!claiming)} />
+          <Switch id={id} label="Claim new issues" tone="status" checked={on} disabled={disabled} onChange={(claiming) => onChange(!claiming)} />
         </span>
         <span className="text-xs text-(--set-dim)">Runs already going carry on</span>
       </div>

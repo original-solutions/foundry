@@ -105,7 +105,7 @@ const GROUPS: { group: FactoryGroup; title: string; sub?: string }[] = [
 export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
   const access = settingAccess("factory", actingCoordinator(machines, here), state.protocols, state.protocol);
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
-  const now = overview && rightNow(overview.projects.map((p) => p.status ?? undefined));
+  const now = overview && rightNow(overview.projects.map((p) => state.factory?.[p.id] ?? p.status ?? undefined));
   return (
     <Page title="Factory" intro="How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.">
       <div className="grid items-start gap-x-10 gap-y-6 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -286,7 +286,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
   return (
     <>
       <div ref={root}>
-        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} onChange={(paused) => set("paused", paused)} />
+        <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={summary} changed={changes.some((c) => c.key === "paused")} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
         <LockedReason reason={access.editable ? undefined : access.reason} />
         {GROUPS.map(({ group, title, sub }) => (
           <Section key={group} title={title} sub={sub} className="mt-9">

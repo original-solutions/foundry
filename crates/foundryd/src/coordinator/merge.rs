@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{PoolMode, ProjectFactory, ProjectQueue, Provider};
+use foundry_proto::factory::{
+    Follows, PoolMode, Priority, ProjectDefaults, ProjectFactory, ProjectQueue, Provider,
+};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -12,6 +14,9 @@ use foundry_proto::settings::{
     StampKey,
 };
 use serde::Serialize;
+
+use crate::factory::github_repo;
+use crate::git_auth::github_page;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -69,6 +74,14 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         next.seen_mut(Family::Queue).insert(me, seq);
     }
     forget_dismissed(held, &mut next, edit, me, seq);
+    let at = Stamp { seq, by: me };
+    let followed = follow_seeded(held, &mut next, at)
+        | follow_new(held, &mut next, edit, at)
+        | normalize(&mut next, at);
+    if followed {
+        *next.seen_mut(Family::Factory) = family_seen(held, Family::Factory);
+        next.seen_mut(Family::Factory).insert(me, seq);
+    }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family().filter(|_| !queue_alone) {
         *next.seen_mut(family) = family_seen(held, family);
@@ -76,6 +89,153 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+pub(crate) fn defaults_of(settings: &SharedSettings) -> Option<&ProjectDefaults> {
+    settings
+        .factory
+        .as_ref()
+        .and_then(|factory| factory.project_defaults.as_ref())
+}
+
+fn put_factory(next: &mut SharedSettings, project: ProjectId, factory: ProjectFactory, at: Stamp) {
+    put(
+        next,
+        &StampKey::Setting(SettingKey::ProjectFactory(project)),
+        Some(Value::Setting(SettingValue::ProjectFactory(factory))),
+        at,
+    );
+}
+
+pub(crate) fn normalize(next: &mut SharedSettings, at: Stamp) -> bool {
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    let changed: Vec<(ProjectId, ProjectFactory)> = next
+        .project_factory
+        .iter()
+        .filter(|(_, factory)| factory.follows.any())
+        .filter_map(|(project, factory)| {
+            let followed = factory.clone().followed(&defaults);
+            (followed != *factory).then_some((*project, followed))
+        })
+        .collect();
+    let any = !changed.is_empty();
+    for (project, factory) in changed {
+        put_factory(next, project, factory, at);
+    }
+    any
+}
+
+pub(crate) fn normalized(held: &SharedSettings, me: MachineId) -> Option<SharedSettings> {
+    let seq = held.seq.saturating_add(1);
+    let mut next = held.clone();
+    if !normalize(&mut next, Stamp { seq, by: me }) {
+        return None;
+    }
+    next.seen_mut(Family::Factory).insert(me, seq);
+    next.seen.insert(me, seq);
+    next.seq = seq;
+    Some(next)
+}
+
+pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
+    let factory_of = |project: &ProjectId| held.project_factory.get(project);
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for project in &held.projects {
+        let Some(factory) = factory_of(&project.id).filter(|factory| factory.enabled()) else {
+            continue;
+        };
+        let mut listed: Vec<&String> = Vec::new();
+        for login in &factory.logins {
+            if listed.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+                continue;
+            }
+            listed.push(login);
+            match counted
+                .iter_mut()
+                .find(|(seen, _)| seen.eq_ignore_ascii_case(login))
+            {
+                Some((_, count)) => *count += 1,
+                None => counted.push((login.clone(), 1)),
+            }
+        }
+    }
+    let most = counted.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    let login = counted
+        .into_iter()
+        .find(|(_, count)| *count == most)
+        .map(|(login, _)| login)
+        .unwrap_or_default();
+    let disabled = held
+        .projects
+        .iter()
+        .filter(|project| !factory_of(&project.id).is_some_and(ProjectFactory::enabled))
+        .count();
+    ProjectDefaults {
+        login,
+        on: disabled * 2 <= held.projects.len(),
+        priority: Priority::Normal,
+    }
+}
+
+fn follow_seeded(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> bool {
+    if defaults_of(held).is_some() {
+        return false;
+    }
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    let mut any = false;
+    for project in next.projects.clone() {
+        let factory = next
+            .project_factory
+            .get(&project.id)
+            .cloned()
+            .unwrap_or_default();
+        let held = factory.follows;
+        let follows = Follows {
+            login: held.login
+                || factory.logins.is_empty()
+                || (factory.logins.len() == 1
+                    && factory.logins[0].eq_ignore_ascii_case(&defaults.login)),
+            on: held.on || factory.enabled() == defaults.on,
+            priority: held.priority || factory.priority == defaults.priority,
+        };
+        if follows == factory.follows {
+            continue;
+        }
+        any = true;
+        put_factory(next, project.id, ProjectFactory { follows, ..factory }, at);
+    }
+    any
+}
+
+fn can_be_on(repo: &str, factory: &ProjectFactory) -> bool {
+    github_page(repo) && github_repo(repo).is_some() && !factory.logins.is_empty()
+}
+
+fn follow_new(held: &SharedSettings, next: &mut SharedSettings, edit: &Edit, at: Stamp) -> bool {
+    let Edit::SetProject { project } = edit else {
+        return false;
+    };
+    if held.project(project.id).is_some() || next.project_factory.contains_key(&project.id) {
+        return false;
+    }
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    let mut factory = ProjectFactory {
+        follows: Follows::ALL,
+        ..ProjectFactory::default()
+    }
+    .followed(&defaults);
+    if factory.on && !can_be_on(&project.repo, &factory) {
+        factory.on = false;
+        factory.follows.on = false;
+    }
+    put_factory(next, project.id, factory, at);
+    true
 }
 
 fn forget_dismissed(
@@ -251,6 +411,38 @@ pub(super) fn with_copy_among(
             |theirs, ours| theirs.machines.clone_from(&ours.machines),
         ));
     }
+    if speak < PROJECT_MODEL_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.model.is_empty() && factory.effort.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            PROJECT_MODEL_SINCE,
+            none_held,
+            |theirs, ours| {
+                theirs.model.clone_from(&ours.model);
+                theirs.effort.clone_from(&ours.effort);
+            },
+        ));
+    }
+    if speak < PROJECT_DEFAULTS_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| !factory.follows.any());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            PROJECT_DEFAULTS_SINCE,
+            none_held,
+            |theirs, ours| theirs.follows = ours.follows,
+        ));
+        keep_defaults(held, &mut copy, speaks);
+    }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
@@ -263,23 +455,70 @@ pub(super) fn with_copy_among(
     keep_keys(held, &mut copy);
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
-        restore_machines(&mut merged, held);
-        restore_machines(&mut merged, &copy);
+        for side in [held, &copy] {
+            restore_dropped(&mut merged, side, speak);
+        }
     }
     (merged, refused)
 }
 
-fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
+fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u16) {
     for (project, factory) in &side.project_factory {
         let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
         let same_change = stamp(merged, &key) == stamp(side, &key);
-        if let Some(kept) = merged.project_factory.get_mut(project)
-            && same_change
-            && kept.machines.is_empty()
-        {
+        let Some(kept) = merged.project_factory.get_mut(project) else {
+            continue;
+        };
+        if !same_change {
+            continue;
+        }
+        if kept.machines.is_empty() {
             kept.machines.clone_from(&factory.machines);
         }
+        if speak < PROJECT_MODEL_SINCE {
+            continue;
+        }
+        if kept.model.is_empty() {
+            kept.model.clone_from(&factory.model);
+        }
+        if kept.effort.is_empty() {
+            kept.effort.clone_from(&factory.effort);
+        }
+        if speak >= PROJECT_DEFAULTS_SINCE && !kept.follows.any() {
+            kept.follows = factory.follows;
+        }
     }
+    let key = StampKey::Setting(SettingKey::Factory);
+    if speak >= PROJECT_DEFAULTS_SINCE
+        && stamp(merged, &key) == stamp(side, &key)
+        && defaults_of(merged).is_none()
+        && let (Some(kept), Some(defaults)) = (merged.factory.as_mut(), defaults_of(side))
+    {
+        kept.project_defaults = Some(defaults.clone());
+    }
+}
+
+fn keep_defaults(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
+) {
+    let key = StampKey::Setting(SettingKey::Factory);
+    let (held_at, at) = (stamp(held, &key), stamp(copy, &key));
+    let older = speaks
+        .get(&at.by)
+        .is_some_and(|speak| *speak < PROJECT_DEFAULTS_SINCE);
+    if at <= held_at || older {
+        if let Some(theirs) = copy.factory.as_mut() {
+            theirs.project_defaults = defaults_of(held).cloned();
+        }
+        return;
+    }
+    if defaults_of(held).is_none() {
+        return;
+    }
+    copy.factory.clone_from(&held.factory);
+    copy.stamps.insert(key, held_at);
 }
 
 fn take_limit(to: &mut Schedule, from: &Schedule) {

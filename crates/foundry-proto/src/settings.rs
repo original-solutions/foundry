@@ -1651,6 +1651,12 @@ pub struct KeptFactory {
     pub priority: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub logins: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub model: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub effort: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub follows: bool,
 }
 
 impl KeptFactory {
@@ -3605,6 +3611,7 @@ pub(crate) mod tests {
 
     pub(crate) fn factory_settings() -> FactorySettings {
         FactorySettings {
+            project_defaults: None,
             codex: None,
             paused: true,
             poll_seconds: 15,
@@ -3674,6 +3681,7 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             FactorySettings {
+                project_defaults: None,
                 codex: None,
                 paused: false,
                 poll_seconds: 30,

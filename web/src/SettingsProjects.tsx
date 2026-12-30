@@ -25,7 +25,7 @@ import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
 import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { actingCoordinator, settingAccess } from "./settingAccess";
+import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
@@ -104,7 +104,7 @@ function heldLogins(held: PageProps["state"]["held"], machines: MachineView[]): 
 
 function commonLogin(factories: ProjectFactory[]): string {
   const counted = new Map<string, number>();
-  for (const f of factories) if (f.logins.length > 0) counted.set(showLogins(f.logins), (counted.get(showLogins(f.logins)) ?? 0) + 1);
+  for (const f of factories.filter(factoryReads)) for (const login of new Set(f.logins)) counted.set(login, (counted.get(login) ?? 0) + 1);
   return [...counted].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
 }
 const keyMergeQueue = (id: string) => `${id}:merge_queue`;
@@ -491,6 +491,8 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const acting = actingCoordinator(machines, here);
   const factoryAccess = settingAccess("factory", acting, state.protocols, state.protocol);
   const hostAccess = settingAccess("host", acting, state.protocols, state.protocol);
+  const modelAccess = settingAccess("project_model", acting, state.protocols, state.protocol);
+  const defaultsAccess = settingAccess("project_defaults", acting, state.protocols, state.protocol);
   const factoryReason = factoryAccess.editable ? undefined : factoryAccess.reason;
   const hostReason = hostAccess.editable ? undefined : hostAccess.reason;
   const client = useQueryClient();
@@ -559,6 +561,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const set = (projectId: string, key: string, value: boolean | string) => {
     if (!factoryAccess.editable && (factoryKeys(projectId).includes(key) || fleetKeys.includes(key))) return;
     if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
+    if (!modelAccess.editable && (key === keyModel(projectId) || key === keyEffort(projectId))) return;
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
     draft.set({ [key]: value });
   };
@@ -573,6 +576,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const saveFleet = async (): Promise<{ landed: Values; refusal?: Refusal }> => {
     if (!changes.some((c) => fleetKeys.includes(c.key))) return { landed: {} };
     if (!factoryAccess.editable) return { landed: {}, refusal: { key: FLEET_MODEL, message: factoryAccess.reason } };
+    if (!defaultsAccess.editable && changes.some((c) => [FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY].includes(c.key))) return { landed: {}, refusal: { key: FLEET_ON, message: defaultsAccess.reason } };
     try {
       const answer = await saveFactorySettings(
         {
@@ -615,6 +619,8 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       const lockedKey = (keys: string[]) => keys.find((key) => key in sent) ?? keys[0];
       if (factoryChanged && !factoryAccess.editable) return { refusal: { key: lockedKey(factoryKeys(p.id)), message: factoryAccess.reason } };
       if (hostChanged && !hostAccess.editable) return { refusal: { key: lockedKey(hostKeys(p.id)), message: hostAccess.reason } };
+      if (touched([keyModel(p.id), keyEffort(p.id)]) && !modelAccess.editable) return { refusal: { key: lockedKey([keyModel(p.id), keyEffort(p.id)]), message: modelAccess.reason } };
+      if (touched(followKeys(p.id)) && !defaultsAccess.editable) return { refusal: { key: keyOn(p.id), message: defaultsAccess.reason } };
       const sendFactory = async (): Promise<boolean> => {
         try {
           outcome.factory = await saveProjectFactory(
@@ -699,6 +705,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const defaults: Defaults = { login: String(values[FLEET_LOGIN]), on: values[FLEET_ON] === true, priority: String(values[FLEET_PRIORITY]) as Priority, model: String(values[FLEET_MODEL]), effort: String(values[FLEET_EFFORT]) };
   const valueOf = (pid: string, setting: Setting, from: Values = values) => String(from[settingKey[setting](pid)]);
   const seeded = fleet.project_defaults !== undefined;
+  const reasonOf = (access: Access) => (access.editable ? undefined : access.reason);
+  const lockOf = (setting: Setting, forAll: boolean): string | undefined =>
+    reasonOf(factoryAccess) ?? (followed(setting) ? (forAll || seeded ? reasonOf(defaultsAccess) : undefined) : forAll ? undefined : reasonOf(modelAccess));
   const equalsDefault = (pid: string, setting: Followed, from: Values) => {
     const value = valueOf(pid, setting, from);
     return (setting === "login" && value === "") || value === String(from === now ? now[fleetKeyOf[setting]] : values[fleetKeyOf[setting]]);
@@ -723,7 +732,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   }, [selected, selectedProject]);
 
   const setDefault = (setting: Setting, next: string) => {
-    if (!factoryAccess.editable) return;
+    if (lockOf(setting, true)) return;
     setFleetRefusal(undefined);
     draft.set({ [fleetKeyOf[setting]]: setting === "on" ? next === "true" : next });
   };
@@ -791,9 +800,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         <ModelPicker
           model={defaults.model}
           onModel={(model) => setDefault("model", model)}
-          disabled={!factoryAccess.editable}
+          disabled={!!lockOf(setting, true)}
           trigger={() => (
-            <button type="button" aria-label={label} title={defaults.model} disabled={!factoryAccess.editable} className={`${defaultPick} ${mark.className}`}>
+            <button type="button" aria-label={label} title={defaults.model} disabled={!!lockOf(setting, true)} className={`${defaultPick} ${mark.className}`}>
               <span className="min-w-0 flex-1 truncate text-left">{defaults.model}</span>
               <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
             </button>
@@ -804,7 +813,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const value = setting === "on" ? String(defaults.on) : String(values[key]);
     return (
       <span {...mark.attributes} className={`relative block ${mark.className}`}>
-        <select aria-label={label} value={value} disabled={!factoryAccess.editable} onChange={(e) => setDefault(setting, e.target.value)} className={`${defaultPick} appearance-none`}>
+        <select aria-label={label} value={value} disabled={!!lockOf(setting, true)} onChange={(e) => setDefault(setting, e.target.value)} className={`${defaultPick} appearance-none`}>
           {options.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -842,9 +851,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         <ModelPicker
           model={v || defaults.model}
           onModel={(next) => set(p.id, key, next)}
-          disabled={!factoryAccess.editable}
+          disabled={!!lockOf(setting, false)}
           trigger={() => (
-            <button type="button" aria-label={label} title={v || defaults.model} disabled={!factoryAccess.editable} className={`${overridePick} flex items-center`}>
+            <button type="button" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)} className={`${overridePick} flex items-center`}>
               <span className="min-w-0 flex-1 truncate text-left">{v || defaults.model}</span>
               <ChevronIcon className="-mr-6 shrink-0" />
             </button>
@@ -854,7 +863,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : setting === "login" ? loginOptions(v) : withValue(EFFORTS, v);
     return (
       <span className="relative block">
-        <select aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!factoryAccess.editable} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} className={`${overridePick} appearance-none`}>
+        <select aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} className={`${overridePick} appearance-none`}>
           {options.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -873,7 +882,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   };
 
   const override = (p: Project, setting: Setting) => {
-    if (!factoryAccess.editable) return;
+    if (lockOf(setting, false)) return;
     if (!followed(setting)) return draft.set({ [settingKey[setting](p.id)]: defaults[setting] });
     if (seeded) return draft.set({ [keyFollows(p.id, setting)]: false });
     setOpened((keys) => new Set(keys).add(settingKey[setting](p.id)));
@@ -881,14 +890,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
 
   const close = (pid: string, settings: readonly Setting[]) => setOpened((keys) => new Set([...keys].filter((key) => !settings.some((setting) => settingKey[setting](pid) === key))));
 
+  const resetLock = (p: Project) => SETTINGS.filter((s) => !followsIn(p.id, s, values)).some((s) => lockOf(s, false));
+
   const toDefault = (p: Project, setting: Setting) => {
-    if (!factoryAccess.editable) return;
+    if (lockOf(setting, false)) return;
     close(p.id, [setting]);
     draft.set(fromDefault(p.id, setting));
   };
 
   const resetAll = (p: Project) => {
-    if (!factoryAccess.editable) return;
+    if (resetLock(p)) return;
     close(p.id, SETTINGS);
     draft.set(Object.assign({}, ...SETTINGS.filter((s) => !followsIn(p.id, s, values)).map((s) => fromDefault(p.id, s))));
   };
@@ -947,7 +958,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const overflow = values[keyVims(p.id)] === true;
     const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
     const idle = status?.idle;
-    const own = SETTINGS.filter((s) => !inherits(p.id, s)).length;
+    const own = saved ? SETTINGS.filter((s) => !inherits(p.id, s)).length : 0;
     const problems = readingOf(p)?.facts.problems.filter((problem) => problem.line && problem.todo.act) ?? [];
     return (
       <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
@@ -957,9 +968,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               <ProjectTag name={p.name} />
               <span className="min-w-0 break-words">{p.name}</span>
             </h3>
-            <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${SETTINGS.length - own} inherited ${SETTINGS.length - own === 1 ? "setting" : "settings"}`}</p>
+            {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${SETTINGS.length - own} inherited ${SETTINGS.length - own === 1 ? "setting" : "settings"}`}</p>}
           </div>
-          <button type="button" disabled={own === 0 || !factoryAccess.editable} onClick={() => resetAll(p)} className="flex h-10 items-center gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50">
+          <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className="flex h-10 items-center gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50">
             Reset all to defaults
             <ResetIcon />
           </button>
@@ -976,7 +987,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ))}
             </div>
           )}
-          {saved && <LockedReason reason={factoryReason} className="mt-3" />}
+          {saved && [...new Set(SETTINGS.map((setting) => lockOf(setting, false)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />)}
           <RemoveRefusal project={p} removal={removal} />
           <RenameRefusal project={p} renaming={renaming} />
           {note && note.key === undefined && !note.vimsLogin && (
@@ -1034,12 +1045,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : overrideControl(p, setting)}</td>
                     <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">
                       {inherited ? (
-                        <button type="button" disabled={!factoryAccess.editable} onClick={() => override(p, setting)} className={sideButton}>
+                        <button type="button" disabled={!!lockOf(setting, false)} onClick={() => override(p, setting)} className={sideButton}>
                           Override
                           <BranchIcon />
                         </button>
                       ) : (
-                        <button type="button" disabled={!factoryAccess.editable} onClick={() => toDefault(p, setting)} className={sideButton}>
+                        <button type="button" disabled={!!lockOf(setting, false)} onClick={() => toDefault(p, setting)} className={sideButton}>
                           Use default
                           <ResetIcon />
                         </button>
@@ -1227,6 +1238,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             </span>
           </div>
           <div className="text-right max-sm:text-left">{storedLogins.length === 0 && loginHint(defaults.login)}</div>
+          {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-2 text-right max-sm:text-left" />)}
           {fleetRefusal && (
             <p role="alert" className="mt-2 text-xs text-(--set-err)">
               {fleetRefusal.message}

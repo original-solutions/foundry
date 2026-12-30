@@ -309,13 +309,13 @@ describe("views and actions in the palette", () => {
 describe("settings in the palette", () => {
   const commands: Command[] = [{ key: "settings-factory", title: "Settings: Factory", group: "Do", about: "Open the Factory page of Settings.", run: () => {} }];
   const settingsFound = settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
-  const withFactory = fleet([workspace(ME, "w1", "poll the factory"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+  const withFactory = fleet([workspace(ME, "w1", "look over the factory"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
   const all = [...destinations(withFactory, commands), ...settingRows(settingsFound)];
 
   it("makes a row for each setting, titled by its label and keyed by where it opens", () => {
     const rows = settingRows(settingsFound);
     expect(rows).toHaveLength(settingsFound.length);
-    expect(rows.find((d) => d.title === "Poll interval")).toMatchObject({ kind: "setting", key: "setting:/settings/factory#poll_seconds", machine: "" });
+    expect(rows.find((d) => d.title === "Look for issues every")).toMatchObject({ kind: "setting", key: "setting:/settings/factory#poll_seconds", machine: "" });
   });
 
   it("keeps them out of the list until something is typed", () => {
@@ -323,13 +323,13 @@ describe("settings in the palette", () => {
   });
 
   it("puts a setting whose label holds the words after the views and actions and before the terminals", () => {
-    expect(search(all, "poll").map((d) => d.title)).toEqual(["Poll interval", "poll the factory / opus", "New shell in poll the factory"]);
+    expect(search(all, "look").map((d) => d.title)).toEqual(["Look for issues every", "look over the factory / opus", "New shell in look over the factory", "Check PRs for feedback every"]);
     expect(search(all, "catch-up").map((d) => d.title)).toEqual(["Catch-up when you come back"]);
   });
 
   it("puts a setting found only by its page or its help after the terminals and shells", () => {
     const titles = search(all, "factory").map((d) => d.title);
-    expect(titles.slice(0, 3)).toEqual(["Settings: Factory", "poll the factory / opus", "New shell in poll the factory"]);
+    expect(titles.slice(0, 3)).toEqual(["Settings: Factory", "look over the factory / opus", "New shell in look over the factory"]);
     expect(titles).toContain("Claim new issues");
     const runs = search(all, "runs").filter((d) => d.kind === "setting").map((d) => d.title);
     expect(runs[0]).toBe("Runs at once");
@@ -340,7 +340,10 @@ describe("settings in the palette", () => {
     const loose = (query: string) => search(all, query).flatMap((d) => (d.kind === "setting" ? [[d.title, d.loose === true]] : []));
     expect(loose("runs")).toContainEqual(["Runs at once", false]);
     expect(loose("runs")).toContainEqual(["Claim new issues", true]);
-    expect(loose("poll")).toEqual([["Poll interval", false]]);
+    expect(loose("look")).toEqual([
+      ["Look for issues every", false],
+      ["Check PRs for feedback every", true],
+    ]);
   });
 
   it("still finds Claim new issues and Run the Director by pause, which each was named for", () => {
@@ -364,7 +367,7 @@ describe("settings in the palette", () => {
       ["bump to 45 / opus", false],
       ["New shell in bump to 45", false],
       ["Runs at once", true],
-      ["Poll interval", true],
+      ["Look for issues every", true],
     ]);
   });
 });

@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview, FactorySettings, FactoryStatus } from "./api";
+import type { FactoryOverview, FactorySettings, FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { factoryKey } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { EFFORTS, MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
@@ -10,7 +10,7 @@ import type { MachineHeld } from "./generated/wire";
 import { SettingsFactory } from "./SettingsFactory";
 import { pickSetting } from "./settingSpots";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
 
@@ -26,10 +26,24 @@ const overview = (over: Partial<FactorySettings> = {}): FactoryOverview => ({ se
 
 const quiet: FactoryStatus = { project: "p1", pass: 4, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null };
 
+const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({ run: `acme__foundry__${n}__1`, title: `run ${n}`, step: "building", machine: ME, gate_retries_used: 0, minutes_used: 5, workspaces: [], sessions: [`s${n}`], holds_slot: true, holds_gate: false, relaunching: false, ...extra });
+const waiting = (issue: number, blocked = false): FactoryWaiting => ({ issue, title: `issue ${issue}`, reason: "ready", run: null, ...(blocked && { blocked_by: [{ repo: "acme/foundry", number: 1 }] }) });
+const busy = (runs: LiveRun[], ready: FactoryWaiting[] = []): FactoryStatus => ({ ...quiet, runs, ready });
+const project = (status: FactoryStatus | null): FactoryOverview["projects"][number] => ({ id: "p1", name: "foundry", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: ME, status });
+
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const control = (label: string) => screen.getAllByLabelText(label).find((el) => el.closest("[data-row]"))! as HTMLInputElement;
 const row = (label: string) => control(label).closest("[data-row]") as HTMLElement;
-const shown = (label: string) => (control(label).tagName === "BUTTON" ? control(label).textContent : control(label).value);
+const claim = () => screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
+const banner = () => claim().closest("[data-land='paused']") as HTMLElement;
+const panel = () => screen.getByRole("complementary", { name: "Right now" });
+const fact = (label: string) => within(panel()).getByText(label).nextElementSibling as HTMLElement;
+const segments = (label: string) => within(control(label)).getAllByRole("radio") as HTMLButtonElement[];
+const shown = (label: string) => {
+  const el = control(label);
+  if (el.getAttribute("role") === "radiogroup") return segments(label).find((r) => r.getAttribute("aria-checked") === "true")?.textContent;
+  return el.tagName === "BUTTON" ? el.textContent : el.value;
+};
 const pickModel = (trigger: HTMLElement, value: string) => {
   fireEvent.click(trigger);
   const popover = within(screen.getByTestId("model-picker-popover"));
@@ -41,13 +55,24 @@ const pickModel = (trigger: HTMLElement, value: string) => {
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: "Enter" });
 };
-const type = (label: string, value: string) => (control(label).tagName === "BUTTON" ? pickModel(control(label), value) : fireEvent.change(control(label), { target: { value } }));
+const type = (label: string, value: string) => {
+  const el = control(label);
+  if (el.getAttribute("role") === "radiogroup") return fireEvent.click(within(el).getByRole("radio", { name: value }));
+  return el.tagName === "BUTTON" ? pickModel(el, value) : fireEvent.change(el, { target: { value } });
+};
 
 async function show(...answers: Response[]) {
   const calls = mockFetch(json(200, overview()), ...answers);
   const view = await renderApp(<SettingsFactory {...pageProps()} />);
   await screen.findByLabelText("Runs at once");
   return { calls, client: view.client as QueryClient };
+}
+
+async function showBusy(status: FactoryStatus, over: Partial<FactorySettings> = {}, live?: FactoryStatus) {
+  mockFetch(json(200, { settings: { ...saved, ...over }, projects: [project(status)] } satisfies FactoryOverview));
+  const state = { ...emptyState, synced: true, ...(live && { factory: { p1: live } }) };
+  await renderApp(<SettingsFactory {...pageProps({ state })} />);
+  await screen.findByLabelText("Runs at once");
 }
 
 const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
@@ -105,11 +130,11 @@ describe("SettingsFactory", () => {
     expect(row("Model").getAttribute("data-changed")).toBeNull();
   });
 
-  it("opens with a read-only Status section ahead of the form, outside the review bar", async () => {
+  it("follows the settings with a read-only Status section, outside the review bar", async () => {
     await show();
     const status = await screen.findByRole("region", { name: "Status" });
     expect(within(status).getByText("No factory status yet.")).toBeDefined();
-    expect(status.compareDocumentPosition(control("Runs at once")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(control("Runs at once")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     type("Runs at once", "4");
     expect(within(bar()!).queryByText(/Status/)).toBeNull();
     expect(status.contains(bar())).toBe(false);
@@ -151,22 +176,42 @@ describe("SettingsFactory", () => {
     expect(shown("Model")).toBe("fable");
   });
 
-  it("says each interval's unit", async () => {
+  it("puts each interval's unit inside its field", async () => {
     await show();
-    expect(row("Feedback seconds").textContent).toContain("seconds");
-    expect(row("Poll seconds").textContent).toContain("seconds");
+    expect(control("Poll seconds").closest("label")?.textContent).toBe("s");
+    expect(control("Feedback minutes").closest("label")?.textContent).toBe("min");
   });
 
-  it("shows Claim new issues as a switch that is on and reads Claiming, and off reading Paused, and a click waits in the bar", async () => {
+  it("says what the page is for, and groups its settings under Runs, When the model pool is spent and Timing", async () => {
     await show();
-    const claim = screen.getByRole("switch", { name: "Claim new issues" });
-    expect((claim as HTMLInputElement).checked).toBe(true);
-    expect(within(row("Claim new issues")).getByText("Claiming")).toBeDefined();
-    fireEvent.click(claim);
-    expect((claim as HTMLInputElement).checked).toBe(false);
-    expect(within(row("Claim new issues")).getByText("Paused")).toBeDefined();
-    expect(within(row("Claim new issues")).queryByText("Claiming")).toBeNull();
+    expect(screen.getByText("How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.")).toBeDefined();
+    const group = (name: string) => screen.getByRole("region", { name });
+    const labels = (name: string) => within(group(name)).getAllByText((_, el) => el?.matches("[data-row] > div:first-child > :first-child") ?? false).map((el) => el.textContent);
+    expect(labels("Runs")).toEqual(["Model", "Effort", "Runs at once", "Gates at once"]);
+    expect(within(group("Runs")).getByText("What each run starts with, and how many run at once")).toBeDefined();
+    expect(labels("When the model pool is spent")).toEqual(["Hold back"]);
+    expect(labels("Timing")).toEqual(["Look for issues every", "Check PRs for feedback every"]);
+  });
+
+  it("opens with a green banner claiming new issues, its switch reading On, and a click turns it red and Off and waits in the bar", async () => {
+    await show();
+    expect(claim().checked).toBe(true);
+    expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
+    expect(within(banner()).getByText("On")).toBeDefined();
+    expect(within(banner()).getByText("Runs already going carry on")).toBeDefined();
+    expect(banner().className).toContain("border-(--set-ok)/50");
+    fireEvent.click(claim());
+    expect(claim().checked).toBe(false);
+    expect(within(banner()).getByText("Not claiming new issues")).toBeDefined();
+    expect(within(banner()).getByText("Off")).toBeDefined();
+    expect(banner().className).toContain("border-(--set-err)/50");
+    expect(banner().getAttribute("data-changed")).toBe("true");
     expect(bar()?.textContent).toContain("Claim new issues on → off");
+  });
+
+  it("says under the banner's title how many runs go and gates check, and how often it looks for issues", async () => {
+    await showBusy(busy([run(1), run(2, { holds_gate: true })]));
+    expect(within(banner()).getByText("2 of 3 runs going · 1 of 2 gates checking · looks for issues every 30 s")).toBeDefined();
   });
 
   it("steps each number with its Lower and Raise buttons, and the step waits in the bar", async () => {
@@ -177,39 +222,49 @@ describe("SettingsFactory", () => {
     expect(control("Max gates").value).toBe("1");
     fireEvent.click(screen.getByRole("button", { name: "Lower Poll seconds" }));
     expect(control("Poll seconds").value).toBe("25");
-    fireEvent.click(screen.getByRole("button", { name: "Raise Feedback seconds" }));
-    expect(control("Feedback seconds").value).toBe("360");
+    fireEvent.click(screen.getByRole("button", { name: "Raise Feedback minutes" }));
+    expect(control("Feedback minutes").value).toBe("6");
     expect(bar()?.textContent).toContain("4 changes");
     expect(bar()?.textContent).toContain("Runs at once 3 → 4");
-    expect(bar()?.textContent).toContain("Feedback interval 300 → 360");
+    expect(bar()?.textContent).toContain("Check PRs for feedback every 5 min → 6 min");
     fireEvent.click(screen.getByRole("button", { name: "Lower Runs at once" }));
     expect(bar()?.textContent).not.toContain("Runs at once");
   });
 
-  it("draws a bar per slot for Runs at once and Gates at once, and marks the slots an edit adds or drops", async () => {
-    await show();
-    const slots = (label: string, kind?: string) => row(label).querySelectorAll(kind ? `[data-slot="${kind}"]` : "[data-slot]").length;
-    expect(slots("Runs at once")).toBe(3);
-    expect(slots("Max gates")).toBe(2);
-    expect(slots("Poll seconds")).toBe(0);
-    type("Runs at once", "5");
-    expect(slots("Runs at once", "kept")).toBe(3);
-    expect(slots("Runs at once", "added")).toBe(2);
-    type("Max gates", "1");
-    expect(slots("Max gates", "kept")).toBe(1);
-    expect(slots("Max gates", "dropped")).toBe(1);
-    type("Max gates", "");
-    expect(slots("Max gates")).toBe(0);
+  it("draws under Runs at once and Gates at once a bar of the slots in use, filled against the number typed", async () => {
+    await showBusy(busy([run(1), run(2, { holds_gate: true })]), { max_runs: 4 });
+    const fill = (label: string) => row(label).querySelector<HTMLElement>("[style]")?.style.width;
+    expect(row("Runs at once").textContent).toContain("2 going now");
+    expect(row("Gates at once").textContent).toContain("1 checking now");
+    expect(fill("Runs at once")).toBe("50%");
+    expect(fill("Gates at once")).toBe("50%");
+    expect(fill("Poll seconds")).toBeUndefined();
+    type("Runs at once", "8");
+    expect(fill("Runs at once")).toBe("25%");
+    type("Runs at once", "1");
+    expect(fill("Runs at once")).toBe("100%");
   });
 
-  it("reads each interval in hours, minutes and seconds as it is typed", async () => {
+  it("says no run or gate starts while its number is 0", async () => {
     await show();
-    expect(row("Poll seconds").textContent).toContain("every 30 s");
-    expect(row("Feedback seconds").textContent).toContain("every 5 min");
-    type("Feedback seconds", "90");
-    expect(row("Feedback seconds").textContent).toContain("every 1 min 30 s");
-    type("Feedback seconds", "");
-    expect(row("Feedback seconds").textContent).not.toContain("every");
+    expect(row("Runs at once").textContent).not.toContain("No run starts");
+    type("Runs at once", "0");
+    expect(row("Runs at once").textContent).toContain("No run starts while this is 0.");
+    type("Max gates", "0");
+    expect(row("Gates at once").textContent).toContain("No gate starts while this is 0.");
+    type("Runs at once", "");
+    expect(row("Runs at once").textContent).not.toContain("No run starts");
+  });
+
+  it("edits Check PRs for feedback every in minutes, and sends it in seconds", async () => {
+    const { calls } = await show(json(200, { settings: { ...saved, feedback_seconds: 600 } }), json(200, overview({ feedback_seconds: 600 })));
+    expect(control("Feedback minutes").value).toBe("5");
+    type("Feedback minutes", "10");
+    expect(within(bar()!).getByText("Check PRs for feedback every 5 min → 10 min")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ feedback_seconds: 600 });
+    expect(control("Feedback minutes").value).toBe("10");
   });
 
   it("lands on a number's field, not on its Lower button", async () => {
@@ -225,7 +280,7 @@ describe("SettingsFactory", () => {
 
   it("counts each number's steps from 0, so the field's arrow keys land on the same multiples of the step as its Lower and Raise buttons", async () => {
     await show();
-    const steps = ["Runs at once", "Max gates", "Poll seconds", "Feedback seconds"].map((name) => {
+    const steps = ["Runs at once", "Max gates", "Poll seconds", "Feedback minutes"].map((name) => {
       const field = screen.getByRole("spinbutton", { name }) as HTMLInputElement;
       return [name, field.min, field.step];
     });
@@ -233,7 +288,7 @@ describe("SettingsFactory", () => {
       ["Runs at once", "0", "1"],
       ["Max gates", "0", "1"],
       ["Poll seconds", "0", "5"],
-      ["Feedback seconds", "0", "60"],
+      ["Feedback minutes", "0", "1"],
     ]);
   });
 
@@ -263,7 +318,7 @@ describe("SettingsFactory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(row("Poll seconds").textContent).toContain(said));
     expect(bar()?.textContent).toContain(said);
-    expect(bar()?.textContent).toContain("Poll interval 30 → 5");
+    expect(bar()?.textContent).toContain("Look for issues every 30 s → 5 s");
     expect(calls.filter((c) => c.method === "POST")).toEqual([
       { url: "/api/factory/settings", method: "POST", body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 5, feedback_seconds: 300, pool: "ignore" } },
     ]);
@@ -278,7 +333,7 @@ describe("SettingsFactory", () => {
     ["Poll seconds", "5", "poll_seconds", "the poll interval is a whole number of seconds from 10 to 60"],
     ["Runs at once", "", "max_runs", "the number of runs at once is a whole number from 0 to 4294967295"],
     ["Max gates", "1.5", "max_gates", "the number of gates at once is a whole number from 0 to 4294967295"],
-    ["Feedback seconds", "", "feedback_seconds", "the feedback interval is a whole number of seconds from 0 to 18446744073709551615"],
+    ["Feedback minutes", "", "feedback_seconds", "the feedback interval is a whole number of seconds from 0 to 18446744073709551615"],
     ["Model", "-x", "model", 'a model is one word that does not start with "-"'],
     ["Effort", "max", "effort", "an effort is one of low, medium, high, xhigh or max"],
   ])("sends %s of %j and shows the daemon's refusal naming %s beside its field", async (label, value, key, message) => {
@@ -308,27 +363,21 @@ describe("SettingsFactory", () => {
   });
 
   describe("Claim new issues, on the shared switch", () => {
-    it("draws its track on in the accent tone while claiming, as Projects' Factory switch does, and off while paused", async () => {
-      await show();
-      const claim = screen.getByRole("switch", { name: "Claim new issues" });
-      const track = () => claim.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
-      expect(track().hasAttribute("data-checked")).toBe(true);
-      expect(track().className).toContain("bg-(--set-accent)/20");
-      fireEvent.click(claim);
-      expect(track().hasAttribute("data-checked")).toBe(false);
-      expect(within(row("Claim new issues")).getByText("Paused")).toBeDefined();
-    });
-
-    it("loads a paused factory off and reading Paused, and turning it on sends paused false", async () => {
+    it("loads a paused factory red and Off, draws its track in the status tone, and turning it on sends paused false", async () => {
       const calls = mockFetch(json(200, overview({ paused: true })), json(200, { settings: saved }), json(200, overview()));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
-      const claim = screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
-      expect(claim.checked).toBe(false);
-      expect(within(row("Claim new issues")).getByText("Paused")).toBeDefined();
-      fireEvent.click(claim);
-      expect(claim.checked).toBe(true);
-      expect(within(row("Claim new issues")).getByText("Claiming")).toBeDefined();
+      const track = () => claim().parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
+      expect(claim().checked).toBe(false);
+      expect(within(banner()).getByText("Not claiming new issues")).toBeDefined();
+      expect(within(banner()).getByText("Off")).toBeDefined();
+      expect(track().hasAttribute("data-checked")).toBe(false);
+      expect(track().className).toContain("bg-(--set-err)/15");
+      fireEvent.click(claim());
+      expect(claim().checked).toBe(true);
+      expect(track().hasAttribute("data-checked")).toBe(true);
+      expect(track().className).toContain("bg-(--set-ok)/20");
+      expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
       expect(bar()?.textContent).toContain("Claim new issues off → on");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
@@ -337,18 +386,18 @@ describe("SettingsFactory", () => {
   });
 
   describe("the pool setting", () => {
-    const POOL = "When the model pool is spent";
+    const POOL = "Hold back";
     const select = () => control(POOL) as unknown as HTMLSelectElement;
 
-    it("offers Claim as usual and Hold back issues without priority:high, and reads settings that name no pool as Claim as usual", async () => {
+    it("offers Nothing and Issues without priority:high under When the model pool is spent, and reads settings that name no pool as Nothing", async () => {
       await show();
       expect(select().tagName).toBe("SELECT");
       expect(Array.from(select().options).map((o) => [o.value, o.textContent])).toEqual([
-        ["ignore", "Claim as usual"],
-        ["defer_bulk", "Hold back issues without priority:high"],
+        ["ignore", "Nothing"],
+        ["defer_bulk", "Issues without priority:high"],
       ]);
       expect(select().value).toBe("ignore");
-      expect(screen.getByRole("combobox", { name: POOL })).toBeDefined();
+      expect(within(screen.getByRole("region", { name: "When the model pool is spent" })).getByRole("combobox", { name: POOL })).toBe(select());
       expect(bar()).toBeNull();
     });
 
@@ -363,7 +412,7 @@ describe("SettingsFactory", () => {
       const { calls } = await show(json(200, { settings: { ...saved, pool: "defer_bulk" } }), json(200, overview({ pool: "defer_bulk" })));
       fireEvent.change(select(), { target: { value: "defer_bulk" } });
       expect(row(POOL).getAttribute("data-changed")).toBe("true");
-      expect(within(bar()!).getByText(`${POOL} Claim as usual → Hold back issues without priority:high`)).toBeDefined();
+      expect(within(bar()!).getByText(`${POOL} Nothing → Issues without priority:high`)).toBeDefined();
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
 
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -378,13 +427,13 @@ describe("SettingsFactory", () => {
       expect(select().value).toBe("defer_bulk");
     });
 
-    it("turns holding back off: Claim as usual joins the bar and Save sends ignore", async () => {
+    it("turns holding back off: Nothing joins the bar and Save sends ignore", async () => {
       const calls = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: saved }), json(200, overview()));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
       fireEvent.change(select(), { target: { value: "ignore" } });
       expect(select().value).toBe("ignore");
-      expect(within(bar()!).getByText(`${POOL} Hold back issues without priority:high → Claim as usual`)).toBeDefined();
+      expect(within(bar()!).getByText(`${POOL} Issues without priority:high → Nothing`)).toBeDefined();
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ pool: "ignore" });
@@ -404,7 +453,7 @@ describe("SettingsFactory", () => {
       expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ pool: "defer_bulk", max_runs: 4 });
     });
 
-    it("puts Claim as usual back on Discard", async () => {
+    it("puts Nothing back on Discard", async () => {
       await show();
       fireEvent.change(select(), { target: { value: "defer_bulk" } });
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
@@ -414,9 +463,7 @@ describe("SettingsFactory", () => {
 
     it("says in its help what holding back does, and that an unread pool holds nothing back", async () => {
       await show();
-      expect(row(POOL).textContent).toContain(
-        "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
-      );
+      expect(row(POOL).textContent).toContain("Leaves matching issues unclaimed while every account is cooling down, or none is enabled. A gateway that can't be read holds nothing back.");
     });
 
     it("shows a refusal from an acting coordinator too old for the pool setting beside Save, and keeps the change", async () => {
@@ -427,7 +474,7 @@ describe("SettingsFactory", () => {
       await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain(said));
       expect(row(POOL).textContent).not.toContain(said);
       expect(select().value).toBe("defer_bulk");
-      expect(bar()?.textContent).toContain(`${POOL} Claim as usual → Hold back issues without priority:high`);
+      expect(bar()?.textContent).toContain(`${POOL} Nothing → Issues without priority:high`);
     });
 
     it("shows the daemon's refusal naming pool beside its field", async () => {
@@ -436,7 +483,7 @@ describe("SettingsFactory", () => {
       fireEvent.change(select(), { target: { value: "defer_bulk" } });
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(row(POOL).textContent).toContain(said));
-      expect(bar()?.textContent).toContain(`${POOL} Claim as usual → Hold back issues without priority:high`);
+      expect(bar()?.textContent).toContain(`${POOL} Nothing → Issues without priority:high`);
       expect(row("Runs at once").textContent).not.toContain(said);
     });
 
@@ -450,7 +497,7 @@ describe("SettingsFactory", () => {
 
   it("takes the poll row's range from the generated limits", async () => {
     await show();
-    expect(row("Poll seconds").textContent).toContain(`from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds`);
+    expect(row("Poll seconds").textContent).toContain(`From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`);
   });
 
   it("says why when the overview cannot be read, with no form and no Loading", async () => {
@@ -459,6 +506,41 @@ describe("SettingsFactory", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory settings: the factory could not be read.");
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.queryByLabelText("Runs at once")).toBeNull();
+  });
+
+  it("says Loading… with no form, and reads every Right now fact as a dash, until the overview arrives", async () => {
+    fakeDaemon({}, new Promise<Response>(() => {}));
+    await renderApp(<SettingsFactory {...pageProps()} />);
+    expect(await screen.findByText("Loading…")).toBeDefined();
+    expect(screen.queryByLabelText("Runs at once")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Claim new issues" })).toBeNull();
+    expect(["Slots", "Building", "Gate", "Waiting"].map((label) => fact(label).textContent)).toEqual(["–", "–", "–", "–"]);
+  });
+
+  describe("Right now", () => {
+    it("counts the slots held, the runs building with their average minutes, the gates of those allowed, and the waiting with the blocked", async () => {
+      await showBusy(busy([run(1, { minutes_used: 40 }), run(2, { minutes_used: 60 }), run(3, { holds_slot: false, holds_gate: true })], [waiting(11), waiting(12), waiting(13, true)]), { max_runs: 4 });
+      expect(fact("Slots").textContent).toBe("2/4");
+      expect(fact("Building").textContent).toBe("2avg 50 min");
+      expect(fact("Gate").textContent).toBe("1of 2 allowed");
+      expect(fact("Waiting").textContent).toBe("2+1 blocked");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+      expect(screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.")).toBeDefined();
+    });
+
+    it("marks Slots amber when every slot is taken, and gives no average or blocked count with none", async () => {
+      await showBusy(busy([run(1, { holds_gate: true }), run(2, { holds_gate: true }), run(3, { holds_gate: true })]));
+      expect(fact("Slots").textContent).toBe("3/3");
+      expect(fact("Slots").firstElementChild?.className).toContain("text-(--set-warn)");
+      expect(fact("Building").textContent).toBe("0");
+      expect(fact("Waiting").textContent).toBe("0");
+    });
+
+    it("reads the live status over the one the overview held", async () => {
+      await showBusy(quiet, {}, busy([run(1)]));
+      expect(fact("Slots").textContent).toBe("1/3");
+      expect(row("Runs at once").textContent).toContain("1 going now");
+    });
   });
 
   it("keeps the change and shows the daemon's refusal beside Save when it names no field", async () => {
@@ -746,19 +828,46 @@ describe("SettingsFactory", () => {
   });
 
   describe("known model and effort pickers", () => {
-    it("says under Model which runs it drives and where manual sessions start", async () => {
+    it("says under Model what a run starts with, and that the Director always uses fable", async () => {
       await show();
-      expect(within(row("Model")).getByText("Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.")).toBeDefined();
+      expect(within(row("Model")).getByText("The model a run's session starts with. The Director always uses fable.")).toBeDefined();
     });
 
-    it("picks the model from the known list, fable included, and the effort from a select", async () => {
+    it("picks the model from the known list, fable included, and the effort from one segment per effort", async () => {
       await show();
       expect(control("Model").tagName).toBe("BUTTON");
       fireEvent.click(control("Model"));
       const models = within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent);
       expect(models).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
-      expect(control("Effort").tagName).toBe("SELECT");
-      expect([...(control("Effort") as unknown as HTMLSelectElement).options].map((o) => o.value)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      expect(control("Effort").getAttribute("role")).toBe("radiogroup");
+      expect(segments("Effort").map((r) => [r.textContent, r.getAttribute("aria-checked")])).toEqual([
+        ["low", "false"],
+        ["medium", "false"],
+        ["high", "true"],
+        ["xhigh", "false"],
+        ["max", "false"],
+      ]);
+      expect(segments("Effort").map((r) => r.tabIndex)).toEqual([-1, -1, 0, -1, -1]);
+    });
+
+    it("moves the effort with the arrow keys, wrapping at either end, and the move waits in the bar", async () => {
+      await show();
+      const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+      segments("Effort")[2].focus();
+      press("ArrowRight");
+      expect(shown("Effort")).toBe("xhigh");
+      expect(document.activeElement?.textContent).toBe("xhigh");
+      press("ArrowDown");
+      press("ArrowRight");
+      expect(shown("Effort")).toBe("low");
+      expect(document.activeElement?.textContent).toBe("low");
+      press("ArrowLeft");
+      expect(shown("Effort")).toBe("max");
+      press("ArrowUp");
+      expect(shown("Effort")).toBe("xhigh");
+      expect(within(bar()!).getByText("Effort high → xhigh")).toBeDefined();
+      press("Tab");
+      expect(shown("Effort")).toBe("xhigh");
     });
 
     it("saves the full id of a version picked from the list", async () => {
@@ -772,15 +881,11 @@ describe("SettingsFactory", () => {
       ]);
     });
 
-    it("draws the Model chevron and the Effort arrow in the theme's muted token, as AI accounts and New session do", async () => {
+    it("draws the Model chevron in the theme's muted token, as AI accounts and New session do", async () => {
       await show();
       const muted = (el: Element | null) => (el?.getAttribute("class") ?? "").split(" ");
       expect(muted(control("Model").querySelector("svg"))).toContain("text-(--set-muted)");
       expect(muted(control("Model").querySelector("svg"))).not.toContain("text-neutral-500");
-      const arrow = control("Effort").nextElementSibling;
-      expect(arrow?.tagName.toLowerCase()).toBe("svg");
-      expect(muted(arrow)).toEqual(expect.arrayContaining(["-ml-6", "mr-2.5", "text-(--set-muted)"]));
-      expect(muted(control("Effort").parentElement)).toContain("py-1");
     });
 
     it("opens a stored model outside the list as Custom with its name filled in", async () => {
@@ -791,12 +896,12 @@ describe("SettingsFactory", () => {
       expect((within(screen.getByTestId("model-picker-popover")).getByRole("textbox", { name: "Custom model" }) as HTMLInputElement).value).toBe("claude-sonnet-5-5[1m]");
     });
 
-    it("shows a stored effort outside the list as its own option, marked", async () => {
+    it("shows a stored effort outside the list as its own segment, after the known ones", async () => {
       mockFetch(json(200, overview({ effort: "hihg" })));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
       expect(shown("Effort")).toBe("hihg");
-      expect(within(row("Effort")).getByRole("option", { name: "hihg (not a known effort)" })).toBeDefined();
+      expect(segments("Effort").map((r) => r.textContent)).toEqual([...EFFORTS, "hihg"]);
     });
 
     it("lists a model change and an effort change as separate rows in the bar", async () => {
@@ -811,65 +916,11 @@ describe("SettingsFactory", () => {
 });
 
 describe("defaults", () => {
-  const useDefault = (label: string) => screen.queryByRole("button", { name: `Use default for ${label}` });
-  const helpOf = (label: string) => within(row(label)).getByText(/^Default: /).parentElement!.textContent!.trim();
-
-  it("ends each field's help with its default, the claims switch reading Claiming", async () => {
+  it("offers no Use default and names no default, even for a field off its default", async () => {
     await show();
-    const ends: [string, string][] = [
-      ["Claim new issues", "Default: Claiming"],
-      ["When the model pool is spent", "Default: Claim as usual"],
-      ["Model", "Default: opus"],
-      ["Effort", "Default: high"],
-      ["Runs at once", "Default: 3"],
-      ["Max gates", "Default: 2"],
-      ["Poll seconds", "Default: 30"],
-      ["Feedback seconds", "Default: 600"],
-    ];
-    for (const [label, end] of ends) expect(helpOf(label).endsWith(end), `${label}: ${helpOf(label)}`).toBe(true);
-    expect(helpOf("Runs at once")).toBe("How many runs build at the same time. Default: 3");
-  });
-
-  it("offers Use default only beside a field whose value differs from its default", async () => {
-    await show();
-    expect(screen.getAllByRole("button", { name: /^Use default/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Use default for Feedback interval"]);
-    expect(useDefault("Feedback interval")?.textContent).toBe("Use default");
-    expect(useDefault("Runs at once")).toBeNull();
-    type("Runs at once", "4");
-    expect(useDefault("Runs at once")).not.toBeNull();
-    type("Runs at once", "03");
-    expect(useDefault("Runs at once")).toBeNull();
-  });
-
-  it("puts the default in the review bar as one change, and sends nothing until Save", async () => {
-    const { calls } = await show(json(200, { settings: { ...saved, feedback_seconds: 600 } }), json(200, overview({ feedback_seconds: 600 })));
-    fireEvent.click(useDefault("Feedback interval")!);
-    expect(bar()?.textContent).toContain("1 change");
-    expect(bar()?.textContent).toContain("Feedback interval 300 → 600");
-    expect(row("Feedback seconds").getAttribute("data-changed")).toBe("true");
-    expect(control("Feedback seconds").value).toBe("600");
-    expect(useDefault("Feedback interval")).toBeNull();
-    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    await waitFor(() => expect(bar()).toBeNull());
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ ...saved, feedback_seconds: 600, pool: "ignore" }]);
-  });
-
-  it("turns claiming back on, puts back the pool, model and effort, each as one change", async () => {
-    mockFetch(json(200, overview({ paused: true, pool: "defer_bulk", model: "sonnet", effort: "max" })));
-    await renderApp(<SettingsFactory {...pageProps()} />);
-    await screen.findByLabelText("Runs at once");
-    fireEvent.click(useDefault("Claim new issues")!);
-    expect(bar()?.textContent).toContain("1 change");
-    expect(bar()?.textContent).toContain("Claim new issues off → on");
-    fireEvent.click(useDefault("When the model pool is spent")!);
-    fireEvent.click(useDefault("Model")!);
-    fireEvent.click(useDefault("Effort")!);
-    expect(bar()?.textContent).toContain("4 changes");
-    expect(within(bar()!).getByText("Model sonnet → opus")).toBeDefined();
-    expect(within(bar()!).getByText("Effort max → high")).toBeDefined();
-    expect(bar()?.textContent).toContain("When the model pool is spent Hold back issues without priority:high → Claim as usual");
-    expect(screen.queryAllByRole("button", { name: /^Use default/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Use default for Feedback interval"]);
+    expect(control("Feedback minutes").value).toBe("5");
+    expect(screen.queryAllByRole("button", { name: /^Use default/ })).toEqual([]);
+    expect(screen.getByRole("region", { name: "Timing" }).textContent).not.toContain("Default:");
   });
 });
 
@@ -885,22 +936,25 @@ describe("SettingsFactory setting access", () => {
     return calls;
   }
 
-  it("disables Claim new issues and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
+  it("disables Claim new issues and says why once, under the banner, when the acting coordinator is too old, and a click sends nothing", async () => {
     const calls = await behind(MIN_PROTOCOL - 1);
-    const claim = screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
-    expect(claim.matches(":disabled")).toBe(true);
-    expect(within(claim.closest("[data-row]") as HTMLElement).getByText(reason)).toBeDefined();
-    fireEvent.click(claim);
+    expect(claim().matches(":disabled")).toBe(true);
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    expect(banner().nextElementSibling?.textContent).toBe(reason);
+    fireEvent.click(claim());
+    expect(claim().checked).toBe(true);
     expect(bar()).toBeNull();
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
-  it("disables the Codex controls too, and a change to one keeps no draft", async () => {
+  it("disables every other control too, and a change to one keeps no draft", async () => {
     open.builds = true;
     const calls = await behind(MIN_PROTOCOL - 1, { codex: { model: "gpt-5.6-sol", effort: "medium" } });
-    for (const [label, value] of [["Codex model", "gpt-other"], ["Codex effort", "low"], ["Build agent", "claude"]] as const) {
+    for (const name of ["Lower Runs at once", "Raise Max gates", "Raise Poll seconds", "Lower Feedback minutes"]) expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
+    expect(segments("Effort").every((r) => r.matches(":disabled"))).toBe(true);
+    expect((control("Model") as unknown as HTMLButtonElement).matches(":disabled")).toBe(true);
+    for (const [label, value] of [["Codex model", "gpt-other"], ["Codex effort", "low"], ["Build agent", "claude"], ["Runs at once", "5"], ["Hold back", "defer_bulk"]] as const) {
       expect(control(label).matches(":disabled")).toBe(true);
-      expect(within(row(label)).getByText(reason)).toBeDefined();
       type(label, value);
       expect(bar()).toBeNull();
     }
@@ -917,8 +971,8 @@ describe("SettingsFactory setting access", () => {
 describe("builds on Codex", () => {
   const HALF = "Choose a Codex model and an effort for builds.";
   const codex = { model: "gpt-5.6-sol", effort: "medium" };
-  const claudeModelHelp = "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
-  const codexModelHelp = "Review and gate sessions run on this model and effort. Builds run on Codex, with the model and effort set for it. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
+  const claudeModelHelp = "The model a run's session starts with. The Director always uses fable.";
+  const codexModelHelp = "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it. The Director always uses fable.";
   const codexEffortHelp = "The effort review and gate sessions start with. A build starts with the Codex effort.";
   const held: Record<string, MachineHeld> = { [ME]: { logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol", efforts: ["low", "medium"] }] }] } };
   const maybe = (label: string) => screen.queryByLabelText(label);
