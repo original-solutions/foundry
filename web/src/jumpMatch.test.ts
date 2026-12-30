@@ -99,7 +99,7 @@ describe("marks", () => {
   ])("gives back the text it was given, with no empty mark: %s", (text, words) => {
     const pieces = marks(text, words);
     expect(pieces.map((p) => p.text).join("")).toBe(text);
-    expect(pieces.filter((p) => p.text === "" || !p.text.isWellFormed())).toEqual([]);
+    expect(pieces.filter((p) => p.text === "" || /\p{Surrogate}/u.test(p.text))).toEqual([]);
   });
 });
 
