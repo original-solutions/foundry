@@ -1804,7 +1804,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("ruling-login", Some(rest)) => {
             let (k, login) = rest.split_once(' ')?;
-            if !is_login(login) {
+            if !is_login(login.strip_suffix("[bot]").unwrap_or(login)) {
                 return None;
             }
             Some(Step::RulingLogin {

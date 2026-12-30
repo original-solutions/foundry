@@ -2670,10 +2670,11 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 6] = [
+const MARKER_PREFIXES: [&str; 7] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
+    "<!-- foundry-arbiter ",
     "<!-- foundry-council",
     "<!-- foundry-merged",
     crate::factory::decision::MARKER_PREFIX,
