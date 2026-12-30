@@ -1186,6 +1186,36 @@ describe("ended gate session row", () => {
   });
 });
 
+describe("the seats of a council review", () => {
+  const LABELS = ["correctness 1", "correctness 2", "shipping risk", "intent 1", "intent 2"];
+  const reviewing = runs(liveRun({ run: RUN, workspaces: ["w1", "g1"], gating: true }));
+  const named = (names: (string | undefined)[], open = true) => [
+    workspace(ME, "w1", "fac/12-1"),
+    workspace(OTHER, "g1", "fac/12-1-g1"),
+    ...names.flatMap((name, i) => [session(OTHER, `c${i}`, "g1", `t-c${i}`, open ? "working" : "finished", { version: 10 + i, name }), terminal(OTHER, `t-c${i}`, "g1", open ? "running" : "exited", { deleted: !open })]),
+  ];
+  const seatsIn = (c: FlowCard) => c.terminals.flatMap((t) => (t.kind === "session" ? [t] : []));
+  const councilOf = (records: AnyRecord[]) => seatsIn(card(build({ records, statuses: reviewing }), RUN)).map((s) => s.council);
+
+  it("carries each seat's own label, and keeps the seats among the run's terminals", () => {
+    const c = card(build({ records: named(LABELS), statuses: reviewing }), RUN);
+    expect(seatsIn(c).map((s) => [s.council, s.seat])).toEqual(LABELS.map((label) => [label, undefined]));
+  });
+
+  it("gives no label to a gate session, named by a person or not", () => {
+    expect(councilOf(named([undefined, "my intent", "correctness check", "gate"]))).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("gives no label to a build session a person named as a seat", () => {
+    expect(councilOf([workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "working", { name: "intent" }), terminal(ME, "t1", "w1")])).toEqual([undefined]);
+  });
+
+  it("carries the label of the last seat to close on the ended row, and none for a gate session", () => {
+    expect(card(build({ records: named(LABELS, false), statuses: reviewing }), RUN).ended).toEqual({ workspace: "g1", state: "finished", model: "opus", council: "intent 2" });
+    expect(card(build({ records: named(["my gate"], false), statuses: reviewing }), RUN).ended).toEqual({ workspace: "g1", state: "finished", model: "opus" });
+  });
+});
+
 describe("order", () => {
   it("orders Need you by urgency, then the lead version, then held runs by id, then alerts in attention order", () => {
     const records = [
