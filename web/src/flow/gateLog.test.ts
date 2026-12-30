@@ -232,6 +232,54 @@ describe("the gate's record", () => {
     expect(reviewing[0].ended).toBe("failed");
   });
 
+  describe("a council of any number of seats", () => {
+    const seats = (...lenses: string[]) => JSON.stringify(lenses.map((lens) => ({ lens, model: "opus", effort: "high" })));
+    const ended = (...ready: [string, boolean][]) => JSON.stringify({ seats: ready.map(([lens, is]) => ({ lens, ready: is })) });
+    const four = ["correctness", "correctness", "shipping_risk", "intent"];
+    const council = (started: string[], end: string) => {
+      const log = [
+        ...local,
+        step(20, `council-requested 1 3 ${HEAD} m3 w1 review-1`),
+        ...started.map((text) => step(21, text)),
+        step(22, "council-started 3"),
+        step(25, `council-ended 3 ${end}`),
+        step(26, `council-saved 1 review review-1 ${HEAD} ${BASE} {"clean":true,"open":[],"closed":[],"settled":[]}`),
+      ];
+      return gateLog(log)[0].parts.find((part) => part.key === "council")?.state;
+    };
+
+    it.each([
+      ["four ready seats", four.map((lens) => [lens, true])],
+      ["four seats, the last not ready", four.map((lens, i) => [lens, i < 3])],
+      ["four seats, the second on correctness not ready", four.map((lens, i) => [lens, i !== 1])],
+      ["three of the four seats", four.slice(1).map((lens) => [lens, true])],
+      ["five seats where four started", [...four, "intent"].map((lens) => [lens, true])],
+    ] as [string, [string, boolean][]][])("decides from the seats the record says it had: %s", (what, ready) => {
+      expect(council([`council-seats review 3 ${seats(...four)}`], ended(...ready))).toBe(what === "four ready seats" ? "passed" : "failed");
+    });
+
+    it("reads one seat as a whole council", () => {
+      expect(council([`council-seats review 3 ${seats("intent")}`], ended(["intent", true]))).toBe("passed");
+    });
+
+    it("needs three seats of a record that does not say how many started", () => {
+      expect(council([], ended(["correctness", true], ["shipping_risk", true], ["intent", true]))).toBe("passed");
+      expect(council([], ended(["correctness", true], ["intent", true]))).toBe("failed");
+      expect(council([], ended(...four.map((lens) => [lens, true] as [string, boolean])))).toBe("failed");
+      expect(council([], ended(["correctness", true], ["correctness", true], ["intent", true]))).toBe("failed");
+    });
+
+    it("takes no count from a shadow council, or from a list it cannot read", () => {
+      const three = ended(["correctness", true], ["shipping_risk", true], ["intent", true]);
+      expect(council([`council-seats shadow 3 ${seats("intent")}`], three)).toBe("passed");
+      expect(council(["council-seats review 3 {"], three)).toBe("passed");
+    });
+
+    it("counts the seats of the review they belong to", () => {
+      expect(council([`council-seats review 3 ${seats(...four)}`, `council-seats review 9 ${seats("intent")}`], ended(...four.map((lens) => [lens, true] as [string, boolean])))).toBe("passed");
+    });
+  });
+
   describe("the steps as the daemon writes them", () => {
     const written = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../generated/gate-steps.json"), "utf8")) as string[];
     const events = written.map((text, i) => step(i, text));

@@ -981,12 +981,15 @@ mod start {
     #[test]
     fn a_seat_runs_on_the_model_its_setting_names() {
         let mut flow = begin(Review::Council);
-        flow.settings.council.shipping_risk = CouncilSeat {
-            agent: None,
-            codex: None,
-            model: Some("sonnet".into()),
-            effort: Some("low".into()),
-        };
+        flow.settings.council = flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::ShippingRisk,
+            CouncilSeat {
+                agent: None,
+                codex: None,
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            },
+        );
         flow.started();
         let starts = flow.starts();
         let seat = starts[0]
@@ -1036,15 +1039,18 @@ mod start {
     }
 
     fn put_a_seat_on_codex(flow: &mut Flow) {
-        flow.settings.council.shipping_risk = CouncilSeat {
-            agent: None,
-            codex: Some(foundry_proto::factory::AgentModel {
-                model: "gpt-5.5-codex".into(),
-                effort: "xhigh".into(),
-            }),
-            model: Some("sonnet".into()),
-            effort: Some("low".into()),
-        };
+        flow.settings.council = flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::ShippingRisk,
+            CouncilSeat {
+                agent: None,
+                codex: Some(foundry_proto::factory::AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }),
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            },
+        );
     }
 
     pub(super) fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
@@ -3058,11 +3064,21 @@ mod seat_agent {
     #[test]
     fn each_seat_starts_on_the_agent_the_model_and_the_effort_its_setting_names() {
         assert_eq!(
-            started_with(CouncilSettings {
-                correctness: agent(Provider::Grok, "grok-4.5", Some("high")),
-                shipping_risk: agent(Provider::Antigravity, "gemini-3.6-flash-high", None),
-                intent: agent(Provider::Antigravity, "gemini-3.6-pro", Some("medium")),
-            }),
+            started_with(
+                CouncilSettings::default()
+                    .with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        agent(Provider::Grok, "grok-4.5", Some("high"))
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        agent(Provider::Antigravity, "gemini-3.6-flash-high", None)
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        agent(Provider::Antigravity, "gemini-3.6-pro", Some("medium"))
+                    )
+            ),
             [
                 (
                     CouncilLens::Correctness,
@@ -3099,7 +3115,10 @@ mod seat_agent {
         ] {
             let mut flow = begin(Review::Council);
             flow.requested();
-            flow.settings.council.intent = agent(Provider::Antigravity, "gemini-3.6-pro", None);
+            flow.settings.council = flow.settings.council.clone().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                agent(Provider::Antigravity, "gemini-3.6-pro", None),
+            );
             its_machine_has(&mut flow, held, Vec::new());
             waits_for(flow.go(), because);
             assert!(flow.starts().is_empty());
@@ -3113,21 +3132,31 @@ mod seat_agent {
     #[test]
     fn a_seat_with_no_agent_starts_on_its_codex_or_on_claude() {
         assert_eq!(
-            started_with(CouncilSettings {
-                correctness: CouncilSeat {
-                    codex: Some(AgentModel {
-                        model: "gpt-5.5".into(),
-                        effort: "xhigh".into(),
-                    }),
-                    ..CouncilSeat::default()
-                },
-                shipping_risk: CouncilSeat {
-                    model: Some("sonnet".into()),
-                    effort: Some("low".into()),
-                    ..CouncilSeat::default()
-                },
-                intent: agent(Provider::Codex, "gpt-5.4", Some("high")),
-            }),
+            started_with(
+                CouncilSettings::default()
+                    .with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        CouncilSeat {
+                            codex: Some(AgentModel {
+                                model: "gpt-5.5".into(),
+                                effort: "xhigh".into(),
+                            }),
+                            ..CouncilSeat::default()
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        CouncilSeat {
+                            model: Some("sonnet".into()),
+                            effort: Some("low".into()),
+                            ..CouncilSeat::default()
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        agent(Provider::Codex, "gpt-5.4", Some("high"))
+                    )
+            ),
             [
                 (
                     CouncilLens::Correctness,
@@ -3149,5 +3178,228 @@ mod seat_agent {
                 ),
             ]
         );
+    }
+}
+
+pub(super) mod council_list {
+    use foundry_proto::settings::LensSeat;
+
+    use super::*;
+
+    pub(in crate::factory::runs::gating::tests) const FIVE: [CouncilLens; 5] = [
+        CouncilLens::Correctness,
+        CouncilLens::Correctness,
+        CouncilLens::Correctness,
+        CouncilLens::ShippingRisk,
+        CouncilLens::Intent,
+    ];
+
+    pub(in crate::factory::runs::gating::tests) fn seated(flow: &mut Flow, lenses: &[CouncilLens]) {
+        flow.settings.council = CouncilSettings::of(
+            lenses
+                .iter()
+                .map(|lens| LensSeat {
+                    lens: *lens,
+                    seat: CouncilSeat::default(),
+                })
+                .collect(),
+        );
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn said(
+        given: Vec<(CouncilLens, CouncilVerdict)>,
+    ) -> CouncilReviewRead {
+        let CouncilReviewRead::Done(done) = passed() else {
+            panic!("not done");
+        };
+        let clean_pass = given.iter().all(|(_, verdict)| verdict.ready);
+        CouncilReviewRead::Done(CouncilDone {
+            seats: given
+                .into_iter()
+                .map(|(lens, verdict)| CouncilSeatDone {
+                    lens,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    turn_one: "said".into(),
+                    turn_two: None,
+                    verdicts: vec![verdict],
+                })
+                .collect(),
+            clean_pass,
+            ..done
+        })
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn all_ready(
+        lenses: &[CouncilLens],
+    ) -> CouncilReviewRead {
+        said(
+            lenses
+                .iter()
+                .map(|lens| (*lens, verdict(true, Vec::new(), &[])))
+                .collect(),
+        )
+    }
+
+    fn five() -> Flow {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &FIVE);
+        flow
+    }
+
+    #[test]
+    fn a_council_starts_every_seat_of_the_list_in_order_and_records_them() {
+        let mut flow = five();
+        flow.started();
+        let start = flow.starts().remove(0);
+        let lenses: Vec<CouncilLens> = start.seats.iter().map(|seat| seat.lens).collect();
+        assert_eq!(lenses, FIVE);
+        let recorded = Step::CouncilSeats {
+            kind: CouncilKind::Review,
+            k: 2,
+            seats: start.seats,
+        }
+        .to_string();
+        assert_eq!(flow.count(&recorded), 1);
+        assert!(flow.at("council-seats review 2 ") < flow.at("council-started 2"));
+    }
+
+    #[test]
+    fn five_ready_seats_pass() {
+        let mut flow = five();
+        let step = flow.reviewed(all_ready(&FIVE));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn five_seats_do_not_pass_when_only_the_fifth_says_no() {
+        let lenses = [
+            CouncilLens::ShippingRisk,
+            CouncilLens::Intent,
+            CouncilLens::Correctness,
+            CouncilLens::Correctness,
+            CouncilLens::Correctness,
+        ];
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &lenses);
+        let mut given: Vec<_> = lenses
+            .iter()
+            .map(|lens| (*lens, verdict(true, Vec::new(), &[])))
+            .collect();
+        given[4].1 = verdict(false, vec![found("c1", "the last fault")], &[]);
+        let step = flow.reviewed(said(given));
+        assert!(
+            matches!(step, GateStep::SentBack { .. }),
+            "{step:?} {:#?}",
+            flow.steps()
+        );
+        assert!(!flow.has("gate-ready-marked "));
+        let comment = flow.comments().join("\n");
+        assert!(comment.contains("correctness 3"), "{comment}");
+    }
+
+    #[test]
+    fn five_seats_where_one_gives_no_verdict_could_not_run() {
+        let mut flow = five();
+        let CouncilReviewRead::Done(mut done) = all_ready(&FIVE) else {
+            panic!("not done");
+        };
+        done.seats[2].verdicts.clear();
+        flow.reviewed(CouncilReviewRead::Done(done));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        assert!(!flow.has("gate-ready-marked "));
+    }
+
+    #[test]
+    fn four_answers_from_five_started_seats_could_not_run() {
+        let mut flow = five();
+        flow.reviewed(all_ready(&FIVE[1..]));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        assert!(!flow.has("gate-ready-marked "));
+    }
+
+    #[test]
+    fn seats_changed_in_settings_while_a_review_runs_change_nothing_for_it() {
+        for after in [&FIVE[..1], &[CouncilLens::Intent; 9][..]] {
+            let mut flow = five();
+            flow.started();
+            seated(&mut flow, after);
+            flow.rig.worker.on_council_state(Ok(all_ready(&FIVE)));
+            let step = flow.go();
+            assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+
+            let mut flow = five();
+            flow.started();
+            seated(&mut flow, after);
+            flow.rig.worker.on_council_state(Ok(all_ready(after)));
+            flow.go();
+            assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        }
+    }
+
+    #[test]
+    fn a_review_whose_record_keeps_no_seats_needs_one_seat_per_lens() {
+        let started_before = |read: CouncilReviewRead| {
+            let mut flow = five();
+            flow.requested();
+            assert!(!flow.has("council-seats "), "{:#?}", flow.steps());
+            let k = flow.last_k();
+            let base = Step::CouncilBase {
+                k,
+                base: "b".repeat(40),
+            };
+            for step in [base, Step::CouncilStarted { k }] {
+                flow.rig
+                    .ledger
+                    .write(
+                        &flow.run,
+                        &Event::StepChanged {
+                            step: step.to_string(),
+                        },
+                        &Cause::new(CauseStep::Advance, "council-started"),
+                    )
+                    .unwrap();
+            }
+            flow.rig.worker.on_council_state(Ok(read));
+            let step = flow.go();
+            assert!(!flow.has("council-seats "), "{:#?}", flow.steps());
+            (step, flow.could_not())
+        };
+        let (step, could_not) = started_before(passed());
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(could_not.is_empty());
+        for given in [&CouncilLens::ALL[..2], &FIVE] {
+            let (_, could_not) = started_before(all_ready(given));
+            assert_eq!(could_not, ["a council seat gave no verdict"], "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_sent_again_after_the_list_changed_sends_the_seats_first_sent() {
+        let mut flow = five();
+        flow.started();
+        seated(&mut flow, &FIVE[..1]);
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Waits {
+                reason: "no room".into(),
+            }));
+        flow.rig
+            .clock
+            .advance(crate::factory::runs::gating::COUNCIL_START_EVERY);
+        flow.go();
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(starts[1].seats, starts[0].seats);
+        assert_eq!(flow.count("council-seats "), 1);
+    }
+
+    #[test]
+    fn a_council_that_leaves_a_lens_out_passes() {
+        let lenses = [CouncilLens::Correctness, CouncilLens::Correctness];
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &lenses);
+        let step = flow.reviewed(all_ready(&lenses));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
     }
 }

@@ -60,10 +60,7 @@ fn set(settings: CouncilSettings) -> Edit {
 }
 
 fn one(seat: CouncilSeat) -> CouncilSettings {
-    CouncilSettings {
-        intent: seat,
-        ..CouncilSettings::default()
-    }
+    CouncilSettings::default().with(foundry_proto::settings::CouncilLens::Intent, seat)
 }
 
 fn stored(council: CouncilSettings) -> SharedSettings {
@@ -75,17 +72,15 @@ fn setting() -> Vec<(Edit, &'static str)> {
         (set(one(grok())), "Grok"),
         (set(one(antigravity())), "Antigravity"),
         (
-            set(CouncilSettings {
-                correctness: grok(),
-                ..CouncilSettings::default()
-            }),
+            set(CouncilSettings::default()
+                .with(foundry_proto::settings::CouncilLens::Correctness, grok())),
             "Grok",
         ),
         (
-            set(CouncilSettings {
-                shipping_risk: antigravity(),
-                ..one(codex())
-            }),
+            set(one(codex()).with(
+                foundry_proto::settings::CouncilLens::ShippingRisk,
+                antigravity(),
+            )),
             "Antigravity",
         ),
     ]
@@ -95,10 +90,7 @@ fn changing() -> Vec<Edit> {
     vec![
         set(one(on(Provider::Grok, "grok-4.6", Some("high")))),
         set(one(on(Provider::Grok, "grok-4.5", Some("low")))),
-        set(CouncilSettings {
-            correctness: grok(),
-            ..one(grok())
-        }),
+        set(one(grok()).with(foundry_proto::settings::CouncilLens::Correctness, grok())),
     ]
 }
 
@@ -150,10 +142,9 @@ async fn a_seats_agent_is_not_changed_while_a_machine_cannot_run_that_seat() {
 #[tokio::test]
 async fn clearing_a_seats_agent_and_saving_what_is_stored_are_taken_in_every_fleet() {
     for held in [one(grok()), one(antigravity())] {
-        let kept = set(CouncilSettings {
-            correctness: claude(),
-            ..held.clone()
-        });
+        let kept = set(held
+            .clone()
+            .with(foundry_proto::settings::CouncilLens::Correctness, claude()));
         for other in [Some(BELOW_AGENTS), Some(BELOW), None] {
             for edit in clearing().into_iter().chain([kept.clone()]) {
                 let (_dir, coordinator) = acting_here(stored(held.clone()), other);
@@ -167,10 +158,7 @@ async fn clearing_a_seats_agent_and_saving_what_is_stored_are_taken_in_every_fle
 async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read() {
     let settings = stored(one(grok()));
     let (_dir, coordinator) = acting_here(settings.clone(), None);
-    let kept = set(CouncilSettings {
-        correctness: claude(),
-        ..one(grok())
-    });
+    let kept = set(one(grok()).with(foundry_proto::settings::CouncilLens::Correctness, claude()));
     let edits = setting()
         .into_iter()
         .chain(changing().into_iter().map(|edit| (edit, "Grok")))
@@ -204,14 +192,11 @@ async fn a_machine_below_is_not_listed_while_a_seat_has_an_agent() {
     for council in [
         one(grok()),
         one(antigravity()),
-        CouncilSettings {
-            correctness: antigravity(),
-            ..CouncilSettings::default()
-        },
-        CouncilSettings {
-            shipping_risk: grok(),
-            ..one(codex())
-        },
+        CouncilSettings::default().with(
+            foundry_proto::settings::CouncilLens::Correctness,
+            antigravity(),
+        ),
+        one(codex()).with(foundry_proto::settings::CouncilLens::ShippingRisk, grok()),
     ] {
         for protocol in [Some(BELOW_AGENTS), Some(CODEX_SEATS_SINCE), None] {
             let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
@@ -222,4 +207,134 @@ async fn a_machine_below_is_not_listed_while_a_seat_has_an_agent() {
     }
     let (_dir, coordinator) = acting_here(stored(one(claude())), Some(BELOW));
     assert!(lists(&coordinator, Some(BELOW)).await);
+}
+
+mod council_list {
+    use foundry_proto::messages::COUNCIL_LIST_SINCE;
+    use foundry_proto::settings::{CouncilLens, LensSeat};
+
+    use super::*;
+
+    const LIST: &str = "a council that is not one seat per lens";
+    const BELOW_LIST: u16 = COUNCIL_LIST_SINCE - 1;
+
+    fn seats(of: &[(CouncilLens, CouncilSeat)]) -> CouncilSettings {
+        CouncilSettings::of(
+            of.iter()
+                .map(|(lens, seat)| LensSeat {
+                    lens: *lens,
+                    seat: seat.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    fn two_on_correctness(second: CouncilSeat) -> CouncilSettings {
+        seats(&[
+            (CouncilLens::Correctness, claude()),
+            (CouncilLens::Correctness, second),
+            (CouncilLens::ShippingRisk, claude()),
+            (CouncilLens::Intent, claude()),
+        ])
+    }
+
+    fn lists_of_seats() -> Vec<CouncilSettings> {
+        vec![
+            two_on_correctness(claude()),
+            seats(&[(CouncilLens::Intent, claude())]),
+            seats(&[
+                (CouncilLens::Correctness, claude()),
+                (CouncilLens::Correctness, claude()),
+                (CouncilLens::Intent, claude()),
+            ]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_list_is_refused_while_a_machine_is_below_it_and_taken_once_none_is() {
+        for council in lists_of_seats() {
+            let edit = set(council);
+            for (other, sentence) in [
+                (Some(BELOW_LIST), older(LIST)),
+                (Some(BELOW), older(LIST)),
+                (None, not_known(LIST)),
+            ] {
+                let (_dir, coordinator) = acting_here(stored(CouncilSettings::default()), other);
+                let before = coordinator.held().await.unwrap();
+                for from in [None, Some(id(B))] {
+                    let answer = said(made(&coordinator, from, edit.clone()).await);
+                    assert_eq!(answer, sentence, "{edit:?}");
+                }
+                assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+            let (_dir, coordinator) =
+                acting_here(stored(CouncilSettings::default()), Some(COUNCIL_LIST_SINCE));
+            made(&coordinator, None, edit.clone()).await.unwrap();
+            assert_eq!(set(coordinator.held().await.unwrap().council), edit);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_seat_per_lens_is_taken_in_every_fleet_whatever_is_stored() {
+        for held in [
+            CouncilSettings::default(),
+            two_on_correctness(claude()),
+            seats(&[(CouncilLens::Intent, claude())]),
+        ] {
+            for other in [Some(BELOW_LIST), Some(BELOW), None] {
+                for edit in clearing() {
+                    let (_dir, coordinator) = acting_here(stored(held.clone()), other);
+                    made(&coordinator, None, edit).await.unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_is_not_passed_to_a_machine_below_it() {
+        for council in lists_of_seats() {
+            let edit = set(council.clone());
+            let settings = stored(council);
+            let (_dir, coordinator) = acting_here(settings.clone(), None);
+            let held = Held::of(&settings, &edit);
+            lock(&coordinator.speaks).insert(id(B), BELOW_LIST);
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, held),
+                Some(BELOW_LIST),
+                "{edit:?}"
+            );
+            let error = coordinator.held_back(&edit, id(B), BELOW_LIST, false, held);
+            assert_eq!(said(Err(error)), older(LIST), "{edit:?}");
+            lock(&coordinator.speaks).insert(id(B), COUNCIL_LIST_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_machine_below_is_not_listed_while_the_stored_list_is_not_one_seat_per_lens() {
+        for council in lists_of_seats() {
+            for protocol in [Some(BELOW_LIST), Some(MULTI_PROVIDER_SEATS_SINCE), None] {
+                let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
+                assert!(!lists(&coordinator, protocol).await, "{council:?}");
+            }
+            let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
+            assert!(lists(&coordinator, Some(COUNCIL_LIST_SINCE)).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_second_seat_of_a_lens_is_held_to_the_rules_of_its_agent() {
+        for (seat, agent) in [(grok(), "Grok"), (antigravity(), "Antigravity")] {
+            let edit = set(two_on_correctness(seat));
+            let (_dir, coordinator) = acting_here(
+                stored(two_on_correctness(claude())),
+                Some(CODEX_SEATS_SINCE),
+            );
+            assert_eq!(said(made(&coordinator, None, edit).await), older(agent));
+        }
+        let edit = set(two_on_correctness(codex()));
+        let (_dir, coordinator) = acting_here(stored(two_on_correctness(claude())), Some(BELOW));
+        let answer = said(made(&coordinator, None, edit).await);
+        assert!(answer.contains("Codex"), "{answer}");
+    }
 }
