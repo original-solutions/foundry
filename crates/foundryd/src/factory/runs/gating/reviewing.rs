@@ -32,8 +32,8 @@ use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, question, ruling, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart,
-    FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CouncilDone, CouncilFindingGiven, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone,
+    CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;
@@ -908,7 +908,7 @@ impl Gate<'_, '_> {
         else {
             return could_not("the council's base commit is not on record");
         };
-        let Some((seats, verdicts)) = self.ctx.council_said(done.seats)? else {
+        let Some(said) = self.ctx.council_said(done.seats)? else {
             return could_not(SEAT_SILENT);
         };
         let record = match self.council_record() {
@@ -924,7 +924,7 @@ impl Gate<'_, '_> {
         let ended = Step::council_ended(
             req.k,
             CouncilEnd {
-                seats,
+                seats: said.seats,
                 clean: done.clean_pass,
                 diff_facts: done.diff_facts,
                 diff_facts_failed: done.diff_facts_failed,
@@ -940,10 +940,11 @@ impl Gate<'_, '_> {
             review: council.review,
             head: req.sha.clone(),
             base: council.base.clone(),
-            given_open: record.open(),
+            given_open: record.open_before_settles(),
             next_free: done.next_free,
             passed_in_turn_one: done.clean_pass,
-            seats: verdicts,
+            turn_one: said.turn_one,
+            seats: said.verdicts,
         };
         for step in council::complete(&record, &completed) {
             let label = match step {
@@ -1981,7 +1982,11 @@ impl Gate<'_, '_> {
     }
 }
 
-pub(in crate::factory::runs) type SeatsSaid = (Vec<CouncilSeatEnd>, Vec<council::Verdict>);
+pub(in crate::factory::runs) struct SeatsSaid {
+    pub seats: Vec<CouncilSeatEnd>,
+    pub turn_one: Vec<council::Finding>,
+    pub verdicts: Vec<council::Verdict>,
+}
 
 pub(in crate::factory::runs) struct Reviewed {
     pub k: u32,
@@ -2138,12 +2143,23 @@ impl RunContext<'_> {
         &self,
         done: Vec<CouncilSeatDone>,
     ) -> Result<Option<SeatsSaid>, RunError> {
+        let finding = |found: CouncilFindingGiven| -> Result<council::Finding, RunError> {
+            Ok(council::Finding {
+                id: council::FindingId::Known(found.id),
+                site: council::site_of(found.site.as_ref()),
+                text: self.hidden(&found.text, REVIEW_VERDICT)?,
+            })
+        };
         let mut seats = Vec::new();
+        let mut turn_one = Vec::new();
         let mut verdicts = Vec::new();
-        for seat in done {
-            let Some(last) = seat.verdicts.into_iter().last() else {
+        for mut seat in done {
+            let Some(last) = seat.verdicts.pop() else {
                 return Ok(None);
             };
+            for found in seat.verdicts.into_iter().flat_map(|said| said.findings) {
+                turn_one.push(finding(found)?);
+            }
             seats.push(CouncilSeatEnd {
                 lens: seat.lens,
                 model: seat.model,
@@ -2159,18 +2175,16 @@ impl RunContext<'_> {
                 findings: last
                     .findings
                     .into_iter()
-                    .map(|found| {
-                        Ok(council::Finding {
-                            id: council::FindingId::Known(found.id),
-                            site: council::site_of(found.site.as_ref()),
-                            text: self.hidden(&found.text, REVIEW_VERDICT)?,
-                        })
-                    })
+                    .map(finding)
                     .collect::<Result<_, RunError>>()?,
                 still_open: last.still_open,
             });
         }
-        Ok(Some((seats, verdicts)))
+        Ok(Some(SeatsSaid {
+            seats,
+            turn_one,
+            verdicts,
+        }))
     }
 }
 

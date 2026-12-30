@@ -656,6 +656,7 @@ pub struct Record {
     kind: CouncilKind,
     held: BTreeMap<u64, Held>,
     settled: Vec<Settle>,
+    before_settle: BTreeMap<u64, State>,
 }
 
 pub(super) fn site_of(site: Option<&CouncilSite>) -> Site {
@@ -686,6 +687,7 @@ impl Record {
             kind,
             held: BTreeMap::new(),
             settled: Vec::new(),
+            before_settle: BTreeMap::new(),
         }
     }
 
@@ -800,6 +802,18 @@ impl Record {
         self.in_state(State::Closed)
     }
 
+    pub fn open_before_settles(&self) -> Vec<String> {
+        self.held
+            .iter()
+            .filter(|(n, held)| self.state_before_settles(**n, held) == State::Open)
+            .map(|(_, held)| held.id.clone())
+            .collect()
+    }
+
+    fn state_before_settles(&self, n: u64, held: &Held) -> State {
+        self.before_settle.get(&n).copied().unwrap_or(held.state)
+    }
+
     fn in_state(&self, state: State) -> Vec<String> {
         self.held
             .values()
@@ -834,9 +848,10 @@ impl Record {
     pub fn settle(&mut self, settles: Vec<Settle>) {
         for settle in settles {
             let fresh = council_number(&settle.id)
-                .and_then(|n| self.held.get_mut(&n))
-                .filter(|held| held.state != State::Settled);
-            if let Some(held) = fresh {
+                .and_then(|n| self.held.get_mut(&n).map(|held| (n, held)))
+                .filter(|(_, held)| held.state != State::Settled);
+            if let Some((n, held)) = fresh {
+                self.before_settle.insert(n, held.state);
                 held.state = State::Settled;
                 self.settled.push(settle);
             }
@@ -885,26 +900,37 @@ pub struct Completed {
     pub given_open: Vec<String>,
     pub next_free: u64,
     pub passed_in_turn_one: bool,
+    pub turn_one: Vec<Finding>,
     pub seats: Vec<Verdict>,
 }
 
+fn known(found: &Finding) -> Option<(u64, &Finding)> {
+    match &found.id {
+        FindingId::Known(id) => council_number(id).map(|n| (n, found)),
+        FindingId::New => None,
+    }
+}
+
 fn said_under_a_closed_id<'a>(record: &Record, review: &'a Completed) -> Vec<(u64, &'a Finding)> {
-    let named: Vec<(u64, &Finding)> = review
+    let mut named: Vec<(u64, &Finding)> = review
         .seats
         .iter()
         .flat_map(|verdict| &verdict.findings)
-        .filter_map(|found| match &found.id {
-            FindingId::Known(id) => council_number(id).map(|n| (n, found)),
-            FindingId::New => None,
-        })
+        .filter_map(known)
         .collect();
+    let mut kept: BTreeSet<u64> = named.iter().map(|(n, _)| *n).collect();
+    let listed = review.seats.iter().flat_map(|verdict| &verdict.still_open);
+    kept.extend(listed.flatten().filter_map(|id| council_number(id)));
+    let earlier = review.turn_one.iter().filter_map(known);
+    named.extend(earlier.filter(|(n, _)| kept.contains(n)));
     let after_named = named.iter().map(|(n, _)| n + 1).max().unwrap_or(1);
     let first = review.next_free.max(after_named);
     let mut next = first;
     let mut said: BTreeMap<u64, &Finding> = BTreeMap::new();
     for (n, found) in named {
         let adds = record.held.get(&n).is_some_and(|held| {
-            matches!(held.state, State::Open | State::Closed)
+            let before = record.state_before_settles(n, held);
+            matches!(before, State::Open | State::Closed)
                 && !review.given_open.contains(&held.id)
                 && (held.site != found.site || held.text != found.text)
         });
@@ -2976,6 +3002,7 @@ mod tests {
                     given_open: first.open(),
                     next_free: first.next_free(),
                     passed_in_turn_one: false,
+                    turn_one: Vec::new(),
                     seats: turn,
                 },
             );
@@ -3010,6 +3037,7 @@ mod tests {
                     given_open: second.open(),
                     next_free: second.next_free(),
                     passed_in_turn_one: false,
+                    turn_one: Vec::new(),
                     seats: turn,
                 },
             );
@@ -3095,6 +3123,7 @@ mod tests {
                     given_open: record.open(),
                     next_free: record.next_free(),
                     passed_in_turn_one: true,
+                    turn_one: Vec::new(),
                     seats: vec![verdict(Vec::new(), Some(&[]))],
                 },
             );
@@ -3146,6 +3175,7 @@ mod tests {
                 given_open: Vec::new(),
                 next_free: 1,
                 passed_in_turn_one,
+                turn_one: Vec::new(),
                 seats,
             }
         }
@@ -3464,6 +3494,7 @@ mod tests {
                         given_open: record.open(),
                         next_free: record.next_free(),
                         passed_in_turn_one: false,
+                        turn_one: Vec::new(),
                         seats: vec![quiet.clone(), seat, quiet],
                     },
                 );
@@ -3499,6 +3530,7 @@ mod tests {
                 given_open: owned(&["c1", "c2"]),
                 next_free: record.next_free(),
                 passed_in_turn_one: false,
+                turn_one: Vec::new(),
                 seats: blocks
                     .iter()
                     .map(|lines| parse(&says("no", lines), &ids).unwrap())
@@ -3611,6 +3643,146 @@ mod tests {
 
             let again = complete(&read(&ledger, CouncilKind::Review), &completed);
             assert_eq!(again, steps[1..]);
+        }
+
+        fn after_turn_one(record: &Record, one: &[&str], last: [&[&str]; 3]) -> Completed {
+            let said = ended(record, [one, &["STILL-OPEN: c1"], &["STILL-OPEN: c1"]]);
+            Completed {
+                turn_one: said
+                    .seats
+                    .into_iter()
+                    .flat_map(|verdict| verdict.findings)
+                    .collect(),
+                ..ended(record, last)
+            }
+        }
+
+        #[test]
+        fn turn_one_words_on_a_closed_id_the_last_turn_lists_are_written_once() {
+            let (_dir, ledger, record) = held();
+            let completed = after_turn_one(
+                &record,
+                &[
+                    "FINDING: c3 | src/b.rs:9 | token is logged",
+                    "STILL-OPEN: c1",
+                ],
+                [
+                    &["STILL-OPEN: c1"],
+                    &["STILL-OPEN: c3"],
+                    &["STILL-OPEN: c1"],
+                ],
+            );
+            let steps = complete(&record, &completed);
+            assert_eq!(new_ones(&steps), [("c5", NEXT, Some(9), "token is logged")]);
+            write(&ledger, &attempt(1), &steps[..1]);
+            let again = complete(&read(&ledger, CouncilKind::Review), &completed);
+            assert_eq!(again, steps[1..]);
+            write(&ledger, &attempt(1), &again);
+            assert_eq!(
+                read(&ledger, CouncilKind::Review).open(),
+                owned(&["c1", "c3", "c5"])
+            );
+        }
+
+        #[test]
+        fn a_last_turn_that_repeats_the_closed_words_keeps_what_turn_one_added() {
+            let (_dir, _ledger, record) = held();
+            let completed = after_turn_one(
+                &record,
+                &[
+                    "FINDING: c3 | src/b.rs:9 | token is logged",
+                    "STILL-OPEN: c1",
+                ],
+                [
+                    &["FINDING: c3 | - | three", "STILL-OPEN: c1"],
+                    &["STILL-OPEN: c1"],
+                    &["STILL-OPEN: c1"],
+                ],
+            );
+            assert_eq!(
+                new_ones(&complete(&record, &completed)),
+                [("c5", NEXT, Some(9), "token is logged")]
+            );
+        }
+
+        #[test]
+        fn new_words_in_the_last_turn_replace_those_of_turn_one() {
+            let (_dir, _ledger, record) = held();
+            let completed = after_turn_one(
+                &record,
+                &[
+                    "FINDING: c3 | src/b.rs:9 | token is logged",
+                    "STILL-OPEN: c1",
+                ],
+                [
+                    &["STILL-OPEN: c1, c3"],
+                    &["STILL-OPEN: c1"],
+                    &[
+                        "FINDING: c3 | src/b.rs:12 | key is logged",
+                        "STILL-OPEN: c1",
+                    ],
+                ],
+            );
+            assert_eq!(
+                new_ones(&complete(&record, &completed)),
+                [("c5", NEXT, Some(12), "key is logged")]
+            );
+        }
+
+        #[test]
+        fn turn_one_words_on_a_closed_id_no_last_turn_names_are_dropped_with_it() {
+            let (_dir, _ledger, record) = held();
+            let holds: &[&str] = &["STILL-OPEN: c1"];
+            let completed = after_turn_one(
+                &record,
+                &[
+                    "FINDING: c3 | src/b.rs:9 | token is logged",
+                    "STILL-OPEN: c1",
+                ],
+                [holds, holds, holds],
+            );
+            let steps = complete(&record, &completed);
+            assert_eq!(new_ones(&steps), []);
+            assert_eq!(record.after(&steps).open(), ["c1"]);
+        }
+
+        #[test]
+        fn a_settle_during_the_review_keeps_new_words_only_of_an_id_that_was_closed() {
+            for (settled, new) in [("c3", vec![("c5", NEXT, Some(9), "again")]), ("c1", vec![])] {
+                let (_dir, ledger, record) = held();
+                let line = format!("FINDING: {settled} | src/b.rs:9 | again");
+                let lines: &[&str] = &[&line, "STILL-OPEN: c2"];
+                let holds: &[&str] = &["STILL-OPEN: c2"];
+                let said = ended(&record, [lines, holds, holds]);
+                let settling = || {
+                    let mut now = read(&ledger, CouncilKind::Review);
+                    now.settle(vec![Settle {
+                        id: settled.to_owned(),
+                        login: "tom".into(),
+                        reason: "intended".into(),
+                    }]);
+                    now
+                };
+                let now = settling();
+                let completed = Completed {
+                    given_open: now.open_before_settles(),
+                    ..said
+                };
+                assert_eq!(completed.given_open, owned(&["c1", "c2"]));
+                let steps = complete(&now, &completed);
+                assert_eq!(new_ones(&steps), new);
+                let after = now.after(&steps);
+                assert_eq!(after.get(settled).unwrap().state, State::Settled);
+                let mut open = vec!["c2"];
+                open.extend(new.iter().map(|(id, ..)| *id));
+                assert_eq!(after.open(), owned(&open));
+                let (saved, before) = steps.split_last().unwrap();
+                write(&ledger, &attempt(1), before);
+                assert_eq!(
+                    complete(&settling(), &completed),
+                    std::slice::from_ref(saved)
+                );
+            }
         }
 
         #[test]
@@ -3730,6 +3902,7 @@ mod tests {
                     given_open: record.open(),
                     next_free: record.next_free(),
                     passed_in_turn_one: true,
+                    turn_one: Vec::new(),
                     seats: vec![verdict(Vec::new(), Some(still_open))],
                 },
             )
@@ -4077,6 +4250,7 @@ mod tests {
                     given_open: record.open(),
                     next_free: record.next_free(),
                     passed_in_turn_one: false,
+                    turn_one: Vec::new(),
                     seats: vec![verdict(Vec::new(), Some(&["c1"]))],
                 },
             );

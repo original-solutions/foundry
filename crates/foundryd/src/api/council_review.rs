@@ -3270,6 +3270,7 @@ mod tests {
                     given_open: before.open(),
                     next_free: before.next_free(),
                     passed_in_turn_one: done.clean_pass,
+                    turn_one: Vec::new(),
                     seats: last_verdicts(&done),
                 },
             );
@@ -3298,9 +3299,12 @@ mod tests {
 
         #[tokio::test]
         async fn a_closed_id_may_be_named_in_turn_one_on_either_line() {
-            for one in [
-                no_and("c7, c8"),
-                no_with("FINDING: c8 | - | the cap is back\nSTILL-OPEN: c7"),
+            for (one, words) in [
+                (no_and("c7, c8"), None),
+                (
+                    no_with("FINDING: c8 | - | the cap is back\nSTILL-OPEN: c7"),
+                    Some("the cap is back"),
+                ),
             ] {
                 let repo = repo();
                 let start = with_c8_closed(&repo);
@@ -3308,7 +3312,10 @@ mod tests {
                 let (_, read) = seat_two_says(&repo, start, one, no_and("c7, c8")).await;
 
                 let done = done(read);
-                assert!(!done.seats[1].verdicts[0].ready);
+                let said = &done.seats[1].verdicts[0];
+                assert!(!said.ready);
+                let found = said.findings.iter().map(|found| found.text.as_str());
+                assert_eq!(found.collect::<Vec<_>>(), Vec::from_iter(words));
                 assert_eq!(done.next_free, 9);
             }
         }

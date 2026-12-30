@@ -847,7 +847,7 @@ impl Driver<'_, '_> {
     ) -> Result<(), RunError> {
         let ctx = self.ctx;
         let seen = read_progress(events);
-        let Some((seats, verdicts)) = ctx.council_said(done.seats)? else {
+        let Some(said) = ctx.council_said(done.seats)? else {
             return self.incomplete(shadow, &seen, SEAT_SILENT);
         };
         let pr = self.pull_request(&seen)?;
@@ -867,7 +867,8 @@ impl Driver<'_, '_> {
                     .map_or_else(|| record.open(), |given| given.open.clone()),
                 next_free: done.next_free,
                 passed_in_turn_one: done.clean_pass,
-                seats: verdicts,
+                turn_one: said.turn_one,
+                seats: said.verdicts,
             },
         );
         let after = record.after(&steps);
@@ -875,7 +876,7 @@ impl Driver<'_, '_> {
             let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
-                seats: verdicts_given(&seats),
+                seats: verdicts_given(&said.seats),
                 diff_facts: done
                     .diff_facts
                     .and_then(|facts| foundry_proto::hex::decode(&facts)),
@@ -892,7 +893,7 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
-            Ok(council::shadow_text(&facts, &seats, &held, hide))
+            Ok(council::shadow_text(&facts, &said.seats, &held, hide))
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {
