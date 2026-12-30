@@ -1088,7 +1088,7 @@ mod after_a_send_with_no_answer {
     #[test]
     fn a_refusal_whose_pull_request_cannot_be_read_then_is_read_again_on_the_next_pass() {
         let queue = both();
-        let reason = "Pull Request has merge conflicts";
+        let reason = "Pull Request is not mergeable";
         queue.rig.fake.refuse_merge(REPO, 12, reason);
         let unread = |fake: &FakeGitHub| fake.fail(Op::PullToMerge, 1);
         queue.rig.fake.before(Op::SquashMerge, unread);
