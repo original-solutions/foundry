@@ -1,8 +1,9 @@
 import { useBlocker } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { plural } from "./labels";
 import { button, primaryButton } from "./Modal";
 import type { Change, Refusal } from "./reviewDiff";
+import type { Access } from "./settingAccess";
 
 export function useLeaveGuard(dirty: boolean) {
   useBlocker({
@@ -81,19 +82,60 @@ export function useReviewDraft<T extends object>(
   return { edits, values, moved, set, discard, look, send };
 }
 
+interface Submission<T, A> {
+  request: () => Promise<A>;
+  read: (answer: A) => T;
+  onSaved?: (answer: A) => void;
+  refusedKey: (e: unknown) => string | undefined;
+  unsaved: string;
+}
+
+export function useWholeFormDraft<T extends object>(...args: Parameters<typeof useReviewDraft<T>>) {
+  const { send, ...draft } = useReviewDraft<T>(...args);
+  const [refusals, setRefusals] = useState<Refusal[]>([]);
+
+  const discard = () => {
+    draft.discard();
+    setRefusals([]);
+  };
+
+  const submit = async <A,>({ request, read, onSaved, refusedKey, unsaved }: Submission<T, A>): Promise<Refusal[]> => {
+    const sent = Object.keys(draft.edits) as (keyof T)[];
+    const settle = send(sent);
+    try {
+      const answer = await request();
+      const landed = read(answer);
+      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<T>);
+      onSaved?.(answer);
+      setRefusals([]);
+      return [];
+    } catch (e) {
+      settle({});
+      const found = [{ key: refusedKey(e), message: e instanceof Error ? e.message : unsaved }];
+      setRefusals(found);
+      return found;
+    }
+  };
+
+  return { ...draft, discard, refusals, setRefusals, submit };
+}
+
 export function ReviewBar({
   changes,
   onSave,
   onDiscard,
   stale,
   onLook,
+  access,
 }: {
   changes: Change[];
   onSave: () => Promise<Refusal[]>;
   onDiscard: () => void;
   stale: string[];
   onLook?: () => void;
+  access?: Access;
 }) {
+  const why = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [saving, setSaving] = useState(false);
   const [looked, setLooked] = useState("");
@@ -108,6 +150,7 @@ export function ReviewBar({
   const [ended, setEnded] = useState("");
   const rest = useRef<HTMLParagraphElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const discardButton = useRef<HTMLButtonElement>(null);
   const empty = changes.length === 0;
   if (!empty && !saving && ended !== "") setEnded("");
   const tried = useRef(false);
@@ -115,7 +158,7 @@ export function ReviewBar({
     if (saving) tried.current = true;
     if (saving || document.activeElement !== document.body) return;
     if (empty) rest.current?.focus();
-    else if (tried.current) saveButton.current?.focus();
+    else if (tried.current) (saveButton.current?.disabled ? discardButton : saveButton).current?.focus();
     tried.current = false;
   }, [empty, saving, ended]);
   if (empty)
@@ -129,6 +172,7 @@ export function ReviewBar({
   const named = new Set(changes.map((c) => c.key));
   const beside = refusals.filter((r) => r.key === undefined || !named.has(r.key));
   const label = `Save ${plural(changes.length, "change")}`;
+  const locked = access && !access.editable ? access.reason : undefined;
 
   const save = async () => {
     if (needsLook) {
@@ -175,7 +219,13 @@ export function ReviewBar({
             {r.message}
           </p>
         ))}
+        {locked && (
+          <p id={why} className="text-neutral-400">
+            {locked}
+          </p>
+        )}
         <button
+          ref={discardButton}
           type="button"
           onClick={() => {
             setEnded("Changes discarded.");
@@ -186,7 +236,7 @@ export function ReviewBar({
         >
           Discard
         </button>
-        <button ref={saveButton} type="button" onClick={() => void save()} disabled={saving} className={primaryButton}>
+        <button ref={saveButton} type="button" onClick={() => void save()} disabled={saving || (locked !== undefined && !needsLook)} aria-describedby={locked && why} className={primaryButton}>
           {needsLook ? "Look again" : label}
         </button>
       </div>

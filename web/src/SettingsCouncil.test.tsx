@@ -327,6 +327,69 @@ describe("council", () => {
       expect(effort("Correctness").matches(":disabled")).toBe(false);
       expect(screen.queryByText(reason)).toBeNull();
     });
+
+    describe("a coordinator change before Save", () => {
+      const THREE: CouncilSettings = { seats: [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "intent" }] };
+
+      async function acting(council: CouncilSettings, ...answers: (Response | Promise<Response>)[]) {
+        const { calls } = fakeDaemon({ "GET /api/factory": loading }, ...answers);
+        let set: (speaks: number) => void = () => {};
+        function Page() {
+          const [speaks, setSpeaks] = useState(COUNCIL_SETTINGS_SINCE);
+          useEffect(() => {
+            set = setSpeaks;
+          }, []);
+          const [held] = useState(() => settings({ council }));
+          const state = { ...emptyState, synced: true, settings: held, protocol: COUNCIL_SETTINGS_SINCE, protocols: { [PEER]: speaks } };
+          return <SettingsCouncil {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
+        }
+        await renderApp(<Page />);
+        await screen.findByRole("heading", { name: "Council" });
+        return { calls, speaks: (speaks: number) => act(async () => set(speaks)) };
+      }
+
+      it("keeps a changed list but cannot save it while the coordinator is too old, and saves it once when support is back", async () => {
+        const edited: CouncilSettings = { seats: [{ lens: "correctness" }, { lens: "intent", effort: "low" }] };
+        const { calls, speaks } = await acting(THREE, json(200, { settings: edited }));
+        fireEvent.change(effort("Intent"), { target: { value: "low" } });
+        fireEvent.click(within(seat("Shipping risk")).getByRole("button", { name: /Remove/ }));
+        await speaks(COUNCIL_SETTINGS_SINCE - 1);
+        expect(effort("Intent").value).toBe("low");
+        expect(effort("Intent").matches(":disabled")).toBe(true);
+        expect(within(bar()!).getByText(reason)).toBeDefined();
+        await save();
+        expect(posted(calls)).toEqual([]);
+
+        await speaks(COUNCIL_SETTINGS_SINCE);
+        expect(screen.queryByText(reason)).toBeNull();
+        await save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(posted(calls).map((c) => c.body)).toEqual([edited]);
+      });
+
+      it("holds the list still while a changed list is being saved, and opens it again when that is refused", async () => {
+        let answer: (response: Response) => void = () => {};
+        await acting(THREE, new Promise<Response>((resolve) => (answer = resolve)));
+        fireEvent.click(within(seat("Shipping risk")).getByRole("button", { name: /Remove/ }));
+        await save();
+        expect(effort("Intent").matches(":disabled")).toBe(true);
+        await act(async () => answer(json(500, { error: "the disk is full" })));
+        expect(effort("Intent").matches(":disabled")).toBe(false);
+        expect(within(bar()!).getByRole("alert").textContent).toContain("the disk is full");
+        expect(screen.queryByRole("region", { name: "Shipping risk" })).toBeNull();
+      });
+
+      it("discards a changed list while locked and sends nothing", async () => {
+        const { calls, speaks } = await acting(THREE);
+        fireEvent.click(within(seat("Shipping risk")).getByRole("button", { name: /Remove/ }));
+        expect(screen.queryByRole("region", { name: "Shipping risk" })).toBeNull();
+        await speaks(COUNCIL_SETTINGS_SINCE - 1);
+        await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" })));
+        expect(bar()).toBeNull();
+        expect(seat("Shipping risk")).toBeDefined();
+        expect(posted(calls)).toEqual([]);
+      });
+    });
   });
 
   describe("landing from the jump palette", () => {
