@@ -716,6 +716,33 @@ mod shared_host_and_result {
     }
 
     #[tokio::test]
+    async fn a_session_taken_up_again_has_the_transcript_it_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionId::random();
+        let kept = dir.path().join("sessions").join(session.to_string());
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("factory"), "director\nconversation\n").unwrap();
+        std::fs::write(kept.join("transcript"), "/t/kept.jsonl").unwrap();
+        let (host, _) = live(dir.path(), Arc::new(Opens::default()));
+
+        host.sessions.adopt().await;
+
+        assert_eq!(host.transcript(session).as_deref(), Some("/t/kept.jsonl"));
+        assert_eq!(host.transcript(SessionId::random()), None);
+    }
+
+    #[tokio::test]
+    async fn an_end_ends_the_sessions_of_its_own_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, id) = live(dir.path(), Arc::new(Opens::default()));
+
+        host.end(id).await;
+
+        assert_eq!(host.sessions.factory_ends(id), 1);
+        assert_eq!(host.sessions.factory_ends(WorkspaceId::random()), 0);
+    }
+
+    #[tokio::test]
     async fn a_result_is_written_through_its_part_file_and_renamed_over_the_last() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".factory")).unwrap();

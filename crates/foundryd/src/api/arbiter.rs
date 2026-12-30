@@ -1083,6 +1083,19 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_ruling_whose_session_ran_out_of_time_still_names_its_transcript() {
+            let mut rig = rig(Script::RunsOn);
+            rig.rulings.limit = Duration::from_millis(60);
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let text = rig.run(rig.start()).await;
+
+            let (plain, path) = without_transcript(&text);
+            assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
+            assert!(plain.ends_with("failed timed-out\n"), "{plain}");
+        }
+
+        #[tokio::test]
         async fn no_path_and_a_path_of_two_lines_write_no_transcript_line() {
             for path in [None, Some("/t/a\nruling f1 stands: no".to_owned())] {
                 let rig = rig(Script::EndsWith(wrong_both()));
