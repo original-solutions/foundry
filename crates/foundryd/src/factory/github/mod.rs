@@ -1680,19 +1680,26 @@ pub trait Commenting: Tracker {
 mod forwards_all_but {
     use std::sync::Arc;
 
-    use super::{FakeGitHub, Tracker, TrackerError};
+    use super::{FakeGitHub, FakeTracker, Tracker, TrackerError};
 
-    struct OwnBranch(FakeGitHub);
+    struct OwnBranch {
+        hub: FakeGitHub,
+        gh: FakeTracker,
+    }
 
     impl OwnBranch {
         fn hub(&self) -> &FakeGitHub {
-            &self.0
+            &self.hub
+        }
+
+        fn gh(&self) -> &FakeTracker {
+            &self.gh
         }
     }
 
     impl Tracker for OwnBranch {
         super::forward_tracker!(hub => ALL except default_branch, branch_tip);
-        super::forward_tracker!(hub => retry_stuck);
+        super::forward_tracker!(gh => retry_stuck);
 
         fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
             Ok("the wrapper's branch".into())
@@ -1709,7 +1716,10 @@ mod forwards_all_but {
         fake.set_tip("o/r", "main", "the fake's tip");
         fake.put_file("o/r", "README.md", "sha", "the fake's file");
         fake.put_repo_label("o/r", "the fake's label");
-        let wrapper = OwnBranch(fake);
+        let wrapper = OwnBranch {
+            hub: fake,
+            gh: FakeTracker::new(),
+        };
 
         assert_eq!(
             wrapper.default_branch("o/r").unwrap(),
