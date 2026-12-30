@@ -5,15 +5,14 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::{
-    ARCHIVE_TRIES, Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate,
-    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_decided, checks_read,
-    checks_say, checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names,
-    gone,
+    ARCHIVE_TRIES, Archive, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind, Log,
+    Mode, Move, Req, ReqKind, check_command, checks_decided, checks_read, checks_say,
+    checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, PullRequest, Tracker, TrackerError};
 use crate::factory::ledger::cut_output;
-use crate::factory::ledger::events::Event;
+use crate::factory::ledger::events::{Event, causes};
 use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
@@ -628,7 +627,7 @@ impl Gate<'_, '_> {
         let missing = checks
             .iter()
             .any(|check| check.state == CheckState::Missing);
-        self.record(read, CHECKS_TIMED_OUT, attempt)?;
+        self.record(read, causes::CHECKS_TIMED_OUT, attempt)?;
         self.checks_ran_out(missing)
     }
 

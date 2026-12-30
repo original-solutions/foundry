@@ -123,7 +123,7 @@ use super::{
 use super::{feedback, gating};
 use crate::factory::arbiter;
 use crate::factory::github::read::is_safe_branch_name;
-use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, causes, names};
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
@@ -603,7 +603,7 @@ pub(crate) fn end_machine_wait(
 }
 
 fn interrupted(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Result<BuildStep, RunError> {
-    end_waits(ctx, run, seen, CauseStep::Advance, progress::SESSION_ENDED)?;
+    end_waits(ctx, run, seen, CauseStep::Advance, causes::SESSION_ENDED)?;
     Ok(BuildStep::Interrupted)
 }
 
@@ -888,13 +888,7 @@ impl Step<'_, '_> {
 
     fn at_work(&self) -> Result<BuildStep, RunError> {
         let step = CauseStep::Advance;
-        end_waits(
-            self.ctx,
-            self.run,
-            self.seen,
-            step,
-            progress::SESSION_AT_WORK,
-        )?;
+        end_waits(self.ctx, self.run, self.seen, step, causes::SESSION_AT_WORK)?;
         Ok(BuildStep::Running)
     }
 

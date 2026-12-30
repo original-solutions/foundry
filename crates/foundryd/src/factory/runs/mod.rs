@@ -71,7 +71,7 @@ use super::github::{
     self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
     SnapshotIssue, TrackerError, as_posted_body,
 };
-use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
+use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd, causes};
 use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
@@ -2167,7 +2167,7 @@ pub fn abandon(
         outcome,
         None,
         None,
-        &Cause::new(step, "issue-closed"),
+        &Cause::new(step, causes::ISSUE_CLOSED),
         None,
     )?;
     Ok(at.launch_sent && at.thread_id.is_none())

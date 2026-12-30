@@ -185,3 +185,4 @@
 - [183. A project can set its own model and effort](0183-a-project-can-set-its-own-model-and-effort.md)
 - [184. The daemon merges a base that changed a closed folder](0184-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
 - [185. Text GitHub shows, hidden secrets and a host record have one owner](0185-text-github-shows-hidden-secrets-and-a-host-record-have-one-owner.md)
+- [186. A word read back from a cause stays in the cause and is named once](0186-a-word-read-back-from-a-cause-stays-in-the-cause-and-is-named-once.md)

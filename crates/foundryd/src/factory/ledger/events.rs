@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use foundry_proto::factory::RunEvent;
 pub use foundry_proto::factory::{PrEnd, RunOutcome as Outcome};
 
 use crate::factory::lifecycle::State;
@@ -330,6 +331,40 @@ pub mod names {
     pub const STUCK: &str = "stuck";
     pub const ERROR: &str = "error";
     pub const FINISHED: &str = "finished";
+}
+
+pub mod causes {
+    pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
+    pub const SESSION_AT_WORK: &str = "session-at-work";
+    pub const SESSION_ENDED: &str = "session-ended";
+    pub const GATE_QUEUE_LEFT: &str = "gate-queue-left";
+    pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
+    pub const GATE_WAITS_TO_HEAR: &str = "gate-waits-to-hear";
+    pub const GATE_HEARS_AGAIN: &str = "gate-hears-again";
+    pub const SESSION_CUT_OFF: &str = "session-cut-off";
+    pub const RESUMED: &str = "resumed";
+    pub const NO_ACCEPTANCE_CRITERIA: &str = "no-acceptance-criteria";
+    pub const ISSUE_CLOSED: &str = "issue-closed";
+
+    pub const RULING_QUEUED: &str = "ruling";
+    pub const RULING_OUT_OF_VIEW: &str = "out of view";
+    pub const RULING_PART: &str = "part";
+
+    pub fn turn_label(turn: u64) -> String {
+        format!("turn {turn}")
+    }
+
+    pub fn turn_of(label: &str) -> Option<u64> {
+        label.strip_prefix("turn ")?.parse().ok()
+    }
+}
+
+pub fn cause_reason(event: &RunEvent) -> Option<&str> {
+    event.cause.as_ref()?.get("reason")?.as_str()
+}
+
+pub fn cause_label(event: &RunEvent) -> Option<&str> {
+    event.cause.as_ref()?.get("label")?.as_str()
 }
 
 impl Event {
