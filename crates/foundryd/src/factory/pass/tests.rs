@@ -17790,6 +17790,15 @@ mod the_held_up_runs_of_the_status {
         }
 
         #[test]
+        fn is_not_listed_when_the_first_session_resumed_the_run_itself() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = rig.run_in(5, 2, State::Building);
+            write(&rig, &run, &[launched(workspace_of(5, 1), 2)]);
+            assert_eq!(live_of(&mut rig).workspaces, vec![]);
+        }
+
+        #[test]
         fn is_not_listed_for_a_run_resumed_from_its_branch() {
             let mut rig = Rig::new();
             rig.hub.issue(5, &["factory:building"]);
