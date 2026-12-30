@@ -22,7 +22,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-po
 - `at_work` and `at_work_on` in `api/session_job.rs` say whether a job runs, and whether it runs for a commit. An arbiter's and a release manager's job are asked for by commit alone. A review round keeps its progress beside its key, so it reads its own.
 - `newest_per_run` picks the newest generation of each run. A queue's records are keyed by project and a host session's by session, so those reads keep their own keys.
 - `HostRun::vims` gives a record's Vims run. In the Vims worker, `workspaces_of` lists the workspaces of all records.
-- `LineCounts` is in a file of its own. `web/src/Archive.tsx` keeps its own drawing, because it shows a count of no removed lines in red and the others show it in grey.
+- `LineCounts` is in a file of its own, and shows a count of no removed lines in grey. Two screens keep their own drawing: `web/src/Archive.tsx`, because it shows that count in red, and `web/src/StepsFiles.tsx`, because it shows that count in red and uses lighter shades of green and red.
 - `crates/foundryd/tests/module_graph.rs` and the `one-rule-owners` lint fail when a copy, as it was spelled before, comes back.
 
 ## Code

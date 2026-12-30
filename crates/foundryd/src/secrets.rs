@@ -3137,6 +3137,18 @@ mod tests {
     }
 
     #[test]
+    fn a_held_hiding_function_hides_a_token_set_after_it_was_built() {
+        let (dir, daemon) = file();
+        daemon.set(GATEWAY, "gw-key-1").unwrap();
+        let hide = hiding(Arc::new(daemon));
+        let text = "pushing with ghp_late now";
+        assert_eq!(hide(text), text);
+        let cli = FileSecrets::new(dir.path().join("secrets.json"));
+        set_from(&cli, "github:octocat", "ghp_late\n".as_bytes()).unwrap();
+        assert_eq!(hide(text), "pushing with *** now");
+    }
+
+    #[test]
     fn hide_known_leaves_a_commit_id_and_a_pull_request_url_alone() {
         let (_dir, secrets) = file();
         secrets.set("github:octocat", "ghp_abc").unwrap();
