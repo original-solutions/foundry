@@ -111,7 +111,7 @@ This is for a start. A resume follows GK6.
 
 ## xAI's terms
 
-Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sharing an account and "unauthorized automated or non-human means". This spec runs the unmodified `grok` with a person at the terminal, through its own flags and hooks, and Foundry never reads the sign-in. A fleet that several people share must not run Grok on one person's plan. `docs/guide/` says so.
+Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sharing an account and "unauthorized automated or non-human means". This spec runs the unmodified `grok` with a person at the terminal, through its own flags and hooks, and Foundry never reads the sign-in. A council seat is the exception: it starts with nobody at the terminal. xAI has not said that this is allowed, and the risk is to the plan of the person whose account it runs on (Risks, and AP-Q3 in agent-providers.md). A fleet that several people share must not run Grok on one person's plan. `docs/guide/` says so.
 
 ## Tests
 
@@ -145,7 +145,7 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 |---|---|
 | The guide is wrong, or 1.0.116's behaviour differs from it | Issue B's runs come before any build |
 | Grok changes weekly, and a new version changes a field | An unknown event changes no state. The contract page records the version, and the tests are run again when a session's state looks wrong |
-| The session can edit the hooks in its account folder, and other sessions share them | A manual session only, with a person at it. The files are written again at the next start. The harm is wrong state, not new rights. This is one reason why builds are out |
+| The session can edit the hooks in its account folder, and other sessions share them | A manual session, with a person at it. A council seat uses the same folder, but it has no tool that writes, and its sandbox profile grants no write to the hooks. The files are written again at the next start. The harm is wrong state, not new rights. This is one reason why builds are out |
 | The repo's own `.grok/` hooks and MCP servers run, since the worktree is trusted | The same as Claude's and Codex's in a manual session (AP14) |
 | A command the model runs can read the account folder's `auth.json` | The same as Claude's and Codex's sign-ins today: every one of them is a file of the machine's user |
 | **Grok edits files and runs commands without asking.** There is no sandbox, and nobody checks a call before it runs. A wrong command, or one that a file or web page talks the model into, runs with all the rights of the machine's user | Nothing in Foundry stops it. Tom accepted this on 2026-12-28 for sessions that a person starts. Turning asking on in the terminal and a `deny` rule were not tested, so neither counts as a limit (GK6), and a resume starts without asking again. `docs/guide/` tells the person. Builds and scheduled tasks stay out. A council seat has a sandbox and a check before every call ([council.md](council.md), CN2), and those are its limits: it is open since 2026-12-30 |

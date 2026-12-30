@@ -8,7 +8,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_SINCE,
-    CODEX_SEATS_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, HOST_GATES_SINCE,
+    CODEX_SEATS_OPEN_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, HOST_GATES_SINCE,
     LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
     QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
     SCHEDULES_SINCE,
@@ -207,15 +207,14 @@ pub(super) fn codex_listing_refusal(
     let builds = held_builds_codex(held).is_some();
     let agent = seat_agents(&held.council).map(opened_since).max();
     let seat = has_codex_seat(&held.council);
-    let needs = if let Some(since) = agent {
-        since
-    } else if builds {
-        CODEX_BUILDS_SINCE
-    } else if seat {
-        CODEX_SEATS_SINCE
-    } else {
-        AGENT_PROVIDERS_SINCE
-    };
+    let needs = [
+        agent,
+        builds.then_some(CODEX_BUILDS_SINCE),
+        seat.then_some(CODEX_SEATS_OPEN_SINCE),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
         || !(agent.is_some() || builds || seat || holds_codex(store, held)?)
     {
@@ -302,7 +301,7 @@ fn adds_seat_agent(held: &SharedSettings, council: &CouncilSettings) -> Option<(
 fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     match edit {
         Edit::SetCouncil { settings } => {
-            sets_codex_seat(held, settings).then_some(CODEX_SEATS_SINCE)
+            sets_codex_seat(held, settings).then_some(CODEX_SEATS_OPEN_SINCE)
         }
         Edit::SetFactory { settings } => {
             sets_builds_codex(held, settings).then_some(CODEX_BUILDS_SINCE)
@@ -322,16 +321,14 @@ fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     })
 }
 
-fn passing_agent_needs(held: &SharedSettings, edit: &Edit) -> Option<(Provider, u16)> {
-    if let Edit::SetCouncil { settings } = edit
-        && let Some(needs) = adds_seat_agent(held, settings).or_else(|| {
+fn passing_agent(held: &SharedSettings, edit: &Edit) -> Option<(Provider, u16)> {
+    match edit {
+        Edit::SetCouncil { settings } => adds_seat_agent(held, settings).or_else(|| {
             let kept = seat_agents(settings).next()?;
             Some((kept, MULTI_PROVIDER_SEATS_SINCE))
-        })
-    {
-        return Some(needs);
+        }),
+        _ => None,
     }
-    passing_codex_needs(held, edit).map(|needs| (Provider::Codex, needs))
 }
 
 fn adds_codex(held: &SharedSettings, edit: &Edit) -> bool {
@@ -496,8 +493,29 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HeldCodex<'a> {
     pub settings: &'a SharedSettings,
-    pub agent: Provider,
-    pub needs: u16,
+    agent: Option<(Provider, u16)>,
+    codex: Option<u16>,
+}
+
+impl<'a> HeldCodex<'a> {
+    fn of(settings: &'a SharedSettings, edit: &Edit) -> Option<Self> {
+        let agent = passing_agent(settings, edit);
+        let codex = passing_codex_needs(settings, edit);
+        (agent.is_some() || codex.is_some()).then_some(Self {
+            settings,
+            agent,
+            codex,
+        })
+    }
+
+    fn lacking(self, speaks: u16) -> Option<Provider> {
+        let codex = self.codex.map(|needs| (Provider::Codex, needs));
+        [self.agent, codex]
+            .into_iter()
+            .flatten()
+            .find(|(_, needs)| speaks < *needs)
+            .map(|(provider, _)| provider)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -540,17 +558,14 @@ impl<'a> Held<'a> {
             machines,
             queue,
             schedule_effort,
-            codex: passing_agent_needs(settings, edit).map(|(agent, needs)| HeldCodex {
-                settings,
-                agent,
-                needs,
-            }),
+            codex: HeldCodex::of(settings, edit),
         }
     }
 }
 
 pub(super) fn held_back_for_codex(speaks: u16, held: Held) -> bool {
-    held.codex.is_some_and(|codex| speaks < codex.needs)
+    held.codex
+        .is_some_and(|codex| codex.lacking(speaks).is_some())
 }
 
 #[cfg(test)]
@@ -760,9 +775,9 @@ pub(super) fn passed_on_refusal_of(
 ) -> String {
     let setting = edit.key();
     if let Some(codex) = held.codex
-        && held_back_for_codex(speaks, held)
+        && let Some(provider) = codex.lacking(speaks)
     {
-        return cannot_run(codex.agent, &codex.settings.machine_name(acting));
+        return cannot_run(provider, &codex.settings.machine_name(acting));
     }
     if held_back_for_pool(edit, speaks, held) {
         return format!(

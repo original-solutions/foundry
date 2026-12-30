@@ -1,5 +1,5 @@
 use foundry_proto::messages::{
-    CODEX_SEATS_SINCE, GROK_SEATS_OPEN_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+    CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, GROK_SEATS_OPEN_SINCE, MULTI_PROVIDER_SEATS_SINCE,
 };
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SeatAgent};
 
@@ -76,6 +76,39 @@ fn one(seat: CouncilSeat) -> CouncilSettings {
     }
 }
 
+fn taken_at(council: &CouncilSettings) -> u16 {
+    [
+        &council.intent,
+        &council.correctness,
+        &council.shipping_risk,
+    ]
+    .into_iter()
+    .flat_map(|seat| {
+        let agent = seat.agent.as_ref().map(|agent| match agent.provider {
+            Provider::Grok => GROK_SEATS_OPEN_SINCE,
+            _ => MULTI_PROVIDER_SEATS_SINCE,
+        });
+        [agent, seat.codex.as_ref().map(|_| CODEX_SEATS_OPEN_SINCE)]
+    })
+    .flatten()
+    .max()
+    .unwrap()
+}
+
+fn taken_from(edit: &Edit) -> u16 {
+    match edit {
+        Edit::SetCouncil { settings } => taken_at(settings),
+        other => panic!("{other:?} saves no council"),
+    }
+}
+
+fn codex_at(edit: &Edit) -> u16 {
+    match edit {
+        Edit::SetCouncil { settings } if settings.intent.codex.is_some() => CODEX_SEATS_OPEN_SINCE,
+        _ => 0,
+    }
+}
+
 fn stored(council: CouncilSettings) -> SharedSettings {
     SharedSettings { council, ..base() }
 }
@@ -141,7 +174,7 @@ async fn a_seat_is_not_set_to_an_agent_while_a_machine_cannot_run_that_seat() {
             assert_eq!(coordinator.held().await.unwrap(), before);
         }
         let (_dir, coordinator) =
-            acting_here(stored(CouncilSettings::default()), Some(needs(agent)));
+            acting_here(stored(CouncilSettings::default()), Some(taken_from(&edit)));
         made(&coordinator, None, edit.clone()).await.unwrap();
         assert_eq!(set(coordinator.held().await.unwrap().council), edit);
     }
@@ -210,7 +243,7 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
                 assert_eq!(said(Err(error)), older(agent), "{edit:?}");
             }
         }
-        lock(&coordinator.speaks).insert(id(B), since);
+        lock(&coordinator.speaks).insert(id(B), since.max(codex_at(&edit)));
         assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
     }
     lock(&coordinator.speaks).insert(id(B), BELOW);
