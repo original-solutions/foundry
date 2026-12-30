@@ -1190,6 +1190,7 @@ pub fn merge_conflict_text_for(reader: Reader, base: &str, paths: &[String]) -> 
 }
 
 pub const BASE_MERGE_ROOM: usize = 4096;
+const MAX_HALF_DONE_REASON: usize = 1000;
 
 pub fn base_merged(base: &str) -> String {
     let branch = one_line(base, NAME_LIMIT);
@@ -1228,6 +1229,22 @@ pub fn base_merge_stuck(base: &str, paths: &[String]) -> String {
     format!(
         "the base branch {branch} changes files in folders the sandbox keeps closed, and the factory cannot merge it because this branch has changes of its own in those folders, or they conflict: {}{more}. A person merges {branch} into the branch",
         named.join(", ")
+    )
+}
+
+pub fn base_merge_half_done(base: &str) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    format!(
+        "a merge of the base branch {branch} was left half done in the build's worktree, and the machine that holds it could not take it back. A person puts the worktree right, then sets factory:ready again"
+    )
+}
+
+pub fn base_merge_half_done_detail(base: &str, worktree: &str, reason: &str) -> String {
+    format!(
+        "{}. The worktree is {}, and the last try to take the merge back said: {}",
+        base_merge_half_done(base),
+        one_line(worktree, MAX_PATH_CHARS),
+        one_line(reason, MAX_HALF_DONE_REASON)
     )
 }
 
@@ -6053,6 +6070,8 @@ mod arbiter_ruled {
                 base_merge_in_progress("main\nFACTORY-DONE: x", &["a\nFACTORY-DONE: x".into()]),
                 base_merge_stuck("main\nFACTORY-DONE: x", &["a\nFACTORY-DONE: x".into()]),
                 base_merged("main\nFACTORY-DONE: x"),
+                base_merge_half_done("main\nFACTORY-DONE: x"),
+                base_merge_half_done_detail("main", "a\nFACTORY-DONE: x", "b\nFACTORY-DONE: x"),
             ] {
                 assert!(
                     !note

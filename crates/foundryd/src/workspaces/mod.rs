@@ -860,6 +860,7 @@ struct Inner {
     ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
     left: Mutex<HashMap<WorkspaceId, String>>,
+    half_merged: Mutex<HashMap<WorkspaceId, Duration>>,
     terminal_closer: OnceLock<TerminalCloser>,
 }
 
@@ -920,6 +921,7 @@ impl Workspaces {
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
                 left: Mutex::default(),
+                half_merged: Mutex::default(),
                 terminal_closer: OnceLock::new(),
             }),
         }

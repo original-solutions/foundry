@@ -2768,6 +2768,13 @@ mod tests {
                     paths: vec![".agents/a.md".into()]
                 })
             );
+            assert_eq!(
+                read(r#"{"state":"half_merged","worktree":"/w","reason":"no room"}"#),
+                Ok(BaseMerge::HalfMerged {
+                    worktree: "/w".into(),
+                    reason: "no room".into()
+                })
+            );
             assert_eq!(read(r#"{"state":"later"}"#), Ok(BaseMerge::Unknown));
             assert!(matches!(read("[]"), Err(WorkerError::Failed(_))));
             assert_eq!(

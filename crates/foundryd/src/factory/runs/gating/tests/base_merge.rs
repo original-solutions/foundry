@@ -15,6 +15,13 @@ fn closed() -> BaseMerge {
     }
 }
 
+fn half_merged() -> BaseMerge {
+    BaseMerge::HalfMerged {
+        worktree: "/srv/worktrees/seven".into(),
+        reason: "MERGE_MODE is a directory".into(),
+    }
+}
+
 fn merged() -> BaseMerge {
     BaseMerge::Merged {
         commit: "c".repeat(40),
@@ -141,6 +148,33 @@ fn a_failed_check_whose_base_changed_a_closed_file_that_cannot_be_merged_ends_th
     assert_eq!(sends(&rig), vec![]);
     assert_eq!(rig.sim.labels(), ["factory:stuck"]);
     assert!(rig.finished(&run));
+}
+
+fn says_where_only_on_the_machine(rig: &Rig, run: &RunId) {
+    let recorded = serde_json::to_string(&rig.events(run)).unwrap();
+    let public = rig.sim.comments().join("\n");
+    assert!(public.contains("was left half done"), "{public}");
+    for said in ["/srv/worktrees/seven", "MERGE_MODE is a directory"] {
+        assert!(recorded.contains(said), "{recorded}");
+        assert!(!public.contains(said), "{public}");
+    }
+}
+
+#[test]
+fn a_merge_the_owner_cannot_take_back_ends_the_run_stuck_and_sends_nothing() {
+    for (rig, run, step) in [
+        conflicting(Ok(half_merged())),
+        check_failed(Ok(half_merged())),
+    ] {
+        let GateStep::Stuck { reason } = step else {
+            panic!("{step:?}")
+        };
+        assert!(reason.contains("main"), "{reason}");
+        assert_eq!(sends(&rig), vec![]);
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        assert!(rig.finished(&run));
+        says_where_only_on_the_machine(&rig, &run);
+    }
 }
 
 #[test]
@@ -305,6 +339,18 @@ fn a_resumed_session_owed_a_conflict_in_a_closed_folder_is_not_started() {
     assert!(reason.contains(CLOSED), "{reason}");
     assert_eq!(firsts(&rig), []);
     assert!(rig.finished(&run));
+}
+
+#[test]
+fn a_resumed_session_owed_a_merge_the_owner_cannot_take_back_is_not_started() {
+    let (rig, run, step) = owed_a_conflict(half_merged());
+    let ResumeStep::Stuck { reason } = step else {
+        panic!("{step:?}")
+    };
+    assert!(reason.contains("was left half done"), "{reason}");
+    assert_eq!(firsts(&rig), []);
+    assert!(rig.finished(&run));
+    says_where_only_on_the_machine(&rig, &run);
 }
 
 #[test]

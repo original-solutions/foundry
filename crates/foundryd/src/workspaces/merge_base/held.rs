@@ -12,6 +12,7 @@ use crate::removal::gone;
 const LOCK: &str = "index.lock";
 const UNLINKED: &str = "foundry-index.lock";
 const MARKER: &str = "foundry-merge.json";
+const INSTALLING: &str = "foundry-installing";
 const MERGE_FILES: [&str; 3] = ["MERGE_MSG", "MERGE_MODE", "MERGE_HEAD"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +59,12 @@ impl Marker {
         std::fs::rename(partial, scratch.join(MARKER))
     }
 
-    fn read(scratch: &Path) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(scratch.join(MARKER)).ok()?).ok()
+    fn read(scratch: &Path) -> io::Result<Option<Self>> {
+        match std::fs::read(scratch.join(MARKER)) {
+            Ok(text) => Ok(serde_json::from_slice(&text).ok()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -74,28 +79,12 @@ impl Held {
     pub(super) async fn take(gitdir: &Path, scratch: &Path) -> io::Result<Option<Self>> {
         let (gitdir, scratch) = (gitdir.to_owned(), scratch.to_owned());
         on_disk(move || {
-            let unlinked = gitdir.join(UNLINKED);
-            gone(std::fs::remove_file(&unlinked))?;
-            let file = File::create_new(&unlinked)?;
-            let lock = Lock::of(&file.metadata()?);
-            let marker = Marker {
-                lock: lock.clone(),
-                merge: None,
-            };
-            let linked = marker
-                .write(&scratch)
-                .and_then(|()| std::fs::hard_link(&unlinked, gitdir.join(LOCK)));
-            gone(std::fs::remove_file(&unlinked))?;
-            match linked {
-                Ok(()) => Ok(Some(Self {
-                    gitdir,
-                    scratch,
-                    lock,
-                    file: Arc::new(file),
-                })),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-                Err(error) => Err(error),
-            }
+            Ok(link(&gitdir, &scratch, None)?.map(|(lock, file)| Self {
+                gitdir,
+                scratch,
+                lock,
+                file: Arc::new(file),
+            }))
         })
         .await
     }
@@ -110,16 +99,19 @@ impl Held {
     }
 
     pub(super) async fn install(&self) -> io::Result<()> {
-        let (gitdir, scratch, file) =
-            (self.gitdir.clone(), self.scratch.clone(), self.file.clone());
-        on_disk(move || install(&gitdir, &scratch, &file)).await
+        let (gitdir, scratch) = (self.gitdir.clone(), self.scratch.clone());
+        let (lock, file) = (self.lock.clone(), self.file.clone());
+        on_disk(move || install(&gitdir, &scratch, &lock, &file)).await
     }
 
     pub(super) async fn install_unfinished(&self) -> io::Result<()> {
-        let (gitdir, scratch, file) =
-            (self.gitdir.clone(), self.scratch.clone(), self.file.clone());
-        on_disk(move || place(&scratch, &gitdir).and_then(|()| install(&gitdir, &scratch, &file)))
-            .await
+        let (gitdir, scratch) = (self.gitdir.clone(), self.scratch.clone());
+        let (lock, file) = (self.lock.clone(), self.file.clone());
+        on_disk(move || {
+            place(&scratch, &gitdir)?;
+            install(&gitdir, &scratch, &lock, &file)
+        })
+        .await
     }
 
     pub(super) async fn take_merge_files_back(&self) -> io::Result<()> {
@@ -128,27 +120,46 @@ impl Held {
     }
 
     pub(super) async fn release(self) -> io::Result<()> {
-        on_disk(move || release(&self.gitdir, &self.lock)).await
+        on_disk(move || release(&self.gitdir, &self.scratch, self.lock)).await
     }
 }
 
 pub(super) struct Left {
-    gitdir: PathBuf,
+    pub gitdir: PathBuf,
+    scratch: PathBuf,
     lock: Lock,
     pub merge: Option<Started>,
 }
 
 impl Left {
-    pub(super) async fn find(gitdir: &Path, scratch: &Path) -> io::Result<Option<Self>> {
-        let (gitdir, scratch) = (gitdir.to_owned(), scratch.to_owned());
+    pub(super) async fn find(gitdir: Option<PathBuf>, scratch: &Path) -> io::Result<Option<Self>> {
+        let scratch = scratch.to_owned();
         on_disk(move || {
-            Ok(Marker::read(&scratch)
-                .filter(|marker| marker.lock.is_in(&gitdir))
-                .map(|marker| Self {
-                    gitdir,
-                    lock: marker.lock,
-                    merge: marker.merge,
-                }))
+            let Some(Marker { lock, merge }) = Marker::read(&scratch)? else {
+                return Ok(None);
+            };
+            if let Some(gitdir) = gitdir.as_ref().filter(|gitdir| lock.is_in(gitdir)) {
+                gone(std::fs::remove_file(scratch.join(INSTALLING)))?;
+                return Ok(Some(Self {
+                    gitdir: gitdir.clone(),
+                    scratch,
+                    lock,
+                    merge,
+                }));
+            }
+            if merge.is_none() || scratch.join(INSTALLING).try_exists()? {
+                return Ok(None);
+            }
+            let gitdir = gitdir
+                .ok_or_else(|| io::Error::other("the worktree's git folder is not its own"))?;
+            let (lock, _) = link(&gitdir, &scratch, merge.clone())?
+                .ok_or_else(|| io::Error::other("the index is locked by another git command"))?;
+            Ok(Some(Self {
+                gitdir,
+                scratch,
+                lock,
+                merge,
+            }))
         })
         .await
     }
@@ -163,7 +174,7 @@ impl Left {
     }
 
     pub(super) async fn release(self) -> io::Result<()> {
-        on_disk(move || release(&self.gitdir, &self.lock)).await
+        on_disk(move || release(&self.gitdir, &self.scratch, self.lock)).await
     }
 }
 
@@ -200,13 +211,44 @@ fn copy(from: &Path, mut to: &File) -> io::Result<()> {
     to.set_modified(std::fs::metadata(from)?.modified()?)
 }
 
-fn install(gitdir: &Path, scratch: &Path, file: &File) -> io::Result<()> {
-    copy(&scratch.join("index"), file)?;
-    std::fs::rename(gitdir.join(LOCK), gitdir.join("index"))
+fn link(gitdir: &Path, scratch: &Path, merge: Option<Started>) -> io::Result<Option<(Lock, File)>> {
+    let unlinked = gitdir.join(UNLINKED);
+    gone(std::fs::remove_file(&unlinked))?;
+    let file = File::create_new(&unlinked)?;
+    let lock = Lock::of(&file.metadata()?);
+    let marker = Marker {
+        lock: lock.clone(),
+        merge,
+    };
+    let linked = marker
+        .write(scratch)
+        .and_then(|()| std::fs::hard_link(&unlinked, gitdir.join(LOCK)));
+    gone(std::fs::remove_file(&unlinked))?;
+    match linked {
+        Ok(()) => Ok(Some((lock, file))),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-fn release(gitdir: &Path, lock: &Lock) -> io::Result<()> {
-    if lock.is_in(gitdir) {
+fn install(gitdir: &Path, scratch: &Path, lock: &Lock, file: &File) -> io::Result<()> {
+    copy(&scratch.join("index"), file)?;
+    if !lock.is_in(gitdir) {
+        return Err(io::Error::other("the lock on the index was taken away"));
+    }
+    let installing = scratch.join(INSTALLING);
+    File::create_new(&installing)?;
+    let installed = std::fs::rename(gitdir.join(LOCK), gitdir.join("index"));
+    if installed.is_err() {
+        gone(std::fs::remove_file(installing))?;
+    }
+    installed
+}
+
+fn release(gitdir: &Path, scratch: &Path, lock: Lock) -> io::Result<()> {
+    let over = Marker { lock, merge: None };
+    over.write(scratch)?;
+    if over.lock.is_in(gitdir) {
         gone(std::fs::remove_file(gitdir.join(LOCK)))?;
     }
     Ok(())
@@ -236,4 +278,67 @@ fn place(scratch: &Path, gitdir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let (gitdir, scratch) = (root.path().join("gitdir"), root.path().join("scratch"));
+        for folder in [&gitdir, &scratch] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        (root, gitdir, scratch)
+    }
+
+    async fn started(gitdir: &Path, scratch: &Path) -> Held {
+        let held = Held::take(gitdir, scratch).await.unwrap().unwrap();
+        let [head, tip, tree] = ["head", "tip", "tree"].map(str::to_owned);
+        held.starts(Started { head, tip, tree }).await.unwrap();
+        held
+    }
+
+    #[tokio::test]
+    async fn a_released_merge_is_not_found_again() {
+        let (_root, gitdir, scratch) = folders();
+        started(&gitdir, &scratch).await.release().await.unwrap();
+
+        let left = Left::find(Some(gitdir.clone()), &scratch).await.unwrap();
+
+        assert!(left.is_none());
+        assert!(!gitdir.join(LOCK).exists());
+    }
+
+    #[tokio::test]
+    async fn a_merge_whose_worktree_has_no_git_folder_of_its_own_is_an_error() {
+        let (_root, gitdir, scratch) = folders();
+        started(&gitdir, &scratch).await;
+
+        assert!(Left::find(None, &scratch).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_merge_stopped_while_it_put_the_index_in_place_is_found() {
+        let (_root, gitdir, scratch) = folders();
+        started(&gitdir, &scratch).await;
+        std::fs::write(scratch.join(INSTALLING), "").unwrap();
+
+        let left = Left::find(Some(gitdir.clone()), &scratch).await.unwrap();
+
+        assert!(left.unwrap().merge.is_some());
+        std::fs::remove_file(gitdir.join(LOCK)).unwrap();
+        let left = Left::find(Some(gitdir.clone()), &scratch).await.unwrap();
+        assert!(left.unwrap().merge.is_some());
+        assert!(gitdir.join(LOCK).exists());
+    }
+
+    #[tokio::test]
+    async fn a_marker_that_cannot_be_read_is_an_error() {
+        let (_root, gitdir, scratch) = folders();
+        std::fs::create_dir(scratch.join(MARKER)).unwrap();
+
+        assert!(Left::find(Some(gitdir), &scratch).await.is_err());
+    }
 }

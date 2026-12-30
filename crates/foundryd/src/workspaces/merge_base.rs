@@ -3,6 +3,7 @@ mod held;
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use self::held::{Held, Left, Started, copy_index, on_disk, plain};
 use super::git::read_worktree_gitdir;
 use super::{Inner, WorkspaceError, Workspaces, branch_refused, carried_logins, is_commit_id};
 use crate::git_auth::GitAuth;
+use crate::lock::lock;
 
 pub(crate) const CLOSED_FOLDERS: [&str; 3] = [".claude", ".codex", ".agents"];
 const UNDERWAY: [&str; 4] = [
@@ -22,6 +24,7 @@ const UNDERWAY: [&str; 4] = [
 const HELD: &str = "refs/heads/held";
 const STRAYS_AT_ONCE: usize = 100;
 const FETCHED: &str = "refs/heads/fetched";
+const HALF_MERGED_FOR: Duration = Duration::from_secs(10 * 60);
 const NO_LOGIN: (&str, &str) = ("foundryd", "foundryd@localhost");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,12 @@ pub enum BaseMerge {
     Closed {
         #[serde(default)]
         paths: Vec<String>,
+    },
+    HalfMerged {
+        #[serde(default)]
+        worktree: String,
+        #[serde(default)]
+        reason: String,
     },
     #[serde(other)]
     Unknown,
@@ -138,6 +147,29 @@ impl Inner {
         workspace: WorkspaceId,
         base: &str,
     ) -> Result<BaseMerge, WorkspaceError> {
+        let done = self.try_merge_base(project, workspace, base).await;
+        let Err(WorkspaceError::HalfMerged(error)) = &done else {
+            lock(&self.half_merged).remove(&workspace);
+            return done;
+        };
+        let now = self.clock.now();
+        let since = *lock(&self.half_merged).entry(workspace).or_insert(now);
+        if now.saturating_sub(since) < HALF_MERGED_FOR {
+            return done;
+        }
+        let body = self.live(workspace).await?;
+        Ok(BaseMerge::HalfMerged {
+            worktree: self.folder(&body).await.display().to_string(),
+            reason: crate::secrets::redact(&error.to_string()),
+        })
+    }
+
+    async fn try_merge_base(
+        &self,
+        project: ProjectId,
+        workspace: WorkspaceId,
+        base: &str,
+    ) -> Result<BaseMerge, WorkspaceError> {
         if branch_refused(base) {
             return Err(WorkspaceError::BranchRefused(base.to_owned()));
         }
@@ -151,7 +183,7 @@ impl Inner {
             branch: body.branch,
             identity: (NO_LOGIN.0.to_owned(), NO_LOGIN.1.to_owned()),
         };
-        merge.recover().await?;
+        merge.recover().await.map_err(half_merged)?;
         let scratch = self.fetch_repo(&stem).await?;
         let done = async {
             let (tip, login) = self
@@ -251,18 +283,13 @@ impl Inner {
 
 impl Merge<'_> {
     async fn recover(&self) -> Result<(), WorkspaceError> {
-        let Some(gitdir) = self.gitdir().await? else {
-            return Ok(());
-        };
-        let Some(left) = Left::find(&gitdir, &self.scratch).await? else {
+        let Some(left) = Left::find(self.gitdir().await?, &self.scratch).await? else {
             return Ok(());
         };
         if let Some(started) = &left.merge {
-            self.take_back(&gitdir, &left, started)
-                .await
-                .map_err(half_merged)?;
+            self.take_back(&left, started).await?;
         }
-        left.release().await.map_err(half_merged)?;
+        left.release().await?;
         tracing::info!(
             worktree = %self.worktree.display(),
             "a merge of the base branch that was cut short was taken back"
@@ -270,14 +297,9 @@ impl Merge<'_> {
         Ok(())
     }
 
-    async fn take_back(
-        &self,
-        gitdir: &Path,
-        left: &Left,
-        started: &Started,
-    ) -> Result<(), WorkspaceError> {
+    async fn take_back(&self, left: &Left, started: &Started) -> Result<(), WorkspaceError> {
         let Started { head, tip, tree } = started;
-        if !self.on_branch(gitdir).await? {
+        if !self.on_branch(&left.gitdir).await? {
             return Ok(());
         }
         let Some(at) = self.at().await? else {
@@ -618,18 +640,27 @@ impl Merge<'_> {
         let said = self
             .git(
                 "diff-tree",
-                &[
-                    "-r",
-                    "-z",
-                    "--no-renames",
-                    "--name-only",
-                    "--diff-filter=A",
-                    head,
-                    tree,
-                ],
+                &["-r", "-z", "--no-renames", "--name-status", head, tree],
             )
             .await?;
-        Ok(any_there(said.paths().map(|path| self.worktree.join(path)).collect()).await?)
+        let (mut added, mut deleted) = (Vec::new(), BTreeSet::new());
+        let mut fields = said.paths().map(str::to_owned);
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            match status.as_str() {
+                "A" => added.push(path),
+                "D" => {
+                    deleted.insert(path);
+                }
+                _ => {}
+            }
+        }
+        let worktree = self.worktree.clone();
+        Ok(on_disk(move || {
+            Ok(added
+                .iter()
+                .any(|path| no_room_for(&worktree, path, &deleted)))
+        })
+        .await?)
     }
 
     async fn undo(&self, tree: &str) -> Result<(), WorkspaceError> {
@@ -804,6 +835,18 @@ fn there(path: &Path) -> bool {
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         )
     )
+}
+
+fn no_room_for(worktree: &Path, path: &str, deleted: &BTreeSet<String>) -> bool {
+    for (end, _) in path.match_indices('/') {
+        let folder = &path[..end];
+        match worktree.join(folder).symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return !deleted.contains(folder),
+            Err(error) => return error.kind() != io::ErrorKind::NotFound,
+        }
+    }
+    there(&worktree.join(path))
 }
 
 async fn any_there(paths: Vec<PathBuf>) -> io::Result<bool> {

@@ -33,5 +33,11 @@ pub(super) fn merge(
         BaseMerge::Merged { .. } => Ok(Some(messages::base_merged(base))),
         BaseMerge::InProgress { paths } => Ok(Some(messages::base_merge_in_progress(base, &paths))),
         BaseMerge::Closed { paths } => Err(Stop::new(messages::base_merge_stuck(base, &paths))),
+        BaseMerge::HalfMerged { worktree, reason } => Err(Stop {
+            detail: Some(messages::base_merge_half_done_detail(
+                base, &worktree, &reason,
+            )),
+            ..Stop::new(messages::base_merge_half_done(base))
+        }),
     })
 }
