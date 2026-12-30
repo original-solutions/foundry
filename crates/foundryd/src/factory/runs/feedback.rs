@@ -21,12 +21,11 @@
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
 //! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earliest of
 //!    the newest report, its `comments-unread-from` and the gate's pass, `Seen::pr_open_reached_ms`)
-//!    is read, and only when a read is due. Every read writes one ledger step,
+//!    is read. Every read writes a ledger step,
 //!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
 //!    ` found` when it found feedback (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
-//!    when `feedback_seconds` have passed since it. A pass with no read due, no found read
-//!    and no request pending writes and reads nothing. A read that fails writes its step too. What the ledger names
+//!    when `feedback_seconds` have passed since it. A read that fails writes its step too. What the ledger names
 //!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
 //!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
@@ -35,9 +34,7 @@
 //!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`], the
 //!    placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is
 //!    the read's step: ` found` (no clean read, so the floor does not move). The issue stays `pr-open`,
-//!    the wait adds nothing to `Seen::worked_ms`, and the items are not kept. Before a read is due,
-//!    each pass looks only at the slot and the placement, with no call to GitHub and nothing
-//!    written; on the first pass with room a found read is made again at once.
+//!    the wait adds nothing to `Seen::worked_ms`, and the items are not kept.
 //!    Then, as the runner does, the pull request is read (merged or closed ends the run with `end_run`), the
 //!    issue (closed: `abandon`), the issue text against the approval (a text a person who is not
 //!    an instructor changed, one that cannot be judged and a run with no recorded approval are
@@ -1114,7 +1111,11 @@ struct ReadLog {
     found: bool,
     owed: bool,
     left: bool,
+    failures: u32,
+    failed: bool,
 }
+
+const FIRST_BACKOFF: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl ReadLog {
     fn read(events: &[RunEvent]) -> Self {
@@ -1128,6 +1129,8 @@ impl ReadLog {
             if event.event == names::FEEDBACK_RELAUNCHING {
                 log.found = false;
                 log.owed = false;
+                log.failures = 0;
+                log.failed = false;
                 log.left = names_some("left");
                 continue;
             }
@@ -1145,6 +1148,12 @@ impl ReadLog {
             };
             log.last = Some((generation, ms));
             log.found = result == Some(ReadResult::Found);
+            let failed_before = std::mem::replace(&mut log.failed, result.is_none());
+            if log.failed {
+                log.failures = log.failures.saturating_add(1);
+            } else if !failed_before {
+                log.failures = 0;
+            }
             match result {
                 Some(ReadResult::Found) => log.owed = true,
                 Some(ReadResult::Clean) => {
@@ -1164,6 +1173,13 @@ impl ReadLog {
         super::time_waited(self.last, generation, now).is_none_or(|waited| {
             waited >= std::time::Duration::from_millis(seconds.saturating_mul(1000))
         })
+    }
+
+    fn backs_off(&self, generation: u64, now: u64) -> bool {
+        let doubled = 2u32.saturating_pow(self.failures.saturating_sub(1));
+        self.failed
+            && super::time_waited(self.last, generation, now)
+                .is_some_and(|waited| waited < FIRST_BACKOFF.saturating_mul(doubled))
     }
 }
 
@@ -1433,17 +1449,24 @@ fn read_and_decide(
         if !log.found && !asked {
             return Ok(FeedbackStep::None);
         }
+        if log.backs_off(generation, now) {
+            return Ok(FeedbackStep::None);
+        }
         match room_to_start(ctx, seen, shared, slots, reserved) {
             Ok(target) => early = Some(target),
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
+    let failed = |error: RunError| {
+        let _ = record_read(ctx, run, generation, now, None);
+        error
+    };
     let since = second_before(since_ms);
     let pr_since = second_before(reached_ms);
     let left_since = seen.feedback_left_since.unwrap_or(u64::MAX);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
     let floor = second_before(reached_ms.min(left_since).max(clean_floor));
-    let items = match new_feedback(
+    let items = new_feedback(
         ctx,
         run,
         events,
@@ -1455,13 +1478,8 @@ fn read_and_decide(
             left_since: seen.feedback_left_since.map(second_before),
             floor: &floor,
         },
-    ) {
-        Ok(items) => items,
-        Err(error) => {
-            let _ = record_read(ctx, run, generation, now, None);
-            return Err(error);
-        }
-    };
+    )
+    .map_err(failed)?;
     let result = if items.is_empty() {
         ReadResult::Clean
     } else {
@@ -1477,13 +1495,16 @@ fn read_and_decide(
     };
 
     let issue = run.issue();
-    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
+    let pull = ctx
+        .tracker()
+        .and_then(|tracker| Ok(tracker.pull_request(ctx.repo(), last.pr)?))
+        .map_err(failed)?;
     let mut at = progress_from(run, CauseStep::Forward, seen, State::PrOpen);
     // The build session ended at the gate and its workspace was archived.
     at.thread_id = None;
     at.worktree = None;
     let Some(pull) = pull.as_ref().filter(|pull| pull.open) else {
-        end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
+        end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward).map_err(failed)?;
         return Ok(FeedbackStep::Ended);
     };
     let gated = seen.pass.as_ref().map(|pass| pass.sha.as_str());
@@ -1494,13 +1515,16 @@ fn read_and_decide(
             return Ok(FeedbackStep::None);
         }
     }
-    let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
+    let detail = ctx
+        .tracker()
+        .and_then(|tracker| Ok(tracker.issue(ctx.repo(), issue)?))
+        .map_err(failed)?;
     if detail.closed {
-        abandon(ctx, run, &seen.nothing_live(), CauseStep::Forward)?;
+        abandon(ctx, run, &seen.nothing_live(), CauseStep::Forward).map_err(failed)?;
         return Ok(FeedbackStep::Abandoned);
     }
-    if let Some((code, reason)) = text_stop(ctx, issue, seen)? {
-        return stuck(ctx, run, &mut at, code, Stop::new(reason));
+    if let Some((code, reason)) = text_stop(ctx, issue, seen).map_err(failed)? {
+        return stuck(ctx, run, &mut at, code, Stop::new(reason)).map_err(failed);
     }
     if !is_safe_branch_name(&pull.head_ref) || (asked && !is_safe_branch_name(&pull.base_ref)) {
         let stop = Stop {
@@ -1508,7 +1532,7 @@ fn read_and_decide(
             detail: Some(BRANCH_REFUSED.into()),
             ..Stop::default()
         };
-        return stuck(ctx, run, &mut at, StuckCode::LaunchFailed, stop);
+        return stuck(ctx, run, &mut at, StuckCode::LaunchFailed, stop).map_err(failed);
     }
     let placed = match placed {
         Target::Host(_) => Ok(placed),
@@ -1655,7 +1679,6 @@ fn waiting_reason(reasons: &[String]) -> String {
     }
 }
 
-/// The step of a read, written once the read is made (or failed): the window of the next one.
 fn record_read(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2281,6 +2304,7 @@ mod tests {
     const URL12: &str = "https://github.com/rawphp/softfac/pull/12";
     const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
     const TEN_MINUTES: Duration = Duration::from_secs(600);
+    const ONE_MINUTE: Duration = Duration::from_secs(60);
 
     /// The machine the build ran on and the round is placed on.
     fn m1() -> MachineId {
@@ -9361,6 +9385,33 @@ mod tests {
                 assert_eq!(log.clean, None, "{text:?}");
             }
         }
+
+        #[test]
+        fn a_conflict_request_that_failed_is_tried_at_once_after_a_takeover() {
+            let log = ReadLog::read(&[event_of("feedback-read 1 60000")]);
+            assert!(log.backs_off(1, 60_000));
+            assert!(log.backs_off(1, 119_999));
+            assert!(!log.backs_off(1, 120_000));
+            assert!(!log.backs_off(2, 60_000));
+            assert!(!log.backs_off(1, 0));
+        }
+
+        #[test]
+        fn a_read_that_works_clears_the_failures_before_it() {
+            let failed = event_of("feedback-read 1 0");
+            let worked = event_of("feedback-read 1 0 clean");
+            let twice = [failed.clone(), failed.clone()];
+            assert!(ReadLog::read(&twice).backs_off(1, 119_999));
+            let cleared = [
+                failed.clone(),
+                failed.clone(),
+                worked.clone(),
+                worked.clone(),
+            ];
+            assert!(!ReadLog::read(&cleared).backs_off(1, 0));
+            let again = [&cleared[..], &[failed]].concat();
+            assert!(!ReadLog::read(&again).backs_off(1, 60_000));
+        }
     }
 
     mod found_feedback_is_owed_a_round {
@@ -9434,6 +9485,8 @@ mod tests {
                     assert!(world.try_go().is_err(), "{fails:?} {waited}");
                     assert!(world.decisions().is_empty(), "{fails:?} {waited}");
                     assert!(waiting(&world.events()), "{fails:?} {waited}");
+                    assert_eq!(world.go(), FeedbackStep::None, "{fails:?} {waited}");
+                    world.wait(TEN_MINUTES);
                     assert!(
                         matches!(world.go(), FeedbackStep::Decided { items: 1, .. }),
                         "{fails:?} {waited}"
@@ -9460,6 +9513,7 @@ mod tests {
             world.rig.fake.fail(fails, 1);
             assert!(world.try_go().is_err(), "{fails:?}");
             world.rig.step(&world.run, "resolve-conflicts-asked");
+            world.wait(ONE_MINUTE);
             world
         }
 
@@ -9495,6 +9549,7 @@ mod tests {
             assert!(world.try_go().is_err());
             assert!(world.decisions().is_empty());
             assert!(waiting(&world.events()));
+            world.wait(2 * ONE_MINUTE);
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
         }
 
@@ -9527,7 +9582,74 @@ mod tests {
             assert!(world.try_go().is_err());
             assert!(world.decisions().is_empty());
             assert!(waiting(&world.events()));
+            world.wait(ONE_MINUTE);
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+        }
+
+        const EVERY_PASS: Duration = Duration::from_secs(10);
+
+        fn asked_while_failing(fails: Op, times: usize, commented: bool) -> World {
+            let world = if commented {
+                commented_on_between_reads()
+            } else {
+                let world = World::new();
+                assert_eq!(world.go(), FeedbackStep::None);
+                world.wait(ONE_MINUTE);
+                world.rig.step(&world.run, "resolve-conflicts-asked");
+                world
+            };
+            world.rig.fake.fail(fails, times);
+            world
+        }
+
+        fn failures_in(world: &World, time: Duration) -> Vec<u64> {
+            let mut failed = Vec::new();
+            for pass in 0..time.as_secs() / EVERY_PASS.as_secs() {
+                match world.try_go() {
+                    Err(_) => failed.push(pass * EVERY_PASS.as_secs()),
+                    Ok(step) => assert_eq!(step, FeedbackStep::None),
+                }
+                world.wait(EVERY_PASS);
+            }
+            failed
+        }
+
+        #[test]
+        fn a_conflict_request_that_keeps_failing_is_tried_less_and_less_often() {
+            for (fails, commented) in [
+                (Op::PrFeedback, true),
+                (Op::PrFeedback, false),
+                (Op::PullRequest, true),
+                (Op::PullRequest, false),
+                (Op::Issue, true),
+                (Op::Issue, false),
+            ] {
+                let world = asked_while_failing(fails, 1000, commented);
+                let failed = failures_in(&world, Duration::from_secs(3600));
+                assert_eq!(
+                    failed,
+                    [0, 60, 180, 420, 900, 1500, 2100, 2700, 3300],
+                    "{fails:?} {commented}"
+                );
+                let lines = world.steps_of("feedback-read").len();
+                assert!(
+                    lines <= 1 + 2 * failed.len(),
+                    "{fails:?} {commented} {lines}"
+                );
+                assert!(waiting(&world.events()), "{fails:?} {commented}");
+            }
+        }
+
+        #[test]
+        fn a_conflict_request_starts_its_round_on_the_first_try_that_works() {
+            for fails in [Op::PrFeedback, Op::PullRequest, Op::Issue] {
+                let world = asked_while_failing(fails, 2, true);
+                assert_eq!(failures_in(&world, 3 * ONE_MINUTE), [0, 60], "{fails:?}");
+                assert!(
+                    matches!(world.go(), FeedbackStep::Decided { items: 2, .. }),
+                    "{fails:?}"
+                );
+            }
         }
 
         #[test]
