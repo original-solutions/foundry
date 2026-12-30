@@ -276,25 +276,16 @@ pub fn issue_runs(
     repo: &str,
     issue: u64,
 ) -> Result<Vec<RunInfo>, StoreError> {
-    let pending = {
-        let st = lock(store);
-        not_finished(&st, of_issue(st.runs_of(repo)?, issue), repo)?
-    };
+    let pending = lock(store).runs_of_issue(repo, issue)?;
     Ok(unfinished(pending, |id| unless_finished(&lock(store), id)).runs)
-}
-
-/// The runs among `ids` of `issue`.
-fn of_issue(ids: Vec<RunId>, issue: u64) -> Vec<RunId> {
-    ids.into_iter().filter(|id| id.issue() == issue).collect()
 }
 
 /// The attempt number for a new run of `issue` in `repo`: one past the highest attempt the
 /// ledger holds, never above the largest, or 1 when there is none.
 pub fn next_attempt(store: &Store, repo: &str, issue: u64) -> Result<u32, StoreError> {
     let highest = store
-        .runs_of(repo)?
+        .runs_of_issue(repo, issue)?
         .into_iter()
-        .filter(|id| id.issue() == issue)
         .map(|id| id.attempt())
         .max();
     Ok(highest.map_or(1, |attempt| attempt.saturating_add(1)))
