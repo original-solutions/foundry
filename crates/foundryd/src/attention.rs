@@ -1074,8 +1074,6 @@ fn idle(
     }
 }
 
-/// One value of an overwritten setting as the item shows it, `removed` for none. A project's
-/// repo has any password hidden.
 fn priority_word(priority: Priority) -> &'static str {
     match priority {
         Priority::High => "high",
@@ -1096,6 +1094,8 @@ fn defaults_text(defaults: &ProjectDefaults) -> String {
     )
 }
 
+/// One value of an overwritten setting as the item shows it, `removed` for none. A project's
+/// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),

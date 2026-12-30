@@ -13406,6 +13406,67 @@ mod tests {
         }
 
         #[test]
+        fn an_older_peers_overwritten_factory_keeps_the_defaults_each_side_had() {
+            let stored = defaults("ops", true, Priority::Low);
+            let lost = defaults("bot", false, Priority::High);
+            let side = |defaults: &ProjectDefaults| {
+                Some(SettingValue::Factory(FactorySettings {
+                    project_defaults: Some(defaults.clone()),
+                    ..FactorySettings::default()
+                }))
+            };
+            let lost_stamp = Stamp { seq: 1, by: id(B) };
+            let mut held = held_with(&[], stored.clone());
+            held.overwritten.insert(
+                SettingKey::Factory,
+                Overwritten {
+                    kept: side(&stored),
+                    lost: side(&lost),
+                    lost_stamp,
+                },
+            );
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp { seq: 2, by: id(A) },
+            );
+            let sides = |settings: &SharedSettings| {
+                let item = &settings.overwritten[&SettingKey::Factory];
+                [&item.kept, &item.lost].map(|value| match value {
+                    Some(SettingValue::Factory(factory)) => factory.project_defaults.clone(),
+                    other => panic!("{other:?}"),
+                })
+            };
+            let mut echo = held.for_protocol(BEFORE_DEFAULTS);
+            let item = echo.overwritten.get_mut(&SettingKey::Factory).unwrap();
+            for value in [&mut item.kept, &mut item.lost] {
+                if let Some(SettingValue::Factory(factory)) = value {
+                    factory.project_defaults = None;
+                }
+            }
+            let out = with_copy(&held, BEFORE_DEFAULTS, echo.clone());
+            assert_eq!(sides(&out), [Some(stored.clone()), Some(lost)]);
+
+            let mut other = echo;
+            other.seq += 1;
+            other
+                .overwritten
+                .get_mut(&SettingKey::Factory)
+                .unwrap()
+                .lost_stamp
+                .seq = 2;
+            other.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp {
+                    seq: other.seq,
+                    by: id(B),
+                },
+            );
+            let out = with_copy(&held, BEFORE_DEFAULTS, other);
+            assert_eq!(out.overwritten[&SettingKey::Factory].lost_stamp.seq, 2);
+            assert_eq!(sides(&out), [Some(stored.clone()), Some(stored)]);
+        }
+
+        #[test]
         fn a_turn_on_made_as_the_default_login_went_blank_stays_on_as_the_login_it_had() {
             let p = on_github(7, "p");
             let held = held_with(

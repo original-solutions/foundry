@@ -358,14 +358,14 @@ function CoverageLine({ login, state, machines, readByActing = false }: { login:
   }
   if (machines.length > 0 && found.holding.length === machines.length) {
     return (
-      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-amber-300" : "text-neutral-400"}`}>
+      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-(--set-warn)" : "text-neutral-400"}`}>
         held on {machines.length}/{machines.length} machines
       </p>
     );
   }
   if (found.none) {
     return (
-      <p data-testid="coverage" className="mt-1 text-xs text-amber-300">
+      <p data-testid="coverage" className="mt-1 text-xs text-(--set-warn)">
         No online machine reports holding this login.
       </p>
     );
@@ -380,7 +380,7 @@ function CoverageParts({ login, machines, holding, missing, unknown, acting }: {
     ["unknown on", unknown],
   ];
   return (
-    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-amber-300" : "text-neutral-400"}`}>
+    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-(--set-warn)" : "text-neutral-400"}`}>
       {login.trim()}
       {parts
         .filter(([, ids]) => ids.length > 0)
@@ -786,7 +786,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const changedNote = (key: string) => {
     if (!stale.includes(key)) return undefined;
     const field = fields.find((f) => f.key === key);
-    return <p className="mt-1 text-xs text-amber-300">{`This changed elsewhere, to ${field?.show?.(now[key]) ?? String(now[key])}, since you edited it.`}</p>;
+    return <p className="mt-1 text-xs text-(--set-warn)">{`This changed elsewhere, to ${field?.show?.(now[key]) ?? String(now[key])}, since you edited it.`}</p>;
   };
 
   const defaultControl = (setting: Setting, label: string) => {
@@ -835,7 +835,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const noteOf = (pid: string, keys: string[]) => {
     const note = refused[pid];
     const refusal = note?.key !== undefined && keys.includes(note.key) ? note.message : undefined;
-    return refusal ? <p className="mt-1 text-xs text-red-400">{refusal}</p> : changedNote(keys.find((key) => stale.includes(key)) ?? keys[0]);
+    return refusal ? <p className="mt-1 text-xs text-(--set-err)">{refusal}</p> : changedNote(keys.find((key) => stale.includes(key)) ?? keys[0]);
   };
 
   const overrideControl = (p: Project, setting: Setting) => {
@@ -971,7 +971,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           <RemoveRefusal project={p} removal={removal} />
           <RenameRefusal project={p} renaming={renaming} />
           {note && note.key === undefined && !note.vimsLogin && (
-            <p role="alert" className="mt-2 text-xs text-red-400">
+            <p role="alert" className="mt-2 text-xs text-(--set-err)">
               {note.message}
             </p>
           )}
@@ -1107,7 +1107,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                         <td colSpan={7} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
-                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${localTimes(idle)}`}</p>}
+                            {idle && <p className="mt-2 text-xs text-(--set-warn)">{`Idle: ${localTimes(idle)}`}</p>}
                             <Row
                               label="Overflow to Vims"
                               help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
@@ -1155,7 +1155,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                                     onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
                                   />
                                 </Row>
-                                <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
+                                <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-(--set-err)">{note.message}</p>}>
                                   {savedHost.login === "" ? (
                                     <span data-testid="vims-login" className="text-xs text-neutral-500">
                                       written when Overflow to Vims is turned on
@@ -1371,8 +1371,8 @@ function MergeQueueBlock({
             {...marksOf(modeKey)}
             note={
               <>
-                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-amber-300">Waits for {gate.waits_for.join(", ")} to update.</p>}
-                {gate.refused !== "" && <p className="mt-1 text-xs text-amber-300">{gate.refused}</p>}
+                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-(--set-warn)">Waits for {gate.waits_for.join(", ")} to update.</p>}
+                {gate.refused !== "" && <p className="mt-1 text-xs text-(--set-warn)">{gate.refused}</p>}
                 {mode === "auto" && (
                   <p className="mt-1 text-xs text-neutral-400">
                     Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.
@@ -1499,7 +1499,7 @@ function FactoryConfigBlock({ project, own, fleet }: { project: Project; own: Pr
       <div data-testid="factory-config-block" className="mt-3 border-t border-neutral-800 pt-3">
         <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
         {read.isError && (
-          <p role="alert" className="mt-2 text-xs text-red-400">
+          <p role="alert" className="mt-2 text-xs text-(--set-err)">
             {read.error.message}
           </p>
         )}
@@ -1565,7 +1565,7 @@ function InEffect({ project, own, fleet, loaded }: { project: Project; own: Proj
               {loaded.errors.length === 0 ? (
                 <span className="text-emerald-400">Loads</span>
               ) : (
-                <div className="text-amber-300">
+                <div className="text-(--set-warn)">
                   <p>This config does not load:</p>
                   <ul aria-label={`Errors in the factory config for ${project.name}`} className="mt-1 space-y-0.5 font-mono">
                     {loaded.errors.map((problem, i) => (
@@ -1636,14 +1636,14 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
         className={`${field} font-mono text-xs`}
       />
       {refusal.length > 0 && (
-        <ul role="alert" className="mt-1 space-y-0.5 text-xs text-red-400">
+        <ul role="alert" className="mt-1 space-y-0.5 text-xs text-(--set-err)">
           {refusal.map((line, i) => (
             <li key={i}>{line}</li>
           ))}
         </ul>
       )}
       {changed === loaded && (
-        <div className="mt-1 text-xs text-amber-300">
+        <div className="mt-1 text-xs text-(--set-warn)">
           <p>{`The config on ${loaded.branch} changed since you read it, and your edit does not have those changes. Propose change waits until you edit it again. It now reads:`}</p>
           <pre aria-label={`Factory config on ${loaded.branch}`} className="mt-1 max-h-64 overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2 font-mono whitespace-pre text-neutral-300">
             {loaded.text}
@@ -1723,7 +1723,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
               <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</p>
             </td>
             <td className={`${childCell} break-words font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
-            <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
+            <td className={`${childCell} ${stuck ? "text-(--set-err)" : "text-(--set-warn)"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
             <td className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
@@ -1776,7 +1776,7 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
   const { remove } = removal;
   if (!remove.isError || remove.variables !== project.id) return null;
   return (
-    <p role="alert" className="mt-1 text-xs text-red-400">
+    <p role="alert" className="mt-1 text-xs text-(--set-err)">
       {remove.error.message}
     </p>
   );
@@ -1806,7 +1806,7 @@ function RenameRefusal({ project, renaming }: { project: Project; renaming: Rena
   const { rename } = renaming;
   if (!rename.isError || rename.variables.id !== project.id) return null;
   return (
-    <p role="alert" className="mt-1 text-xs text-red-400">
+    <p role="alert" className="mt-1 text-xs text-(--set-err)">
       {rename.error.message}
     </p>
   );
@@ -1872,7 +1872,7 @@ export function AddProjectForm({
         />
       </label>
       {add.isError && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-xs text-(--set-err)">
           {add.error.message}
         </p>
       )}

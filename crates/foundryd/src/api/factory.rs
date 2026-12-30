@@ -61,7 +61,7 @@
 //!   answers. A stop carried here that finds no lease held, or asked where no holder is
 //!   believed, is `409` with the reason, and nothing is written.
 //! - `POST /api/factory/settings` with every field of the fleet's factory settings: sent
-//!   through the coordinator as every shared setting is, `200 {settings}`. `project_defaults` left out keeps the held ones. Any other field left out or
+//!   through the coordinator as every shared setting is, `200 {settings}`. `project_defaults`, `pool` and `codex` left out keep the held ones. Any other field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
 //! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, arbiter}`: the factory
@@ -76,7 +76,7 @@
 //!   when neither names one, `503` when its secret store cannot be read. Only that machine's secret
 //!   store holds it, so such a request is carried there and decided there, against its copy as the
 //!   request reads it; one carried to a machine that no longer acts is `503`, never carried on. A
-//!   project that is on acts as its login, so an edit that keeps it on and names none is `422` unless it sends `follows.login` true, and
+//!   project that is on acts as its login, so an edit that keeps it on and names none is `422` unless it sends `follows.login` true while the default login is not blank, and
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
 //!   was made, which `GET /api/factory` then shows. A turn-on that took the coordinator's own default login answers
 //!   it as `default_login`, hidden like any other string while the store reads and given in the clear

@@ -1220,7 +1220,7 @@ describe("SettingsProjects", () => {
       expect(within(line("demo")!).getByRole("link", { name: "personal-mac" }).getAttribute("href")).toBe("/settings/machines/m1");
       expect(within(line("demo")!).getByRole("link", { name: "build-box" }).getAttribute("href")).toBe("/settings/machines/m3");
       expect(within(line("demo")!).getByRole("link", { name: "attic" }).getAttribute("href")).toBe("/settings/machines/m4");
-      expect(line("demo")!.className).not.toContain("amber");
+      expect(line("demo")!.className).not.toContain("text-(--set-warn)");
     });
 
     it("leaves out a part with no machines", async () => {
@@ -1238,7 +1238,7 @@ describe("SettingsProjects", () => {
         "demo",
       );
       expect(line("demo")!.textContent).toBe("No online machine reports holding this login.");
-      expect(line("demo")!.className).toContain("text-amber-300");
+      expect(line("demo")!.className).toContain("text-(--set-warn)");
     });
 
     it("shows a machine whose record names no default and no gateway as unknown, not as not holding it", async () => {
@@ -2251,7 +2251,7 @@ describe("SettingsProjects: Vims", () => {
     const idle = { ...factoryStatus("p2", {}).p2, idle: "Vims sign-in failed" };
     await showVims({ factory: { p1: off, p2: fleetOn() }, statuses: { p2: idle } });
     const line = vimsBlock().getByText("Idle: Vims sign-in failed");
-    expect(line.className).toContain("amber");
+    expect(line.className).toContain("text-(--set-warn)");
     cleanup();
     await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn() } });
     expect(vimsBlock().queryByText(/^Idle:/)).toBeNull();
@@ -2802,13 +2802,13 @@ describe("SettingsProjects: a project's runs", () => {
     const [, , held, asked] = children("demo");
     expect(within(held).getByRole("link", { name: "#7" }).getAttribute("href")).toBe("https://github.com/o/demo/issues/7");
     expect(held.textContent).toContain("studio");
-    expect(within(held).getByText("stuck").className).toContain("text-red-400");
+    expect(within(held).getByText("stuck").className).toContain("text-(--set-err)");
     expect(within(held).queryByText(/ min$/)).toBeNull();
     const reason = within(held).getByText("the gate failed 3 times in a row on the same check");
     expect(reason.getAttribute("title")).toBe("the gate failed 3 times in a row on the same check");
     expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["line-clamp-3", "break-words"]));
     expect(within(held).getByText("workspace not here")).toBeDefined();
-    expect(within(asked).getByText("needs info").className).toContain("text-amber-300");
+    expect(within(asked).getByText("needs info").className).toContain("text-(--set-warn)");
     expect(within(asked).getByText("—")).toBeDefined();
   });
 
@@ -2892,7 +2892,7 @@ describe("SettingsProjects: a project's runs", () => {
       await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } }, "demo");
       expect(line().textContent).toBe("held on 2/2 machines");
       expect(line().getAttribute("title")).toBe("os-factory");
-      expect(line().className).not.toContain("text-amber-300");
+      expect(line().className).not.toContain("text-(--set-warn)");
     });
 
     it("gives each fully held login its own compact line, titled with that login", async () => {
@@ -2907,7 +2907,7 @@ describe("SettingsProjects: a project's runs", () => {
       const away = [machine("m1", "personal-mac", "offline"), machine("m2", "studio-mini", "offline")];
       await show({ factory, machines: away, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } }, "demo");
       expect(line().textContent).toBe("held on 2/2 machines");
-      expect(line().className).toContain("text-amber-300");
+      expect(line().className).toContain("text-(--set-warn)");
     });
 
     it("keeps the amber line when no online machine reports the login and a machine is missing it", async () => {
@@ -2939,21 +2939,21 @@ describe("SettingsProjects: a project's runs", () => {
       const line = directorLine("demo")!;
       expect(line.textContent).toBe("held on 3/3 machines");
       expect(line.getAttribute("title")).toBe(DIR);
-      expect(line.className).not.toContain("text-amber-300");
+      expect(line.className).not.toContain("text-(--set-warn)");
     });
 
     it("is the factory logins' line when some machines hold it and the acting coordinator is among them", async () => {
       await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box`);
-      expect(line.className).not.toContain("text-amber-300");
+      expect(line.className).not.toContain("text-(--set-warn)");
     });
 
     it("is amber and ends naming the acting coordinator, once, when it does not hold the login", async () => {
       await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini · not on build-box, the acting coordinator`);
-      expect(line.className).toContain("text-amber-300");
+      expect(line.className).toContain("text-(--set-warn)");
       expect(within(line).getAllByRole("link", { name: "build-box" })).toHaveLength(1);
       expect(within(line).getByRole("link", { name: "build-box" }).getAttribute("href")).toBe("/settings/machines/m3");
     });
@@ -2962,35 +2962,35 @@ describe("SettingsProjects: a project's runs", () => {
       await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([DIR]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box, the acting coordinator`);
-      expect(line.className).toContain("text-amber-300");
+      expect(line.className).toContain("text-(--set-warn)");
     });
 
     it("is amber and names each machine when no machine holds it", async () => {
       await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([]), m2: held([]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · not on studio-mini, build-box · not on personal-mac, the acting coordinator`);
-      expect(line.className).toContain("text-amber-300");
+      expect(line.className).toContain("text-(--set-warn)");
     });
 
     it("is the factory logins' line, with its colours and wording, when no machine is marked acting", async () => {
       await show({ factory: on(DIR), machines: three(), held: { m1: held([DIR]), m2: held([]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini, build-box`);
-      expect(line.className).not.toContain("text-amber-300");
+      expect(line.className).not.toContain("text-(--set-warn)");
     });
 
     it("keeps the factory logins' amber wording when no machine is marked acting and none holds it", async () => {
       await show({ factory: on(DIR), machines: three(), held: { m1: held([]), m2: held([]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe("No online machine reports holding this login.");
-      expect(line.className).toContain("text-amber-300");
+      expect(line.className).toContain("text-(--set-warn)");
     });
 
     it("leaves the factory logins' line alone when the acting coordinator does not hold a factory login", async () => {
       await show({ factory: on(DIR), machines: three("m3"), held: { m1: held(["os-factory", DIR]), m2: held(["os-factory", DIR]), m3: held([DIR]) } }, "demo");
       const logins = within(settingRow("demo", "GitHub login")).getByTestId("coverage");
       expect(logins.textContent).toBe("os-factory · held on personal-mac, studio-mini · not on build-box");
-      expect(logins.className).not.toContain("text-amber-300");
+      expect(logins.className).not.toContain("text-(--set-warn)");
       expect(directorLine("demo")!.textContent).toBe("held on 3/3 machines");
     });
 

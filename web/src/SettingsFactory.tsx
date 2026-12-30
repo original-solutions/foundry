@@ -98,7 +98,7 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
       <div className="grid items-start gap-x-10 gap-y-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0">
           {error && !overview && (
-            <p role="alert" className="text-sm text-red-400">
+            <p role="alert" className="text-sm text-(--set-err)">
               {couldNot("read the factory settings", error)}
             </p>
           )}
@@ -218,7 +218,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
     const note = refusals.find((r) => r.key === key);
     const shown = def.show ? def.show(now[key]) : now[key];
     if (!note && !stale.includes(key)) return undefined;
-    return <p className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>{note ? note.message : `This changed elsewhere, to ${String(shown) || "empty"}, since you edited it.`}</p>;
+    return <p className={`mt-1 text-xs ${note ? "text-(--set-err)" : "text-(--set-warn)"}`}>{note ? note.message : `This changed elsewhere, to ${String(shown) || "empty"}, since you edited it.`}</p>;
   };
 
   const control = (def: FactoryField) => {

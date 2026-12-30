@@ -16,7 +16,7 @@ use foundry_proto::settings::{
 use serde::Serialize;
 
 use super::edit_rules::same_logins;
-use crate::factory::on_github_https;
+use crate::factory::UnmetToBeOn;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -124,14 +124,16 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
     if theirs.on && !newer.follows.on {
         (chosen.on, chosen.paused) = (newer.on, newer.paused);
     }
-    match login_is_sound(&chosen) {
+    match can_hold(&chosen, None, true) {
         true => chosen,
         false => kept,
     }
 }
 
-fn login_is_sound(factory: &ProjectFactory) -> bool {
-    !(factory.on && factory.logins.is_empty())
+fn can_hold(factory: &ProjectFactory, repo: Option<&str>, was_on: bool) -> bool {
+    let known = repo.unwrap_or_default();
+    let unmet = UnmetToBeOn::to_be_on(known, &factory.logins, was_on || repo.is_none());
+    !(factory.on && (unmet.repo || unmet.login))
         && !crate::secrets::lists_login(&factory.logins, &factory.director)
 }
 
@@ -140,10 +142,7 @@ fn take_defaults(
     factory: &ProjectFactory,
     defaults: &ProjectDefaults,
 ) -> ProjectFactory {
-    let sound = |now: &ProjectFactory| {
-        let turned_on = now.on && !factory.on;
-        login_is_sound(now) && !(turned_on && repo.is_some_and(|repo| !on_github_https(repo)))
-    };
+    let sound = |now: &ProjectFactory| can_hold(now, repo, factory.on);
     [(true, true), (false, true), (true, false), (false, false)]
         .into_iter()
         .map(|(login, on)| {
@@ -705,6 +704,27 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
+fn keep_overwritten_defaults(held: &SharedSettings, copy: &mut SharedSettings) {
+    let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
+        return;
+    };
+    let ours = held
+        .overwritten
+        .get(&SettingKey::Factory)
+        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+    for (theirs, ours) in [
+        (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+        (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+    ] {
+        if let Some(SettingValue::Factory(theirs)) = theirs {
+            theirs.project_defaults = match ours {
+                Some(Some(SettingValue::Factory(ours))) => ours.project_defaults.clone(),
+                _ => defaults_of(held).cloned(),
+            };
+        }
+    }
+}
+
 fn keep_in_factories(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -743,6 +763,7 @@ fn keep_in_factories(
         } else if let Some(theirs) = copy.factory.as_mut() {
             theirs.project_defaults = defaults_of(held).cloned();
         }
+        keep_overwritten_defaults(held, copy);
     }
     let at = |project: &ProjectId| {
         stamps
