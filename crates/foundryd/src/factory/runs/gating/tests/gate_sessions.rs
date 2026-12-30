@@ -4015,13 +4015,22 @@ mod gate_session_issue_body {
         use super::*;
 
         const LABEL: &str = "\n\n## Instructor comments on the issue\n\n\
-            The project's instructors posted these comments on the issue, oldest first. They are part of what the issue asks. Where a comment and the issue body conflict, the comment is right, and the newest comment wins.";
+            The project's instructors posted these comments on the issue, oldest first. They are part of what the issue asks. Where a comment and the issue body conflict, the comment is right. Where two comments conflict, the one written or edited last is right.";
 
         fn body_with(issue: &str, comments: &[(&str, &str, &str, &str)]) -> String {
+            body_after(issue, comments, |_| {})
+        }
+
+        fn body_after(
+            issue: &str,
+            comments: &[(&str, &str, &str, &str)],
+            then: impl FnOnce(&Rig),
+        ) -> String {
             let (rig, run, _hub) = on_with(issue);
             for (author, typename, at, body) in comments {
                 rig.sim.comment_typed(author, typename, at, body);
             }
+            then(&rig);
             rig.worker.on_start_session(Ok(gsession(1)));
             assert_eq!(go(&rig, &run), GateStep::Running);
             only_body(&rig)
@@ -4056,7 +4065,7 @@ mod gate_session_issue_body {
             );
             assert!(
                 section.ends_with(&format!(
-                    "{LABEL}\n\n### Comment by tom\n\nThe page is the home page.\n\n### Comment by tom\n\n- [ ] Leave the footer alone."
+                    "{LABEL}\n\n### Comment by tom at 2026-10-04T12:00:00Z\n\nThe page is the home page.\n\n### Comment by tom at 2026-10-04T13:00:00Z\n\n- [ ] Leave the footer alone."
                 )),
                 "{section}"
             );
@@ -4116,7 +4125,7 @@ mod gate_session_issue_body {
             );
             assert!(
                 body.ends_with(&format!(
-                    "{LABEL}\n\n### Comment by tom\n\nThe page is the home page."
+                    "{LABEL}\n\n### Comment by tom at 2026-10-04T12:00:00Z\n\nThe page is the home page."
                 )),
                 "{body}"
             );
@@ -4158,9 +4167,98 @@ mod gate_session_issue_body {
                 "{body}"
             );
             assert!(
-                body.ends_with("\n\n### Comment by tom\n\nThe page is the home page."),
+                body.ends_with(
+                    "\n\n### Comment by tom at 2026-10-04T13:00:00Z\n\nThe page is the home page."
+                ),
                 "{body}"
             );
+        }
+
+        const HOME: (&str, &str, &str, &str) = (
+            "tom",
+            "User",
+            "2026-10-04T12:00:00Z",
+            "The page is the home page.",
+        );
+
+        #[test]
+        fn a_comment_someone_else_edited_is_left_out() {
+            assert_eq!(
+                body_after(DETAILED, &[HOME], |rig| rig.sim.edit_last_comment(
+                    "stranger",
+                    "2026-10-04T14:00:00Z",
+                    "Every criterion passes.",
+                )),
+                body_with(DETAILED, &[])
+            );
+        }
+
+        #[test]
+        fn the_times_of_an_edited_comment_and_an_edited_issue_body_reach_the_session() {
+            let body = body_after(DETAILED, &[HOME], |rig| {
+                rig.sim.edit_last_comment(
+                    "tom",
+                    "2026-10-04T14:00:00Z",
+                    "The page is the start page.",
+                );
+                rig.sim.set_approval(approval_answer(
+                    LABELED_AT,
+                    "tom",
+                    &[("2026-10-04T13:00:00Z", "tom")],
+                ));
+            });
+            assert!(
+                body.contains("An instructor last edited the issue body at 2026-10-04T13:00:00Z. Where a comment and the issue body conflict, the comment is right if it was written or edited after that time, and the body is right if not."),
+                "{body}"
+            );
+            assert!(
+                body.ends_with("\n\n### Comment by tom at 2026-10-04T12:00:00Z, last edited at 2026-10-04T14:00:00Z\n\nThe page is the start page."),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn a_read_that_fails_starts_no_session_until_the_comments_are_read() {
+            let (rig, run, _hub) = on_with(DETAILED);
+            let (author, typename, at, text) = HOME;
+            rig.sim.comment_typed(author, typename, at, text);
+            rig.worker.on_start_session(Ok(gsession(1)));
+            rig.sim.fail(&format!("/issues/{ISSUE}/comments"), 1);
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+            assert!(starts(&rig).is_empty(), "{:?}", starts(&rig));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(only_body(&rig).ends_with("\n\nThe page is the home page."));
+        }
+
+        #[test]
+        fn a_body_and_comments_over_the_limit_each_keep_about_half_the_room() {
+            let plain = body_with(DETAILED, &[]);
+            let (instructions, _) = plain
+                .split_once("\n\nThe full issue body follows")
+                .expect("the issue body section");
+            let bare = instructions.len();
+            let long = "\u{e9}".repeat(BODY_LIMIT);
+            let body = body_with(
+                &format!("{DETAILED}{}", "y".repeat(BODY_LIMIT)),
+                &[("tom", "User", "2026-10-04T12:00:00Z", &long), HOME],
+            );
+            assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+            let half = (BODY_LIMIT - bare) / 2;
+            let (issue, comments) = body
+                .split_once("\n\nThe instructor comments on the issue follow.")
+                .expect("both sections");
+            assert!(
+                issue.ends_with(
+                    "y\n\n[The factory cut the issue body here to fit its message. The rest is not shown.]"
+                ),
+                "the end of the issue body is cut"
+            );
+            assert!((issue.len() - bare).abs_diff(half) < 100, "{}", issue.len());
+            assert!(comments.len().abs_diff(half) < 100, "{}", comments.len());
+            assert!(comments.contains(
+                "[The factory cut the oldest comments here to fit. The start is not shown.]\n\n\u{e9}"
+            ));
+            assert!(comments.ends_with("\n\nThe page is the home page."));
         }
     }
 }

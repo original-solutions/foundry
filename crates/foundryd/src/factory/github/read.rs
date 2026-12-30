@@ -3240,10 +3240,14 @@ fn read_history<G: Gh + ?Sized>(
 #[derive(serde::Deserialize)]
 struct TypedCommentRow {
     #[serde(default)]
+    node_id: Option<String>,
+    #[serde(default)]
     user: Option<TypedUserRow>,
     #[serde(default)]
     body: Option<String>,
     created_at: String,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -3276,6 +3280,124 @@ pub fn typed_comments<G: Gh + ?Sized>(
             })
         })
         .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructorComment {
+    pub author: String,
+    pub written_at: String,
+    pub edited_at: Option<String>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstructorComments {
+    pub comments: Vec<InstructorComment>,
+    pub body_edited_at: Option<String>,
+}
+
+pub fn instructor_comments<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    instructors: &[String],
+) -> Result<InstructorComments, TrackerError> {
+    let args = super::write::comments_call(repo, issue);
+    let rows: Vec<TypedCommentRow> =
+        gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
+    let mut written: Vec<(&TypedCommentRow, &str, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            let user = row.user.as_ref()?;
+            let body = row.body.as_deref().unwrap_or_default();
+            is_instructor_comment(&user.login, &user.typename, body, instructors).then_some((
+                row,
+                user.login.as_str(),
+                body,
+            ))
+        })
+        .collect();
+    for (row, ..) in &written {
+        require_utc_second(&args, "created_at", &row.created_at)?;
+    }
+    written.sort_by_key(|(row, ..)| row.created_at.as_str());
+    let edited = |row: &TypedCommentRow| row.updated_at.as_deref() != Some(row.created_at.as_str());
+    let edited_ids: Vec<&str> = written
+        .iter()
+        .filter(|(row, ..)| edited(row))
+        .filter_map(|(row, ..)| row.node_id.as_deref())
+        .collect();
+    let editors = comment_editors(gh, &edited_ids)?;
+    let mut comments = Vec::new();
+    for (row, author, body) in written {
+        let mut edited_at = None;
+        if edited(row) {
+            let node = row.node_id.as_deref().and_then(|id| editors.get(id));
+            if !matches!(check_edits(node, instructors), EditVerdict::Instructors) {
+                continue;
+            }
+            edited_at = node.and_then(|node| node.last_edited_at.clone());
+            if let Some(at) = &edited_at {
+                require_utc_second(&args, "lastEditedAt", at)?;
+            }
+        }
+        comments.push(InstructorComment {
+            author: author.to_owned(),
+            written_at: row.created_at.clone(),
+            edited_at,
+            body: body.to_owned(),
+        });
+    }
+    let Some(oldest) = comments.first() else {
+        return Ok(InstructorComments::default());
+    };
+    let query = issue_query_args(repo, ACTIVITY_QUERY, issue)?;
+    let answer: ActivityAnswer = gh_json(gh, &query, "a GraphQL response with the issue")?;
+    let found = answer.data.repository.issue;
+    if let Some(at) = &found.last_edited_at {
+        require_utc_second(&query, "lastEditedAt", at)?;
+    }
+    let body_edited_at = instructors_body_edit(
+        &found.user_content_edits,
+        found.last_edited_at.as_deref(),
+        found.editor.as_ref(),
+        &oldest.written_at,
+        instructors,
+    );
+    Ok(InstructorComments {
+        comments,
+        body_edited_at,
+    })
+}
+
+pub(super) fn is_instructor_comment(
+    author: &str,
+    typename: &str,
+    body: &str,
+    instructors: &[String],
+) -> bool {
+    typename == "User"
+        && is_instructor(Some(author), instructors)
+        && !is_factory_comment(body)
+        && !body.trim().is_empty()
+}
+
+pub(super) fn instructors_body_edit(
+    edits: &EditHistory,
+    last_edited_at: Option<&str>,
+    editor: Option<&Actor>,
+    since: &str,
+    instructors: &[String],
+) -> Option<String> {
+    let at = last_edited_at.filter(|at| *at >= since)?;
+    let by_instructors = body_edits_whole_since(edits, last_edited_at, editor, since)
+        && is_human_instructor(editor, instructors)
+        && edits
+            .nodes
+            .iter()
+            .filter(|edit| edit.edited_at.as_str() >= since)
+            .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors));
+    by_instructors.then(|| at.to_owned())
 }
 
 fn utc_ms(args: &[String], name: &str, value: &str) -> Result<u64, TrackerError> {
@@ -11816,6 +11938,202 @@ mod tests {
                 ));
                 assert_eq!(got, vec![], "{text}");
             }
+        }
+    }
+
+    mod instructor_comments_of_an_issue {
+        use super::*;
+
+        const WRITTEN: &str = "2026-10-04T10:10:00Z";
+        const LATER: &str = "2026-10-04T10:30:00Z";
+
+        fn typed(mut node: Value, typename: &str) -> Value {
+            node["user"]["type"] = json!(typename);
+            node
+        }
+
+        fn by(id: u64, author: &str, at: &str, body: &str) -> Value {
+            typed(rest_node(id, Some(author), at, body), "User")
+        }
+
+        fn edited(id: u64) -> Value {
+            typed(
+                edited_rest_node(id, "tom", WRITTEN, EDIT_AT, "The page is the home page."),
+                "User",
+            )
+        }
+
+        fn on_comments(comments: &[Value]) -> FakeTracker {
+            let gh = FakeTracker::new();
+            gh.on(
+                args(&[
+                    "api",
+                    "repos/rawphp/softfac/issues/6/comments?per_page=100",
+                    "--paginate",
+                ]),
+                Answer::ok(rest_reply(comments)),
+            );
+            gh
+        }
+
+        fn read(gh: &FakeTracker) -> InstructorComments {
+            instructor_comments(gh, "rawphp/softfac", 6, &ids(&["tom", "rawphp"])).unwrap()
+        }
+
+        fn read_with(comments: &[Value], body: &str) -> InstructorComments {
+            let gh = on_comments(comments);
+            gh.on(body_edit_call(), Answer::ok(body));
+            read(&gh)
+        }
+
+        fn read_edited(editors: &str) -> InstructorComments {
+            let gh = on_comments(&[edited(7)]);
+            gh.on(editor_call(&ids(&["IC_7"])), Answer::ok(editors));
+            gh.on(
+                body_edit_call(),
+                Answer::ok(activity_body_reply("Do it.", None)),
+            );
+            read(&gh)
+        }
+
+        fn bodies(read: &InstructorComments) -> Vec<&str> {
+            read.comments
+                .iter()
+                .map(|comment| comment.body.as_str())
+                .collect()
+        }
+
+        #[test]
+        fn only_people_the_list_names_are_read_oldest_first() {
+            let marked = format!(
+                "**Factory status:** building\n\n{}",
+                crate::factory::github::write::STATUS_MARKER
+            );
+            let got = read_with(
+                &[
+                    by(5, "rawphp", LATER, "Second."),
+                    by(6, "Tom", WRITTEN, "First."),
+                    by(8, "stranger", WRITTEN, "Not asked."),
+                    typed(rest_node(9, Some("tom"), WRITTEN, "A bot."), "Bot"),
+                    by(10, "tom", WRITTEN, &marked),
+                    by(11, "tom", WRITTEN, " \r\n"),
+                    rest_node(12, None, WRITTEN, "Gone."),
+                ],
+                &activity_body_reply("Do it.", None),
+            );
+            assert_eq!(
+                got,
+                InstructorComments {
+                    comments: vec![
+                        InstructorComment {
+                            author: "Tom".into(),
+                            written_at: WRITTEN.into(),
+                            edited_at: None,
+                            body: "First.".into(),
+                        },
+                        InstructorComment {
+                            author: "rawphp".into(),
+                            written_at: LATER.into(),
+                            edited_at: None,
+                            body: "Second.".into(),
+                        },
+                    ],
+                    body_edited_at: None,
+                }
+            );
+        }
+
+        #[test]
+        fn an_issue_with_no_instructor_comment_costs_one_call() {
+            let gh = on_comments(&[by(8, "stranger", WRITTEN, "Not asked.")]);
+            assert_eq!(read(&gh), InstructorComments::default());
+        }
+
+        #[test]
+        fn an_edit_by_an_instructor_is_kept_with_its_time() {
+            for editor in ["tom", "rawphp"] {
+                let got = read_edited(&editor_reply_for(Some(e(EDIT_AT, editor)), "IC_7"));
+                assert_eq!(bodies(&got), ["The page is the home page."], "{editor}");
+                assert_eq!(got.comments[0].edited_at.as_deref(), Some(EDIT_AT));
+            }
+        }
+
+        #[test]
+        fn an_edit_by_anyone_else_or_with_no_whole_history_leaves_the_comment_out() {
+            let history = |last, oldest_first: &[Edit]| editor_reply_history(last, oldest_first);
+            for (why, editors) in [
+                (
+                    "a stranger edited it last",
+                    editor_reply_for(Some(e(EDIT_AT, "stranger")), "IC_7"),
+                ),
+                (
+                    "a bot edited it last",
+                    editor_reply_for(Some(e(EDIT_AT, Who::Bot("tom"))), "IC_7"),
+                ),
+                (
+                    "a stranger edited it before an instructor did",
+                    history(
+                        Some(e(EDIT_AT, "tom")),
+                        &[e(CREATED, "tom"), e(WRITTEN, "stranger"), e(EDIT_AT, "tom")],
+                    ),
+                ),
+                (
+                    "its history is cut off",
+                    editor_reply_raw(Some(e(EDIT_AT, "tom")), &[e(EDIT_AT, "tom")], 101, "IC_7"),
+                ),
+                (
+                    "it is gone",
+                    editor_reply_for(Some(e(EDIT_AT, "tom")), "IC_8"),
+                ),
+            ] {
+                assert_eq!(
+                    read_edited(&editors),
+                    InstructorComments::default(),
+                    "{why}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_body_edit_counts_only_when_instructors_made_every_edit_since_the_oldest_comment() {
+            let comment = by(6, "tom", WRITTEN, "First.");
+            let edited_at = |last: Edit, oldest_first: &[Edit], total: usize| {
+                read_with(
+                    std::slice::from_ref(&comment),
+                    &body_reply_raw("Do it.", Some(last), &newest_first(oldest_first), total),
+                )
+                .body_edited_at
+            };
+            let made = e(CREATED, "tom");
+            let mine = e(EDIT_AT, "tom");
+            let theirs = e(EDIT_AT, "stranger");
+            let last = e(LATER, "rawphp");
+            assert_eq!(edited_at(mine, &[made, mine], 2).as_deref(), Some(EDIT_AT));
+            assert_eq!(
+                edited_at(last, &[made, mine, last], 3).as_deref(),
+                Some(LATER)
+            );
+            assert_eq!(edited_at(theirs, &[made, theirs], 2), None);
+            assert_eq!(edited_at(last, &[made, theirs, last], 3), None);
+            assert_eq!(edited_at(mine, &[mine], 101), None);
+            let early = e(BEFORE, "tom");
+            assert_eq!(edited_at(early, &[made, early], 2), None);
+            let stranger_early = e(BEFORE, "stranger");
+            assert_eq!(
+                edited_at(mine, &[made, stranger_early, mine], 3).as_deref(),
+                Some(EDIT_AT)
+            );
+        }
+
+        #[test]
+        fn a_read_that_fails_is_an_error() {
+            let read = |gh: &FakeTracker| {
+                instructor_comments(gh, "rawphp/softfac", 6, &ids(&["tom"])).is_err()
+            };
+            assert!(read(&FakeTracker::new()));
+            assert!(read(&on_comments(&[by(6, "tom", WRITTEN, "First.")])));
+            assert!(read(&on_comments(&[edited(7)])));
+            assert!(read(&on_comments(&[by(6, "tom", "yesterday", "First.")])));
         }
     }
 
