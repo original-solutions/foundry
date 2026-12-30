@@ -103,12 +103,22 @@ fn build() -> String {
         ("ANTIGRAVITY_SINCE", None, json!(ANTIGRAVITY_SINCE)),
         ("ANTIGRAVITY_OPEN", None, json!(ANTIGRAVITY_OPEN)),
         (
+            "ANTIGRAVITY_OLDEST_VERSION",
+            None,
+            json!(crate::antigravity::OLDEST_VERSION),
+        ),
+        (
             "ANTIGRAVITY_SEATS_OPEN",
             None,
             json!(ANTIGRAVITY_SEATS_OPEN),
         ),
         ("GROK_SINCE", None, json!(GROK_SINCE)),
         ("GROK_OPEN", None, json!(GROK_OPEN)),
+        (
+            "GROK_OLDEST_VERSION",
+            None,
+            json!(crate::grok_auth::OLDEST_VERSION),
+        ),
         ("GROK_SEATS_OPEN", None, json!(GROK_SEATS_OPEN)),
         (
             "MULTI_PROVIDER_SEATS_SINCE",

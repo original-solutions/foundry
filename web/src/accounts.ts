@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OLDEST_VERSION, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -198,16 +198,16 @@ export const antigravityPick = (reported: AgentHeldModel[] | undefined, model: s
 
 export const antigravityPays = (machine: string) => `Google account on ${machine}`;
 
-const ANTIGRAVITY_LEAST = "1.6.4";
-
 function olderThan(version: string, least: string): boolean {
-  const parts = version.split(".").map((part) => Number.parseInt(part, 10));
+  const [release = ""] = version.split("+");
+  const [dotted = "", ...early] = release.split("-");
+  const parts = dotted.split(".").map((part) => Number.parseInt(part, 10));
   if (Number.isNaN(parts[0])) return false;
   for (const [at, wanted] of least.split(".").map(Number).entries()) {
     const part = parts[at] || 0;
     if (part !== wanted) return part < wanted;
   }
-  return false;
+  return early.length > 0;
 }
 
 export interface AntigravityRefusal {
@@ -216,13 +216,11 @@ export interface AntigravityRefusal {
 }
 
 export function antigravityRefusal(agent: AgentHeld, machine: string): AntigravityRefusal | undefined {
-  if (agent.version !== undefined && olderThan(agent.version, ANTIGRAVITY_LEAST)) {
-    return { words: `Antigravity CLI on ${machine} is ${agent.version}. Foundry needs ${ANTIGRAVITY_LEAST} or later. Run \`agy update\` there.` };
+  if (agent.version !== undefined && olderThan(agent.version, ANTIGRAVITY_OLDEST_VERSION)) {
+    return { words: `Antigravity CLI on ${machine} is ${agent.version}. Foundry needs ${ANTIGRAVITY_OLDEST_VERSION} or later. Run \`agy update\` there.` };
   }
   return agent.signed_in === false ? { words: `Antigravity is not signed in on ${machine}.`, signIn: true } : undefined;
 }
-
-const GROK_LEAST = "1.0.116";
 
 export const GROK_HELP = "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared.";
 
@@ -237,8 +235,8 @@ export interface GrokRefusal {
 export const GROK_BUTTONS = { add: "Add account", sign_in: "Sign in again", try_again: "Try again" } as const;
 
 export function grokRefusal(agent: AgentHeld, machine: string, account: AccountRecord | undefined): GrokRefusal | undefined {
-  if (agent.version !== undefined && olderThan(agent.version, GROK_LEAST)) {
-    return { words: `Grok on ${machine} is ${agent.version}. Foundry needs ${GROK_LEAST} or later. Run \`grok update\` there.` };
+  if (agent.version !== undefined && olderThan(agent.version, GROK_OLDEST_VERSION)) {
+    return { words: `Grok on ${machine} is ${agent.version}. Foundry needs ${GROK_OLDEST_VERSION} or later. Run \`grok update\` there.` };
   }
   if (account === undefined) return { words: `No Grok account on ${machine}.`, button: "add" };
   if (account.status === "signed_out") return { words: `${account.email} is signed out on ${machine}.`, button: "sign_in" };
