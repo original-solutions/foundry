@@ -2,7 +2,7 @@ use super::decision::{CHOICE_LINE, QUESTION_LINE};
 use super::gate::GONE_MINUTES;
 use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
-use super::text::{digits, layout, reason_line, sanitize, short_sha, unverified_block};
+use super::text::{defused, digits, layout, reason_line, sanitize, short_sha, unverified_block};
 use foundry_proto::factory::RunId;
 use std::time::Duration;
 
@@ -229,9 +229,7 @@ pub fn end(rulings: &[Ruling]) -> End {
 }
 
 pub(crate) fn for_github(text: &str) -> String {
-    sanitize(text, false)
-        .replace('@', "@\u{200b}")
-        .replace("<!--", "<\u{200b}!--")
+    defused(&sanitize(text, false))
 }
 
 pub fn marker(run: &RunId, k: u32, head: &str) -> String {

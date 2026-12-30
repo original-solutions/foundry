@@ -1823,8 +1823,7 @@ impl Host for Daemon {
     }
 
     fn hide(&self) -> Hide {
-        let secrets = self.secrets.clone();
-        Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+        crate::secrets::hiding(self.secrets.clone())
     }
 
     fn bot(&self, owner: &str) -> Option<String> {

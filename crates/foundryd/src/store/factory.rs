@@ -229,6 +229,20 @@ fn highest_generations<T>(
     Ok(picked.into_values().flat_map(|(_, rows)| rows).collect())
 }
 
+fn newest_per_run<T>(
+    rows: impl IntoIterator<Item = rusqlite::Result<(String, T)>>,
+    keep: impl Fn(&RunId) -> bool,
+) -> Result<Vec<(String, T)>, StoreError> {
+    highest_generations(rows, |id| {
+        let (run, generation) = id
+            .rsplit_once('/')
+            .map_or((id, u64::MAX), |(run, generation)| {
+                (run, generation.parse().unwrap_or(u64::MAX))
+            });
+        (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+    })
+}
+
 /// The error for a row stored under `kind` whose record is another kind. `apply_factory` never
 /// writes one, since it keys each record by its own kind.
 fn wrong_kind(kind: &str, body: &FactoryBody) -> StoreError {
@@ -1473,14 +1487,7 @@ impl Store {
                 ),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut held = Vec::new();
         for (id, (owner, version, json)) in picked {
             let record = match decode_row("director", &id, &json)? {
@@ -1567,14 +1574,7 @@ impl Store {
                 ),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut held = Vec::new();
         for (id, (owner, version, json)) in picked {
             let record = match decode_row("resume_ask", &id, &json)? {
@@ -1857,14 +1857,7 @@ impl Store {
                 (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
             ))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let (run, generation) = id
-                .rsplit_once('/')
-                .map_or((id, u64::MAX), |(run, generation)| {
-                    (run, generation.parse().unwrap_or(u64::MAX))
-                });
-            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
-        })?;
+        let picked = newest_per_run(rows, &keep)?;
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
         for (id, (json, version)) in picked {
             let Some(json) = json else {

@@ -2620,8 +2620,8 @@ mod hidden_answer_owner {
 
     const HIDES_ONE_TEXT: &[(&str, usize, &str)] = &[(
         "api/factory.rs",
-        5,
-        "View::hide, and the ledgers' Hide closures, which hide what is stored and not an answer",
+        2,
+        "View::hide, and View::ledger_hide, which hides what is stored and not an answer",
     )];
 
     const REFUSAL: &str = "hidden, is not shown";
@@ -2643,7 +2643,7 @@ mod hidden_answer_owner {
     fn hides_one_text(source: &str) -> usize {
         let tokens = tokens(&strip_test_items(&code_only(source)));
         (0..tokens.len())
-            .filter(|k| tokens[*k] == "hide_known")
+            .filter(|k| matches!(tokens[*k].as_str(), "hide_known" | "hiding"))
             .filter(|k| *k < 2 || tokens[k - 1] != "::" || tokens[k - 2] != "hidden")
             .count()
     }
@@ -2671,7 +2671,7 @@ mod hidden_answer_owner {
             .collect();
         assert_eq!(
             one_text, listed,
-            "secrets::hide_known answers its own words when the store cannot be read, so an answer is hidden through {OWNER}"
+            "secrets::hide_known and secrets::hiding answer their own words when the store cannot be read, so an answer is hidden through {OWNER}"
         );
         let found: BTreeSet<String> = api
             .into_iter()
@@ -2709,6 +2709,8 @@ mod hidden_answer_owner {
         for source in [
             "fn f() { hide_strings(&mut v, &|t| secrets::hide_known(t, &*secrets)); }",
             "use crate::secrets::{Secrets, hide_known};",
+            "fn f() { let hide = secrets::hiding(served.secrets.clone()); }",
+            "use crate::secrets::{Secrets, hiding};",
         ] {
             assert_eq!(hides_one_text(source), 1, "{source}");
         }
@@ -4098,6 +4100,100 @@ mod rules_still_copied_after_171 {
                 .collect::<BTreeSet<_>>(),
             set(&["factory/lease.rs", "workspaces/git.rs"]),
             "ask Inner::worktrees; lease.rs reads the answer of a push"
+        );
+    }
+}
+
+mod rules_still_copied_after_174 {
+    use super::*;
+
+    #[test]
+    fn a_text_that_must_ping_no_one_and_forge_no_marker_is_broken_in_one_place() {
+        assert_eq!(
+            files_with_string(r"\u{200b}!--"),
+            set(&["factory/text.rs"]),
+            "ask text::defused"
+        );
+        assert_eq!(
+            strings_per_file(|text| text == r"@\u{200b}"),
+            pinned(&[("factory/messages.rs", 1), ("factory/text.rs", 1)]),
+            "ask text::defused; needs_person_field breaks links and references too"
+        );
+    }
+
+    fn builds_a_hiding_closure(tokens: &[String]) -> usize {
+        (0..tokens.len())
+            .filter(|at| tokens[*at] == "hide_known")
+            .filter(|at| {
+                let before: Vec<&str> = tokens[..*at]
+                    .iter()
+                    .rev()
+                    .map(String::as_str)
+                    .skip_while(|token| matches!(*token, "::" | "crate" | "secrets" | "super"))
+                    .skip_while(|token| *token == "{")
+                    .take(2)
+                    .collect();
+                matches!(before[..], ["|", params_end] if params_end != "|")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_closure_that_hides_the_known_secrets_is_built_in_one_place() {
+        assert_eq!(
+            counted(builds_a_hiding_closure),
+            pinned(&[("secrets.rs", 1)]),
+            "ask secrets::hiding"
+        );
+    }
+
+    #[test]
+    fn each_way_to_build_a_hiding_closure_is_seen() {
+        for source in [
+            "fn f() { Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets)) }",
+            "fn f() { Arc::new(move |text| secrets::hide_known(text, &*secrets)) }",
+            "fn f() { let hide = |text: &str| { hide_known(text, &*secrets) }; }",
+        ] {
+            assert_eq!(builds_a_hiding_closure(&code_tokens(source)), 1, "{source}");
+        }
+        for source in [
+            "fn f() { secrets::hide_known(text, &*self.secrets) }",
+            "fn f() { blocking(move || secrets::hide_known(&text, &*secrets)) }",
+            "fn f() { secrets::hiding(self.secrets.clone()) }",
+        ] {
+            assert_eq!(builds_a_hiding_closure(&code_tokens(source)), 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_machine_with_no_data_directory_is_told_so_in_one_place() {
+        assert_eq!(
+            files_with_string("set FOUNDRY_HOME or HOME"),
+            set(&["home.rs"]),
+            "ask home::for_command, or home::NO_HOME in an error"
+        );
+    }
+
+    #[test]
+    fn whether_a_session_job_is_at_work_is_decided_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["jobs", ".", "with", "("])),
+            pinned(&[("api/review_round.rs", 2), ("api/session_job.rs", 1)]),
+            "ask session_job::at_work; a review round keeps its progress beside its key"
+        );
+    }
+
+    #[test]
+    fn the_newest_generation_of_each_run_is_picked_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["map_or", "(", "(", "id", ",", "u64", "::", "MAX"])),
+            pinned(&[("store/factory.rs", 1)]),
+            "ask newest_per_run"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["highest_generations", "("])),
+            pinned(&[("store/factory.rs", 5)]),
+            "ask newest_per_run; a queue's records are keyed by project, and three reads of host sessions by session"
         );
     }
 }

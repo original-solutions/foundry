@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
@@ -154,11 +153,7 @@ impl Directors {
     }
 
     pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
-        self.jobs
-            .with(workspace, |(named, held), done| {
-                named == run && held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
-            })
-            .unwrap_or(false)
+        session_job::at_work_on(&self.jobs, workspace, Some(run), head)
     }
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: DirectorStart) {

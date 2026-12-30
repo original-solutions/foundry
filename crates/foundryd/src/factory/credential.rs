@@ -453,10 +453,7 @@ impl Trackers {
             Some(program) => gh.with_program(program),
             None => gh,
         };
-        let secrets = self.secrets.clone();
-        let hider: github::Hider =
-            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets));
-        (gh, hider)
+        (gh, crate::secrets::hiding(self.secrets.clone()))
     }
 
     fn director_credential(
