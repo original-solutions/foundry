@@ -208,7 +208,8 @@ use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError, UNANSWERED};
 use crate::workspaces::{
-    Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, branch_refused, is_commit_id,
+    BaseMergeRefused, Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, branch_refused,
+    is_commit_id,
 };
 
 /// The factory's routes, merged into [`super::router`].
@@ -708,11 +709,7 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
             "The conversation is gone".into(),
         )),
         FactoryResumed::Unrestored(reason) => Err(conflict(redact(&reason))),
-        FactoryResumed::NotTakenUp(reason) => Ok((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": redact(&reason), "reason": UNANSWERED })),
-        )
-            .into_response()),
+        FactoryResumed::NotTakenUp(reason) => Ok(ask_again(&reason)),
     }
 }
 
@@ -1066,12 +1063,25 @@ async fn merge_base(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response
         return Err(unprocessable("base is not a branch name".to_owned()));
     }
     owned_here(api, id).await?;
-    let merged = api
-        .workspaces
-        .merge_base(id, &ask.base)
-        .await
-        .map_err(conflict)?;
-    hidden_state(api, merged, "the base merge").await
+    match api.workspaces.merge_base(id, &ask.base).await {
+        Ok(merged) => hidden_state(api, merged, "the base merge").await,
+        Err(refused) => base_merge_refused(refused),
+    }
+}
+
+fn base_merge_refused(refused: BaseMergeRefused) -> Result<Response, ApiError> {
+    match refused {
+        BaseMergeRefused::Again(reason) => Ok(ask_again(&reason)),
+        BaseMergeRefused::Failed(reason) => Err(conflict(reason)),
+    }
+}
+
+fn ask_again(reason: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({ "error": redact(reason), "reason": UNANSWERED })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -17857,5 +17867,24 @@ mod base_merge {
             said.contains("the workspace is not the factory's"),
             "{said}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_merge_that_could_not_be_taken_back_is_answered_as_one_to_ask_for_again() {
+        let Ok(again) = base_merge_refused(BaseMergeRefused::Again("half merged".into())) else {
+            panic!("the coordinator was told the merge failed");
+        };
+        assert_eq!(again.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(again.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": "half merged", "reason": UNANSWERED })
+        );
+        assert!(matches!(
+            base_merge_refused(BaseMergeRefused::Failed("no".into())),
+            Err(ApiError::Rejected(StatusCode::CONFLICT, _))
+        ));
     }
 }

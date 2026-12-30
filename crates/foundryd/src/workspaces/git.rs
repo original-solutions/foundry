@@ -409,21 +409,25 @@ impl Inner {
     ) -> Result<T, WorkspaceError> {
         let fetches = self.fetch_repo(stem).await?;
         let done = body(&fetches).await;
-        if let Err(e) = remove_any(&fetches).await {
+        self.drop_fetch_repo(&fetches).await;
+        done
+    }
+
+    pub(super) async fn drop_fetch_repo(&self, fetches: &Path) {
+        if let Err(e) = remove_any(fetches).await {
             tracing::warn!(
                 path = %fetches.display(),
                 error = %e,
                 "a fetch repo could not be removed; the next fetch removes it first"
             );
         }
-        done
     }
 
     pub(super) fn fetch_path(&self, stem: &str) -> PathBuf {
         self.data.join("fetches").join(format!("{stem}.git"))
     }
 
-    async fn fetch_repo(&self, stem: &str) -> Result<PathBuf, WorkspaceError> {
+    pub(super) async fn fetch_repo(&self, stem: &str) -> Result<PathBuf, WorkspaceError> {
         let bare = self.fetch_path(stem);
         remove_any(&bare).await?;
         let partial = self

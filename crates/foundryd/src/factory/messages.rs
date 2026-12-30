@@ -1228,7 +1228,7 @@ pub fn base_merge_stuck(base: &str, paths: &[String]) -> String {
         more => format!(" and {more} more"),
     };
     format!(
-        "the base branch {branch} changes files in folders the sandbox keeps closed, and the factory cannot merge them because this branch changed them too or they conflict: {}{more}. A person merges {branch} into the branch",
+        "the base branch {branch} changes files in folders the sandbox keeps closed, and the factory cannot merge it because this branch has changes of its own in those folders, or they conflict: {}{more}. A person merges {branch} into the branch",
         named.join(", ")
     )
 }

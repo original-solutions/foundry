@@ -140,8 +140,8 @@ pub mod tidy;
 mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
-pub use merge_base::BaseMerge;
 pub(crate) use merge_base::CLOSED_FOLDERS;
+pub use merge_base::{BaseMerge, BaseMergeRefused};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub(crate) use pr::{FIELDS as PULL_FIELDS, Listed as ListedPull, pull_request as listed_pull};
 pub use restore::{Refusal, Restored};
@@ -448,6 +448,8 @@ pub enum WorkspaceError {
         command: &'static str,
         stderr: String,
     },
+    #[error("a merge of the base branch could not be taken back: {0}")]
+    HalfMerged(Box<WorkspaceError>),
     #[error("workspaces: {0}")]
     Io(#[from] io::Error),
     #[error("workspace {workspace} was made, but its setup could not be started: {source}")]

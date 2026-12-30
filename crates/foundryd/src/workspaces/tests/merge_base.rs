@@ -74,7 +74,7 @@ impl Merging {
         self.asked().await.unwrap()
     }
 
-    async fn asked(&self) -> Result<BaseMerge, String> {
+    async fn asked(&self) -> Result<BaseMerge, BaseMergeRefused> {
         self.s.workspaces.merge_base(self.id, "main").await
     }
 
@@ -598,7 +598,10 @@ const HOOKS: &str = ".claude/settings.json";
 impl Merging {
     async fn fails(&self) {
         let (head, status) = (self.head(), self.status());
-        self.asked().await.unwrap_err();
+        assert!(matches!(
+            self.asked().await,
+            Err(BaseMergeRefused::Failed(_))
+        ));
         assert_eq!(self.head(), head);
         self.is_untouched(&status);
     }
@@ -621,34 +624,60 @@ impl Merging {
         self.said(&["update-index", "--skip-worktree", name]);
     }
 
-    async fn stop_the_daemon(&self, at: &str, ran: bool) {
+    async fn asked_with(&self, cases: &str) -> Result<BaseMerge, BaseMergeRefused> {
+        let (_folder, workspaces) = self.with_git_that(cases);
+        let asked = workspaces
+            .inner
+            .merge_base(self.remote.project, self.id, "main");
+        Ok(asked.await?)
+    }
+
+    fn with_git_that(&self, cases: &str) -> (tempfile::TempDir, Workspaces) {
         let folder = tempfile::tempdir_in(self.s.data.path()).unwrap();
-        let (script, reached) = (folder.path().join("git"), folder.path().join("reached"));
+        let script = folder.path().join("git");
         let real = Command::new("sh")
             .args(["-c", "command -v git"])
             .output()
             .unwrap();
         let real = String::from_utf8(real.stdout).unwrap();
-        let real = real.trim();
-        let first = if ran {
-            format!("'{real}' \"$@\"")
-        } else {
-            ":".to_owned()
-        };
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncase \"$*\" in *' {at} '*)\n{first}\ntouch '{}'\nexec sleep 30;;\nesac\n\
-                 exec '{real}' \"$@\"\n",
-                reached.display()
+                "#!/bin/sh\nreal='{}'\nhere='{}'\ncase \"$*\" in\n{cases}\nesac\nexec \"$real\" \"$@\"\n",
+                real.trim(),
+                folder.path().display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let stopped = self
+        let workspaces = self
             .s
             .workspaces_as(self.s.me, self.s.store.clone())
             .with_git(&script);
+        (folder, workspaces)
+    }
+
+    fn scratch(&self) -> PathBuf {
+        self.s
+            .workspaces
+            .inner
+            .fetch_path(&format!("merge-{}", self.id))
+    }
+
+    fn holds_no_merge(&self, head: &str, status: &str) {
+        assert_eq!(self.head(), head);
+        assert_eq!(self.status(), status);
+        for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"] {
+            assert!(!self.gitdir().join(name).exists(), "{name}");
+        }
+    }
+
+    async fn stop_the_daemon(&self, at: &str, ran: bool) {
+        let first = if ran { "\"$real\" \"$@\"" } else { ":" };
+        let (folder, stopped) = self.with_git_that(&format!(
+            "*' {at} '*)\n{first}\ntouch \"$here/reached\"\nexec sleep 30;;"
+        ));
+        let reached = folder.path().join("reached");
         tokio::select! {
             done = stopped.inner.merge_base(self.remote.project, self.id, "main") => {
                 panic!("the merge ended before the daemon was stopped: {done:?}")
@@ -737,12 +766,33 @@ async fn a_merge_that_is_not_pushed_is_told_again_until_it_is() {
     assert_eq!(m.merge().await, merged);
     m.commit(&[("src/more.txt", "more\n")]);
     assert_eq!(m.merge().await, merged);
-    m.base(&[("src/later.txt", "later\n")]);
-    assert_eq!(m.merge().await, merged);
 
     let pushed = format!("refs/remotes/origin/{BRANCH}");
     m.said(&["update-ref", &pushed, "HEAD"]);
     assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+}
+
+#[tokio::test]
+async fn a_newer_base_is_merged_as_well_until_the_first_merge_is_pushed() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+    let first = m.head();
+    let newer = m.base(&[("src/later.txt", "later\n")]);
+
+    let merged = m.merge().await;
+
+    assert_eq!(merged, BaseMerge::Merged { commit: m.head() });
+    assert_eq!(m.parents(), [first, newer]);
+    assert_eq!(m.text("src/later.txt"), "later\n");
+    assert_eq!(m.status(), "");
+    assert_eq!(m.merge().await, merged);
+
+    let pushed = format!("refs/remotes/origin/{BRANCH}");
+    m.said(&["update-ref", &pushed, "HEAD"]);
+    m.base(&[("src/later.txt", "last\n")]);
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+    assert_eq!(m.text("src/later.txt"), "later\n");
 }
 
 #[tokio::test]
@@ -793,7 +843,7 @@ async fn a_merge_of_the_base_the_session_made_is_not_told_as_the_daemons() {
 async fn a_merge_of_something_else_under_way_is_left_alone() {
     let m = Merging::new(&[]).await;
     m.said(&["checkout", "-q", "-b", "side"]);
-    m.commit(&[("src/side.txt", "side\n")]);
+    m.commit(&[("src/side.txt", "side\n"), (".claude/side.md", "side\n")]);
     m.said(&["checkout", "-q", BRANCH]);
     m.said(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
     let merging = std::fs::read(m.gitdir().join("MERGE_HEAD")).unwrap();
@@ -911,5 +961,241 @@ mod a_daemon_stopped_in_the_middle_of_a_merge {
                 assert_eq!(m.parents()[0], moved);
             }
         }
+    }
+}
+
+mod a_merge_that_could_not_be_finished {
+    use super::*;
+
+    const LOSES_THE_LOCK_ONCE_THE_BRANCH_MOVED: &str = "*' update-ref --no-deref '*)
+if mkdir \"$here/moved\" 2>/dev/null; then
+\"$real\" \"$@\" || exit 1
+rm GITDIR/index.lock
+exit 0
+fi;;";
+    const LOSES_THE_LOCK_ONCE_THE_CONFLICT_IS_CHECKED: &str = "*' diff-files '*)
+\"$real\" \"$@\" || exit 1
+rm GITDIR/index.lock
+exit 0;;";
+    const CANNOT_MOVE_THE_BRANCH_BACK: &str = "*' update-ref --no-deref '*)
+mkdir \"$here/moved\" 2>/dev/null || exit 1
+\"$real\" \"$@\" || exit 1
+rm SCRATCH/index
+exit 0;;";
+    const CANNOT_RESTORE: &str = "*' commit-tree '* | *' restore '*)
+exit 1;;";
+    const NAMES_OUR_SIDE_OTHERWISE: &str = "*' merge-tree '*' HEAD '*)
+for arg do
+shift
+[ \"$arg\" = HEAD ] && arg=refs/heads/held
+set -- \"$@\" \"$arg\"
+done;;";
+
+    fn cases(m: &Merging, cases: &str) -> String {
+        cases
+            .replace("GITDIR", &format!("'{}'", m.gitdir().display()))
+            .replace("SCRATCH", &format!("'{}'", m.scratch().display()))
+    }
+
+    async fn conflicting() -> (Merging, String) {
+        let m = Merging::new(&[]).await;
+        m.commit(&[("src/a.txt", "ours\n")]);
+        let base = m.base(&[
+            (SKILL, "two\n"),
+            ("src/a.txt", "theirs\n"),
+            ("src/theirs.txt", "theirs\n"),
+        ]);
+        (m, base)
+    }
+
+    fn is_kept(m: &Merging) {
+        assert!(m.gitdir().join("index.lock").exists());
+        assert!(m.scratch().join("foundry-merge.json").exists());
+    }
+
+    fn is_over(m: &Merging) {
+        assert!(!m.gitdir().join("index.lock").exists());
+        assert!(!m.scratch().exists());
+    }
+
+    #[tokio::test]
+    async fn moves_the_branch_back_when_the_index_cannot_be_put_in_place() {
+        let m = Merging::new(&[]).await;
+        let head = m.head();
+        let base = m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+
+        let failed = m
+            .asked_with(&cases(&m, LOSES_THE_LOCK_ONCE_THE_BRANCH_MOVED))
+            .await;
+
+        assert!(
+            matches!(failed, Err(BaseMergeRefused::Failed(_))),
+            "{failed:?}"
+        );
+        m.holds_no_merge(&head, "");
+        m.is_untouched("");
+        is_over(&m);
+        assert_eq!(m.merge().await, BaseMerge::Merged { commit: m.head() });
+        assert_eq!(m.parents(), [head, base]);
+    }
+
+    #[tokio::test]
+    async fn hands_no_conflict_over_when_the_index_cannot_be_put_in_place() {
+        let (m, _) = conflicting().await;
+        let head = m.head();
+
+        let failed = m
+            .asked_with(&cases(&m, LOSES_THE_LOCK_ONCE_THE_CONFLICT_IS_CHECKED))
+            .await;
+
+        assert!(
+            matches!(failed, Err(BaseMergeRefused::Failed(_))),
+            "{failed:?}"
+        );
+        m.holds_no_merge(&head, "");
+        m.is_untouched("");
+        assert_eq!(m.text("src/a.txt"), "ours\n");
+        is_over(&m);
+        assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+    }
+
+    #[tokio::test]
+    async fn is_taken_back_on_a_later_ask_when_its_files_could_not_be() {
+        let m = Merging::new(&[]).await;
+        let head = m.head();
+        let base = m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+
+        for _ in 0..2 {
+            let failed = m.asked_with(CANNOT_RESTORE).await;
+
+            assert!(
+                matches!(failed, Err(BaseMergeRefused::Again(_))),
+                "{failed:?}"
+            );
+            assert_eq!(m.text(SKILL), "two\n");
+            assert_eq!(m.head(), head);
+            is_kept(&m);
+        }
+
+        assert_eq!(m.merge().await, BaseMerge::Merged { commit: m.head() });
+        assert_eq!(m.parents(), [head, base]);
+        assert_eq!(m.status(), "");
+        is_over(&m);
+    }
+
+    #[tokio::test]
+    async fn is_taken_back_on_a_later_ask_when_the_branch_could_not_be_moved_back() {
+        let m = Merging::new(&[]).await;
+        let head = m.head();
+        let base = m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+
+        let failed = m.asked_with(&cases(&m, CANNOT_MOVE_THE_BRANCH_BACK)).await;
+
+        assert!(
+            matches!(failed, Err(BaseMergeRefused::Again(_))),
+            "{failed:?}"
+        );
+        assert_ne!(m.head(), head);
+        is_kept(&m);
+
+        assert_eq!(m.merge().await, BaseMerge::Merged { commit: m.head() });
+        assert_eq!(m.parents(), [head, base]);
+        assert_eq!(m.status(), "");
+        is_over(&m);
+    }
+
+    #[tokio::test]
+    async fn is_taken_back_on_a_later_ask_when_its_merge_files_could_not_be() {
+        let (m, _) = conflicting().await;
+        let blocked = m.gitdir().join("MERGE_MODE");
+        std::fs::create_dir(&blocked).unwrap();
+
+        for _ in 0..2 {
+            let failed = m.asked().await;
+
+            assert!(
+                matches!(failed, Err(BaseMergeRefused::Again(_))),
+                "{failed:?}"
+            );
+            is_kept(&m);
+        }
+
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+        is_over(&m);
+    }
+
+    async fn a_folder_over_an_edited_file() -> Merging {
+        let m = Merging::new(&[("src/x", "one\n")]).await;
+        m.commit(&[("src/x", "ours\n")]);
+        let src = m.remote.src();
+        git(&src, &["rm", "-q", "src/x"]);
+        m.base(&[(SKILL, "two\n"), ("src/x/mod.rs", "theirs\n")]);
+        m
+    }
+
+    #[tokio::test]
+    async fn a_file_the_base_made_a_folder_is_handed_over() {
+        let m = a_folder_over_an_edited_file().await;
+
+        assert_eq!(m.merge().await, in_progress(&["src/x~HEAD"]));
+
+        assert_eq!(m.text(SKILL), "two\n");
+        assert_eq!(m.text("src/x~HEAD"), "ours\n");
+        assert_eq!(m.text("src/x/mod.rs"), "theirs\n");
+    }
+
+    #[tokio::test]
+    async fn leaves_no_file_behind_that_was_moved_out_of_a_folders_way() {
+        let m = a_folder_over_an_edited_file().await;
+        let head = m.head();
+        let left = m.gitdir().join("MERGE_MSG.lock");
+        std::fs::write(&left, "").unwrap();
+
+        m.fails().await;
+
+        m.holds_no_merge(&head, "");
+        assert_eq!(m.text("src/x"), "ours\n");
+        assert!(!m.worktree.join("src/x~HEAD").exists());
+    }
+
+    #[tokio::test]
+    async fn leaves_no_file_behind_that_the_plan_did_not_name() {
+        let m = a_folder_over_an_edited_file().await;
+        let head = m.head();
+
+        let failed = m.asked_with(NAMES_OUR_SIDE_OTHERWISE).await;
+
+        assert!(
+            matches!(failed, Err(BaseMergeRefused::Failed(_))),
+            "{failed:?}"
+        );
+        m.holds_no_merge(&head, "");
+        assert_eq!(m.text("src/x"), "ours\n");
+        assert_eq!(m.text(SKILL), "one\n");
+        assert!(!m.worktree.join("src/x~HEAD").exists());
+        assert_eq!(m.merge().await, in_progress(&["src/x~HEAD"]));
+    }
+
+    #[tokio::test]
+    async fn a_newer_base_that_changes_no_file_is_undone_too() {
+        let m = Merging::new(&[("src/same.txt", "one\n")]).await;
+        m.base(&[(SKILL, "two\n")]);
+        assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+        m.commit(&[("src/same.txt", "same\n")]);
+        let head = m.head();
+        let newer = m.base(&[("src/same.txt", "same\n")]);
+
+        let failed = m
+            .asked_with(&cases(&m, LOSES_THE_LOCK_ONCE_THE_BRANCH_MOVED))
+            .await;
+
+        assert!(
+            matches!(failed, Err(BaseMergeRefused::Failed(_))),
+            "{failed:?}"
+        );
+        m.holds_no_merge(&head, "");
+        assert_eq!(m.merge().await, BaseMerge::Merged { commit: m.head() });
+        assert_eq!(m.parents(), [head, newer]);
     }
 }

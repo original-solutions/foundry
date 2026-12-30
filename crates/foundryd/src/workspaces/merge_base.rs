@@ -1,7 +1,7 @@
 mod held;
 
 use std::collections::BTreeSet;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
@@ -20,6 +20,7 @@ const UNDERWAY: [&str; 4] = [
     "rebase-apply",
 ];
 const HELD: &str = "refs/heads/held";
+const STRAYS_AT_ONCE: usize = 100;
 const FETCHED: &str = "refs/heads/fetched";
 const NO_LOGIN: (&str, &str) = ("foundryd", "foundryd@localhost");
 
@@ -41,6 +42,26 @@ pub enum BaseMerge {
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaseMergeRefused {
+    Again(String),
+    Failed(String),
+}
+
+impl From<WorkspaceError> for BaseMergeRefused {
+    fn from(error: WorkspaceError) -> Self {
+        let said = crate::secrets::redact(&error.to_string());
+        match error {
+            WorkspaceError::HalfMerged(_) => Self::Again(said),
+            _ => Self::Failed(said),
+        }
+    }
+}
+
+fn half_merged(error: impl Into<WorkspaceError>) -> WorkspaceError {
+    WorkspaceError::HalfMerged(Box::new(error.into()))
 }
 
 pub(super) fn closed(path: &str) -> bool {
@@ -74,7 +95,7 @@ struct Plan {
 }
 
 enum Planned {
-    Nothing { conflicts: bool },
+    Nothing(Plan),
     Refused(Vec<String>),
     Merge(Plan),
 }
@@ -95,17 +116,18 @@ impl Workspaces {
         &self,
         workspace: WorkspaceId,
         base: &str,
-    ) -> Result<BaseMerge, String> {
+    ) -> Result<BaseMerge, BaseMergeRefused> {
         let Some(project) = self.factory_project(workspace) else {
-            return Err("the workspace is not the factory's".to_owned());
+            return Err(BaseMergeRefused::Failed(
+                "the workspace is not the factory's".to_owned(),
+            ));
         };
         let inner = self.inner.clone();
         let base = base.to_owned();
         self.locked(workspace, async move {
-            inner.merge_base(project, workspace, &base).await
+            Ok(inner.merge_base(project, workspace, &base).await?)
         })
         .await
-        .map_err(|error: WorkspaceError| crate::secrets::redact(&error.to_string()))
     }
 }
 
@@ -130,24 +152,29 @@ impl Inner {
             identity: (NO_LOGIN.0.to_owned(), NO_LOGIN.1.to_owned()),
         };
         merge.recover().await?;
-        let done = self
-            .in_fetch_repo(&stem, async |scratch: &Path| {
-                let (tip, login) = self.base_tip(project, base, &merge.branch, scratch).await?;
-                if let Some(login) = login {
-                    let email = format!("{login}@users.noreply.github.com");
-                    merge.identity = (login, email);
-                }
-                match merge.run(base, &tip).await {
-                    Ok(done) => Ok(Ok(done)),
-                    Err(Halt::Left(why)) => Ok(Err(why)),
-                    Err(Halt::Failed(error)) => Err(error),
-                }
-            })
-            .await?;
-        Ok(done.unwrap_or_else(|why| {
-            tracing::info!(%workspace, why, "the base branch was not merged for a build");
-            BaseMerge::LeftAlone
-        }))
+        let scratch = self.fetch_repo(&stem).await?;
+        let done = async {
+            let (tip, login) = self
+                .base_tip(project, base, &merge.branch, &scratch)
+                .await?;
+            if let Some(login) = login {
+                let email = format!("{login}@users.noreply.github.com");
+                merge.identity = (login, email);
+            }
+            merge.run(base, &tip).await
+        }
+        .await;
+        if !matches!(done, Err(Halt::Failed(WorkspaceError::HalfMerged(_)))) {
+            self.drop_fetch_repo(&scratch).await;
+        }
+        match done {
+            Ok(done) => Ok(done),
+            Err(Halt::Left(why)) => {
+                tracing::info!(%workspace, why, "the base branch was not merged for a build");
+                Ok(BaseMerge::LeftAlone)
+            }
+            Err(Halt::Failed(error)) => Err(error),
+        }
     }
 
     async fn base_tip(
@@ -231,9 +258,11 @@ impl Merge<'_> {
             return Ok(());
         };
         if let Some(started) = &left.merge {
-            self.take_back(&gitdir, &left, started).await?;
+            self.take_back(&gitdir, &left, started)
+                .await
+                .map_err(half_merged)?;
         }
-        left.release().await?;
+        left.release().await.map_err(half_merged)?;
         tracing::info!(
             worktree = %self.worktree.display(),
             "a merge of the base branch that was cut short was taken back"
@@ -283,10 +312,10 @@ impl Merge<'_> {
             .await?
             .ok_or(Halt::Left("the index is locked"))?;
         let done = self.run_locked(base, tip, &gitdir, &held).await;
-        let released = held.release().await;
-        let done = done?;
-        released?;
-        Ok(done)
+        if !matches!(done, Err(Halt::Failed(WorkspaceError::HalfMerged(_)))) {
+            held.release().await.map_err(half_merged)?;
+        }
+        done
     }
 
     async fn run_locked(
@@ -306,7 +335,7 @@ impl Merge<'_> {
             return Err(Halt::Left("the index hides files from git"));
         }
         if any_there(vec![gitdir.join("MERGE_HEAD")]).await? {
-            return self.under_way(gitdir, &head, tip).await;
+            return self.under_way(gitdir, tip).await;
         }
         let subject = format!(
             "Merge remote-tracking branch 'origin/{base}' into {}",
@@ -315,10 +344,14 @@ impl Merge<'_> {
         if self.is_ancestor(tip, &head).await? {
             return Ok(self.earlier(&subject, tip).await?);
         }
-        let plan = match self.plan(&head, tip).await? {
-            Planned::Nothing { conflicts: true } => return Ok(BaseMerge::NotNeeded),
-            Planned::Nothing { conflicts: false } => {
-                return Ok(self.earlier(&subject, tip).await?);
+        let plan = match self.plan(tip).await? {
+            Planned::Nothing(plan) => {
+                if !plan.conflicts.is_empty()
+                    || self.earlier(&subject, tip).await? == BaseMerge::NotNeeded
+                {
+                    return Ok(BaseMerge::NotNeeded);
+                }
+                plan
             }
             Planned::Refused(paths) => {
                 return if self.dirty().await? {
@@ -341,15 +374,11 @@ impl Merge<'_> {
             tree: plan.tree.clone(),
         })
         .await?;
-        let done = self.merge(&subject, &head, tip, &plan, held).await;
+        let mut done = self.merge(&subject, &head, tip, &plan, held).await;
         if done.is_err()
             && let Err(error) = self.undo(&plan.tree).await
         {
-            tracing::warn!(
-                worktree = %self.worktree.display(),
-                error = %crate::secrets::redact(&error.to_string()),
-                "a merge of the base branch that failed could not be undone"
-            );
+            done = Err(half_merged(error).into());
         }
         self.keep_closed_folders().await;
         done
@@ -375,7 +404,10 @@ impl Merge<'_> {
             return Err(unlike_the_plan());
         }
         if !plan.conflicts.is_empty() {
-            held.install_unfinished().await?;
+            if let Err(error) = held.install_unfinished().await {
+                held.take_merge_files_back().await.map_err(half_merged)?;
+                return Err(error.into());
+            }
             return Ok(BaseMerge::InProgress {
                 paths: plan.conflicts.iter().cloned().collect(),
             });
@@ -397,7 +429,7 @@ impl Merge<'_> {
             .to_owned();
         self.move_branch(&commit, head).await?;
         if let Err(error) = held.install().await {
-            self.move_branch(head, &commit).await?;
+            self.move_branch(head, &commit).await.map_err(half_merged)?;
             return Err(error.into());
         }
         Ok(BaseMerge::Merged { commit })
@@ -441,7 +473,7 @@ impl Merge<'_> {
         Ok(BaseMerge::NotNeeded)
     }
 
-    async fn under_way(&self, gitdir: &Path, head: &str, tip: &str) -> Result<BaseMerge, Halt> {
+    async fn under_way(&self, gitdir: &Path, tip: &str) -> Result<BaseMerge, Halt> {
         const OTHER: Halt = Halt::Left("a merge the daemon did not start is under way");
         let from = gitdir.join("MERGE_HEAD");
         let merging = on_disk(move || read_plain(&from)).await?;
@@ -449,7 +481,7 @@ impl Merge<'_> {
         if !is_commit_id(merging) || !self.is_ancestor(merging, tip).await? {
             return Err(OTHER);
         }
-        let Planned::Merge(plan) = self.plan(head, merging).await? else {
+        let Planned::Merge(plan) = self.plan(merging).await? else {
             return Err(OTHER);
         };
         if !self.closed_files_are_in(&plan.tree).await? {
@@ -460,7 +492,7 @@ impl Merge<'_> {
         })
     }
 
-    async fn plan(&self, head: &str, tip: &str) -> Result<Planned, WorkspaceError> {
+    async fn plan(&self, tip: &str) -> Result<Planned, WorkspaceError> {
         let merged = self
             .git(
                 "merge-tree",
@@ -469,7 +501,7 @@ impl Merge<'_> {
                     "-z",
                     "--name-only",
                     "--no-messages",
-                    head,
+                    "HEAD",
                     tip,
                 ],
             )
@@ -483,19 +515,17 @@ impl Merge<'_> {
             });
         }
         let conflicts: BTreeSet<String> = said.map(str::to_owned).collect();
-        let writes: BTreeSet<String> = self.closed_differing(head, &tree).await?;
+        let writes: BTreeSet<String> = self.closed_differing("HEAD", &tree).await?;
         let mut refused: BTreeSet<String> = conflicts
             .iter()
             .filter(|path| closed(path))
             .cloned()
             .collect();
         if writes.is_empty() && refused.is_empty() {
-            return Ok(Planned::Nothing {
-                conflicts: !conflicts.is_empty(),
-            });
+            return Ok(Planned::Nothing(Plan { tree, conflicts }));
         }
-        let fork = self.git("merge-base", &[head, tip]).await?;
-        let ours = self.closed_differing(fork.out.trim(), head).await?;
+        let fork = self.git("merge-base", &["HEAD", tip]).await?;
+        let ours = self.closed_differing(fork.out.trim(), "HEAD").await?;
         refused.extend(writes.intersection(&ours).cloned());
         refused.extend(self.closed_differing(tip, &tree).await?);
         if !refused.is_empty() {
@@ -603,38 +633,84 @@ impl Merge<'_> {
     }
 
     async fn undo(&self, tree: &str) -> Result<(), WorkspaceError> {
-        let (lock, written) = (
-            self.scratch.join("index.lock"),
-            self.scratch.join("written"),
-        );
+        let [lock, added, kept] =
+            ["index.lock", "added", "kept"].map(|name| self.scratch.join(name));
         on_disk(move || crate::removal::gone(std::fs::remove_file(lock))).await?;
-        let written = written.to_string_lossy();
-        self.git(
-            "diff-tree",
-            &[
-                "-r",
-                "-z",
-                "--no-renames",
-                "--name-only",
-                &format!("--output={written}"),
-                "HEAD",
-                tree,
-            ],
-        )
-        .await?;
+        for (filter, to) in [("A", &added), ("a", &kept)] {
+            let filter = format!("--diff-filter={filter}");
+            let output = format!("--output={}", to.display());
+            self.git(
+                "diff-tree",
+                &[
+                    "-r",
+                    "-z",
+                    "--no-renames",
+                    "--name-only",
+                    &filter,
+                    &output,
+                    "HEAD",
+                    tree,
+                ],
+            )
+            .await?;
+        }
+        let strays = self.strays(&added, &kept).await?;
         self.git("read-tree", &[tree]).await?;
-        self.git(
-            "restore",
-            &[
-                "--source=HEAD",
-                "--staged",
-                "--worktree",
-                &format!("--pathspec-from-file={written}"),
-                "--pathspec-file-nul",
-            ],
-        )
-        .await?;
+        for some in strays.chunks(STRAYS_AT_ONCE) {
+            let mut args = vec!["--add".to_owned(), "--replace".to_owned()];
+            for path in some {
+                args.extend(["--cacheinfo".to_owned(), format!("100644,{tree},{path}")]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.git("update-index", &args).await?;
+        }
+        for paths in [added, kept] {
+            if is_empty_file(&paths) {
+                continue;
+            }
+            self.git(
+                "restore",
+                &[
+                    "--source=HEAD",
+                    "--staged",
+                    "--worktree",
+                    &format!("--pathspec-from-file={}", paths.display()),
+                    "--pathspec-file-nul",
+                ],
+            )
+            .await?;
+        }
         Ok(())
+    }
+
+    async fn strays(&self, added: &Path, kept: &Path) -> Result<Vec<String>, WorkspaceError> {
+        if !any_there(vec![self.scratch.join("index")]).await? {
+            return Ok(Vec::new());
+        }
+        let staged = self
+            .git(
+                "diff-index",
+                &["--cached", "-z", "--no-renames", "--name-only", "HEAD"],
+            )
+            .await?;
+        let mut strays: BTreeSet<String> = staged.paths().map(str::to_owned).collect();
+        for planned in [added, kept] {
+            let planned = tokio::fs::read(planned).await?;
+            for path in String::from_utf8_lossy(&planned).split('\0') {
+                strays.remove(path);
+            }
+        }
+        let strays: Vec<String> = strays.into_iter().collect();
+        let more: String = strays.iter().map(|path| format!("{path}\0")).collect();
+        let added = added.to_owned();
+        on_disk(move || {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(added)?
+                .write_all(more.as_bytes())
+        })
+        .await?;
+        Ok(strays)
     }
 
     async fn keep_closed_folders(&self) {
@@ -721,7 +797,13 @@ fn unlike_the_plan() -> Halt {
 }
 
 fn there(path: &Path) -> bool {
-    !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    !matches!(
+        path.symlink_metadata(),
+        Err(error) if matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    )
 }
 
 async fn any_there(paths: Vec<PathBuf>) -> io::Result<bool> {

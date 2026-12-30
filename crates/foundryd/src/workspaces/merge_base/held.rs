@@ -118,16 +118,13 @@ impl Held {
     pub(super) async fn install_unfinished(&self) -> io::Result<()> {
         let (gitdir, scratch, file) =
             (self.gitdir.clone(), self.scratch.clone(), self.file.clone());
-        on_disk(move || {
-            let done = place(&scratch, &gitdir).and_then(|()| install(&gitdir, &scratch, &file));
-            if done.is_err() {
-                for name in MERGE_FILES {
-                    let _ = std::fs::remove_file(gitdir.join(name));
-                }
-            }
-            done
-        })
-        .await
+        on_disk(move || place(&scratch, &gitdir).and_then(|()| install(&gitdir, &scratch, &file)))
+            .await
+    }
+
+    pub(super) async fn take_merge_files_back(&self) -> io::Result<()> {
+        let gitdir = self.gitdir.clone();
+        on_disk(move || remove_all(MERGE_FILES.map(|name| gitdir.join(name)))).await
     }
 
     pub(super) async fn release(self) -> io::Result<()> {
@@ -159,11 +156,8 @@ impl Left {
     pub(super) async fn take_merge_files_back(&self) -> io::Result<()> {
         let gitdir = self.gitdir.clone();
         on_disk(move || {
-            for name in MERGE_FILES {
-                gone(std::fs::remove_file(gitdir.join(name)))?;
-                gone(std::fs::remove_file(partial(&gitdir, name)))?;
-            }
-            Ok(())
+            remove_all(MERGE_FILES.map(|name| gitdir.join(name)))
+                .and(remove_all(MERGE_FILES.map(|name| partial(&gitdir, name))))
         })
         .await
     }
@@ -216,6 +210,13 @@ fn release(gitdir: &Path, lock: &Lock) -> io::Result<()> {
         gone(std::fs::remove_file(gitdir.join(LOCK)))?;
     }
     Ok(())
+}
+
+fn remove_all(paths: [PathBuf; 3]) -> io::Result<()> {
+    paths
+        .map(|path| gone(std::fs::remove_file(path)))
+        .into_iter()
+        .collect()
 }
 
 fn partial(gitdir: &Path, name: &str) -> PathBuf {
