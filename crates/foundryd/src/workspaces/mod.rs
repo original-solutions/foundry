@@ -128,6 +128,7 @@ mod changes;
 mod cleanups;
 mod create;
 mod git;
+mod merge_base;
 mod pr;
 mod restore;
 mod settle;
@@ -139,6 +140,7 @@ pub mod tidy;
 mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
+pub use merge_base::BaseMerge;
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub(crate) use pr::{FIELDS as PULL_FIELDS, Listed as ListedPull, pull_request as listed_pull};
 pub use restore::{Refusal, Restored};

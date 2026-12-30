@@ -1,0 +1,569 @@
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+const SKILL: &str = ".agents/skills/release/SKILL.md";
+const BRANCH: &str = "fac/7-1";
+const BRANCH_REF: &str = "refs/heads/fac/7-1";
+
+struct Merging {
+    s: Setup,
+    remote: Remote,
+    id: WorkspaceId,
+    worktree: PathBuf,
+}
+
+impl Merging {
+    async fn new(more: &[(&str, &str)]) -> Self {
+        Self::on(Setup::new(), more).await
+    }
+
+    async fn on(s: Setup, more: &[(&str, &str)]) -> Self {
+        let mut files = vec![(SKILL, "one\n"), ("src/a.txt", "a\n")];
+        files.extend_from_slice(more);
+        let remote = s.project(&files);
+        let (id, worktree) = s.p1_workspace(&remote, BRANCH).await;
+        s.workspaces
+            .inner
+            .factory
+            .lock()
+            .unwrap()
+            .insert(id, remote.project);
+        let m = Self {
+            s,
+            remote,
+            id,
+            worktree,
+        };
+        m.commit(&[("src/ours.txt", "ours\n")]);
+        m
+    }
+
+    fn write(&self, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let path = self.worktree.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+
+    fn commit(&self, files: &[(&str, &str)]) {
+        self.write(files);
+        for (name, _) in files {
+            git(&self.worktree, &["add", "--", name]);
+        }
+        git(&self.worktree, &["commit", "-q", "-m", "the build's work"]);
+    }
+
+    fn base(&self, files: &[(&str, &str)]) -> String {
+        self.remote.push("main", files);
+        self.s.remote_at(&self.remote, "main")
+    }
+
+    async fn merge(&self) -> BaseMerge {
+        self.asked().await.unwrap()
+    }
+
+    async fn asked(&self) -> Result<BaseMerge, String> {
+        self.s.workspaces.merge_base(self.id, "main").await
+    }
+
+    fn said(&self, args: &[&str]) -> String {
+        git(&self.worktree, args).trim().to_owned()
+    }
+
+    fn head(&self) -> String {
+        self.said(&["rev-parse", "HEAD"])
+    }
+
+    fn status(&self) -> String {
+        self.said(&["status", "--porcelain", "--untracked-files=all"])
+    }
+
+    fn text(&self, name: &str) -> String {
+        std::fs::read_to_string(self.worktree.join(name)).unwrap()
+    }
+
+    fn gitdir(&self) -> PathBuf {
+        PathBuf::from(self.said(&["rev-parse", "--absolute-git-dir"]))
+    }
+
+    fn clone(&self) -> PathBuf {
+        self.s.clone_of(self.remote.project)
+    }
+
+    fn parents(&self) -> Vec<String> {
+        self.said(&["log", "-1", "--format=%P"])
+            .split(' ')
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn is_left_alone(&self) {
+        let (head, status) = (self.head(), self.status());
+        let index = std::fs::read(self.gitdir().join("index")).unwrap();
+        assert_eq!(self.merge().await, BaseMerge::LeftAlone);
+        assert_eq!(self.head(), head);
+        assert_eq!(
+            std::fs::read(self.gitdir().join("index")).unwrap(),
+            index,
+            "the index is the session's own"
+        );
+        assert_eq!(self.status(), status);
+        assert_eq!(self.text(SKILL), "one\n");
+    }
+
+    async fn is_closed(&self, paths: &[&str]) {
+        let (head, status) = (self.head(), self.status());
+        assert_eq!(
+            self.merge().await,
+            BaseMerge::Closed {
+                paths: paths.iter().map(|p| (*p).to_owned()).collect()
+            }
+        );
+        assert_eq!(self.head(), head);
+        assert_eq!(self.status(), status);
+        assert!(!self.gitdir().join("MERGE_HEAD").exists());
+        assert!(!self.gitdir().join("index.lock").exists());
+    }
+}
+
+fn in_progress(paths: &[&str]) -> BaseMerge {
+    BaseMerge::InProgress {
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_merge_that_applies_cleanly_is_committed_on_both_parents() {
+    let m = Merging::new(&[]).await;
+    let head = m.head();
+    let base = m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+
+    let merged = m.merge().await;
+
+    assert_eq!(merged, BaseMerge::Merged { commit: m.head() });
+    assert_eq!(m.parents(), [head, base]);
+    assert_eq!(m.text(SKILL), "two\n");
+    assert_eq!(m.text("src/theirs.txt"), "theirs\n");
+    assert_eq!(m.text("src/ours.txt"), "ours\n");
+    assert_eq!(m.status(), "");
+    assert_eq!(m.said(&["symbolic-ref", "HEAD"]), BRANCH_REF);
+    assert_eq!(
+        m.said(&["log", "-1", "--format=%s"]),
+        "Merge remote-tracking branch 'origin/main' into fac/7-1"
+    );
+    assert!(!m.gitdir().join("MERGE_HEAD").exists());
+    assert!(!m.gitdir().join("index.lock").exists());
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+}
+
+#[tokio::test]
+async fn the_merge_is_committed_as_the_projects_factory_login() {
+    let secrets = Arc::new(MemorySecrets::default());
+    secrets.set("github/octocat", "a-token").unwrap();
+    let m = Merging::on(Setup::with_secrets(secrets), &[]).await;
+    m.s.factory_on(m.remote.project, "octocat");
+    m.base(&[(SKILL, "two\n")]);
+
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+    let octocat = "octocat <octocat@users.noreply.github.com>";
+    assert_eq!(
+        m.said(&["log", "-1", "--format=%an <%ae>|%cn <%ce>"]),
+        format!("{octocat}|{octocat}")
+    );
+}
+
+#[tokio::test]
+async fn a_file_the_base_adds_or_removes_under_a_closed_folder_is_taken_in() {
+    let m = Merging::new(&[(".codex/old.toml", "old\n")]).await;
+    let src = m.remote.src();
+    git(&src, &["rm", "-q", ".codex/old.toml"]);
+    m.base(&[(".claude/commands/new.md", "new\n")]);
+
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+    assert_eq!(m.text(".claude/commands/new.md"), "new\n");
+    assert!(!m.worktree.join(".codex/old.toml").exists());
+    assert_eq!(m.status(), "");
+}
+
+#[tokio::test]
+async fn a_conflict_elsewhere_is_left_for_the_session_with_the_closed_files_staged() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[("src/a.txt", "ours\n")]);
+    let head = m.head();
+    let base = m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+
+    assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+
+    assert_eq!(m.head(), head);
+    assert_eq!(m.text(SKILL), "two\n");
+    assert_eq!(m.said(&["show", &format!(":{SKILL}")]), "two");
+    assert!(m.text("src/a.txt").contains("<<<<<<<"));
+    assert_eq!(
+        m.said(&["diff", "--name-only", "--diff-filter=U"]),
+        "src/a.txt"
+    );
+    assert_eq!(m.said(&["rev-parse", "MERGE_HEAD"]), base);
+
+    m.write(&[("src/a.txt", "both\n")]);
+    git(&m.worktree, &["add", "src/a.txt"]);
+    git(&m.worktree, &["commit", "-q", "--no-edit"]);
+
+    assert_eq!(m.parents(), [head, base]);
+    assert_eq!(m.status(), "");
+    assert_eq!(m.text(SKILL), "two\n");
+}
+
+#[tokio::test]
+async fn a_merge_the_daemon_left_in_progress_is_told_again() {
+    let m = Merging::new(&[("src/b.txt", "b\n")]).await;
+    m.commit(&[("src/a.txt", "ours\n"), ("src/b.txt", "ours\n")]);
+    m.base(&[
+        (SKILL, "two\n"),
+        ("src/a.txt", "theirs\n"),
+        ("src/b.txt", "theirs\n"),
+    ]);
+    assert_eq!(m.merge().await, in_progress(&["src/a.txt", "src/b.txt"]));
+    m.write(&[("src/a.txt", "both\n")]);
+    git(&m.worktree, &["add", "src/a.txt"]);
+    m.base(&[("src/later.txt", "later\n")]);
+
+    assert_eq!(m.merge().await, in_progress(&["src/b.txt"]));
+
+    assert_eq!(m.text("src/a.txt"), "both\n");
+    assert!(!m.gitdir().join("index.lock").exists());
+}
+
+#[tokio::test]
+async fn a_merge_the_session_started_without_the_closed_files_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[("src/a.txt", "ours\n")]);
+    m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+    assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+    m.write(&[(SKILL, "one\n")]);
+    m.is_left_alone().await;
+    git(&m.worktree, &["add", SKILL]);
+    m.is_left_alone().await;
+}
+
+#[tokio::test]
+async fn a_closed_file_that_conflicts_is_named_and_the_worktree_stays_as_it_was() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[(SKILL, "ours\n")]);
+    m.base(&[(SKILL, "two\n"), (".claude/other.md", "new\n")]);
+
+    m.is_closed(&[SKILL]).await;
+
+    assert_eq!(m.text(SKILL), "ours\n");
+    assert!(!m.worktree.join(".claude/other.md").exists());
+}
+
+#[tokio::test]
+async fn a_closed_file_both_sides_changed_is_named_though_it_would_merge() {
+    let long = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    let m = Merging::new(&[(".codex/config.toml", long)]).await;
+    m.commit(&[(".codex/config.toml", &long.replace('1', "ours"))]);
+    m.base(&[
+        (".codex/config.toml", &long.replace('9', "theirs")),
+        (SKILL, "two\n"),
+    ]);
+
+    m.is_closed(&[".codex/config.toml"]).await;
+}
+
+#[tokio::test]
+async fn a_branch_file_the_base_moves_into_a_closed_folder_is_named() {
+    let long = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    let m = Merging::new(&[("docs/guide.md", long)]).await;
+    m.commit(&[("docs/guide.md", &long.replace('1', "ours"))]);
+    let src = m.remote.src();
+    std::fs::create_dir_all(src.join(".claude")).unwrap();
+    git(&src, &["mv", "docs/guide.md", ".claude/guide.md"]);
+    m.base(&[("src/theirs.txt", "theirs\n")]);
+
+    m.is_closed(&[".claude/guide.md"]).await;
+}
+
+#[tokio::test]
+async fn a_base_that_changed_no_closed_file_is_left_for_the_session_to_merge() {
+    let m = Merging::new(&[]).await;
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+    m.commit(&[("src/a.txt", "ours\n")]);
+    let head = m.head();
+    m.base(&[
+        ("src/a.txt", "theirs\n"),
+        ("web/.claude/notes.md", "nested\n"),
+        (".claude-notes.md", "a file\n"),
+    ]);
+
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+
+    assert_eq!(m.head(), head);
+    assert_eq!(m.status(), "");
+}
+
+#[tokio::test]
+async fn a_worktree_with_uncommitted_changes_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+
+    m.write(&[("src/a.txt", "an edit\n")]);
+    m.is_left_alone().await;
+    git(&m.worktree, &["add", "src/a.txt"]);
+    m.is_left_alone().await;
+    git(&m.worktree, &["reset", "-q", "--hard"]);
+    m.write(&[("src/new.txt", "not added\n")]);
+    m.is_left_alone().await;
+
+    std::fs::remove_file(m.worktree.join("src/new.txt")).unwrap();
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+}
+
+#[tokio::test]
+async fn what_the_sandbox_leaves_untracked_does_not_hold_the_merge_back() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    m.write(&[(".mcp.json", ""), (".claude/settings.local.json", "{}\n")]);
+
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+    assert_eq!(m.text(".claude/settings.local.json"), "{}\n");
+    assert!(m.worktree.join(".mcp.json").exists());
+}
+
+#[tokio::test]
+async fn an_untracked_file_the_merge_would_write_over_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.base(&[
+        (SKILL, "two\n"),
+        (".claude/settings.local.json", "theirs\n"),
+    ]);
+    m.write(&[(".claude/settings.local.json", "{}\n")]);
+
+    m.is_left_alone().await;
+
+    assert_eq!(m.text(".claude/settings.local.json"), "{}\n");
+}
+
+#[tokio::test]
+async fn a_worktree_off_its_branch_or_in_the_middle_of_another_command_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    let gitdir = m.gitdir();
+
+    for name in ["index.lock", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        std::fs::write(gitdir.join(name), format!("{}\n", m.head())).unwrap();
+        assert_eq!(m.merge().await, BaseMerge::LeftAlone, "{name}");
+        assert!(gitdir.join(name).exists());
+        std::fs::remove_file(gitdir.join(name)).unwrap();
+    }
+    git(&m.worktree, &["checkout", "-q", "-b", "elsewhere"]);
+    m.is_left_alone().await;
+    git(&m.worktree, &["checkout", "-q", "--detach"]);
+    m.is_left_alone().await;
+    git(&m.worktree, &["checkout", "-q", BRANCH]);
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+}
+
+#[tokio::test]
+async fn a_plain_workspace_and_a_base_that_is_no_branch_are_refused() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    for base in ["--upload-pack=x", "main..x", "gone"] {
+        assert!(m.s.workspaces.merge_base(m.id, base).await.is_err());
+    }
+    m.s.workspaces.inner.factory.lock().unwrap().clear();
+    assert!(m.asked().await.is_err());
+    assert_eq!(m.text(SKILL), "one\n");
+}
+
+fn program(path: &Path, ran: &Path) {
+    std::fs::write(
+        path,
+        format!(
+            "#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat 2>/dev/null\nexit 0\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn no_hook_filter_or_merge_driver_of_the_worktree_runs() {
+    let long = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    let m = Merging::new(&[("src/both.txt", long)]).await;
+    m.commit(&[
+        (".gitattributes", "* filter=evil merge=evil\n"),
+        ("src/both.txt", &long.replace('1', "ours")),
+    ]);
+    m.base(&[
+        (SKILL, "two\n"),
+        ("src/both.txt", &long.replace('9', "theirs")),
+    ]);
+    let ran = m.s.data.path().join("ran");
+    let evil = m.s.data.path().join("evil");
+    program(&evil, &ran);
+    let hooks = m.clone().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "post-checkout",
+        "post-commit",
+        "post-index-change",
+        "post-merge",
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "reference-transaction",
+    ] {
+        program(&hooks.join(hook), &ran);
+    }
+    let info = m.clone().join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* filter=evil merge=evil\n").unwrap();
+    let evil = evil.to_str().unwrap();
+    for (key, value) in [
+        ("extensions.worktreeConfig", "true"),
+        ("filter.evil.clean", evil),
+        ("filter.evil.smudge", evil),
+        ("merge.evil.driver", evil),
+        ("merge.default", "evil"),
+        ("core.fsmonitor", evil),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("core.sshCommand", evil),
+        ("commit.gpgSign", "true"),
+        ("gpg.program", evil),
+    ] {
+        git(&m.clone(), &["config", key, value]);
+    }
+    let clean = m.gitdir().join("config.worktree");
+    std::fs::write(
+        &clean,
+        format!("[filter \"evil\"]\n\tsmudge = {evil}\n[merge \"evil\"]\n\tdriver = {evil}\n"),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&ran);
+    let head = std::fs::read_to_string(m.clone().join(BRANCH_REF)).unwrap();
+
+    let merged = m.merge().await;
+
+    let programs = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert_eq!(programs, "", "nothing the worktree chose ran");
+    let commit = std::fs::read_to_string(m.clone().join(BRANCH_REF)).unwrap();
+    assert_ne!(commit, head);
+    assert_eq!(
+        merged,
+        BaseMerge::Merged {
+            commit: commit.trim().to_owned()
+        }
+    );
+    assert_eq!(m.text(SKILL), "two\n");
+    assert_eq!(
+        m.text("src/both.txt"),
+        long.replace('1', "ours").replace('9', "theirs")
+    );
+
+    git(&m.worktree, &["reset", "-q", "--hard", head.trim()]);
+    git(
+        &m.worktree,
+        &["merge", "-q", "--no-edit", "--no-gpg-sign", "origin/main"],
+    );
+    let programs = std::fs::read_to_string(&ran).unwrap();
+    for name in ["evil", "post-merge", "post-index-change"] {
+        assert!(programs.contains(name), "an ordinary merge runs {name}");
+    }
+}
+
+#[tokio::test]
+async fn a_work_tree_the_worktree_names_in_its_config_is_not_written() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    let gitdir = m.gitdir();
+    let other = m.s.data.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&m.clone(), &["config", "extensions.worktreeConfig", "true"]);
+    std::fs::write(
+        gitdir.join("config.worktree"),
+        format!("[core]\n\tworktree = {}\n", other.display()),
+    )
+    .unwrap();
+
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+    assert_eq!(m.text(SKILL), "two\n");
+}
+
+#[tokio::test]
+async fn a_link_planted_among_the_worktrees_git_files_is_not_written_through() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[("src/a.txt", "ours\n")]);
+    m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+    let gitdir = m.gitdir();
+    let outside = m.s.data.path().join("outside");
+    std::fs::write(&outside, "mine\n").unwrap();
+    let names = [
+        "MERGE_HEAD",
+        "MERGE_MSG",
+        "MERGE_MODE",
+        "ORIG_HEAD",
+        "AUTO_MERGE",
+    ];
+    for name in &names[1..] {
+        let _ = std::fs::remove_file(gitdir.join(name));
+        std::os::unix::fs::symlink(&outside, gitdir.join(name)).unwrap();
+    }
+
+    assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+    for name in &names[..3] {
+        assert!(!gitdir.join(name).is_symlink(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_that_points_at_another_git_folder_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    let own = std::fs::read_to_string(m.worktree.join(".git")).unwrap();
+    let other = m.s.data.path().join("other.git");
+    git(
+        m.s.data.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            m.remote.bare.to_str().unwrap(),
+            "other.git",
+        ],
+    );
+
+    std::fs::write(
+        m.worktree.join(".git"),
+        format!("gitdir: {}\n", other.display()),
+    )
+    .unwrap();
+    assert_eq!(m.merge().await, BaseMerge::LeftAlone);
+
+    std::fs::write(m.worktree.join(".git"), own).unwrap();
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+}
+
+#[test]
+fn a_closed_folder_is_one_at_the_root_in_any_case() {
+    for closed in [
+        ".claude/a",
+        ".codex/a/b",
+        ".agents/a",
+        ".Claude/a",
+        ".claude",
+    ] {
+        assert!(super::super::merge_base::closed(closed), "{closed}");
+    }
+    for open in ["web/.claude/a", ".claude-notes", "claude/a", ".github/a"] {
+        assert!(!super::super::merge_base::closed(open), "{open}");
+    }
+}

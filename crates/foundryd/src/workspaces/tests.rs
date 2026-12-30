@@ -20,6 +20,8 @@ use crate::terminals::Terminals;
 use crate::test_holder::HolderStopped;
 use crate::test_log::Logged;
 
+mod merge_base;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Names a person might type that git or a shell would take badly.
