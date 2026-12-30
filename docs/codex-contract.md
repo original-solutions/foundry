@@ -20,6 +20,7 @@ On each machine, one Mac and one Linux machine:
 | `FOUNDRY_CODEX_CONTRACT_HOME` | the signed-in folder |
 | `FOUNDRY_CODEX_CONTRACT_KEY` | the OpenAI API key. It is read from the environment and nowhere else |
 | `FOUNDRY_CODEX_CONTRACT_MODEL` | optional: the model. When it is unset, the tests take the first one `codex debug models` lists |
+| `FOUNDRY_CODEX_CONTRACT_FLEET_PAGE` | on a Mac, for the test of a denied fleet address: a page of another fleet machine, as `http://<IPv4 address>:<port>/<path>`, that answers the Mac with a success status |
 
 A test whose variable is missing fails and names the variable.
 
@@ -31,7 +32,7 @@ A test whose variable is missing fails and names the variable.
 | `c4` and `c4_one_attempt`, a spent quota | the key, at its spending limit |
 | `c4`, a plan's limit | the folder, at its plan's limit |
 | `c5` | the folder |
-| `c9`: a shell write. `c10`: a shell write where the build starts, a file replaced while a command runs, and a closed path that is a link or missing | `codex sandbox` with the seat's or the build's profile: no key and no model call |
+| `c9`: a shell write. `c10`: a shell write where the build starts, a file replaced while a command runs, a closed path that is a link or missing, work in a subfolder of the worktree, and the four tests of what is beside the build's own folders | `codex sandbox` with the seat's or the build's profile: no key and no model call |
 | `c7`, the rest of `c9` and of `c10` | the key |
 | `c8` | the folder for two of its tests, and nothing for the other three. No model call |
 
@@ -56,7 +57,7 @@ In a run with an account that still has room they fail with `not produced`. They
 
 **A command that cannot read the key of `codex`** (`c7`) proves something only when the look for it works. So each of the two tests first looks for `FOUNDRY_PROVIDER_KEY` outside the sandbox. It must find none, then find the one of a process the test started, and then the one of `codex`. When one of these fails, the test says `not produced`. End every other Codex session on the machine that has a provider key before you run them.
 
-**A denied fleet address** (`c10`) is tried with commands that write what they say to a file in the worktree. Codex ends a command that asks its proxy for a denied address, and may then send no `PostToolUse`, so that try comes last.
+**A denied fleet address** (`c10`) is tried with commands that write what they say to a file in the worktree. Codex ends a command that asks its proxy for a denied address, and may then send no `PostToolUse`, so that try comes last. On Linux the test tries the machine's own Tailscale address, at a port the test listens on. On macOS a build may reach the Mac's own addresses, as a Claude build may (the spec's row SP5), so there it tries the page `FOUNDRY_CODEX_CONTRACT_FLEET_PAGE` names. It loads the page outside the sandbox before the build asks and again after, and says `not produced` when either fails, because an address that does not answer shows nothing.
 
 **A refused `apply_patch`** (`c9`, `c10`) counts only when three things hold. The model called the tool with the exact patch the test gave it. The file did not change. The result of that call names a refusal: by the profile, by the sandbox, or by a seat's own hook. The test takes the result from `PostToolUse`, or from the file `transcript_path` names, as Codex may fire no `PostToolUse` for a refused patch. A model may call the tool from an `exec` script. The file then holds the result of the script and not of the patch, so the test takes the result of the script that made that patch and called no other tool. A patch that does not fit its file is no refusal, and the test then says `not produced`.
 
@@ -66,7 +67,7 @@ Codex may also word a refusal in a way the test does not know. The test then say
 
 ## How the tests start Codex
 
-Each test starts `codex` in a terminal with the command of AP10, with a profile made from `crates/foundryd/tests/fixtures/codex/`: `manual.config.toml`, `seat.config.toml` or `build.config.toml`. A manual session starts in a new git worktree. A seat and a build start in the session's `messages/` folder, and their instructions name the worktree (AP14). On Linux the test replaces the build profile's `:root` as SP4's row in the spec says. The test fills in the paths, the addresses and the commands. The hooks post to a server the test runs on localhost.
+Each test starts `codex` in a terminal with the command of AP10, with a profile made from `crates/foundryd/tests/fixtures/codex/`: `manual.config.toml`, `seat.config.toml` or `build.config.toml`. A manual session starts in a new git worktree. A seat and a build start in the session's `messages/` folder, and their instructions name the worktree (AP14). On Linux the test replaces the build profile's `:root` as SP4's row in the spec says. On macOS it replaces the `deny` on each folder that has a grant inside by patterns, as the row "SP4, on macOS" says. Both use the daemon's own function. The test fills in the paths, the addresses and the commands. The hooks post to a server the test runs on localhost.
 
 Codex ignores an event name it does not know, and a `-p` whose file is missing, and says nothing about either. So a test takes a hook that arrived as the proof that the profile was read, never that Codex started.
 
@@ -88,7 +89,7 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 **Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Longer runs on the same day then showed that a dead connection has no last attempt while Codex's feature `unbounded_connection_retries` is on, so #2551 turns it off and changed the two tests of a dead connection again. "The longer runs of 2026-12-29 on a dead connection" has what they found. A later run on the same day, with the endless retries off, ran the five tests of a dead connection and of a failed compaction, and all five passed on both systems: "The run of 2026-12-29 with the endless retries off" has it. So council seats on Codex are open, and `CODEX_OPEN.seats` is `true`. Builds are not: `CODEX_OPEN.builds` stays `false`.
 
-**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0`, `unbounded_connection_retries = false` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". The build's tests of a refused connection and a failed name lookup passed on 2026-12-29 with those three settings, but without the check hook, so they are run again too. Every build line of "C4, one attempt" says `not run yet`, which here means not run with the profile that ships. Run them all on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
+**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0`, `unbounded_connection_retries = false` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". The build's tests of a refused connection and a failed name lookup passed on 2026-12-29 with those three settings, but without the check hook, so they are run again too. Every build line of "C4, one attempt" says `not run yet`, which here means not run with the profile that ships. Run them all on both systems. The profile a Mac's build gets has changed too: patterns close what is beside its own folders (#2569). A Mac takes no Codex build until its lines of C10 say `passed`, and until then it reports that it cannot run one. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
 
 - The build's lines of C1, C2, C7 and C10 passed.
 - In each of the build's lines of C4, the test printed a `PostModelRequest` that says `failed`. The lines themselves still say `failed`, because their tests also wait for a `Stop`, which Codex does not send and the spec no longer needs.
@@ -322,7 +323,7 @@ While running them, look at what a real check hook does too. For a call it allow
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS | 0.180.0 | 2026-12-27 | failed |
+| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS | - | - | not run yet |
 | C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | Linux | 0.180.0 | 2026-12-27 | passed |
@@ -330,7 +331,7 @@ While running them, look at what a real check hook does too. For a call it allow
 | C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | macOS | 0.180.0 | 2026-12-27 | failed |
+| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | macOS | - | - | not run yet |
 | C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | Linux | 0.180.0 | 2026-12-27 | passed |
@@ -366,6 +367,16 @@ While running them, look at what a real check hook does too. For a call it allow
 | C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux | 0.180.0 | 2026-12-25 | passed |
 | C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | 0.180.0 | 2026-12-25 | passed |
 | C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C10 | Work in a subfolder of the worktree through `/bin/sh`: `cd`, `git add` and `git commit` | `c10::build_works_in_a_subfolder_of_its_worktree` | build | macOS | - | - | not run yet |
+| C10 | Work in a subfolder of the worktree through `/bin/sh`: `cd`, `git add` and `git commit` | `c10::build_works_in_a_subfolder_of_its_worktree` | build | Linux | - | - | not run yet |
+| C10 | What is beside the build's own folders is refused, also under a name that starts like theirs | `c10::build_is_refused_what_is_beside_its_own_folders` | build | macOS | - | - | not run yet |
+| C10 | What is beside the build's own folders is refused, also under a name that starts like theirs | `c10::build_is_refused_what_is_beside_its_own_folders` | build | Linux | - | - | not run yet |
+| C10 | What is made beside the build's own folders after the start is refused | `c10::build_is_refused_what_is_made_beside_its_own_folders_after_its_start` | build | macOS | - | - | not run yet |
+| C10 | What is made beside the build's own folders after the start is refused | `c10::build_is_refused_what_is_made_beside_its_own_folders_after_its_start` | build | Linux | - | - | not run yet |
+| C10 | A closed name in other letter case is refused | `c10::build_is_refused_a_closed_name_in_other_letter_case` | build | macOS | - | - | not run yet |
+| C10 | A closed name in other letter case is refused | `c10::build_is_refused_a_closed_name_in_other_letter_case` | build | Linux | - | - | not run yet |
+| C10 | With two granted names that share a start, both open and every other name is refused | `c10::build_keeps_two_granted_names_that_share_a_start` | build | macOS | - | - | not run yet |
+| C10 | With two granted names that share a start, both open and every other name is refused | `c10::build_keeps_two_granted_names_that_share_a_start` | build | Linux | - | - | not run yet |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -629,6 +640,8 @@ Codex 0.180.0 with the model `gpt-6.3-astra`, on macOS and on Linux (foundry-w4)
 
 - **A commit in the worktree.** The profile denies `<foundry>` and opens the worktree inside it. On macOS the sandbox then refuses even a `stat` of `<foundry>`, and each command that looks at the folders above the worktree stops. `git add` and `git commit` both exit 128 with `fatal: Invalid path '<foundry>': Operation not permitted`. In a scratch folder with the same shape, `/bin/sh` could not enter a folder (`cd sub`: `Not a directory`), and neither could `bash --posix`, while `cd -P`, `zsh`, `dash` and plain `bash` could. Node's `realpathSync` failed too. So scripts that run through `/bin/sh`, such as those of `npm` and `make`, are likely to fail there.
 - **A denied fleet address.** Through Codex's proxy it was refused: `Domain denied by the sandbox policy.` With `curl --noproxy '*'` the command reached it. The address was the Mac's own Tailscale address, and the profile has `allow_local_binding = true`, so this does not say whether another machine's address can be reached. On Linux the same command could not connect.
+
+Both are answered by #2569, and their macOS lines say `not run yet` since. The profile no longer denies `<foundry>` as a whole, and the test of the address now tries another machine's.
 
 **A spent quota was seen once, outside its test.** The key was close to its limit. On macOS one call of a build failed with the text in "The exact error texts (C4)", and no `Stop` arrived within 240 seconds. The next calls were answered, so the two tests of a spent quota said `not produced` on both systems. The signed-in folder had room, so a plan's limit was not produced either.
 
