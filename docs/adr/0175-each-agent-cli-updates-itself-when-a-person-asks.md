@@ -24,11 +24,14 @@ A machine has to learn that a newer version is out before it can offer one. `cla
 - That can end with the version unchanged, for example when Homebrew is behind the vendor. The machine reads the installed version again and says so, rather than taking the command's success for the update.
 - The command gets no account folder and none of the names the daemon keeps from that provider's sessions. It gets the names the installer gets, `CODEX_NON_INTERACTIVE` and `GROK_BIN_DIR`, so an update asks no question and lands where the install did.
 - What the command prints is dropped unread, because what `agy` prints can hold an email address ([171](0171-a-machine-lookup-who-acts-and-a-cli-probe-have-one-owner.md)). The entry names the command to run by hand instead.
+- An update of a CLI and an install of a Foundry release never run together. The install restarts the daemon, and a command that outlived it would go on changing the CLI while the next daemon offers the same update again. So the install is refused while an update runs, and no update starts once an install has begun. A daemon that is stopped by a signal ends the command's whole process group: a half-made update is offered again, and two at once are not.
 
 ## Code
 
 - `crates/foundryd/src/cli_install.rs`: `LATEST`, `INSTALLERS`, `INSTALL_FIRST`
-- `crates/foundryd/src/cli_update.rs`: `CliUpdates`
+- `crates/foundryd/src/cli_update.rs`: `CliUpdates`, `Hold`
 - `crates/foundryd/src/api/cli_update.rs`: `update`
+- `crates/foundryd/src/api/machine_update.rs`: `install_held`
+- `crates/foundryd/src/process.rs`: `exit_code_within`, `KillGroupOnDrop`
 - `crates/foundry-proto/src/factory.rs`: `CliUpdate`
 - `crates/foundry-proto/src/messages.rs`: `CLI_UPDATE_SINCE`

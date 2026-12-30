@@ -94,7 +94,7 @@ A sample from a peer on an older release has neither. The UI shows its version a
 `POST /api/machines/{id}/update` with `{"tag":"v0.9.1"}`.
 
 - The carry layer sends it to machine `{id}`. A machine that is not in the list, is offline, whose link is down or whose link is below protocol 6 is `503` and names the cause, and nothing was sent to it. One whose link went down after the call was sent is `504`, as for every carried route, and the install may have happened.
-- On the machine, the handler acts only when `{id}` is its own id. It takes the updater's lock and re-reads the state. It answers `409` with `{"error": "...", "ready": "v0.9.2"}`, or `"ready": null`, and changes nothing apart from clearing a trial `current` does not name, when any of these holds: the tag is not the ready tag (as counted above), the tag is not above the running version, the tag is the refused one, the daemon does not run from `<home>/current`, `current` does not name the running version, or a trial is on (as defined above). `ready` in the body is the tag `update_ready` would report, or `null`.
+- On the machine, the handler acts only when `{id}` is its own id. It takes the updater's lock and re-reads the state. It answers `409` with `{"error": "...", "ready": "v0.9.2"}`, or `"ready": null`, and changes nothing apart from clearing a trial `current` does not name, when any of these holds: the tag is not the ready tag (as counted above), the tag is not above the running version, the tag is the refused one, the daemon does not run from `<home>/current`, `current` does not name the running version, a trial is on (as defined above), or an [agent CLI's update](#agent-clis) is running. `ready` in the body is the tag `update_ready` would report, or `null`.
 - Otherwise, in this order: it saves the trial with the running version as `previous`, clears the ready tag in the same write, and clears `refused` only when the installed tag is above the refused one. Then it points `current` at the new version. This is the order `commit_version` uses today, so a crash between the two writes never starts a version with no trial.
 - If pointing `current` fails, it writes the state back as it was before, answers `500` with the error, and the daemon keeps running.
 - Once both writes succeed it answers `202`. The daemon stops only after that answer has left, whether it went to a browser or as the answer of a carried call on the peer link, and stops anyway 5 seconds after the writes if it could not be sent. The service starts the new version, and the trial and rollback run as they do now.
@@ -122,12 +122,14 @@ What the record says: `MachineHeld.cli_updates` has an entry for a CLI only whil
 
 - The carry layer sends it to machine `{id}`. It needs `CLI_UPDATE_SINCE`: a machine below it is `503`, and nothing was sent to it. `503` and `504` are as for every carried route.
 - `202`, with no body: the update started, and the record says how it goes.
-- `409 {"error":"..."}`: that CLI has no update to install there, or its update is already running. Nothing was started.
+- `409 {"error":"..."}`: that CLI has no update to install there, its update is already running, or the machine is installing a Foundry release. Nothing was started.
 - `400`: the body cannot be read.
 
 The machine runs the command it already runs that CLI with, with `update` added, so an install made with Homebrew or npm goes through its own package manager. The command reads nothing from a person, is stopped after 10 minutes, and gets neither an account's folder nor the names the daemon keeps from that provider's sessions. Updates of two CLIs can run at the same time. The daemon does not restart, and no session or terminal ends.
 
-When the command ends, the installed version is read again at once. If it reached the latest, the entry is gone. Otherwise `failed` is one of these, with the CLI's own command and name, until the next update of it starts:
+An install of a Foundry release restarts the daemon, so the two never run together. While an agent CLI's update runs, `POST /api/machines/{id}/update` is `409`, as [Installing](#installing) says, and once that install has begun no update starts until the daemon is back. A daemon that is stopped in any other way first ends the update's whole process group, so no command is left running that nothing reads the end of.
+
+When the command ends, the installed version is read again at once. If it reached the latest, the entry is gone. If the CLI is gone, or its version stays unreadable until the machine gives up on it, the update is over and there is no entry until a version is read again. Otherwise `failed` is one of these, with the CLI's own command and name, until the next update of it starts or another installed version of it is read:
 
 | `failed` | When |
 |---|---|
