@@ -2441,6 +2441,37 @@ mod personas {
     }
 }
 
+mod loopback_requests {
+    use super::*;
+
+    fn ask_a_listener_that_never_answers(json: &str) {
+        let listener = TcpListener::bind((HERE, 0)).unwrap();
+        LoopbackRequest {
+            method: "POST",
+            path: "/api/stalled",
+            host: "127.0.0.1",
+            origin: None,
+            json: Some(json),
+        }
+        .answer_unless_reset(
+            listener.local_addr().unwrap().port(),
+            Duration::from_millis(100),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "POST /api/stalled: reading the answer stalled for 100ms")]
+    fn a_stalled_answer_fails_naming_the_route() {
+        ask_a_listener_that_never_answers("");
+    }
+
+    #[test]
+    #[should_panic(expected = "POST /api/stalled: sending the request stalled for 100ms")]
+    fn a_stalled_send_fails_naming_the_route() {
+        ask_a_listener_that_never_answers(&"x".repeat(64 << 20));
+    }
+}
+
 #[test]
 fn the_attention_routes_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};
