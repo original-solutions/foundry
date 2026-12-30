@@ -1,7 +1,9 @@
+use super::direct::{
+    a_new_head_waits, github_says, joins_and_waits, landed, merge_order, that_wait,
+};
 use super::order::waits_for;
 use super::*;
-use crate::factory::github::FakeMerge;
-use crate::factory::github::read::IssueSnapshot;
+use crate::factory::github::read::{IssueSnapshot, Mergeable};
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::release_manager::{Candidate, ChangedPath, Placed};
 use crate::factory::runs::release_managing::{Answer, Asking};
@@ -14,7 +16,6 @@ const HOURS_4: u64 = 4 * 60 * MINUTE;
 #[derive(Debug)]
 struct Question {
     waiting: Vec<Candidate>,
-    testing: Vec<Candidate>,
 }
 
 #[derive(Default)]
@@ -27,11 +28,9 @@ pub(super) struct Scripted {
 }
 
 impl Manager for Scripted {
-    fn ask(&self, waiting: Vec<Candidate>, testing: Vec<Candidate>) -> Result<Asking, LeaseLost> {
+    fn ask(&self, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
         assert!(!self.running.get(), "one is asked at a time");
-        self.questions
-            .borrow_mut()
-            .push(Question { waiting, testing });
+        self.questions.borrow_mut().push(Question { waiting });
         if let Some(refused) = self.refuses.borrow().clone() {
             return Ok(refused);
         }
@@ -140,15 +139,15 @@ mod asked {
     use super::*;
 
     #[test]
-    fn one_waiting_behind_the_window_is_no_reason_to_ask() {
-        let queue = Queue::with(&[12, 13]);
+    fn one_waiting_alone_is_no_reason_to_ask() {
+        let queue = that_wait(&[13]);
         queue.passes(3);
         assert_eq!(queue.manager.asked(), Vec::<Vec<u64>>::new());
     }
 
     #[test]
-    fn two_waiting_behind_the_window_are_asked_about_with_what_each_changes() {
-        let mut queue = Queue::with(&[12, 13]);
+    fn two_that_wait_are_asked_about_with_what_each_changes() {
+        let mut queue = that_wait(&[13]);
         let mut mine = waits_for(issue_of(13), 700);
         mine.title = "Make it faster".into();
         queue.rig.snapshot = Some(Arc::new(IssueSnapshot {
@@ -163,13 +162,12 @@ mod asked {
             cut: false,
         }));
         queue.later(7 * MINUTE);
-        queue.ready(14);
+        joins_and_waits(&queue, 14);
         queue.pass();
         let questions = queue.manager.questions.borrow();
         let [question] = questions.as_slice() else {
             panic!("{questions:?}");
         };
-        assert_eq!(numbers(&question.testing), [12]);
         assert_eq!(numbers(&question.waiting), [13, 14]);
         let told = &question.waiting[0];
         assert_eq!(told.issue_title, "Make it faster");
@@ -187,12 +185,14 @@ mod asked {
     }
 
     #[test]
-    fn one_moving_into_the_window_is_no_reason_to_ask_again() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+    fn one_that_merges_is_no_reason_to_ask_again() {
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.orders(&[13, 14, 15, 16]);
+        queue.pass();
+        github_says(&queue, 14, Mergeable::Mergeable);
         queue.passes(3);
-        assert!(queue.built(14).is_some());
+        assert_eq!(landed(&queue), [14]);
         assert_eq!(queue.manager.asked(), [[13, 14, 15, 16]]);
     }
 
@@ -200,19 +200,20 @@ mod asked {
     fn one_that_joined_or_left_or_changed_its_head_is_a_reason_to_ask_again() {
         type Change = fn(&Queue);
         let changes: [(&str, Change, &[u64]); 3] = [
-            ("joined", |queue| drop(queue.ready(18)), &[15, 16, 17, 18]),
-            ("left", |queue| take_out(queue, 17), &[15, 16]),
+            (
+                "joined",
+                |queue| joins_and_waits(queue, 18),
+                &[13, 14, 15, 16, 17, 18],
+            ),
+            ("left", |queue| take_out(queue, 17), &[13, 14, 15, 16]),
             (
                 "changed its head",
-                |queue| {
-                    let head = "e".repeat(40);
-                    queue.next_run_at(17, &head);
-                },
-                &[15, 16, 17],
+                |queue| a_new_head_waits(queue, 17),
+                &[13, 14, 15, 16, 17],
             ),
         ];
         for (name, change, waiting) in changes {
-            let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+            let queue = that_wait(&[13, 14, 15, 16, 17]);
             queue.pass();
             queue.manager.orders(&[13, 14, 15, 16, 17]);
             queue.passes(3);
@@ -227,11 +228,11 @@ mod asked {
 
     #[test]
     fn changes_while_it_runs_are_taken_together_by_the_next() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
-        queue.ready(17);
+        joins_and_waits(&queue, 17);
         queue.pass();
-        queue.ready(18);
+        joins_and_waits(&queue, 18);
         take_out(&queue, 16);
         queue.passes(2);
         assert_eq!(queue.manager.asked().len(), 1);
@@ -239,16 +240,16 @@ mod asked {
         queue.pass();
         assert_eq!(
             queue.manager.asked(),
-            [vec![13, 14, 15, 16], vec![15, 17, 18]]
+            [vec![13, 14, 15, 16], vec![13, 14, 15, 17, 18]]
         );
-        queue.manager.orders(&[15, 17, 18]);
+        queue.manager.orders(&[13, 14, 15, 17, 18]);
         queue.passes(3);
         assert_eq!(queue.manager.asked().len(), 2);
     }
 
     #[test]
     fn one_that_two_orders_name_has_a_step_for_each() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.orders(&[13, 14, 15, 16]);
         queue.pass();
@@ -257,48 +258,23 @@ mod asked {
             head(15)
         );
         assert_eq!(ordered(&queue, 15), std::slice::from_ref(&first));
-        queue.ready(17);
-        queue.ready(18);
+        joins_and_waits(&queue, 17);
+        joins_and_waits(&queue, 18);
         queue.pass();
-        queue.manager.orders(&[18, 15, 16, 17]);
+        queue.manager.orders(&[18, 15, 16, 17, 13, 14]);
         queue.passes(2);
-        assert_eq!(queue.manager.asked()[1], [15, 16, 17, 18]);
+        assert_eq!(queue.manager.asked()[1], [13, 14, 15, 16, 17, 18]);
         let second = format!(
-            "queue-ordered {} 18,15,16,17 15,16,17,18 Reason 15.",
+            "queue-ordered {} 18,15,16,17,13,14 13,14,15,16,17,18 Reason 15.",
             head(15)
         );
         assert_eq!(ordered(&queue, 15), [first, second]);
     }
 
     #[test]
-    fn one_that_stepped_out_until_one_ahead_leaves_waits_behind_the_window() {
-        let queue = Queue::with(&[12]);
-        queue.pass();
-        let (_, ahead, ..) = queue.built(12).unwrap();
-        let conflicts = |pull: u64| {
-            let fake = &queue.rig.fake;
-            fake.put_merge(REPO, &ahead, &head(pull), FakeMerge::Conflict);
-            queue.ready(pull);
-        };
-        conflicts(13);
-        conflicts(14);
-        queue.passes(3);
-        for pull in [13, 14] {
-            let words = queue.words(pull);
-            assert!(words.contains(&"queue-stepped-out".to_owned()), "{words:?}");
-        }
-        queue.manager.orders(&[14, 13]);
-        queue.pass();
-        assert_eq!(queue.manager.asked(), [[13, 14]]);
-        conflicts(15);
-        queue.passes(2);
-        assert_eq!(queue.manager.asked(), [vec![13, 14], vec![14, 13, 15]]);
-    }
-
-    #[test]
     fn a_restart_asks_again_only_when_no_order_was_given() {
         for answered in [false, true] {
-            let mut queue = Queue::with(&[12, 13, 14, 15, 16]);
+            let mut queue = that_wait(&[13, 14, 15, 16]);
             queue.pass();
             if answered {
                 queue.manager.orders(&[13, 14, 16, 15]);
@@ -317,11 +293,15 @@ mod asked {
     fn a_restart_after_an_order_asks_again_when_the_set_changed_before_its_first_pass() {
         type Change = fn(&Queue);
         let changes: [(&str, Change, &[u64]); 2] = [
-            ("joined", |queue| drop(queue.ready(18)), &[16, 15, 17, 18]),
-            ("left", |queue| take_out(queue, 15), &[16, 17]),
+            (
+                "joined",
+                |queue| joins_and_waits(queue, 18),
+                &[13, 14, 16, 15, 17, 18],
+            ),
+            ("left", |queue| take_out(queue, 15), &[13, 14, 16, 17]),
         ];
         for (name, change, waiting) in changes {
-            let mut queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+            let mut queue = that_wait(&[13, 14, 15, 16, 17]);
             queue.pass();
             queue.manager.orders(&[13, 14, 16, 15, 17]);
             queue.pass();
@@ -336,9 +316,10 @@ mod asked {
 
     #[test]
     fn a_session_that_went_without_an_answer_is_asked_again_about_those_that_still_wait() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.forgets();
+        github_says(&queue, 13, Mergeable::Mergeable);
         queue.passes(3);
         assert_eq!(queue.manager.asked().len(), 2);
         let waiting = |at: usize| numbers(&queue.manager.questions.borrow()[at].waiting);
@@ -348,12 +329,12 @@ mod asked {
 
     #[test]
     fn a_start_that_fails_is_tried_again_after_a_longer_wait_each_time() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        let queue = that_wait(&[13, 14, 15, 16, 17]);
         queue.passes(3);
         queue.manager.orders(&[13, 14, 15, 16, 17]);
         queue.pass();
         *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
-        queue.ready(18);
+        joins_and_waits(&queue, 18);
         let asked = || queue.manager.asked().len();
         queue.passes(3);
         assert_eq!(asked(), 2);
@@ -367,7 +348,7 @@ mod asked {
 
     #[test]
     fn the_wait_after_a_failed_start_never_grows_past_about_half_an_hour() {
-        let queue = Queue::with(&[12, 13, 14, 15]);
+        let queue = that_wait(&[13, 14, 15]);
         *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
         for _ in 0..12 {
             queue.pass();
@@ -378,13 +359,13 @@ mod asked {
 
     #[test]
     fn one_that_joins_or_a_start_that_works_ends_the_wait_after_a_failed_start() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        let queue = that_wait(&[13, 14, 15, 16, 17]);
         queue.passes(3);
         queue.manager.forgets();
         *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
         queue.passes(2);
         assert_eq!(queue.manager.asked().len(), 2);
-        queue.ready(18);
+        joins_and_waits(&queue, 18);
         queue.passes(2);
         assert_eq!(queue.manager.asked().len(), 3);
         queue.later(MINUTE);
@@ -401,7 +382,7 @@ mod asked {
 
     #[test]
     fn why_no_session_can_start_is_logged_once_for_each_change_of_reason() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        let queue = that_wait(&[13, 14, 15, 16, 17]);
         queue.manager.forgets();
         queue.passes(3);
         queue.manager.forgets();
@@ -430,7 +411,7 @@ mod asked {
 
     #[test]
     fn nothing_is_asked_while_the_factory_is_paused() {
-        let mut queue = Queue::with(&[12, 13, 14, 15]);
+        let mut queue = that_wait(&[13, 14, 15]);
         queue.rig.settings.fleet.paused = true;
         queue.passes(2);
         assert_eq!(queue.manager.asked(), Vec::<Vec<u64>>::new());
@@ -441,12 +422,12 @@ mod asked {
 
     #[test]
     fn a_change_github_does_not_say_leaves_the_question_for_the_next_pass() {
-        let queue = Queue::with(&[12, 13, 14, 15]);
+        let queue = that_wait(&[13, 14, 15]);
         queue.rig.fake.fail(Op::PullRequestChange, 1);
         let board = queue.try_pass().unwrap();
         assert_eq!(queue.manager.asked(), Vec::<Vec<u64>>::new());
         assert_eq!(queue.faults().len(), 1);
-        assert_eq!(line(&queue, &board), [12, 13, 14, 15]);
+        assert_eq!(line(&queue, &board), [13, 14, 15]);
         assert_eq!(queue.card(&board, 13).why, None);
         queue.pass();
         assert_eq!(queue.manager.asked().len(), 1);
@@ -457,55 +438,45 @@ mod given {
     use super::*;
 
     #[test]
-    fn its_order_is_the_order_they_enter_the_window_and_each_card_says_why() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+    fn its_order_is_the_order_they_merge_in_and_each_card_says_why() {
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.orders(&[16, 14, 15, 13]);
         let board = queue.pass();
-        assert_eq!(line(&queue, &board), [12, 16, 14, 15, 13]);
-        assert_eq!(queue.built(16).unwrap().3, queue.built(12).unwrap().1);
+        assert_eq!(line(&queue, &board), [16, 14, 15, 13]);
         let card = queue.card(&board, 14);
         assert_eq!(card.state, RunQueueState::Waiting);
         assert_eq!(card.why.as_deref(), Some("Reason 14."));
-        assert_eq!(queue.card(&board, 16).why, None);
+        assert_eq!(queue.card(&board, 16).why.as_deref(), Some("Reason 16."));
+        for pull in [13, 14, 15, 16] {
+            github_says(&queue, pull, Mergeable::Mergeable);
+        }
         queue.pass();
-        assert_eq!(queue.built(14).unwrap().3, queue.built(16).unwrap().1);
-        assert_eq!(queue.built(13), None);
-    }
-
-    #[test]
-    fn an_order_moves_no_one_that_is_being_tested() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
-        queue.passes(3);
-        let before = [12, 13, 14].map(|pull| queue.built(pull));
-        queue.manager.orders(&[17, 16, 15, 14, 13]);
-        let board = queue.passes(2);
-        assert_eq!(line(&queue, &board), [12, 13, 14, 17, 16, 15]);
-        assert_eq!([12, 13, 14].map(|pull| queue.built(pull)), before);
+        assert_eq!(merge_order(&queue), ["16", "14", "15", "13"]);
     }
 
     #[test]
     fn one_marked_and_one_that_waited_over_4_hours_go_before_its_order() {
-        let queue = Queue::with(&[]);
+        let queue = that_wait(&[]);
         for pull in [12, 13, 14] {
-            queue.ready(pull);
+            joins_and_waits(&queue, pull);
             queue.later(MINUTE);
         }
         queue.later(HOURS_4);
         for pull in [15, 16, 17] {
-            queue.ready(pull);
+            joins_and_waits(&queue, pull);
         }
         let records = queue.rig.ledger.queue_records();
         records.next(project_id(), &run_of(15, 1)).unwrap();
         queue.pass();
-        assert_eq!(queue.manager.asked(), [[12, 13, 14, 16, 17]]);
-        queue.manager.orders(&[17, 16, 14, 13, 12]);
+        assert_eq!(queue.manager.asked(), [[15, 12, 13, 14, 16, 17]]);
+        queue.manager.orders(&[17, 16, 15, 14, 13, 12]);
         let board = queue.pass();
         assert_eq!(line(&queue, &board), [15, 12, 13, 14, 17, 16]);
         assert_eq!(
             ordered(&queue, 16),
             [format!(
-                "queue-ordered {} 12,13,14,17,16 12,13,14,16,17 Reason 16.",
+                "queue-ordered {} 15,12,13,14,17,16 15,12,13,14,16,17 Reason 16.",
                 head(16)
             )]
         );
@@ -513,35 +484,35 @@ mod given {
 
     #[test]
     fn one_that_left_or_changed_its_head_is_dropped_and_one_that_joined_goes_behind() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        let queue = that_wait(&[13, 14, 15, 16, 17]);
         queue.passes(3);
         take_out(&queue, 16);
-        queue.next_run_at(15, &"e".repeat(40));
-        queue.ready(18);
+        a_new_head_waits(&queue, 15);
+        joins_and_waits(&queue, 18);
         queue.manager.orders(&[17, 16, 15, 14, 13]);
         let board = queue.pass();
         assert_eq!(order_kept(&queue), kept(&[17, 14, 13]));
         assert_eq!(ordered(&queue, 16), Vec::<String>::new());
-        assert_eq!(line(&queue, &board), [12, 13, 14, 17, 15, 18]);
-        assert_eq!(queue.manager.asked()[1], [17, 15, 18]);
+        assert_eq!(line(&queue, &board), [17, 14, 13, 15, 18]);
+        assert_eq!(queue.manager.asked()[1], [17, 14, 13, 15, 18]);
     }
 
     #[test]
     fn a_question_that_ends_with_no_answer_leaves_the_rule_order_until_the_set_changes() {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.orders(&[16, 15, 14, 13]);
         queue.pass();
-        queue.ready(17);
+        joins_and_waits(&queue, 17);
         queue.pass();
         assert_eq!(queue.manager.asked().len(), 2);
         queue.manager.says_nothing_useful();
         let board = queue.passes(3);
-        assert_eq!(line(&queue, &board), [12, 16, 15, 13, 14, 17]);
+        assert_eq!(line(&queue, &board), [13, 14, 15, 16, 17]);
         assert_eq!(queue.card(&board, 13).why, None);
         assert_eq!(order_kept(&queue), []);
         assert_eq!(queue.manager.asked().len(), 2);
-        queue.ready(18);
+        joins_and_waits(&queue, 18);
         queue.pass();
         assert_eq!(queue.manager.asked().len(), 3);
     }
@@ -553,27 +524,31 @@ mod given {
             Some(Asking::NoSlot),
             Some(Asking::NoMachine("none".into())),
         ] {
-            let queue = Queue::with(&[12, 13, 14, 15, 16]);
+            let queue = that_wait(&[13, 14, 15, 16]);
             let started = refused.is_none();
             *queue.manager.refuses.borrow_mut() = refused;
             let board = queue.passes(3);
-            assert_eq!(line(&queue, &board), [12, 13, 14, 15, 16]);
-            assert!(queue.built(14).is_some());
+            assert_eq!(line(&queue, &board), [13, 14, 15, 16]);
+            for pull in [13, 14, 15, 16] {
+                github_says(&queue, pull, Mergeable::Mergeable);
+            }
             let asked = queue.manager.asked().len();
             assert_eq!(asked, if started { 1 } else { 3 });
+            queue.pass();
+            assert_eq!(landed(&queue), [13, 14, 15, 16]);
         }
     }
 
     #[test]
     fn an_order_that_arrives_while_the_factory_is_paused_is_used_when_it_goes_on() {
-        let mut queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let mut queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.rig.settings.fleet.paused = true;
         queue.manager.orders(&[16, 14, 15, 13]);
         queue.passes(2);
         queue.rig.settings.fleet.paused = false;
         let board = queue.pass();
-        assert_eq!(line(&queue, &board), [12, 16, 14, 15, 13]);
+        assert_eq!(line(&queue, &board), [16, 14, 15, 13]);
         assert_eq!(order_kept(&queue), kept(&[16, 14, 15, 13]));
         for pull in [13, 14, 15, 16] {
             assert_eq!(ordered(&queue, pull).len(), 1, "{pull}");
@@ -584,8 +559,8 @@ mod given {
     #[test]
     fn an_order_cut_short_is_finished_by_the_next_pass_with_each_step_once() {
         let (mut cut_before, mut cut_between) = (0, 0);
-        for held in 10..100 {
-            let mut queue = Queue::with(&[12, 13, 14, 15]);
+        for held in 1..100 {
+            let mut queue = that_wait(&[13, 14, 15]);
             queue.pass();
             queue.manager.orders(&[15, 13, 14]);
             queue.rig.guard = Box::new(HeldFor::new(held));
@@ -615,7 +590,7 @@ mod given {
 
     #[test]
     fn each_order_is_kept_in_the_ledger_with_the_rule_order_and_the_reasons() {
-        let queue = Queue::with(&[12, 13, 14, 15]);
+        let queue = that_wait(&[13, 14, 15]);
         queue.pass();
         queue.manager.orders(&[15, 13, 14]);
         queue.passes(3);
@@ -628,7 +603,6 @@ mod given {
                 )]
             );
         }
-        assert_eq!(ordered(&queue, 12), Vec::<String>::new());
     }
 }
 
@@ -636,11 +610,11 @@ mod stopped {
     use super::*;
 
     fn asked_with_an_order() -> Queue {
-        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        let queue = that_wait(&[13, 14, 15, 16]);
         queue.pass();
         queue.manager.orders(&[16, 15, 14, 13]);
         queue.pass();
-        queue.ready(17);
+        joins_and_waits(&queue, 17);
         queue.pass();
         assert!(queue.manager.running.get());
         assert!(!order_kept(&queue).is_empty());
@@ -654,7 +628,7 @@ mod stopped {
         let board = queue.passes(2);
         assert_eq!(queue.manager.stops.get(), 1);
         assert_eq!(order_kept(&queue), []);
-        assert_eq!(line(&queue, &board), [12, 16, 15, 13, 14, 17]);
+        assert_eq!(line(&queue, &board), [13, 14, 15, 16, 17]);
         assert_eq!(queue.card(&board, 13).why, None);
         assert_eq!(queue.manager.asked().len(), 2);
         queue.rig.settings.project.release_manager = true;
@@ -667,7 +641,7 @@ mod stopped {
         let mut queue = asked_with_an_order();
         queue.rig.settings.project.release_manager = false;
         let board = queue.pass();
-        assert_eq!(line(&queue, &board), [12, 16, 15, 13, 14, 17]);
+        assert_eq!(line(&queue, &board), [13, 14, 15, 16, 17]);
         assert_eq!(queue.card(&board, 13).why, None);
     }
 
@@ -742,7 +716,7 @@ mod in_a_session {
         fn with(pulls: &[u64]) -> Self {
             let machine = MachineId::random();
             let workspace = WorkspaceId::random();
-            let mut queue = Queue::with(pulls);
+            let mut queue = that_wait(pulls);
             queue.rig.view = StoreView::builder()
                 .online(machine)
                 .speaks(machine, RELEASE_MANAGER_SINCE)
@@ -789,9 +763,9 @@ mod in_a_session {
 
     #[test]
     fn its_answer_is_the_order_and_its_slot_is_given_back() {
-        let desk = Desk::with(&[12, 13, 14, 15, 16]);
+        let desk = Desk::with(&[13, 14, 15, 16]);
         let board = desk.pass();
-        assert_eq!(line(&desk.queue, &board), [12, 13, 14, 15, 16]);
+        assert_eq!(line(&desk.queue, &board), [13, 14, 15, 16]);
         assert_eq!(desk.queue.rig.worker.release_manager_starts().len(), 1);
         assert!(!desk.room.free.get());
         let order = [16, 14, 15, 13].map(|number| Placed {
@@ -808,7 +782,7 @@ mod in_a_session {
             }
             .into()));
         let board = desk.pass();
-        assert_eq!(line(&desk.queue, &board), [12, 16, 14, 15, 13]);
+        assert_eq!(line(&desk.queue, &board), [16, 14, 15, 13]);
         assert!(desk.ended());
         assert!(desk.room.free.get());
         assert_eq!(desk.queue.rig.worker.release_manager_starts().len(), 1);
@@ -816,7 +790,7 @@ mod in_a_session {
 
     #[test]
     fn turning_the_switch_off_ends_it_and_gives_its_slot_back() {
-        let mut desk = Desk::with(&[12, 13, 14, 15]);
+        let mut desk = Desk::with(&[13, 14, 15]);
         desk.pass();
         assert!(!desk.ended());
         desk.queue.rig.settings.project.release_manager = false;

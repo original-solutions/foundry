@@ -461,7 +461,6 @@ pub(in crate::factory) fn resolves_unasked(
         && !ctx.settings.fleet.paused
         && (project.merge_queue.is_off()
             || reads.queue.judged_under(ctx.ledger.generation())
-                && !reads.queue.sent_back_twice(run)
                 && history::read(events).now.joined.is_none()
                 && super::gating::gate_pass(events, ctx.config.review).is_some_and(|pass| {
                     reads

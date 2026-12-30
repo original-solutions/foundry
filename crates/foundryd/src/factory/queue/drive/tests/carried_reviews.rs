@@ -1,3 +1,4 @@
+use super::direct::landed;
 use super::*;
 use crate::factory::github::fake::FakeMerge;
 
@@ -75,16 +76,17 @@ fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
 }
 
 #[test]
-fn a_conflict_that_was_resolved_joins_again_with_no_review_and_no_press() {
-    let mut queue = Queue::with(&[12]);
+fn a_conflict_that_was_resolved_joins_again_and_merges_with_no_review_and_no_press() {
+    let queue = Queue::with(&[12]);
     conflicts(&queue, TIP, &head(12));
     let run = resolved_in_a_round(
         &queue,
         &format!("review-carried 2 {} {}", head(12), resolved()),
     );
-    let board = queue.passes(2);
-    let card = queue.card(&board, 12);
-    assert_eq!(card.state, RunQueueState::Testing, "{card:?}");
+    queue.pass();
+    assert_eq!(landed(&queue), [12], "{:?}", queue.steps(12));
+    let sent = queue.calls(Op::SquashMerge);
+    assert!(sent.len() == 1 && sent[0].contains(&resolved()), "{sent:?}");
     let joined = format!("queue-joined {} itself", resolved());
     assert!(queue.steps(12).contains(&joined), "{:?}", queue.steps(12));
     for asked in ["review-session-requested ", "council-requested "] {
@@ -97,9 +99,6 @@ fn a_conflict_that_was_resolved_joins_again_with_no_review_and_no_press() {
             "{asked}"
         );
     }
-    queue.restart();
-    let board = queue.pass();
-    assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
 }
 
 #[test]
@@ -114,4 +113,5 @@ fn a_resolved_head_with_no_carried_review_does_not_join() {
         "{:?}",
         queue.steps(12)
     );
+    assert_eq!(landed(&queue), Vec::<u64>::new());
 }
