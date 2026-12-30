@@ -1084,6 +1084,8 @@ pub fn failure_text(failure: &CommandFailure) -> String {
 /// The most conflicted paths a merge conflict message lists.
 const MAX_LISTED_PATHS: usize = 10;
 
+const CLOSED_TO_A_MERGE: &str = "If git cannot write a file under .claude/, .codex/ or .agents/, the sandbox keeps that folder closed to this session: do not merge another way, end with FACTORY-STOP: stuck and name each such file, so a person can merge the base branch.";
+
 /// The longest path a merge conflict message shows, in characters.
 const MAX_PATH_CHARS: usize = 200;
 
@@ -1095,7 +1097,7 @@ const MAX_PATH_CHARS: usize = 200;
 pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
     let branch = one_line(base, NAME_LIMIT);
     let mut text = format!(
-        "The factory gate could not run: this branch conflicts with the base branch {branch}. Merge origin/{branch} into the branch, resolve the conflicts, push, and finish again."
+        "The factory gate could not run: this branch conflicts with the base branch {branch}. Merge origin/{branch} into the branch, resolve the conflicts, push, and finish again. {CLOSED_TO_A_MERGE}"
     );
     if paths.is_empty() {
         return text;
@@ -1114,7 +1116,7 @@ pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
 pub fn resolve_conflicts_text(base: &str) -> String {
     let branch = one_line(base, NAME_LIMIT);
     format!(
-        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch."
+        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch. {CLOSED_TO_A_MERGE}"
     )
 }
 
@@ -1126,7 +1128,7 @@ pub fn queue_checks_text(base: &str, checks: &str, run: Option<&str>) -> String 
         None => String::new(),
     };
     format!(
-        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch."
+        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch. {CLOSED_TO_A_MERGE}"
     )
 }
 
@@ -2745,7 +2747,11 @@ mod tests {
             for text in [
                 merge_conflict_text("main", &[]),
                 resolve_conflicts_text("main"),
-                queue_checks_text("main", "rust", Some("https://github.com/o/r/actions/runs/7")),
+                queue_checks_text(
+                    "main",
+                    "rust",
+                    Some("https://github.com/o/r/actions/runs/7"),
+                ),
             ] {
                 assert!(
                     text.ends_with(
