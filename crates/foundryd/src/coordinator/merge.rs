@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
@@ -136,6 +137,26 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
         .into_iter()
         .find(|factory| can_hold(factory, None, true))
         .unwrap_or(kept)
+}
+
+fn with_lost_flags(
+    kept: ProjectFactory,
+    other: &ProjectFactory,
+    chosen: &ProjectDefaults,
+) -> ProjectFactory {
+    let flagged = ProjectFactory {
+        follows: other.follows,
+        ..kept.clone()
+    };
+    let lost = still_followed(&flagged, &flagged.clone().followed(chosen));
+    ProjectFactory {
+        follows: Follows {
+            login: kept.follows.login || lost.login,
+            on: kept.follows.on || lost.on,
+            priority: kept.follows.priority || lost.priority,
+        },
+        ..kept
+    }
 }
 
 fn can_hold(factory: &ProjectFactory, repo: Option<&str>, was_on: bool) -> bool {
@@ -1139,9 +1160,9 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let a_holds = match (ra, rb, sa.cmp(&sb)) {
             (true, false, _) => true,
             (false, true, _) => false,
-            (_, _, std::cmp::Ordering::Greater) => true,
-            (_, _, std::cmp::Ordering::Less) => false,
-            (_, _, std::cmp::Ordering::Equal) => va == vb || rank(&va) >= rank(&vb),
+            (_, _, Ordering::Greater) => true,
+            (_, _, Ordering::Less) => false,
+            (_, _, Ordering::Equal) => va == vb || rank(&va) >= rank(&vb),
         };
         let (held, lost, stamp, lost_stamp) = if a_holds {
             (va, vb, sa, sb)
@@ -1165,9 +1186,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                     true => (a.own_stamps.get(project), b.own_stamps.get(project)),
                     false => (b.own_stamps.get(project), a.own_stamps.get(project)),
                 };
-                let kept = match other_at > kept_at {
-                    true => with_own_of(other, kept),
-                    false => kept,
+                let kept = match (other_at.cmp(&kept_at), defaults) {
+                    (Ordering::Greater, _) => with_own_of(other, kept),
+                    (Ordering::Equal, Some(chosen)) => with_lost_flags(kept, other, chosen),
+                    _ => kept,
                 };
                 Some(Value::Setting(SettingValue::ProjectFactory(kept)))
             }

@@ -673,9 +673,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
-    tokio::spawn(crate::coordinator::keep_project_defaults(
-        coordinator.clone(),
-    ));
     {
         let (home, store) = (home.clone(), store.clone());
         tokio::task::spawn_blocking(move || {
@@ -1123,6 +1120,12 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("the sign-in reconcile", Box::pin(sign_in_reconcile)),
+        (
+            "the project defaults",
+            Box::pin(crate::coordinator::keep_project_defaults(
+                coordinator.clone(),
+            )),
+        ),
     ];
     Ok(Node {
         me,
@@ -2669,10 +2672,10 @@ chmod 755 "$bin/grok"
         }
 
         #[tokio::test]
-        async fn a_built_node_seeds_the_project_defaults_by_itself() {
+        async fn a_built_nodes_project_defaults_service_seeds_them() {
             let home = tempfile::tempdir().unwrap();
             std::fs::create_dir(home.path().join("data")).unwrap();
-            let node = built(home.path()).await;
+            let mut node = built(home.path()).await;
             {
                 let mut store = node.store.lock().unwrap();
                 let mut held = store.settings().unwrap();
@@ -2684,6 +2687,13 @@ chmod 755 "$bin/grok"
                 }];
                 store.apply_settings(held).unwrap();
             }
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the project defaults")
+                .unwrap();
+            let (_, keeping) = node.services.swap_remove(at);
+            let task = tokio::spawn(keeping);
             let seeded = || {
                 let held = node.store.lock().unwrap().settings().unwrap();
                 held.factory
@@ -2697,6 +2707,7 @@ chmod 755 "$bin/grok"
                     break;
                 }
             }
+            task.abort();
             assert!(seeded());
         }
 
@@ -3766,6 +3777,7 @@ chmod 755 "$bin/grok"
                     "the lessons queue",
                     "the lessons appender",
                     "the sign-in reconcile",
+                    "the project defaults",
                 ]
             );
         }

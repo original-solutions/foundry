@@ -12288,6 +12288,76 @@ mod tests {
         }
 
         #[test]
+        fn a_flag_lost_with_a_default_change_an_older_machine_passed_on_comes_back() {
+            let p = on_github(7, "p");
+            let alone = [
+                (
+                    Follows {
+                        login: true,
+                        ..Follows::default()
+                    },
+                    defaults("z-bot", true, Priority::High),
+                ),
+                (
+                    Follows {
+                        on: true,
+                        ..Follows::default()
+                    },
+                    defaults("bot", false, Priority::High),
+                ),
+                (priority_only(), defaults("bot", true, Priority::Low)),
+            ];
+            for (follows, now) in alone {
+                let was = defaults("bot", true, Priority::High);
+                let held = held_with(
+                    &[(
+                        p.clone(),
+                        factory(&["tom"], false, Priority::Normal, Follows::default()),
+                    )],
+                    was.clone(),
+                );
+                let one = ProjectFactory {
+                    follows,
+                    ..factory_of(&held, &p)
+                }
+                .followed(&was);
+                let behind = numbered(&held, &edit_of(&p, one), id(A));
+                assert_eq!(factory_of(&behind, &p).follows, follows);
+                let full = numbered(&behind, &set_defaults(now), id(A));
+                let woke = with_copy(&behind, PROJECT_DEFAULTS_SINCE, stripped(&full));
+                assert_eq!(factory_of(&woke, &p).follows, Follows::default());
+                for (first, second) in [(&woke, &full), (&full, &woke)] {
+                    let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                    assert_eq!(factory_of(&met, &p), factory_of(&full, &p));
+                    assert_eq!(normalized(&met, id(A)), None);
+                }
+            }
+        }
+
+        #[test]
+        fn a_value_set_on_an_older_machine_stays_when_a_copy_that_still_follows_comes_back() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let older = stripped(&held);
+            for set in [
+                factory(&["ann"], true, Priority::High, Follows::default()),
+                factory(&["bot"], false, Priority::High, Follows::default()),
+                factory(&["bot"], true, Priority::Low, Follows::default()),
+            ] {
+                let on_b = numbered(&older, &edit_of(&p, set.clone()), id(B));
+                let taken = with_copy(&held, PROJECT_DEFAULTS_SINCE, on_b);
+                let own = factory_of(&taken, &p);
+                assert_eq!((&own.logins, own.on), (&set.logins, set.on));
+                assert_eq!(own.priority, set.priority);
+                for (first, second) in [(&taken, &held), (&held, &taken)] {
+                    let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
+                    assert_eq!(factory_of(&met, &p), own);
+                    assert_eq!(normalized(&met, id(A)), None);
+                }
+            }
+        }
+
+        #[test]
         fn a_default_change_and_another_fleet_edit_made_apart_both_hold() {
             let p = on_github(7, "p");
             let held = one_follower(&p);
@@ -13564,6 +13634,13 @@ mod tests {
             theirs = numbered(&theirs, &edit_of(&portal(), director), acting);
             let unlike = theirs.project_factory.get_mut(&portal().id).unwrap();
             unlike.follows = priority_only();
+            theirs.own_stamps.insert(
+                portal().id,
+                Stamp {
+                    seq: theirs.seq,
+                    by: acting,
+                },
+            );
             unlike.priority = Priority::Normal;
             let seq = theirs.seq;
             coordinator
