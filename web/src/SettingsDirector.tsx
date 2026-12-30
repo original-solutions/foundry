@@ -83,11 +83,16 @@ export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
   const latest = useRef(saved);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const editable = useRef(access.editable);
   useEffect(() => {
     latest.current = saved;
   }, [saved]);
+  useEffect(() => {
+    editable.current = access.editable;
+  }, [access.editable]);
   const send: Send = (build) => {
     const run = queue.current.then(async () => {
+      if (!editable.current) throw new Error("The acting coordinator is too old, so the edit was not sent.");
       const answer = await saveDirector(build(latest.current), latest.current);
       latest.current = answer;
       setAnswered({ seq, settings: answer });

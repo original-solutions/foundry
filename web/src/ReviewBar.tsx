@@ -150,6 +150,7 @@ export function ReviewBar({
   const [ended, setEnded] = useState("");
   const rest = useRef<HTMLParagraphElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const discardButton = useRef<HTMLButtonElement>(null);
   const empty = changes.length === 0;
   if (!empty && !saving && ended !== "") setEnded("");
   const tried = useRef(false);
@@ -157,7 +158,7 @@ export function ReviewBar({
     if (saving) tried.current = true;
     if (saving || document.activeElement !== document.body) return;
     if (empty) rest.current?.focus();
-    else if (tried.current) saveButton.current?.focus();
+    else if (tried.current) (saveButton.current?.disabled ? discardButton : saveButton).current?.focus();
     tried.current = false;
   }, [empty, saving, ended]);
   if (empty)
@@ -224,6 +225,7 @@ export function ReviewBar({
           </p>
         )}
         <button
+          ref={discardButton}
           type="button"
           onClick={() => {
             setEnded("Changes discarded.");
