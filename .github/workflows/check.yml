@@ -60,7 +60,11 @@
 #            macOS jobs at once across every pull request. Its name matches no release.yml job:
 #            required check names must be unique across workflows
 #
-# Three things are CI only and not in factory.gate:
+# Four things are CI only and not in factory.gate: the macos-check job, one step of the lint job,
+# and the release-cfg and e2e jobs.
+#
+# The lint step runs cargo check -p foundryd --lib --profile test --locked under the macos_check
+# cfg, so that a change that skips macos-check cannot break its build unseen (docs/adr/0163).
 #
 # The release-cfg job runs the foundryd library tests that branch on debug_assertions
 # (daemon, tailscale and secrets) with debug assertions off, as in a release build, to prove such a

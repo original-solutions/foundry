@@ -2802,7 +2802,7 @@ factory:
         }
 
         #[test]
-        fn only_the_macos_check_job_leaves_them_out() {
+        fn only_macos_check_and_one_lint_step_leave_them_out() {
             let workflows =
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
             let mut setters = Vec::new();
