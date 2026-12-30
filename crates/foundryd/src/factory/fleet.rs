@@ -245,6 +245,13 @@ fn unanswered(answer: &Answer) -> bool {
     refused_for(answer, UNANSWERED)
 }
 
+fn base_merge_read(answer: &Answer) -> Result<BaseMerge, WorkerError> {
+    if unanswered(answer) {
+        return Err(WorkerError::Unreachable(reason(answer)));
+    }
+    decoded(answer, "a base merge")
+}
+
 fn refused_for(answer: &Answer, why: &str) -> bool {
     !success(answer)
         && serde_json::from_slice::<Value>(&answer.body)
@@ -1010,8 +1017,7 @@ impl Worker for FleetWorker {
     }
 
     fn merge_base(&self, workspace: WorkspaceId, base: &str) -> Result<BaseMerge, WorkerError> {
-        let answer = self.answered(base_merge_request(workspace, base))?;
-        decoded(&answer, "a base merge")
+        base_merge_read(&self.answered(base_merge_request(workspace, base))?)
     }
 
     fn start_gate_session(
@@ -2741,7 +2747,7 @@ mod tests {
 
         #[test]
         fn each_answer_is_read_one_from_a_later_build_is_unknown_and_a_refusal_is_a_failure() {
-            let read = |body: &str| decoded::<BaseMerge>(&answer(200, body), "a base merge");
+            let read = |body: &str| base_merge_read(&answer(200, body));
             assert_eq!(read(r#"{"state":"not_needed"}"#), Ok(BaseMerge::NotNeeded));
             assert_eq!(read(r#"{"state":"left_alone"}"#), Ok(BaseMerge::LeftAlone));
             assert_eq!(
@@ -2765,9 +2771,26 @@ mod tests {
             assert_eq!(read(r#"{"state":"later"}"#), Ok(BaseMerge::Unknown));
             assert!(matches!(read("[]"), Err(WorkerError::Failed(_))));
             assert_eq!(
-                decoded::<BaseMerge>(&answer(404, r#"{"error":"no route"}"#), "a base merge"),
+                base_merge_read(&answer(404, r#"{"error":"no route"}"#)),
                 Err(WorkerError::Failed("no route".into()))
             );
+        }
+
+        #[test]
+        fn an_answer_that_none_came_in_time_is_a_lost_one_and_not_a_refusal() {
+            for status in [500, 502, 503, 504] {
+                assert_eq!(
+                    base_merge_read(&answer(
+                        status,
+                        r#"{"error":"no answer in time","reason":"unanswered"}"#
+                    )),
+                    Err(WorkerError::Unreachable("no answer in time".into()))
+                );
+                assert_eq!(
+                    base_merge_read(&answer(status, r#"{"error":"why"}"#)),
+                    Err(WorkerError::Failed("why".into()))
+                );
+            }
         }
     }
 
