@@ -17,7 +17,7 @@ use crate::factory::config;
 use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
-use crate::factory::github::{CouncilPoster, NoPoster};
+use crate::factory::github::{CouncilPoster, InstructorComments, NoPoster};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{CauseStep, Event};
 use crate::factory::ledger::steps::Step;
@@ -2092,7 +2092,7 @@ impl RunContext<'_> {
             review: of.review,
             base: of.base,
             head: of.head,
-            issue_body: tracker.issue(self.repo(), of.issue)?.body,
+            issue_body: self.issue_with_instructor_comments(of.issue)?,
             title,
             pull_request_body,
             findings: record.standing(),
@@ -2100,6 +2100,25 @@ impl RunContext<'_> {
             next_free: of.next_free,
             seats: of.seats,
         })
+    }
+
+    pub(in crate::factory::runs) fn instructor_comments(
+        &self,
+        issue: u64,
+    ) -> Result<InstructorComments, RunError> {
+        Ok(self
+            .tracker()?
+            .instructor_comments(self.repo(), issue, &self.config.instructors)?)
+    }
+
+    pub(in crate::factory::runs) fn issue_with_instructor_comments(
+        &self,
+        issue: u64,
+    ) -> Result<String, RunError> {
+        let comments = self.instructor_comments(issue)?;
+        let body = self.tracker()?.issue(self.repo(), issue)?.body;
+        let section = messages::instructor_comments_section(&comments, messages::BODY_LIMIT);
+        Ok(format!("{body}{section}"))
     }
 
     pub(in crate::factory::runs) fn council_start_for(

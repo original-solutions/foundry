@@ -10,8 +10,8 @@ import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfo
 import { plural } from "./labels";
 import { useLanding } from "./landing";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { diff, type Field } from "./reviewDiff";
+import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { rove } from "./roving";
 import { newId } from "./projectApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
@@ -83,11 +83,16 @@ export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
   const latest = useRef(saved);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const editable = useRef(access.editable);
   useEffect(() => {
     latest.current = saved;
   }, [saved]);
+  useEffect(() => {
+    editable.current = access.editable;
+  }, [access.editable]);
   const send: Send = (build) => {
     const run = queue.current.then(async () => {
+      if (!editable.current) throw new Error("The acting coordinator is too old, so the edit was not sent.");
       const answer = await saveDirector(build(latest.current), latest.current);
       latest.current = answer;
       setAnswered({ seq, settings: answer });
@@ -218,10 +223,9 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
   const id = useId();
   const counts = useQuery({ queryKey: [...countsKey, counted?.project, counted?.seq], queryFn: () => directorCounts(counted!.project), enabled: counted !== undefined, retry: false });
   const shownCounts = counted ? counts.data : undefined;
-  const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
-  const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
-  const { values } = draft;
+  const draft = useWholeFormDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
+  const { values, refusals, setRefusals } = draft;
   const changes = diff(now, values, fields);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
@@ -232,12 +236,7 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
     draft.set({ [key]: value } as Partial<DirectorTexts>);
   };
 
-  const discard = () => {
-    draft.discard();
-    setRefusals([]);
-  };
-
-  const save = async (): Promise<Refusal[]> => {
+  const save = () => {
     const next = (held: DirectorSettings): DirectorSettings => ({
       needs_info: values.needs_info,
       stuck_retry: values.stuck_retry,
@@ -247,20 +246,12 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
       compact_at: numberIn(values.compact_at),
       days_kept: numberIn(values.days_kept),
     });
-    const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
-    const settle = draft.send(sent);
-    try {
-      const answer = await send(next);
-      const landed = texts(answer);
-      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<DirectorTexts>);
-      setRefusals([]);
-      return [];
-    } catch (e) {
-      settle({});
-      const found = [{ key: refusedField(e, fields.map((f) => f.key)), message: failed(e, "The settings were not saved.") }];
-      setRefusals(found);
-      return found;
-    }
+    return draft.submit({
+      request: () => send(next),
+      read: texts,
+      refusedKey: (e) => refusedField(e, fields.map((f) => f.key)),
+      unsaved: "The settings were not saved.",
+    });
   };
 
   const offDefault = (key: keyof DirectorTexts) => diff(values, { ...values, [key]: byDefault[key] }, fields.filter((f) => f.key === key)).length > 0;
@@ -339,7 +330,7 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
           </Locked>
         </Row>
       </Section>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
+      <ReviewBar changes={changes} onSave={save} onDiscard={draft.discard} stale={stale} onLook={draft.look} access={access} />
     </>
   );
 }

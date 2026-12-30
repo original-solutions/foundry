@@ -347,7 +347,7 @@ impl FakeTracker {
         json!({
             "id": c.id,
             "node_id": format!("IC_{}", c.id),
-            "user": {"login": c.author},
+            "user": {"login": c.author, "type": "User"},
             "body": c.body,
             "created_at": c.created_at,
             "updated_at": c.updated_at,

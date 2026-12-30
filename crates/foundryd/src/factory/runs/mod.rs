@@ -2431,6 +2431,8 @@ pub(crate) mod testing {
         closed: bool,
         /// The comments in the order GitHub lists them: id, author, body.
         comments: Vec<(u64, String, String)>,
+        typed: BTreeMap<u64, (String, String)>,
+        edits: BTreeMap<u64, (String, String)>,
         reviews: Vec<(u64, String, String)>,
         next_comment: u64,
         approval: String,
@@ -2495,6 +2497,8 @@ pub(crate) mod testing {
                     assignees: vec![],
                     closed: false,
                     comments: vec![],
+                    typed: BTreeMap::new(),
+                    edits: BTreeMap::new(),
                     reviews: vec![],
                     next_comment: 100,
                     approval: approval_answer(LABELED_AT, "tom", &[]),
@@ -2650,6 +2654,21 @@ pub(crate) mod testing {
                 .comments
                 .push((id, author.to_string(), body.to_string()));
             id
+        }
+
+        pub fn comment_typed(&self, author: &str, typename: &str, at: &str, body: &str) {
+            let id = self.comment_as(author, body);
+            self.lock()
+                .typed
+                .insert(id, (typename.to_string(), at.to_string()));
+        }
+
+        pub fn edit_last_comment(&self, editor: &str, at: &str, body: &str) {
+            let mut state = self.lock();
+            let last = state.comments.last_mut().expect("a comment to edit");
+            last.2 = body.to_string();
+            let id = last.0;
+            state.edits.insert(id, (editor.to_string(), at.to_string()));
         }
 
         pub fn review_as(&self, author: &str, body: &str) {
@@ -2893,6 +2912,26 @@ pub(crate) mod testing {
                 (Some("api"), Some("graphql")) if joined.contains("mergedAt") => {
                     Ok(Self::merges_answer(&state, args))
                 }
+                (Some("api"), Some("graphql")) if joined.contains("nodes(ids:") => {
+                    let nodes: Vec<Value> = state
+                        .edits
+                        .iter()
+                        .filter(|(id, _)| args.contains(&format!("ids[]=IC_{id}")))
+                        .map(|(id, (editor, at))| {
+                            let editor = json!({"__typename": "User", "login": editor});
+                            json!({
+                                "id": format!("IC_{id}"),
+                                "lastEditedAt": at,
+                                "editor": editor,
+                                "userContentEdits": {
+                                    "totalCount": 1,
+                                    "nodes": [{"editedAt": at, "editor": editor}],
+                                },
+                            })
+                        })
+                        .collect();
+                    Ok(json!({"data": {"nodes": nodes}}).to_string())
+                }
                 (Some("api"), Some("graphql")) => Ok(state.approval.clone()),
                 (Some("api"), Some("-X")) if word(3).is_some_and(|path| path.contains("/issues/comments/")) => {
                     let path = word(3).unwrap_or_default();
@@ -2917,7 +2956,20 @@ pub(crate) mod testing {
                         .comments
                         .iter()
                         .map(|(id, author, body)| {
-                            json!({"id": id, "user": {"login": author}, "body": body, "created_at": created_at(*id)})
+                            let (typename, at) = state
+                                .typed
+                                .get(id)
+                                .cloned()
+                                .unwrap_or_else(|| ("User".to_string(), created_at(*id)));
+                            let updated = state.edits.get(id).map_or(&at, |(_, edited)| edited);
+                            json!({
+                                "id": id,
+                                "node_id": format!("IC_{id}"),
+                                "user": {"login": author, "type": typename},
+                                "body": body,
+                                "created_at": at,
+                                "updated_at": updated,
+                            })
                         })
                         .collect();
                     Ok(Value::Array(rows).to_string())

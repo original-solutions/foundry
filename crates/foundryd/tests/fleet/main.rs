@@ -11,6 +11,7 @@ mod coordinator;
 mod factory;
 mod github_sign_in;
 mod grok;
+mod inert_api;
 mod join;
 mod machine_settings;
 mod relay;
@@ -19,6 +20,7 @@ mod skills;
 mod sync;
 #[path = "../../src/test_env.rs"]
 mod test_env;
+mod test_holders;
 mod update;
 mod vims_manual;
 

@@ -13,7 +13,7 @@ import { useLanding } from "./landing";
 import { button, field, fieldLook } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Change, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
 import {
@@ -179,7 +179,6 @@ export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
 
 function Form({ saved, access, models, antigravityModels, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; antigravityModels: string[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
   const id = useId();
-  const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [from, setFrom] = useState(saved);
   const [seen, setSeen] = useState(saved);
   const [listing, setListing] = useState(false);
@@ -187,8 +186,8 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
   const rows = councilSeats(from);
   const now = seatTexts(from);
   const same = (key: string, value: string | undefined) => (value ?? blank(key)) === (now[key] ?? blank(key));
-  const draft = useReviewDraft<CouncilTexts>(now, (a, b) => Object.keys({ ...a, ...b }).flatMap((key) => diff(a, b, [{ key, label: key }])), same);
-  const { values } = draft;
+  const draft = useWholeFormDraft<CouncilTexts>(now, (a, b) => Object.keys({ ...a, ...b }).flatMap((key) => diff(a, b, [{ key, label: key }])), same);
+  const { values, refusals, setRefusals } = draft;
   const elsewhere = lensOrder(rows) !== lensOrder(councilSeats(saved));
   if (from !== saved && (!elsewhere || Object.keys(draft.edits).length === 0)) {
     setFrom(saved);
@@ -222,11 +221,6 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
     addButton.current?.focus();
   };
 
-  const discard = () => {
-    draft.discard();
-    setRefusals([]);
-  };
-
   const save = async (): Promise<Refusal[]> => {
     const half = shown.flatMap(({ id }) => halfOf(values, id) ?? []);
     if (half.length > 0) {
@@ -235,29 +229,23 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
     }
     const moving = lensOrder(shown) !== lensOrder(rows) || shown.some((s, i) => s.id !== rows[i]!.id);
     const asList = moving || replaced || !!from.seats?.length;
-    const sent = Object.keys(draft.edits);
-    const settle = draft.send(sent);
+    const fields = refusable(
+      values,
+      shown.map(({ id }, i) => ({ id, name: asList ? `seats_${i}` : id })),
+    );
     setListing(moving || replaced);
-    try {
-      const answer = await saveCouncil(wholeValue(values, draft.edits, rows, shown, asList));
-      const landed = seatTexts(answer);
-      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])));
-      onSaved(answer);
-      setRefusals([]);
-      return [];
-    } catch (e) {
-      settle({});
-      const fields = refusable(
-        values,
-        shown.map(({ id }, i) => ({ id, name: asList ? `seats_${i}` : id })),
-      );
-      const named = refusedField(e, Object.keys(fields));
-      const found = [{ key: named && fields[named], message: e instanceof Error ? e.message : "The council settings were not saved." }];
-      setRefusals(found);
-      return found;
-    } finally {
-      setListing(false);
-    }
+    const found = await draft.submit({
+      request: () => saveCouncil(wholeValue(values, draft.edits, rows, shown, asList)),
+      read: seatTexts,
+      onSaved,
+      refusedKey: (e) => {
+        const named = refusedField(e, Object.keys(fields));
+        return named && fields[named];
+      },
+      unsaved: "The council settings were not saved.",
+    });
+    setListing(false);
+    return found;
   };
 
   const mark = (key: string, show: (value: string | undefined) => string) => {
@@ -427,7 +415,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
           Add seat
         </button>
       </fieldset>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+      <ReviewBar changes={changes} onSave={save} onDiscard={draft.discard} stale={stale} onLook={look} access={access} />
     </>
   );
 }

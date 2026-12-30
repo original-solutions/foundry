@@ -7,13 +7,12 @@ use std::time::Duration;
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use futures::future::BoxFuture;
 
+pub(crate) use super::session_job::Look;
 use super::session_job::{
-    self, Kind, LiveHost, Running, first_lines, holds_result, names_head, plain_factory, read_text,
-    remove_stale, write_new, write_result,
+    self, Kind, Running, SessionHost, first_lines, holds_result, names_head, plain_factory,
+    read_text, remove_stale, write_new, write_result,
 };
-pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::decision;
 use crate::factory::job_failure::JobFailure;
@@ -38,28 +37,6 @@ pub(crate) struct Files {
     head: String,
     run: String,
     body: String,
-}
-
-pub(crate) trait ArbiterHost: Send + Sync + 'static {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>>;
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
-
-    fn transcript(&self, session: SessionId) -> Option<String>;
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
 #[derive(Default)]
@@ -89,38 +66,6 @@ impl Kind for Arbiter {
         sessions
             .start_arbiter_session(workspace, worktree, start, first)
             .await
-    }
-}
-
-impl ArbiterHost for LiveHost<Arbiter> {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        self.prepare_files(workspace, files)
-    }
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>> {
-        self.open_session(workspace, start, first, stopped)
-    }
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        self.look_session(session)
-    }
-
-    fn transcript(&self, session: SessionId) -> Option<String> {
-        self.transcript_of(session)
-    }
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        self.end_sessions(workspace)
     }
 }
 
@@ -199,7 +144,7 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
 
 #[derive(Clone)]
 pub(crate) struct Rulings {
-    host: Arc<dyn ArbiterHost>,
+    host: Arc<dyn SessionHost<Arbiter>>,
     jobs: Running,
     phases: Arc<Mutex<HashMap<WorkspaceId, Arc<Mutex<Phase>>>>>,
     gh: PathBuf,
@@ -208,7 +153,7 @@ pub(crate) struct Rulings {
 }
 
 impl Rulings {
-    pub(crate) fn new(host: Arc<dyn ArbiterHost>) -> Self {
+    pub(crate) fn new(host: Arc<dyn SessionHost<Arbiter>>) -> Self {
         Self {
             host,
             jobs: Running::default(),
@@ -319,7 +264,7 @@ enum Phase {
 struct Job {
     workspace: WorkspaceId,
     start: RulingStart,
-    host: Arc<dyn ArbiterHost>,
+    host: Arc<dyn SessionHost<Arbiter>>,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -671,6 +616,7 @@ mod tests {
     use futures::future::BoxFuture;
     use uuid::Uuid;
 
+    use super::super::session_job::Unprepared;
     use super::*;
     use crate::factory::arbiter::{BODY_PATH, PATCH_PATH, TIME_LIMIT};
     use crate::factory::messages::Message;
@@ -765,7 +711,7 @@ mod tests {
         }
     }
 
-    impl ArbiterHost for Host {
+    impl SessionHost<Arbiter> for Host {
         fn prepare(
             &self,
             _workspace: WorkspaceId,
@@ -859,7 +805,8 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut rulings = Rulings::new(host.clone());
+        let shared: Arc<dyn SessionHost<Arbiter>> = host.clone();
+        let mut rulings = Rulings::new(shared);
         rulings.gh = gh;
         rulings.look_every = Duration::from_millis(5);
         Rig {
@@ -1133,6 +1080,19 @@ mod tests {
             let (plain, path) = without_transcript(&text);
             assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
             assert!(plain.ends_with("failed no-last-message\n"), "{plain}");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_whose_session_ran_out_of_time_still_names_its_transcript() {
+            let mut rig = rig(Script::RunsOn);
+            rig.rulings.limit = Duration::from_millis(60);
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let text = rig.run(rig.start()).await;
+
+            let (plain, path) = without_transcript(&text);
+            assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
+            assert!(plain.ends_with("failed timed-out\n"), "{plain}");
         }
 
         #[tokio::test]
@@ -2079,6 +2039,18 @@ mod tests {
 
             assert!(!job.begin_post());
 
+            assert_eq!(*lock(&phase), Phase::Stopped);
+        }
+
+        #[tokio::test]
+        async fn a_verdict_reached_after_the_phase_is_stopped_never_posts() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let (job, phase) = job(&rig, Phase::Stopped);
+
+            job.run().await;
+
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert_eq!(rig.posts(), 0);
             assert_eq!(*lock(&phase), Phase::Stopped);
         }
 

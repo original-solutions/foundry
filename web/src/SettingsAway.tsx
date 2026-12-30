@@ -5,8 +5,8 @@ import { saveAway } from "./awayApi";
 import { rankedMachines, type MachineView } from "./fleet";
 import type { AwayKind, AwaySettings } from "./generated/wire";
 import { button, inlineField } from "./Modal";
-import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { diff, type Field } from "./reviewDiff";
+import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { browserZone } from "./scheduleApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { Locked } from "./SettingsFactory";
@@ -75,11 +75,10 @@ function Machines({ machines, holds }: { machines: MachineView[]; holds: (machin
 
 function Form({ saved, off, access, onSaved }: { saved: AwaySettings; off: boolean; access: Access; onSaved: (settings: AwaySettings) => void }) {
   const id = useId();
-  const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [turning, setTurning] = useState(false);
   const now = valuesOf(saved);
-  const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
-  const { values } = draft;
+  const draft = useWholeFormDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
+  const { values, refusals, setRefusals } = draft;
   const changes = diff(now, values, fields);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
@@ -90,28 +89,14 @@ function Form({ saved, off, access, onSaved }: { saved: AwaySettings; off: boole
     draft.set({ [key]: value } as Partial<Values>);
   };
 
-  const discard = () => {
-    draft.discard();
-    setRefusals([]);
-  };
-
-  const save = async (): Promise<Refusal[]> => {
-    const sent = Object.keys(draft.edits) as Key[];
-    const settle = draft.send(sent);
-    try {
-      const answer = await saveAway(wholeValue(values));
-      const landed = valuesOf(answer);
-      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<Values>);
-      onSaved(answer);
-      setRefusals([]);
-      return [];
-    } catch (e) {
-      settle({});
-      const found = [{ key: refusedField(e, refusable), message: e instanceof Error ? e.message : "The notification settings were not saved." }];
-      setRefusals(found);
-      return found;
-    }
-  };
+  const save = () =>
+    draft.submit({
+      request: () => saveAway(wholeValue(values)),
+      read: valuesOf,
+      onSaved,
+      refusedKey: (e) => refusedField(e, refusable),
+      unsaved: "The notification settings were not saved.",
+    });
 
   const turnOn = async () => {
     if (!access.editable) return;
@@ -188,7 +173,7 @@ function Form({ saved, off, access, onSaved }: { saved: AwaySettings; off: boole
           </div>
         </Row>
       </Locked>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
+      <ReviewBar changes={changes} onSave={save} onDiscard={draft.discard} stale={stale} onLook={draft.look} access={access} />
     </>
   );
 }

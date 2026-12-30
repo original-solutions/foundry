@@ -821,13 +821,7 @@ pub(super) fn start_refused(e: SessionError) -> ApiError {
 }
 
 async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     api.rounds.stop(id);
     api.arbiters.stop(id);
     api.councils.stop(id);
@@ -856,13 +850,7 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     if !is_commit_id(&ask.review.head) {
         return Err(unprocessable("review.head is not a commit sha".to_owned()));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if api.rounds.has(id, &ask.review.head, ask.review.k) {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
@@ -939,13 +927,7 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "findings is not one or more finding lines".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if api.arbiters.has(id, &ask.run, &ask.head) {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
@@ -988,13 +970,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
 }
 
 async fn arbiter_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     let stop = api.arbiters.stop_ruling(id);
     if stop == RulingStop::BeforePost {
         api.sessions.end_factory(id).await?;
@@ -1015,13 +991,7 @@ async fn director(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, 
             "run is not a director run, such as 9-1-d1".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     if !api.directors.has(id, &ask.run, &ask.head) {
         api.directors.begin(id, ask);
     }
@@ -1350,13 +1320,7 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
             "commit is not a commit sha".to_owned(),
         ));
     }
-    let me = api.peers.me();
-    let owned = on_store(&api.store, move |store| store.workspace(id))
-        .await?
-        .is_some_and(|record| record.owner == me);
-    if !owned {
-        return Err(ApiError::NotFound(format!("no workspace {id} here")));
-    }
+    owned_here(api, id).await?;
     let commit = ask.commit;
     let found = api
         .workspaces
@@ -5525,14 +5489,14 @@ mod arbiter {
         elsewhere: std::path::PathBuf,
     }
 
-    impl crate::api::arbiter::ArbiterHost for Arc<Held> {
+    impl crate::api::session_job::SessionHost<crate::api::arbiter::Arbiter> for Arc<Held> {
         fn prepare(
             &self,
             _: WorkspaceId,
             _: crate::api::arbiter::Files,
         ) -> futures::future::BoxFuture<
             'static,
-            Result<std::path::PathBuf, crate::api::arbiter::Unprepared>,
+            Result<std::path::PathBuf, crate::api::session_job::Unprepared>,
         > {
             let held = self.clone();
             Box::pin(async move {
@@ -5554,7 +5518,7 @@ mod arbiter {
         fn look(
             &self,
             _: SessionId,
-        ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
+        ) -> futures::future::BoxFuture<'static, crate::api::session_job::Look> {
             Box::pin(futures::future::pending())
         }
 
@@ -5649,7 +5613,7 @@ mod arbiter {
         (api, held, id)
     }
 
-    fn review_body() -> Bytes {
+    pub(super) fn review_body() -> Bytes {
         Bytes::from(
             serde_json::json!({
                 "project": uuid::Uuid::from_u128(5).to_string(),
@@ -5957,7 +5921,7 @@ mod director {
     const TOKEN: &str = "ghs_directorRouteToken0123456789abcdefXYZ";
 
     #[derive(Default)]
-    struct Waits {
+    pub(super) struct Waits {
         prepared: AtomicUsize,
     }
 
@@ -5997,13 +5961,13 @@ mod director {
         }
     }
 
-    fn waiting(api: &mut Api) -> Arc<Waits> {
+    pub(super) fn waiting(api: &mut Api) -> Arc<Waits> {
         let waits = Arc::new(Waits::default());
         api.directors = Directors::new(Arc::new(waits.clone()));
         waits
     }
 
-    fn start(change: impl FnOnce(&mut Value)) -> Bytes {
+    pub(super) fn start(change: impl FnOnce(&mut Value)) -> Bytes {
         let mut body = serde_json::json!({
             "run": "9-1-d1",
             "project": uuid::Uuid::from_u128(5).to_string(),
@@ -10988,7 +10952,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
                 fn merged_hold(
                     &self,
@@ -11048,7 +11012,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn issue_labels(
                 &self,
@@ -11824,7 +11788,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -12321,7 +12285,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
                 fn retry_stuck(
                     &self,
@@ -14646,7 +14610,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
             fn retry_stuck(
                 &self,
@@ -16509,6 +16473,185 @@ mod gone_and_not_routed {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+mod workspace_owned_elsewhere {
+    use axum::http::StatusCode;
+    use foundry_proto::record::{AnyRecord, Record, Workspace};
+
+    use super::super::council_review::{Councils, test_hosts::Parked};
+    use super::arbiter::{HEAD, a_repo_in, answer, held, review_body, start as ruling};
+    use super::council_review_routes::council;
+    use super::director::{start as directing, waiting};
+    use super::*;
+
+    const BUSY: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    fn file_ask(commit: &str) -> Bytes {
+        let path = FactoryFile::AcReceipt.path();
+        Bytes::from(serde_json::json!({ "path": path, "commit": commit }).to_string())
+    }
+
+    fn here_and_elsewhere(dir: &std::path::Path) -> (Api, WorkspaceId, WorkspaceId) {
+        let (mut api, _held, ours) = held(dir);
+        waiting(&mut api);
+        api.councils = Councils::new(Arc::new(Parked));
+        let (other, id) = (MachineId::random(), WorkspaceId::random());
+        let record = AnyRecord::Workspace(Record {
+            owner: other,
+            version: 1,
+            deleted: false,
+            body: Workspace {
+                id,
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                name: "fac/9-1-g1".into(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        let mut store = crate::lock::lock(&api.store);
+        store.apply(&record, other).unwrap();
+        assert_eq!(store.workspace(id).unwrap().unwrap().owner, other);
+        drop(store);
+        (api, ours, id)
+    }
+
+    fn start_jobs(api: &Api, id: WorkspaceId) {
+        let mut review: ReviewAsk = serde_json::from_slice(&review_body()).unwrap();
+        review.review.head = BUSY.into();
+        api.rounds.begin(
+            id,
+            ReviewStart {
+                project: review.project,
+                model: review.model,
+                effort: review.effort,
+                review: review.review,
+            },
+        );
+        let head = |body: &mut Value| body["head"] = BUSY.into();
+        assert!(
+            api.arbiters
+                .begin(id, serde_json::from_slice(&ruling(head)).unwrap())
+        );
+        api.directors
+            .begin(id, serde_json::from_slice(&directing(head)).unwrap());
+        api.councils
+            .begin(id, serde_json::from_slice(&council(head)).unwrap());
+    }
+
+    fn jobs(api: &Api, id: WorkspaceId, head: &str) -> [bool; 4] {
+        [
+            api.rounds.has(id, head, 1),
+            api.arbiters.has(id, "9-1-a1", head),
+            api.directors.has(id, "9-1-d1", head),
+            api.councils.has(id, "9-1-a1", head),
+        ]
+    }
+
+    async fn refused_with_no_side_effect(worker: fn(WorkspaceId) -> Worker, body: Bytes) {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _, foreign) = here_and_elsewhere(dir.path());
+        for id in [foreign, WorkspaceId::random()] {
+            start_jobs(&api, id);
+
+            let (status, said) = answer(&api, worker(id), body.clone()).await;
+
+            assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&said).unwrap(),
+                serde_json::json!({ "error": format!("no workspace {id} here") })
+            );
+            assert_eq!(jobs(&api, id, BUSY), [true; 4], "a job was stopped");
+            assert_eq!(jobs(&api, id, HEAD), [false; 4], "a job was started");
+            assert_eq!(api.sessions.factory_ends(id), 0, "sessions were ended");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_end_is_404_and_stops_nothing() {
+        refused_with_no_side_effect(Worker::End, Bytes::new()).await;
+    }
+
+    #[tokio::test]
+    async fn a_review_start_is_404_and_touches_no_job() {
+        refused_with_no_side_effect(Worker::Review, review_body()).await;
+    }
+
+    #[tokio::test]
+    async fn a_ruling_start_is_404_and_touches_no_job() {
+        refused_with_no_side_effect(Worker::Arbiter, ruling(|_| {})).await;
+    }
+
+    #[tokio::test]
+    async fn a_ruling_stop_is_404_and_stops_nothing() {
+        refused_with_no_side_effect(Worker::ArbiterStop, Bytes::new()).await;
+    }
+
+    #[tokio::test]
+    async fn a_director_start_is_404_and_touches_no_job() {
+        refused_with_no_side_effect(Worker::Director, directing(|_| {})).await;
+    }
+
+    #[tokio::test]
+    async fn a_file_read_is_404_and_touches_no_job() {
+        refused_with_no_side_effect(Worker::File, file_ask(HEAD)).await;
+    }
+
+    #[tokio::test]
+    async fn the_same_requests_are_taken_for_a_workspace_of_this_machine() {
+        type Ask = (fn(WorkspaceId) -> Worker, Bytes, StatusCode);
+        let asks: [Ask; 5] = [
+            (Worker::End, Bytes::new(), StatusCode::NO_CONTENT),
+            (Worker::Review, review_body(), StatusCode::ACCEPTED),
+            (Worker::Arbiter, ruling(|_| {}), StatusCode::ACCEPTED),
+            (Worker::ArbiterStop, Bytes::new(), StatusCode::OK),
+            (Worker::Director, directing(|_| {}), StatusCode::ACCEPTED),
+        ];
+        for (worker, body, taken) in asks {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, ours, _) = here_and_elsewhere(dir.path());
+            let (status, said) = answer(&api, worker(ours), body).await;
+            assert_eq!(status, taken, "{:?}: {said}", worker(ours));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (api, ours, _) = here_and_elsewhere(dir.path());
+        let (_, head) = a_repo_in(&api, ours).await;
+        let (status, said) = answer(&api, Worker::File(ours), file_ask(&head)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+    }
+
+    fn source_of(name: &str) -> &'static str {
+        let source = include_str!("factory.rs");
+        let from = source.find(&format!("\nasync fn {name}(")).unwrap();
+        let body = &source[from..];
+        &body[..body.find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn six_routes_ask_owned_here_and_repeat_no_owner_check() {
+        let compares = |name: &str| source_of(name).matches(".owner == ").count();
+        let repeat: Vec<&str> = [
+            "end",
+            "review",
+            "arbiter",
+            "arbiter_stop",
+            "director",
+            "file",
+        ]
+        .into_iter()
+        .filter(|name| {
+            let asks = source_of(name)
+                .matches("owned_here(api, id).await?;")
+                .count();
+            compares(name) != 0 || asks != 1
+        })
+        .collect();
+        assert!(repeat.is_empty(), "these do not use owned_here: {repeat:?}");
+        assert_eq!(compares("owned_here"), 1);
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod the_owner_of_a_deleted_session {
     use super::*;
     use foundry_proto::record::{AnyRecord, Record, Session};
@@ -16795,7 +16938,7 @@ mod council_review_routes {
         panic!("the council review did not end");
     }
 
-    fn council(change: impl FnOnce(&mut Value)) -> Bytes {
+    pub(super) fn council(change: impl FnOnce(&mut Value)) -> Bytes {
         let mut body = serde_json::json!({
             "project": uuid::Uuid::from_u128(5).to_string(),
             "repo": "rawphp/softfac",

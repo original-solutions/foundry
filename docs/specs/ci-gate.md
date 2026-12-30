@@ -127,13 +127,25 @@ Feedback rounds after `pr-open` gate their new head the same way.
 
 A pull request that renames or removes a required check changes `.github/`, so it is gated locally. After the local gate it still waits for the names in the default branch's `required_checks`, which it no longer produces, so it ends `checks-timed-out`. A change like that is merged by hand, with the workflow and the config change together, or keeps the old name until the config has moved. While `review_gate` is on, a local attempt does not wait for `required_checks`, so renaming a required check does not end `checks-timed-out`.
 
+### Adding a required check
+
+A pull request that adds a job and its name to `required_checks` also strands work, once it merges: the pull requests already open. Their heads were checked by the old workflow, so they never get the new check, and a re-run uses the old workflow again. Their runs read the new `required_checks` from the default branch. A run that waits on CI ends `checks-timed-out`, and the merge queue does not merge a pull request whose head lacks the check.
+
+So the person who merges it does the second of these, and the first leaves less of it to do:
+
+- before the merge, let the factory runs in flight finish and the merge queue empty;
+- right after the merge, see that every pull request that is still open gets a new head, which runs the new workflow and gets the check:
+  - with no factory run, or with a run waiting on its gate or CI: update its branch from the default branch, or push to it. The run gates the new head (`gate-session.md`, "Send-back", says what the move spends);
+  - with a run still building: nothing. The session's next push gets the check;
+  - with a run at `pr-open`: an instructor comments on the pull request and asks the session to merge the default branch. That starts a feedback round, which gates and reviews the new head. Updating the branch by hand is not enough: nothing gates a moved head at `pr-open` again, and the merge queue refuses a head that is not the one the gate passed.
+
 ### Foundry's own config
 
 Before foundry sets the key, `check.yml` gains a job named `macos-check` on `macos-15`. It runs the factory gate's Rust commands on macOS: `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --workspace --locked` and `cargo test --workspace --doc --locked`. It ran on two runners, `macos-check (1)` and `macos-check (2)`, each taking half the tests. It now runs on one, because the free plan's five macOS runners are shared by every pull request: it runs clippy on the selected `foundryd` and `foundry-holder` targets and only the tests of code that behaves differently on macOS (the `macos-check` entry in `check.yml`'s header names them), and leaves the platform-neutral tests and the doc tests to Linux. It must not be named `macos`, because `release.yml` then had a job of that name (C6). That change touches `.github/`, so it is gated locally, and it lands before the config change below.
 
 Every machine then runs a `foundryd` release that has `gate_in_ci`. A machine on an older release ignores the key, gates locally and then waits for the checks, which is safe but slow, and would make the exit criterion fail for a reason that has nothing to do with this change.
 
-Foundry's `.dw/config.yml` then sets `gate_in_ci: true`, and lists every job in `check.yml` as a required check: `changes`, `lint`, `test (1)` to `test (4)`, `release-cfg (1)`, `e2e`, `web` and `macos-check`. `changes` runs first and reads which paths changed. A job those paths cannot break still runs and succeeds, on Linux, with nothing to do. Every job does all its work, `macos-check` on a macOS runner, whatever the paths: on a push to `main`; when the paths cannot be read; when a check did not pass, or none ran, on the commit the change is built on; and when that commit is `main`'s tip and not every required check has passed on it yet. A person makes this change on `main`, since a factory session may not change `.dw/config.yml`.
+Foundry's `.dw/config.yml` then sets `gate_in_ci: true`, and lists every job in `check.yml` as a required check: `changes`, `lint`, `test-build`, `test (1)` to `test (4)`, `release-cfg (1)`, `e2e`, `web` and `macos-check`. `changes` runs first and reads which paths changed. A job those paths cannot break still runs and succeeds, on Linux, with nothing to do. Every job does all its work, `macos-check` on a macOS runner, whatever the paths: on a push to `main`; when the paths cannot be read; when a check did not pass, or none ran, on the commit the change is built on; and when that commit is `main`'s tip and not every required check has passed on it yet. A person makes this change on `main`, since a factory session may not change `.dw/config.yml`.
 
 The first factory runs after the change are the canary. One of them should have a red check, to show the failure reaches the session once and the retry passes, given the send-back stall seen on PR #400. The change is undone by removing the key from the config.
 

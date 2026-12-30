@@ -9,19 +9,17 @@ use std::time::Duration;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{MACHINE_SETTINGS_SINCE, PeerMessage};
 use foundry_proto::settings::Machine;
-use foundryd::api::{self, Api};
+use foundryd::api;
 use foundryd::gateway::Reader;
 use foundryd::secrets::{Kept, Secrets};
-use foundryd::sessions::{self, Sessions};
 use foundryd::store::Store;
 use foundryd::sync::{Conn, Dialer, Peers};
-use foundryd::terminals::Terminals;
-use foundryd::workspaces::Workspaces;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+use crate::inert_api::inert_api;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -53,39 +51,8 @@ impl Served {
     async fn over(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let terminals = Arc::new(Terminals::new(
-            me,
-            store.clone(),
-            &data,
-            data.join("foundry-holder"),
-        ));
-        let workspaces = Arc::new(Workspaces::new(me, store.clone(), &data, terminals.clone()));
-        let sessions = Arc::new(Sessions::new(
-            me,
-            store.clone(),
-            terminals.clone(),
-            &data,
-            sessions::Config {
-                codex: vec!["codex".into()],
-                agy: vec!["agy".into()],
-                grok: vec!["grok".into()],
-                foundryd: "foundryd".into(),
-                claude: vec!["false".into()],
-                claude_json: data.join(".claude.json"),
-                hook_port: 9,
-                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
-                sandbox: None,
-            },
-        ));
         let secrets = Arc::new(Kept::new(crate::factory::Held::default()));
-        let mut api = Api::new(
-            store,
-            peers.clone(),
-            terminals,
-            workspaces,
-            sessions,
-            Vec::new(),
-        );
+        let mut api = inert_api(me, store, peers.clone(), &data);
         api.secrets = Some(secrets.clone());
         let reader = Arc::new(Reader::new(None, secrets.clone()));
         let app = api::machine_settings::router(api, reader);
