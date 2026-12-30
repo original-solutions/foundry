@@ -201,6 +201,53 @@ fn an_instructors_comment_starts_a_round_and_the_old_head_is_not_merged() {
 }
 
 #[test]
+fn a_comment_that_was_read_still_stops_the_merge_after_a_later_read_fails() {
+    let queue = Queue::with(&[12]);
+    queue.passes(2);
+    queue.candidate_says(12, "success");
+    let read_feedback = |runs_free| {
+        queue.later(10 * MINUTE);
+        queue
+            .rig
+            .clock
+            .advance(std::time::Duration::from_millis(10 * MINUTE));
+        let mut slots = Slots {
+            runs_free,
+            gates_free: 2,
+        };
+        feedback::advance(
+            &queue.rig.ctx(),
+            &run_of(12, 1),
+            &queue.shared,
+            &mut slots,
+            &mut Reserved::default(),
+        )
+    };
+    let wrote = comment(
+        FeedbackKind::PrComment,
+        "pr-comment:9",
+        "2030-03-17T17:55:00Z",
+        "Please rename it.",
+    );
+    queue.rig.fake.set_feedback(REPO, 12, vec![wrote]);
+    let round = read_feedback(0).unwrap();
+    assert!(matches!(round, FeedbackStep::Waiting { .. }), "{round:?}");
+    queue.rig.fake.fail(Op::PrFeedback, 1);
+    assert!(read_feedback(1).is_err());
+    for _ in 0..3 {
+        let board = queue.pass();
+        assert_eq!(queue.card(&board, 12).state, RunQueueState::Out);
+    }
+    assert_eq!(queue.landed_as(12), None);
+    assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+
+    queue.rig.fake.set_feedback(REPO, 12, vec![]);
+    assert_eq!(read_feedback(1).unwrap(), FeedbackStep::None);
+    green_until_nothing_moves(&queue, &[12]);
+    assert_eq!(merged(&queue, &[12]), [12]);
+}
+
+#[test]
 fn criterion_5_under_press_one_press_on_the_head_merges_it_whatever_is_written_later() {
     let mut queue = Queue::with(&[12, 13]);
     queue.rig.settings.project.merge_queue = MergeQueue::Press;

@@ -1113,12 +1113,17 @@ struct ReadLog {
     clean: Option<u64>,
     /// The newest read found feedback and no round could start on it: the round waits.
     found: bool,
+    owed: bool,
 }
 
 impl ReadLog {
     fn read(events: &[RunEvent]) -> Self {
         let mut log = ReadLog::default();
         for event in events {
+            if event.event == names::FEEDBACK_RELAUNCHING {
+                log.owed = false;
+                continue;
+            }
             let Some(Step::FeedbackRead {
                 generation,
                 ms,
@@ -1129,8 +1134,13 @@ impl ReadLog {
             };
             log.last = Some((generation, ms));
             log.found = result == Some(ReadResult::Found);
-            if result == Some(ReadResult::Clean) {
-                log.clean = Some(event.ms);
+            match result {
+                Some(ReadResult::Found) => log.owed = true,
+                Some(ReadResult::Clean) => {
+                    log.owed = false;
+                    log.clean = Some(event.ms);
+                }
+                None => {}
             }
         }
         log
@@ -1670,7 +1680,7 @@ struct ReadWindow<'a> {
 pub(in crate::factory) fn waiting(events: &[RunEvent]) -> bool {
     round_pending(events)
         || (conflicts_pending(events) && !waits_unasked(events))
-        || ReadLog::read(events).found
+        || ReadLog::read(events).owed
 }
 
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
@@ -8901,6 +8911,81 @@ mod tests {
                 assert_eq!(log.last, None, "{text:?}");
                 assert!(!log.found, "{text:?}");
                 assert_eq!(log.clean, None, "{text:?}");
+            }
+        }
+    }
+
+    mod found_feedback_is_owed_a_round {
+        use super::*;
+
+        fn waits_after(steps: &[&str]) -> bool {
+            let world = World::after(steps);
+            waiting(&world.events())
+        }
+
+        #[test]
+        fn a_found_read_waits_until_a_read_finds_nothing() {
+            let found = "feedback-read 1 0 found";
+            let failed = "feedback-read 1 600000";
+            assert!(!waits_after(&[failed]));
+            assert!(waits_after(&[found]));
+            assert!(waits_after(&[found, failed]));
+            assert!(waits_after(&[found, failed, "feedback-read 1 1200000"]));
+            assert!(!waits_after(&[found, "feedback-read 1 600000 clean"]));
+            assert!(!waits_after(&[
+                found,
+                failed,
+                "feedback-read 1 1200000 clean"
+            ]));
+        }
+
+        #[test]
+        fn the_round_that_was_decided_settles_the_read_that_found_it() {
+            let mut world = World::reviewed();
+            let mut none_free = slots(0);
+            let step = world
+                .try_pass(&mut none_free, &mut Reserved::default())
+                .unwrap();
+            assert!(matches!(step, FeedbackStep::Waiting { .. }), "{step:?}");
+            assert!(waiting(&world.events()));
+            world.round();
+            world.pad(100);
+            passed_gate(&world.rig, &world.run);
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            assert_eq!(world.seen().state, Some(State::PrOpen));
+            assert!(!waiting(&world.events()));
+        }
+
+        #[test]
+        fn a_failed_read_after_a_found_one_is_not_made_again_before_the_next_is_due() {
+            let world = World::reviewed();
+            let mut none_free = slots(0);
+            world
+                .try_pass(&mut none_free, &mut Reserved::default())
+                .unwrap();
+            world.wait(TEN_MINUTES);
+            world.fail_at(world.counted(), false);
+            assert!(world.try_go().is_err());
+            assert!(waiting(&world.events()));
+            world.forget_reads();
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.reads().is_empty());
+            world.wait(TEN_MINUTES);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+        }
+
+        #[test]
+        fn a_round_that_fails_to_start_after_its_read_is_still_owed() {
+            for fails in [Op::PullRequest, Op::Issue] {
+                let world = World::reviewed();
+                let mut none_free = slots(0);
+                world
+                    .try_pass(&mut none_free, &mut Reserved::default())
+                    .unwrap();
+                world.rig.fake.fail(fails, 1);
+                assert!(world.try_go().is_err(), "{fails:?}");
+                assert!(world.decisions().is_empty(), "{fails:?}");
+                assert!(waiting(&world.events()), "{fails:?}");
             }
         }
     }
