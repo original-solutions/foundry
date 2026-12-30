@@ -338,7 +338,7 @@ describe("CliUpdates", () => {
     });
   });
 
-  describe("a retry that fails in the same words as the try before", () => {
+  describe("a run that leaves the entry as it was before the call", () => {
     function connected() {
       let state = applyBatch(emptyState, [snapshot({ [ME]: failedCodex() })]);
       const view = show(state.held);
@@ -384,6 +384,26 @@ describe("CliUpdates", () => {
       await answer(0, started());
       receive(...ranAndFailed, changed({ ...failedCodex(), skill: false }));
       readsFailed();
+    });
+
+    it("shows it when that run arrives before the call answers, and keeps it when the 202 lands", async () => {
+      const receive = connected();
+      press();
+      receive(...ranAndFailed);
+      readsFailed();
+      await answer(0, started());
+      readsFailed();
+    });
+
+    it("stops Updating… when a first try's run starts and ends together and leaves the entry as it was", async () => {
+      const before = applyBatch(emptyState, [snapshot({ [ME]: holding(codex) })]);
+      const view = show(before.held);
+      press();
+      await answer(0, started());
+      readsUpdating();
+      view.update(applyBatch(before, [changed(holding({ ...codex, running: true })), changed(holding(codex))]).held);
+      expect(row("studio Codex").textContent).not.toContain("Updating…");
+      expect(sendButton()?.disabled).toBe(false);
     });
 
     it("keeps the earlier failure back while something else in the machine's record changes", async () => {
