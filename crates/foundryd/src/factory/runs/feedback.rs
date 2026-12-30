@@ -2707,6 +2707,7 @@ mod tests {
     fn review(id: u64, created_at: &str) -> Item {
         Item {
             inline: vec![ItemInline {
+                id: Some(21),
                 path: "src/a.rs".into(),
                 line: Some(7),
                 body: "use a better name".into(),
@@ -2770,13 +2771,14 @@ mod tests {
                         path: inline.path.clone(),
                         line: inline.line,
                         body: inline.body.clone(),
+                        read_with: None,
                     })
                     .collect(),
                 inline_unread: 0,
-                read_with: vec![format!(
+                read_with: Some(format!(
                     "gh api repos/{REPO}/issues/comments/{} --jq .body",
                     item.id.rsplit(':').next().unwrap()
-                )],
+                )),
             })
             .collect();
         messages::feedback(REPO, ISSUE, LOGIN, BRANCH, URL12, &items, BODY_PATH)
@@ -3080,6 +3082,52 @@ mod tests {
                     format!("activity {ISSUE} {report} tom"),
                 ]
             );
+        }
+
+        mod a_round_whose_text_was_cut {
+            use super::*;
+
+            fn message(world: &World) -> String {
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                world.decisions()[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+
+            #[test]
+            fn names_the_review_on_the_pull_request_and_its_inline_comment() {
+                let world = World::new();
+                world.set_feedback(vec![Item {
+                    body: "a".repeat(20_001),
+                    ..review(11, "2026-10-04T11:00:00Z")
+                }]);
+                let message = message(&world);
+                for command in [
+                    format!("gh api repos/{REPO}/pulls/12/reviews/11 --jq .body"),
+                    format!("gh api repos/{REPO}/pulls/comments/21 --jq .body"),
+                ] {
+                    assert!(
+                        message.contains(&format!("\n[Read all of this text with: {command}]\n")),
+                        "{command}"
+                    );
+                }
+            }
+
+            #[test]
+            fn names_the_issues_own_body() {
+                let world = World::new();
+                world.set_activity(Activity {
+                    comments: vec![],
+                    body_edit: Some(edit("2026-10-04T11:00:00Z", "tom", &"a".repeat(20_001))),
+                    dropped: vec![],
+                });
+                let command = format!("gh issue view {ISSUE} --repo {REPO} --json body --jq .body");
+                assert!(
+                    message(&world)
+                        .contains(&format!("\n[Read all of this text with: {command}]\n"))
+                );
+            }
         }
 
         mod a_body_edit_not_sent {
@@ -3586,7 +3634,7 @@ mod tests {
                 let kept = body.matches('\u{1F600}').count();
                 assert!(kept > 14_000, "{kept} kept");
                 assert!(body.ends_with(&format!(
-                    "\n[Read all of this item with: gh api repos/{REPO}/issues/comments/3 --jq .body]\n\n[The factory cut this feedback at {kept} characters.]"
+                    "\n[Read all of this text with: gh api repos/{REPO}/issues/comments/3 --jq .body]\n\n[The factory cut this feedback at {kept} characters.]"
                 )));
             }
         }
@@ -10157,6 +10205,7 @@ mod tests {
         fn review_gate_inline(id: u64, at: &str, body: &str) -> Item {
             Item {
                 inline: vec![ItemInline {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: body.into(),
@@ -10302,6 +10351,7 @@ mod tests {
             let (world, _, _, t3) = reviewed_pr_open_world(501);
             world.set_feedback(vec![Item {
                 inline: vec![ItemInline {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: review_gate_finding_body("f1"),

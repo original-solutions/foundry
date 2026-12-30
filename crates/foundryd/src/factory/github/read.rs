@@ -11372,7 +11372,7 @@ mod tests {
             "editor { __typename login }",
             "author { __typename login }",
             "originalLine",
-            "comments(first: 50) { totalCount nodes { id body path line originalLine",
+            "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine",
             "userContentEdits(first: 20)",
             "totalCount nodes { editedAt editor { __typename login } }",
         ] {
@@ -11397,14 +11397,19 @@ mod tests {
         let softfac = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } lastEditedAt } } } } comments(last: 100) { nodes { fullDatabaseId body createdAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } } } } } }";
         assert_eq!(
             PR_FEEDBACK_QUERY,
-            softfac.replace(
-                "comments(last: 100) { nodes {",
-                "comments(last: 100) { totalCount pageInfo { startCursor } nodes {"
-            )
+            softfac
+                .replace(
+                    "comments(last: 100) { nodes {",
+                    "comments(last: 100) { totalCount pageInfo { startCursor } nodes {"
+                )
+                .replace(
+                    "nodes { id body path line",
+                    "nodes { id fullDatabaseId body path line"
+                )
         );
         assert_eq!(
             REVIEWS_BEFORE_QUERY,
-            "query($owner: String!, $name: String!, $number: Int!, $before: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50, before: $before) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } lastEditedAt } } } } } } }"
+            "query($owner: String!, $name: String!, $number: Int!, $before: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50, before: $before) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } lastEditedAt } } } } } } }"
         );
     }
 
@@ -11481,6 +11486,7 @@ mod tests {
                 created_at: "2026-10-04T11:00:00Z".into(),
                 body: "please fix".into(),
                 inline: vec![InlineComment {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: "rename this".into(),
@@ -11979,6 +11985,42 @@ mod tests {
                 ("src/e.rs", None, "nowhere"),
             ]
         );
+    }
+
+    mod an_inline_comments_id {
+        use super::*;
+
+        fn with_id(id: Value) -> Value {
+            let mut node = inline_node("keep", "src/a.rs", 7, "rawphp");
+            node["fullDatabaseId"] = id;
+            node
+        }
+
+        #[test]
+        fn is_read_when_it_is_a_number_and_its_lack_does_not_drop_the_comment() {
+            let inline = [
+                with_id(json!("6082131994")),
+                with_id(json!(42)),
+                with_id(json!("42 --comments")),
+                with_id(Value::Null),
+                inline_node("keep", "src/a.rs", 7, "rawphp"),
+            ];
+            let got = read_feedback(&feedback_reply(
+                &[review_node(
+                    11,
+                    "COMMENTED",
+                    "",
+                    Some("2026-10-04T11:00:00Z"),
+                    "rawphp",
+                    &inline,
+                )],
+                &[],
+            ));
+            assert_eq!(
+                got[0].inline.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [Some(6_082_131_994), Some(42), None, None, None]
+            );
+        }
     }
 
     #[test]

@@ -2019,7 +2019,7 @@ mod tests {
             body: "Also update the docs.".to_string(),
             inline: Vec::new(),
             inline_unread: 0,
-            read_with: Vec::new(),
+            read_with: None,
         }
     }
 
@@ -3515,6 +3515,23 @@ mod tests {
         }
     }
 
+    fn items_shown(text: &str) -> usize {
+        text.matches("\n\nFeedback ").count()
+    }
+
+    fn missing_from(text: &str, total: usize) -> usize {
+        let (_, note) = text
+            .rsplit_once(
+                "\n\n[The factory cut this feedback to fit its message. Everything from item ",
+            )
+            .expect("the closing note");
+        note.strip_suffix(&format!(
+            " of {total} on is missing. Say so in your reply.]"
+        ))
+        .and_then(|from| from.parse().ok())
+        .expect("the first missing item")
+    }
+
     mod feedback_message {
         use super::*;
 
@@ -3527,7 +3544,7 @@ mod tests {
                 body: body.to_string(),
                 inline: Vec::new(),
                 inline_unread: 0,
-                read_with: Vec::new(),
+                read_with: None,
             }
         }
 
@@ -3549,11 +3566,28 @@ mod tests {
                 path: path.to_string(),
                 line,
                 body: body.to_string(),
+                read_with: None,
             }
         }
 
         fn issue_comment(author: &str, body: &str) -> Feedback {
             entry(author, FeedbackKind::IssueComment, body)
+        }
+
+        #[test]
+        fn a_long_comment_after_many_short_ones_keeps_the_text_that_fits() {
+            let mut items: Vec<Feedback> = (0..600)
+                .map(|n| Feedback {
+                    read_with: Some(read_comment("rawphp/softfac", n)),
+                    ..issue_comment("tom", "Rename this one, please.")
+                })
+                .collect();
+            items.push(issue_comment("tom", &"x".repeat(8_000)));
+            let message = feedback("rawphp/softfac", 10, "rawphp", "b", URL, &items, PATH);
+            let text = body(&message);
+            assert!(text.len() <= BODY_LIMIT, "{}", text.len());
+            assert_eq!(items_shown(text), 601);
+            assert_eq!(text.matches("Rename this one, please.").count(), 600);
         }
 
         #[test]
@@ -3790,7 +3824,7 @@ mod tests {
             assert!(text.starts_with(&opening()), "{}", &text[..80]);
             assert!(text.contains(&format!("\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n")));
             assert!(text.contains("\n\nFeedback 1 of 1000\n"));
-            assert!(text.ends_with("\n\n[The factory cut this feedback to fit its message.]"));
+            assert_eq!(missing_from(text, 1000), items_shown(text) + 1);
         }
 
         #[test]
@@ -3811,7 +3845,7 @@ mod tests {
                 let text = body(&message);
                 assert!(text.len() <= BODY_LIMIT, "{}", text.len());
                 assert!(text.starts_with(&opening()));
-                assert!(text.ends_with("[The factory cut this feedback to fit its message.]"));
+                assert_eq!(missing_from(text, 300), items_shown(text) + 1);
             }
         }
     }
@@ -4072,7 +4106,7 @@ mod tests {
                 body: "x".to_string(),
                 inline: Vec::new(),
                 inline_unread: 0,
-                read_with: Vec::new(),
+                read_with: None,
             };
             let mut messages = vec![
                 launch(&repo, issue, "rawphp", None, &path),
@@ -4336,12 +4370,13 @@ mod tests {
             }
 
             const URL: &str = "https://github.com/acme/w/pull/12";
-            const REVIEW: &str = "[Read all of this item with: gh api repos/acme/w/pulls/12/reviews/11 --jq .body && gh api --paginate repos/acme/w/pulls/12/reviews/11/comments --jq '.[] | {path, diff_hunk, body}']";
+            const REVIEW: &str =
+                "[Read all of this text with: gh api repos/acme/w/pulls/12/reviews/11 --jq .body]";
 
             fn item(kind: FeedbackKind, id: &str, body: &str) -> Feedback {
                 Feedback {
                     author: "tom".to_string(),
-                    read_with: feedback_commands(REPO, 7, 12, &kind, id),
+                    read_with: feedback_command(REPO, 7, 12, &kind, id),
                     kind,
                     body: body.to_string(),
                     inline: Vec::new(),
@@ -4369,14 +4404,14 @@ mod tests {
 
             #[test]
             fn each_cut_piece_of_feedback_names_that_piece_only() {
-                let comment = "[Read all of this item with: gh api repos/acme/w/issues/comments/42 --jq .body]";
+                let comment = "[Read all of this text with: gh api repos/acme/w/issues/comments/42 --jq .body]";
                 for (kind, id, note) in [
                     (FeedbackKind::PrComment, "pr-comment:42", comment),
                     (FeedbackKind::IssueComment, "issue-comment:42", comment),
                     (
                         FeedbackKind::IssueBody,
                         "issue-body:2026-10-04T11:00:00Z",
-                        "[Read all of this item with: gh issue view 7 --repo acme/w --json body --jq .body]",
+                        "[Read all of this text with: gh issue view 7 --repo acme/w --json body --jq .body]",
                     ),
                 ] {
                     let block = feedback_text(URL, &[item(kind, id, &long())]);
@@ -4392,25 +4427,45 @@ mod tests {
             }
 
             #[test]
-            fn a_review_with_unread_inline_comments_names_that_review_only() {
+            fn unread_inline_comments_are_counted_and_no_command_lists_them() {
                 let block = feedback_text(URL, &[review("short", 3)]);
                 assert!(
-                    block.ends_with(&format!(
-                        "\n[3 inline comments of this review were not read by the factory.]\n{REVIEW}"
-                    )),
+                    block.ends_with(
+                        "\n[3 inline comments of this review were not read by the factory.]"
+                    ),
                     "{block}"
                 );
+                let cut = feedback_text(URL, &[cut_review(3)]);
+                assert_eq!(cut.matches("gh ").count(), 1);
+                assert!(cut.contains(&format!("a\n```\n{REVIEW}\n[3 inline comments")));
+            }
+
+            fn inline(id: Option<u64>, body: &str) -> InlineComment {
+                InlineComment {
+                    path: "a.rs".to_string(),
+                    line: Some(1),
+                    body: body.to_string(),
+                    read_with: id.map(|id| read_inline_comment(REPO, id)),
+                }
             }
 
             #[test]
-            fn a_review_whose_inline_comment_alone_is_cut_names_that_review() {
+            fn a_cut_inline_comment_names_that_comment_only() {
                 let mut item = review("short", 0);
-                item.inline.push(InlineComment {
-                    path: "a.rs".to_string(),
-                    line: Some(1),
-                    body: long(),
-                });
-                assert!(feedback_text(URL, &[item]).contains(REVIEW));
+                item.inline = vec![
+                    inline(Some(41), "whole"),
+                    inline(Some(42), &long()),
+                    inline(Some(43), "never shown"),
+                    inline(None, "never shown"),
+                ];
+                let block = feedback_text(URL, &[item]);
+                assert_eq!(block.matches("gh ").count(), 2, "{block}");
+                assert!(block.contains(
+                    "a\n```\n[Read all of this text with: gh api repos/acme/w/pulls/comments/42 --jq .body]\nInline"
+                ));
+                assert!(block.contains(
+                    "(cut)\n[Read all of this text with: gh api repos/acme/w/pulls/comments/43 --jq .body]\nInline comment: a.rs:1\n(cut)\n\n"
+                ));
             }
 
             #[test]
@@ -4422,7 +4477,7 @@ mod tests {
                 assert!(!block.contains("comments/41"));
                 assert!(block.contains("comments/42 --jq .body]"));
                 assert!(block.contains(
-                    "(cut)\n[Read all of this item with: gh api repos/acme/w/issues/comments/43"
+                    "(cut)\n[Read all of this text with: gh api repos/acme/w/issues/comments/43"
                 ));
             }
 
@@ -4443,11 +4498,11 @@ mod tests {
                         &FeedbackKind::PrComment,
                         &FeedbackKind::IssueComment,
                     ] {
-                        assert!(feedback_commands(REPO, 7, 12, kind, id).is_empty(), "{id}");
+                        assert_eq!(feedback_command(REPO, 7, 12, kind, id), None, "{id}");
                     }
                 }
                 for kind in [FeedbackKind::Conflict, FeedbackKind::QueueChecks] {
-                    assert!(feedback_commands(REPO, 7, 12, &kind, "conflicts:1").is_empty());
+                    assert_eq!(feedback_command(REPO, 7, 12, &kind, "conflicts:1"), None);
                 }
             }
 
@@ -4461,7 +4516,7 @@ mod tests {
                         .unwrap();
                     assert!(text.len() <= BODY_LIMIT);
                     assert!(text.contains("gh api repos/"));
-                    assert!(text.ends_with("cut this feedback to fit its message.]"));
+                    assert_eq!(missing_from(&text, 1000), items_shown(&text) + 1);
                     assert_eq!(
                         text.matches("gh api repos/").count(),
                         text.matches(" --jq .body]").count(),
