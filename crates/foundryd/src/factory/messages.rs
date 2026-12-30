@@ -3592,7 +3592,7 @@ mod tests {
 
         #[test]
         fn a_long_comment_after_many_short_ones_keeps_the_text_that_fits() {
-            let mut items: Vec<Feedback> = (0..600)
+            let mut items: Vec<Feedback> = (0..620)
                 .map(|n| Feedback {
                     read_with: Some(read_comment("rawphp/softfac", n)),
                     ..issue_comment("tom", "Rename this one, please.")
@@ -3602,8 +3602,12 @@ mod tests {
             let message = feedback("rawphp/softfac", 10, "rawphp", "b", URL, &items, PATH);
             let text = body(&message);
             assert!(text.len() <= BODY_LIMIT, "{}", text.len());
-            assert_eq!(items_shown(text), 601);
-            assert_eq!(text.matches("Rename this one, please.").count(), 600);
+            assert_eq!(items_shown(text), 621);
+            assert_eq!(text.matches("Rename this one, please.").count(), 620);
+            assert!(
+                text.contains("[The factory cut this feedback at 1"),
+                "{text}"
+            );
         }
 
         #[test]
