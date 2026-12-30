@@ -97,7 +97,6 @@ fn decided(flow: &Flow) {
             title: Some("Make it faster".into()),
         },
     );
-    flow.rig.moved(&flow.run, State::PrOpen, State::Building);
 }
 
 fn sent_to_resolve(flow: &Flow) {
@@ -251,8 +250,7 @@ mod a_resolved_conflict {
     fn is_said_on_the_pull_request_to_be_carried_and_from_where() {
         let mut flow = reviewed_by(Review::Council);
         let carried = |flow: &Flow| -> Vec<String> {
-            let mut comments = flow.comments();
-            comments.extend(flow.rig.fake.comments(REPO, 8));
+            let mut comments = flow.rig.fake.pr_comments(REPO, 12);
             comments.retain(|body| body.contains("carried from"));
             comments
         };
@@ -319,26 +317,40 @@ mod required_checks {
         }
     }
 
-    #[test]
-    fn that_are_red_send_a_carried_head_back() {
+    fn carried_then_red() -> Flow {
         let mut flow = reviewed_by(Review::Council);
+        resolved(&mut flow, Some(CheckState::Pending));
+        settles(&mut flow);
+        assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
         flow.rig.worker.on_send(Ok(1));
-        resolved(&mut flow, Some(CheckState::Failed));
+        checks(&flow.rig.fake, NEXT, CheckState::Failed);
         let step = settles(&mut flow);
         assert!(
             matches!(step, GateStep::SentBack { .. }),
             "{step:?} {:#?}",
             flow.steps()
         );
+        flow
+    }
+
+    #[test]
+    fn that_are_red_send_a_carried_head_back() {
+        not_open(&carried_then_red());
+    }
+
+    #[test]
+    fn that_are_red_from_the_start_send_the_head_back() {
+        let mut flow = reviewed_by(Review::Council);
+        flow.rig.worker.on_send(Ok(1));
+        resolved(&mut flow, Some(CheckState::Failed));
+        settles(&mut flow);
+        assert!(flow.has("gate-failing 2 checks"), "{:#?}", flow.steps());
         not_open(&flow);
     }
 
     #[test]
     fn that_failed_and_were_answered_with_a_change_get_that_change_reviewed() {
-        let mut flow = reviewed_by(Review::Council);
-        flow.rig.worker.on_send(Ok(1));
-        resolved(&mut flow, Some(CheckState::Failed));
-        assert!(matches!(settles(&mut flow), GateStep::SentBack { .. }));
+        let mut flow = carried_then_red();
         let carried = flow.count("review-carried ");
         compared(&flow, HEAD, THIRD, true);
         compared(&flow, NEXT, THIRD, true);

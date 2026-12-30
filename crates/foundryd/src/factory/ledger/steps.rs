@@ -721,6 +721,11 @@ pub enum Step {
     ReviewPassed {
         k: u32,
     },
+    ReviewCarried {
+        attempt: u32,
+        reviewed: String,
+        head: String,
+    },
     ReviewFacts {
         k: u32,
         head: String,
@@ -1026,6 +1031,11 @@ pub enum Step {
         result: Option<ReadResult>,
     },
     ConflictsAsked,
+    ConflictsRound {
+        n: u32,
+        head: String,
+        base: String,
+    },
     ClaimMoved {
         machine: String,
     },
@@ -1897,6 +1907,18 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
             k: canonical(rest)?,
         }),
+        ("review-carried", Some(rest)) => {
+            let (attempt, reviewed, head) = numbered_commits(rest)?;
+            Some(Step::ReviewCarried {
+                attempt,
+                reviewed,
+                head,
+            })
+        }
+        ("resolve-conflicts-from", Some(rest)) => {
+            let (n, head, base) = numbered_commits(rest)?;
+            Some(Step::ConflictsRound { n, head, base })
+        }
         ("review-facts", Some(rest)) => {
             let mut part = rest.splitn(3, ' ');
             let (k, head, diff) = (part.next()?, part.next()?, part.next()?);
@@ -2417,6 +2439,13 @@ fn commit(text: &str) -> Option<String> {
     is_commit_id(text).then(|| text.to_owned())
 }
 
+fn numbered_commits(rest: &str) -> Option<(u32, String, String)> {
+    let [n, first, second] = rest.split(' ').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    Some((canonical(n)?, commit(first)?, commit(second)?))
+}
+
 fn session(text: &str) -> Option<SessionId> {
     let id = Uuid::parse_str(text).ok()?;
     (id.to_string() == text).then_some(SessionId(id))
@@ -2668,6 +2697,11 @@ impl fmt::Display for Step {
                 }
             }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
+            Step::ReviewCarried {
+                attempt,
+                reviewed,
+                head,
+            } => write!(f, "review-carried {attempt} {reviewed} {head}"),
             Step::ReviewFacts { k, head, diff } => {
                 let json = serde_json::to_string(diff).map_err(|_| fmt::Error)?;
                 write!(f, "review-facts {k} {head} {json}")
@@ -2789,6 +2823,9 @@ impl fmt::Display for Step {
                 }
             }
             Step::ConflictsAsked => f.write_str("resolve-conflicts-asked"),
+            Step::ConflictsRound { n, head, base } => {
+                write!(f, "resolve-conflicts-from {n} {head} {base}")
+            }
             Step::ClaimMoved { machine } => write!(f, "claim-moved {machine}"),
             Step::ClaimMovedGivenUp { machine } => write!(f, "claim-moved-given-up {machine}"),
             Step::LaunchSending => f.write_str("launch-sending"),
@@ -3153,6 +3190,7 @@ mod tests {
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
                 Step::ReviewPassed { .. } => "ReviewPassed",
+                Step::ReviewCarried { .. } => "ReviewCarried",
                 Step::RulingRequested { .. } => "RulingRequested",
                 Step::RulingSaved { .. } => "RulingSaved",
                 Step::RulingUnseen { .. } => "RulingUnseen",
@@ -3194,6 +3232,7 @@ mod tests {
                 Step::ResumeTurnShown { .. } => "ResumeTurnShown",
                 Step::FeedbackRead { .. } => "FeedbackRead",
                 Step::ConflictsAsked => "ConflictsAsked",
+                Step::ConflictsRound { .. } => "ConflictsRound",
                 Step::ClaimMoved { .. } => "ClaimMoved",
                 Step::ClaimMovedGivenUp { .. } => "ClaimMovedGivenUp",
                 Step::LaunchSending => "LaunchSending",
@@ -3286,7 +3325,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 138);
+            assert_eq!(distinct.len(), 140);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3705,6 +3744,11 @@ mod tests {
                     result: Some(ReadResult::Found),
                 },
                 Step::ConflictsAsked,
+                Step::ConflictsRound {
+                    n: 2,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    base: "89abcdef0123456789abcdef0123456789abcdef".into(),
+                },
                 Step::ClaimMoved {
                     machine: machine.into(),
                 },
@@ -3884,6 +3928,11 @@ mod tests {
                     ids: vec!["F1".into(), "F2".into(), "F3".into()],
                 },
                 Step::ReviewPassed { k: 4 },
+                Step::ReviewCarried {
+                    attempt: 2,
+                    reviewed: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    head: "89abcdef0123456789abcdef0123456789abcdef".into(),
+                },
                 Step::BuildSessionEnded,
                 Step::BuildSessionWaiting {
                     generation: 1,
@@ -3992,7 +4041,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 138);
+            assert_eq!(named.len(), 140);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5317,6 +5366,10 @@ pub(crate) mod gate_forms {
             "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 1 0 https://github.com/o/r/pull/7#issuecomment-99 F1",
         ),
         ("ReviewPassed", "review-passed 4"),
+        (
+            "ReviewCarried",
+            "review-carried 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 89abcdef0123456789abcdef0123456789abcdef",
+        ),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -5430,6 +5483,11 @@ pub(crate) mod gate_forms {
         (
             "ReviewSaved",
             "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x ",
+        ),
+        ("ReviewCarried", "review-carried"),
+        (
+            "ReviewCarried",
+            "review-carried 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
         ),
         ("ReviewPassed", "review-passed"),
         ("ReviewPassed", "review-passed 04"),
@@ -6151,6 +6209,7 @@ pub(crate) mod round_forms {
         "ResumeTurnShown",
         "FeedbackRead",
         "ConflictsAsked",
+        "ConflictsRound",
         "ClaimMoved",
         "ClaimMovedGivenUp",
     ];
@@ -6319,6 +6378,10 @@ pub(crate) mod round_forms {
         ("FeedbackRead", "feedback-read 2 59000"),
         ("FeedbackRead", "feedback-read 0 18446744073709551615"),
         ("ConflictsAsked", "resolve-conflicts-asked"),
+        (
+            "ConflictsRound",
+            "resolve-conflicts-from 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 89abcdef0123456789abcdef0123456789abcdef",
+        ),
         (
             "ClaimMoved",
             "claim-moved 6321ff09-b303-4af7-8813-1bad1aa02f83",
@@ -6524,6 +6587,11 @@ pub(crate) mod round_forms {
             "ResumeTurnShown",
             "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 ",
         ),
+        ("ConflictsRound", "resolve-conflicts-from"),
+        (
+            "ConflictsRound",
+            "resolve-conflicts-from 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
         ("ConflictsAsked", "resolve-conflicts-asked "),
         ("ConflictsAsked", "resolve-conflicts-asked x"),
         ("ConflictsAsked", "resolve-conflicts-askedx"),
@@ -6550,8 +6618,8 @@ pub(crate) mod round_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_seventeen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 17);
+    fn every_form_is_tagged_with_one_of_the_eighteen_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 18);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

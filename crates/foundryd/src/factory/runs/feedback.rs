@@ -384,6 +384,29 @@ pub fn conflicts_decided(events: &[RunEvent]) -> Option<usize> {
     })
 }
 
+fn conflicts_round(
+    ctx: &RunContext<'_>,
+    events: &[RunEvent],
+    round: &Round,
+    head: &str,
+    base: &str,
+) -> Result<Option<Step>, RunError> {
+    if round.items != [CONFLICTS_ITEM]
+        || matches!(why_asked(events), Some(QueueSentBack::Checks { .. }))
+    {
+        return Ok(None);
+    }
+    match ctx.tracker()?.branch_tip(ctx.repo(), base) {
+        Ok(tip) => Ok(Some(Step::ConflictsRound {
+            n: round.n,
+            head: head.to_lowercase(),
+            base: tip.to_lowercase(),
+        })),
+        Err(TrackerError::NotFound { .. }) => Ok(None),
+        Err(fault) => Err(fault.into()),
+    }
+}
+
 fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
     let since = conflicts_decided(events).map_or(0, |decided| decided + 1);
     events[since..]
@@ -1552,8 +1575,12 @@ fn read_and_decide(
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };
+    let from = conflicts_round(ctx, events, &round, &pull.head_sha, &pull.base_ref)?;
     ctx.held()?;
     record_decision(ctx, run, &round)?;
+    if let Some(from) = from {
+        note_step(ctx, run, RoundKind::Feedback, &from, "conflicts-round")?;
+    }
     ctx.reads().forget_pull_request(run);
     note_step(
         ctx,
@@ -4612,7 +4639,7 @@ mod tests {
             assert!(world.try_go().is_err());
             assert!(world.decisions().is_empty());
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
-            assert_eq!(world.decisions().len(), 1);
+            assert_eq!(world.decisions().len(), 2, "one round, decided once");
             assert_eq!(records(&world).len(), 1);
         }
 

@@ -96,6 +96,14 @@ pub fn review_line(round: u64, score: &str, comment: &str) -> String {
     }
 }
 
+pub fn carried_line(reviewed: &str, head: &str) -> String {
+    format!(
+        "Review carried from `{}` after a conflict was resolved. No reviewer read `{}`.",
+        short_sha(reviewed),
+        short_sha(head)
+    )
+}
+
 /// The workspace for the `k`-th gate of `run` on commit `sha` of `project`: detached at `sha`
 /// with no branch, its setup `config.provision` then `config.gate`, each stopped after
 /// [`COMMAND_LIMIT`]. `config` is the default branch's, never the worktree's.
