@@ -634,34 +634,42 @@ async fn hello(
         }
     };
     let catching = factory::Catching::new(&asks, speak, factory_versions.get(&machine).copied());
-    let open = Open {
+    let mut open = Open {
         peer: machine,
         speak,
         sent: versions.get(&inner.me).copied().unwrap_or(0),
         factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
         newer_kinds,
     };
-    raise_own_versions(inner, &open).await?;
+    raise_own_versions(inner, &mut open).await?;
     Ok((open, catching))
 }
 
 const UNUSABLE_VERSION: u64 = 1 << 53;
 
-async fn raise_own_versions(inner: &Inner, open: &Open) -> Result<(), String> {
+async fn raise_own_versions(inner: &Inner, open: &mut Open) -> Result<(), String> {
     let peer = open.peer;
-    let usable = |kind: &str, version: u64| {
-        if version < UNUSABLE_VERSION {
-            return version;
+    let mut unusable = [None, None];
+    let mut usable = |kind: usize, version: &mut u64| {
+        if *version >= UNUSABLE_VERSION {
+            unusable[kind] = unusable[kind].max(Some(*version));
+            *version = 0;
         }
-        tracing::warn!(
-            "sync: {peer} says it holds this machine's {kind} up to version {version}, which is too high to use"
-        );
-        0
+        *version
     };
-    let held = open.newer_kinds.map_or(0, |newer| newer.held);
-    let (said, factory_said) = (open.sent, open.factory_sent.max(held));
-    let records = usable("records", said);
-    let factory = usable("factory records", factory_said);
+    let records = usable(0, &mut open.sent);
+    let factory = usable(1, &mut open.factory_sent).max(
+        open.newer_kinds
+            .as_mut()
+            .map_or(0, |newer| usable(1, &mut newer.held)),
+    );
+    for (kind, version) in ["records", "factory records"].into_iter().zip(unusable) {
+        if let Some(version) = version {
+            tracing::warn!(
+                "sync: {peer} says it holds this machine's {kind} up to version {version}, which is too high to use, so this link ignores that number"
+            );
+        }
+    }
     let me = inner.me;
     let raised = on_store(&inner.store, move |store| {
         let left = store.own_left_below(me, records, factory)?;
@@ -671,21 +679,18 @@ async fn raise_own_versions(inner: &Inner, open: &Open) -> Result<(), String> {
     .await;
     match raised {
         Ok(Some((left, factory_left))) => {
-            let named = |version: u64| {
-                if version < UNUSABLE_VERSION {
-                    version.to_string()
-                } else {
-                    "(ignored)".to_owned()
-                }
+            let named = |version: u64, unusable: Option<u64>| match (version, unusable) {
+                (0, Some(_)) => "(ignored)".to_owned(),
+                _ => version.to_string(),
             };
             let mut warning = format!(
                 "sync: {peer} says it holds this machine's records up to version {}, factory records up to {}, and at least one is above what this store wrote; new records now go above them",
-                named(said),
-                named(factory_said),
+                named(records, unusable[0]),
+                named(factory, unusable[1]),
             );
             if left + factory_left > 0 {
                 warning.push_str(&format!(
-                    "; {left} records and {factory_left} factory records already in this store keep lower versions and may not reach {peer} until they are written again"
+                    "; {left} records and {factory_left} factory records already in this store keep lower versions: {peer} may already hold some of them, and gets the others only when they are written again"
                 ));
             }
             tracing::warn!("{warning}");
