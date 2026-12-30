@@ -689,9 +689,7 @@ fn ruled(events: &[RunEvent], pr: u64) -> bool {
         let seen = read_progress(events);
         let here =
             seen.last_pr.as_ref().is_some_and(|pull| pull.pr == pr) || seen.opened.contains(&pr);
-        here && events
-            .iter()
-            .any(|event| !ruling::settled_in(event).is_empty())
+        here && events.iter().any(ruling::settles_a_finding)
     })
 }
 

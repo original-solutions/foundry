@@ -70,7 +70,7 @@ pub struct Asked<'a> {
     pub repo: &'a str,
     pub pr: u64,
     pub run: &'a RunId,
-    pub issue_events: &'a [RunEvent],
+    pub events: &'a [RunEvent],
     pub issue_open: bool,
 }
 
@@ -151,15 +151,15 @@ fn unanswered(what: &str, fault: TrackerError) -> Stopped {
 }
 
 pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'_>) -> Facts {
-    let Asked { repo, pr, run, .. } = *asked;
+    let Asked {
+        repo,
+        pr,
+        run,
+        events,
+        ..
+    } = *asked;
     let config = &project.config;
-    let own: Vec<RunEvent> = asked
-        .issue_events
-        .iter()
-        .filter(|event| event.run == *run)
-        .cloned()
-        .collect();
-    let pass = gating::gate_pass(&own, config.review);
+    let pass = gating::gate_pass(events, config.review);
     let mut fault = None;
     let checks = pass.as_ref().and_then(|pass| {
         let of = Of {
@@ -187,7 +187,7 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
         }),
         head: pull.map(|pull| pull.head_sha),
         issue_closed,
-        round_waiting: feedback::waiting(&own),
+        round_waiting: feedback::waiting(events),
         pass,
         review: config.review,
         checks,

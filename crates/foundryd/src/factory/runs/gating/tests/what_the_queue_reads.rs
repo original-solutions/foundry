@@ -99,7 +99,7 @@ fn councilled() -> Flow {
 fn facts(rig: &Rig, run: &RunId) -> Facts {
     let ctx = rig.ctx();
     let project = project(&*rig.fake, REPO).unwrap();
-    let issue = rig.ledger.issue_events(REPO, run.issue()).unwrap();
+    let events = rig.ledger.read(run).unwrap();
     read(
         &*rig.fake,
         &project,
@@ -109,7 +109,7 @@ fn facts(rig: &Rig, run: &RunId) -> Facts {
             repo: REPO,
             pr: PR,
             run,
-            issue_events: &issue,
+            events: &events,
         },
     )
 }

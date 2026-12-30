@@ -109,12 +109,10 @@ fn rulings_since(events: &[RunEvent], ends: impl Fn(u32) -> bool) -> Vec<ReviewS
     settled
 }
 
-pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {
-    let step = step_text(event).map(|text| Step::parse(&text));
-    let Some((k, settles)) = step.and_then(settled_by) else {
-        return Vec::new();
-    };
-    settles.into_iter().map(|settle| (k, settle.id)).collect()
+pub(super) fn settles_a_finding(event: &RunEvent) -> bool {
+    step_text(event)
+        .and_then(|text| settled_by(Step::parse(&text)))
+        .is_some_and(|(_, settles)| !settles.is_empty())
 }
 
 fn settled_by(step: Step) -> Option<(u32, Vec<ReviewSettle>)> {
