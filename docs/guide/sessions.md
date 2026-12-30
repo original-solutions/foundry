@@ -124,7 +124,7 @@ What is different from a Claude session:
 
 ### Try a failed account again
 
-A Claude key shows **Failed** under **Settings → AI accounts** from the moment you add it until a model turn completes on it on that machine, and again when its vendor refuses it. A Codex account does not show it today: Foundry does not learn that a Codex session's call was refused, so its row does not change and Codex's own message is in the terminal. A Grok account shows **Failed** after a turn that xAI refused the sign-in for, until a turn completes on it or you sign in to it again. A start on a failed account is refused with `<label> has completed no turn on <machine> since it was added or since the vendor refused it. Try again, or check the account with its vendor.`
+A Claude key shows **Failed** under **Settings → AI accounts** from the moment you add it until a model turn completes on it on that machine, and again when its vendor refuses it. A Codex key or endpoint shows it after a council seat on it was refused or found its quota spent, until a turn completes on it on that machine. Foundry does not learn that a call of a Codex session you start yourself was refused, so that changes no row, and Codex's own message is in the terminal. A Grok account shows **Failed** after a turn that xAI refused the sign-in for, until a turn completes on it or you sign in to it again. A start on a failed account is refused with `<label> has completed no turn on <machine> since it was added or since the vendor refused it. Try again, or check the account with its vendor.`
 
 The refusal shows in the **New session** dialog, and for Grok in **New task** too. Press **Try again** there to let that one start through. The account stays **Failed** until a model turn completes on it, so send the session a prompt. If the turn fails too, check the key, its credit and its spending limit with the vendor. For a Grok account, press **Sign in again** on its row. A key cannot be changed in place: [remove the account and add the new key](settings.md#ai-accounts).
 
@@ -323,7 +323,7 @@ If its workspace was archived, Foundry makes the worktree again from the branch.
 
 A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
 
-Council seats run on Claude today, and an ended one cannot be resumed. Foundry also records the conversation of a seat that runs on Codex, so once seats can run there, an ended one is listed like your own sessions and you resume it here. It comes back as a read-only seat.
+An ended council seat that ran on Claude cannot be resumed. An ended seat that ran on Codex is listed like your own sessions, and you resume it here. It comes back as a read-only seat.
 
 ### Archive a workspace
 

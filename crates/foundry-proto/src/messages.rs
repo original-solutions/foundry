@@ -119,7 +119,9 @@ pub const CODEX_BUILDS_SINCE: u16 = 70;
 pub const INSTALL_GROK_SINCE: u16 = 71;
 pub const MULTI_PROVIDER_SEATS_SINCE: u16 = 72;
 pub const REVIEW_SETTLES_SINCE: u16 = 73;
-pub const COUNCIL_LIST_SINCE: u16 = 74;
+pub const CODEX_SEATS_OPEN_SINCE: u16 = 74;
+pub const CLI_UPDATE_SINCE: u16 = 75;
+pub const COUNCIL_LIST_SINCE: u16 = 76;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2340,12 +2342,34 @@ mod review_settles {
 }
 
 #[cfg(test)]
+mod codex_seats_open {
+    use super::*;
+
+    #[test]
+    fn a_seat_set_to_codex_is_newer_than_settles_sent_to_a_review() {
+        assert_eq!(CODEX_SEATS_OPEN_SINCE, REVIEW_SETTLES_SINCE + 1);
+        const { assert!(PROTOCOL >= CODEX_SEATS_OPEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod cli_update {
+    use super::*;
+
+    #[test]
+    fn an_agent_cli_update_is_newer_than_a_seat_set_to_codex() {
+        assert_eq!(CLI_UPDATE_SINCE, CODEX_SEATS_OPEN_SINCE + 1);
+        const { assert!(PROTOCOL >= CLI_UPDATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod council_list {
     use super::*;
 
     #[test]
     fn a_council_of_any_number_of_seats_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_LIST_SINCE, REVIEW_SETTLES_SINCE + 1);
+        assert_eq!(COUNCIL_LIST_SINCE, CLI_UPDATE_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_LIST_SINCE);
     }
 }

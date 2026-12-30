@@ -16757,16 +16757,15 @@ mod council_review_routes {
     }
 
     #[tokio::test]
-    async fn a_council_start_with_a_seat_on_codex_is_refused_and_begins_no_review() {
+    async fn a_council_start_with_a_seat_on_codex_is_taken_and_begins_the_review() {
         let dir = tempfile::tempdir().unwrap();
-        let (api, id) = owned(dir.path());
+        let (api, id) = parked(dir.path());
         let body = council(|body| body["seats"][1]["provider"] = "codex".into());
 
         let (status, said) = answer(&api, Worker::Council(id), body).await;
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
-        assert!(said.contains("This build cannot run Codex yet."), "{said}");
-        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
     }
 
     #[test]

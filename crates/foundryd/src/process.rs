@@ -255,10 +255,18 @@ pub async fn output_within(
     }
 }
 
-async fn kill_all(mut child: tokio::process::Child, group: Option<i32>) {
-    if let Some(group) = group {
-        let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+struct KillGroupOnDrop(Option<i32>);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
     }
+}
+
+async fn kill_all(mut child: tokio::process::Child, group: Option<i32>) {
+    drop(KillGroupOnDrop(group));
     let _ = child.start_kill();
     let _ = child.wait().await;
 }
@@ -291,11 +299,12 @@ pub(crate) async fn exit_code_within(
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "spawn failed")?;
-    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let mut group = KillGroupOnDrop(child.id().and_then(|pid| i32::try_from(pid).ok()));
     let Ok(waited) = tokio::time::timeout(limit, child.wait()).await else {
-        kill_all(child, group).await;
+        kill_all(child, group.0.take()).await;
         return Err("timed out");
     };
+    group.0 = None;
     waited
         .map_err(|_| "wait failed")?
         .code()
@@ -509,6 +518,32 @@ mod tests {
         assert!(gone, "the grandchild outlived kill_group");
         assert!(finished, "the pipe stayed open after kill_group");
         assert_eq!(stdout.join().unwrap(), (b"ok".to_vec(), false));
+    }
+
+    #[tokio::test]
+    async fn a_command_given_up_on_before_it_ends_leaves_no_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4175 &\necho $! > '{}'\nwait",
+            gpid_file.display()
+        ));
+        let waiting =
+            tokio::spawn(
+                async move { exit_code_within(&mut command, Duration::from_secs(60)).await },
+            );
+        let gpid = tokio::task::spawn_blocking(move || pid_in(&gpid_file))
+            .await
+            .unwrap();
+
+        waiting.abort();
+        let given_up_on = waiting.await.unwrap_err().is_cancelled();
+
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(given_up_on);
+        assert!(gone, "the grandchild outlived the command");
     }
 
     #[test]

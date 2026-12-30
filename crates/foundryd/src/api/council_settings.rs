@@ -636,13 +636,39 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_save_that_sets_a_seats_codex_is_refused_and_stores_nothing() {
+        async fn a_save_that_sets_a_seats_codex_is_taken_and_stored() {
             let served = Served::new().await;
             let mut body = whole();
-            body["intent"] =
-                serde_json::json!({ "codex": { "model": "gpt-5.5", "effort": "high" } });
-            let (error, _) = served.refused(body).await;
-            assert_eq!(error, "This build cannot run Codex yet.");
+            body["intent"] = serde_json::json!({
+                "model": "opus",
+                "codex": { "model": "gpt-5.5", "effort": "high" },
+            });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "settings": { "intent": body["intent"] } })
+            );
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings::default().with(CouncilLens::Intent, on_codex())
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_of_a_seats_codex_with_no_model_or_no_effort_is_refused_and_stores_nothing()
+        {
+            let served = Served::new().await;
+            for codex in [
+                serde_json::json!({ "model": "gpt-5.5" }),
+                serde_json::json!({ "effort": "high" }),
+            ] {
+                let mut body = whole();
+                body["intent"] = serde_json::json!({ "codex": codex });
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, "Choose a Codex model and an effort for this seat.");
+                assert_eq!(field, "intent_codex");
+            }
         }
 
         #[test]
@@ -928,8 +954,8 @@ mod tests {
                     "This build cannot run Grok seats yet.",
                 ),
                 (
-                    serde_json::json!({ "provider": "codex", "model": "g", "effort": "high" }),
-                    "This build cannot run Codex yet.",
+                    serde_json::json!({ "provider": "antigravity", "model": "gemini-3.6-flash-high" }),
+                    "This build cannot run Antigravity seats yet.",
                 ),
             ] {
                 let body = serde_json::json!({ "seats": [
@@ -1063,7 +1089,6 @@ mod tests {
                     antigravity(),
                     "This build cannot run Antigravity seats yet.",
                 ),
-                (codex(), "This build cannot run Codex yet."),
             ] {
                 let mut body = whole();
                 body["shipping_risk"] = serde_json::json!({ "agent": agent });
@@ -1071,6 +1096,28 @@ mod tests {
                 assert_eq!(error, message);
                 assert_eq!(field, "shipping_risk_agent");
             }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_puts_a_seat_on_codex_as_its_agent_is_taken_and_stored() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "agent": codex() });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings::default().with(
+                    CouncilLens::ShippingRisk,
+                    CouncilSeat {
+                        codex: Some(AgentModel {
+                            model: "gpt-5.5".into(),
+                            effort: "high".into(),
+                        }),
+                        ..CouncilSeat::default()
+                    }
+                )
+            );
         }
 
         #[test]
