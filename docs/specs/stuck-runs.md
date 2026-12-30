@@ -203,3 +203,5 @@ Each is one issue, filed on 2026-12-24 as `factory:proposed`. Nothing builds unt
 | 3 | B2a (#2232) | Nothing |
 | 4, side by side where they share no file | B7 (#2233), B6 (#2234), B2b (#2235), B8 (#2236) | B2b waits for B2a |
 | Held | B5, then B4 | The A1 trial and Tom's choice for B5, and the trial for B4 |
+
+B8 (#2236) was closed as not planned on 2026-12-24, because the fix belongs to the test suite's own database package and Foundry has nothing to build. B4 and B5 wait for a person's choice and have no issue.
