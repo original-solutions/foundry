@@ -1070,7 +1070,7 @@ async fn merge_base(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response
         .workspaces
         .merge_base(id, &ask.base)
         .await
-        .map_err(|why| ApiError::Rejected(StatusCode::CONFLICT, why))?;
+        .map_err(conflict)?;
     hidden_state(api, merged, "the base merge").await
 }
 

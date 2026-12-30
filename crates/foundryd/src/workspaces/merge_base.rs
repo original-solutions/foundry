@@ -45,9 +45,7 @@ pub enum BaseMerge {
 
 pub(super) fn closed(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or_default();
-    CLOSED
-        .iter()
-        .any(|folder| first.eq_ignore_ascii_case(folder))
+    CLOSED.contains(&first.to_ascii_lowercase().as_str())
 }
 
 enum Halt {
