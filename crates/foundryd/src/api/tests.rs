@@ -217,7 +217,7 @@ impl Daemon {
         // folder on macOS would take most of.
         let data = tempfile::Builder::new()
             .prefix("fa")
-            .tempdir_in("/tmp")
+            .tempdir_in(crate::test_temp::test_temp_root())
             .unwrap();
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
