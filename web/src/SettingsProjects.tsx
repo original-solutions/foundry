@@ -10,7 +10,7 @@ import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { CODEX_OPEN, DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
-import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, FollowsAsk, MergeQueueGate } from "./generated/rest";
+import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, MergeQueueGate } from "./generated/rest";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { codexSent, codexTexts } from "./factoryFields";
 import { readFactory, type Shown } from "./factoryReadout";
@@ -23,6 +23,7 @@ import { projectSpot, readProject } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
+import { FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY, FOLLOWED, followsSent, keyFollows, keyLogins, keyOn, keyPriority, keysOf, planSave, type Followed, type Values } from "./projectSavePlan";
 import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
@@ -34,20 +35,12 @@ import { BranchIcon } from "./SplitTasks";
 import { rightNow } from "./slots";
 import { Switch } from "./Switch";
 
-type Values = Record<string, boolean | string>;
-
-const keyOn = (id: string) => `${id}:on`;
-const keyLogins = (id: string) => `${id}:logins`;
-const keyPriority = (id: string) => `${id}:priority`;
 const keyDirector = (id: string) => `${id}:director`;
 const keyMachines = (id: string) => `${id}:machines`;
 const keyModel = (id: string) => `${id}:model`;
 const keyEffort = (id: string) => `${id}:effort`;
 const FLEET_MODEL = "fleet:model";
 const FLEET_EFFORT = "fleet:effort";
-const FLEET_LOGIN = "fleet:login";
-const FLEET_ON = "fleet:on";
-const FLEET_PRIORITY = "fleet:priority";
 const fleetKeys = [FLEET_MODEL, FLEET_EFFORT, FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY];
 
 const SETTINGS = ["login", "on", "priority", "model", "effort"] as const;
@@ -60,9 +53,6 @@ interface Defaults {
   model: string;
   effort: string;
 }
-type Followed = "login" | "on" | "priority";
-const FOLLOWED: Followed[] = ["login", "on", "priority"];
-const keyFollows = (id: string, setting: Followed) => `${id}:follows_${setting}`;
 const followed = (setting: Setting): setting is Followed => setting === "login" || setting === "on" || setting === "priority";
 const settingKey: Record<Setting, (id: string) => string> = { login: keyLogins, on: keyOn, priority: keyPriority, model: keyModel, effort: keyEffort };
 const fleetKeyOf: Record<Setting, string> = { login: FLEET_LOGIN, on: FLEET_ON, priority: FLEET_PRIORITY, model: FLEET_MODEL, effort: FLEET_EFFORT };
@@ -581,20 +571,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
+    const changedKeys = changes.map((c) => c.key);
+    const plan = planSave(values, changedKeys);
+    const changed = projects.filter((p) => plan.of[p.id]);
     const sent = { ...edits };
     const land = send([...fleetKeys, ...changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)])].filter((key) => key in sent));
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
-    const taking = (p: Project) => FOLLOWED.filter((setting) => isChanged(fleetKeyOf[setting]) && isChanged(keyFollows(p.id, setting)) && values[keyFollows(p.id, setting)] === true);
-    const followsSent = (p: Project, waiting: Followed[]): FollowsAsk => {
-      const named: FollowsAsk = {};
-      for (const setting of FOLLOWED) {
-        if (waiting.includes(setting)) continue;
-        const flag = keyFollows(p.id, setting);
-        if (isChanged(flag) || now[flag] === true) named[setting] = values[flag] === true;
-      }
-      return named;
-    };
     const saveOne = async (p: Project, waiting: Followed[]): Promise<Outcome> => {
       const sentValue = (setting: Followed) => (waiting.includes(setting) ? now : values)[settingKey[setting](p.id)];
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
@@ -622,7 +604,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyModel(p.id)) ? { model: String(values[keyModel(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyEffort(p.id)) ? { effort: String(values[keyEffort(p.id)]) } : {}),
-              ...(seeded && defaultsAccess.editable ? { follows: followsSent(p, waiting) } : {}),
+              ...(seeded && defaultsAccess.editable ? { follows: followsSent(p.id, now, values, changedKeys, waiting) } : {}),
             },
             touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(sentValue("priority")) as Priority) : undefined,
             { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]) },
@@ -655,29 +637,19 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       for (const step of steps) if (!(await step())) break;
       return outcome;
     };
-    const overriding = (p: Project, equalsNew: boolean) =>
-      FOLLOWED.filter((setting) => {
-        const flag = keyFollows(p.id, setting);
-        return isChanged(fleetKeyOf[setting]) && isChanged(flag) && values[flag] === false && (valueOf(p.id, setting) === String(values[fleetKeyOf[setting]])) === equalsNew;
-      });
-    const overrides = (p: Project, equalsNew: boolean) => overriding(p, equalsNew).length > 0;
-    const saveAll = async (these: Project[], waitingOf: (p: Project) => Followed[] = () => []) => Promise.all(these.map(async (p) => ({ p, waiting: waitingOf(p), result: await saveOne(p, waitingOf(p)) })));
-    const before = await saveAll(
-      changed.filter((p) => overrides(p, false)),
-      taking,
-    );
+    const saveAll = async (ids: string[], defaultsSaved: boolean) =>
+      Promise.all(
+        changed
+          .filter((p) => ids.includes(p.id))
+          .map(async (p) => {
+            const waiting = defaultsSaved ? [] : plan.of[p.id].taking;
+            return { p, waiting, result: await saveOne(p, waiting) };
+          }),
+      );
+    const before = await saveAll(plan.beforeDefaults, false);
     const heldUp = before.find(({ result }) => result.refusal && !result.factory);
     const fleetSaved = heldUp ? { landed: {}, refusal: { key: firstDefault(), message: `The defaults were not saved, as ${heldUp.p.name} would have followed them: its override was not saved.` } } : await saveFleet();
-    const onlyTaking = (p: Project) => {
-      const keys = taking(p).flatMap((setting) => [keyFollows(p.id, setting), settingKey[setting](p.id)]);
-      return changes.every((c) => !c.key.startsWith(`${p.id}:`) || keys.includes(c.key));
-    };
-    const after = fleetSaved.refusal
-      ? await saveAll(
-          changed.filter((p) => !overrides(p, false) && !onlyTaking(p)),
-          taking,
-        )
-      : await saveAll(changed.filter((p) => !overrides(p, false) || overrides(p, true) || taking(p).length > 0));
+    const after = await (fleetSaved.refusal ? saveAll(plan.defaultsRefused, false) : saveAll(plan.afterDefaults, true));
     const results = [...before, ...after];
     const refusals: Refusal[] = fleetSaved.refusal ? [fleetSaved.refusal] : [];
     setFleetRefusal(fleetSaved.refusal);
@@ -693,10 +665,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       if (result.factory) {
         kept[p.id] = result.factory;
         Object.assign(landed, flat(p.id, result.factory));
-        for (const setting of waiting) {
-          delete landed[keyFollows(p.id, setting)];
-          delete landed[settingKey[setting](p.id)];
-        }
+        for (const key of keysOf(p.id, waiting)) delete landed[key];
       }
       if (result.host) {
         keptHost[p.id] = result.host;
@@ -706,12 +675,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     for (const { p, result } of after) {
       const first = kept[p.id];
       if (!first || !result.refusal || result.factory || fleetSaved.refusal) continue;
-      const taken = overriding(p, true);
+      const taken = plan.of[p.id].overridesWithTheNew;
       kept[p.id] = { ...first, follows: { ...first.follows!, ...Object.fromEntries(taken.map((setting) => [setting, true])) } };
-      for (const setting of taken) {
-        delete landed[keyFollows(p.id, setting)];
-        delete landed[settingKey[setting](p.id)];
-      }
+      for (const key of keysOf(p.id, taken)) delete landed[key];
     }
     setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
     const prior = answered;

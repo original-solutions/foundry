@@ -11938,6 +11938,38 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_project_with_a_stand_in_login_keeps_both_when_its_first_becomes_the_default() {
+            let two = factory(&["bot", "ops"], true, Priority::Normal, Follows::default());
+            let p = on_github(1, "a");
+            let (_dir, coordinator) = alone_with(std::slice::from_ref(&p));
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(&p, two.clone()),
+                )
+                .await
+                .unwrap();
+            assert!(coordinator.keep_project_defaults().await.unwrap());
+            let seeded = coordinator.held().await.unwrap();
+            assert_eq!(defaults_of(&seeded).unwrap().login, "bot");
+            let other = held_with(
+                &[(p.clone(), two.clone())],
+                defaults("other", true, Priority::Normal),
+            );
+            let to_bot = set_defaults(defaults("bot", true, Priority::Normal));
+            for (why, settings) in [
+                ("seeded", seeded),
+                ("a default change", numbered(&other, &to_bot, id(A))),
+            ] {
+                let kept = factory_of(&settings, &p);
+                assert_eq!(kept.logins, two.logins, "{why}");
+                assert!(!kept.follows.login, "{why}");
+            }
+        }
+
+        #[tokio::test]
         async fn seeding_runs_once() {
             let (_dir, coordinator) = alone_with(&[on_github(1, "a")]);
             assert!(coordinator.keep_project_defaults().await.unwrap());
@@ -13369,6 +13401,35 @@ mod tests {
                         assert_eq!(kept.clone().followed(&now), kept, "{why}");
                         assert_eq!(normalized(&settled, id(A)), None, "{why}");
                     }
+                }
+            }
+        }
+
+        #[test]
+        fn a_turn_on_made_as_the_default_login_went_blank_stays_on_as_the_login_it_had() {
+            let p = on_github(7, "p");
+            let held = held_with(
+                &[(
+                    p.clone(),
+                    factory(&["bot"], false, Priority::Normal, Follows::ALL),
+                )],
+                defaults("bot", false, Priority::Normal),
+            );
+            let only_login = Follows {
+                login: true,
+                ..Follows::default()
+            };
+            let turn_on = edit_of(&p, factory(&["bot"], true, Priority::Normal, only_login));
+            let blank = set_defaults(defaults("", false, Priority::Normal));
+            for (first, second) in [(id(A), id(B)), (id(B), id(A))] {
+                let edited = numbered(&held, &turn_on, first);
+                let changed = numbered(&held, &blank, second);
+                for (mine, theirs) in [(&edited, &changed), (&changed, &edited)] {
+                    let met = with_copy(mine, PROJECT_DEFAULTS_SINCE, theirs.clone());
+                    let settled = normalized(&met, id(A)).unwrap_or(met);
+                    let kept = factory_of(&settled, &p);
+                    assert!(kept.enabled(), "{first:?}: {kept:?}");
+                    assert_eq!(kept.logins, ["bot"], "{first:?}");
                 }
             }
         }

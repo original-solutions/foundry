@@ -293,7 +293,7 @@ Then name the machine's default login:
 foundryd github default <login>
 ```
 
-The default is read once, when a project's factory is turned on while this machine is the acting coordinator. It becomes that project's login. Set it on every machine that can be coordinator.
+This machine's default is read once, when a project's factory is turned on with no login named while this machine is the acting coordinator. It becomes that project's login, unless the project follows a **Default GitHub login** set in **Settings → Projects**: it then takes that one ([Turn a project's factory on](#turn-a-projects-factory-on)). Set the machine's default on every machine that can be coordinator.
 
 A token is kept only on the machine that holds it. One pasted into the Settings page passes through the machine serving the page on its way there. One from **Sign in with GitHub** is made on the machine that keeps it, and does not pass through the machine serving the page. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
