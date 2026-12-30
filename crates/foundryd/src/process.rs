@@ -546,6 +546,84 @@ mod tests {
         assert!(gone, "the grandchild outlived the command");
     }
 
+    #[tokio::test]
+    async fn an_output_read_given_up_on_leaves_no_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4201 &\necho $! > '{}'\nwait",
+            gpid_file.display()
+        ));
+        let waiting =
+            tokio::spawn(async move { output_within(&mut command, Duration::from_secs(60)).await });
+        let gpid = tokio::task::spawn_blocking(move || pid_in(&gpid_file))
+            .await
+            .unwrap();
+
+        waiting.abort();
+        let given_up_on = waiting.await.unwrap_err().is_cancelled();
+
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(given_up_on);
+        assert!(gone, "the grandchild outlived the command");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_cut_short_by_an_outer_limit_leaves_no_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4203 &\necho $! > '{}'\nwait",
+            gpid_file.display()
+        ));
+        let outer = Duration::from_secs(30);
+        let waiting = tokio::spawn(async move {
+            tokio::time::timeout(outer, output_within(&mut command, outer * 2)).await
+        });
+        let gpid = tokio::task::spawn_blocking(move || pid_in(&gpid_file))
+            .await
+            .unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(outer).await;
+        let cut_short = waiting.await.unwrap().is_err();
+
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(cut_short);
+        assert!(gone, "the grandchild outlived the outer limit");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_that_ends_by_itself_leaves_what_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4207 > /dev/null 2>&1 &\necho $! > '{}'\nexit 0",
+            gpid_file.display()
+        ));
+
+        let output = output_within(&mut command, Duration::from_secs(60)).await;
+
+        let gpid = pid_in(&gpid_file);
+        let begun = Instant::now();
+        let mut alive = true;
+        while alive && begun.elapsed() < Duration::from_millis(500) {
+            alive = kill(Pid::from_raw(gpid), None).is_ok();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(
+            matches!(&output, Some(Ok(output)) if output.status.code() == Some(0)),
+            "{output:?}"
+        );
+        assert!(alive, "the group was killed after the command ended");
+    }
+
     #[test]
     fn kill_group_ends_and_reaps_a_running_leader_and_its_grandchild() {
         let dir = tempfile::tempdir().unwrap();
