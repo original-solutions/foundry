@@ -9171,6 +9171,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             &flow.run,
                             &events,
                             crate::factory::messages::BODY_LIMIT,
+                            None,
                         )
                         .unwrap()
                         .and_then(|message| message.body)
@@ -9233,6 +9234,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 &flow.run,
                                 &events,
                                 crate::factory::messages::BODY_LIMIT,
+                                None,
                             )
                             .unwrap();
                             assert!(owed.is_none(), "{state:?}: {owed:?}");
@@ -9289,6 +9291,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 &flow.run,
                                 &events,
                                 crate::factory::messages::BODY_LIMIT,
+                                None,
                             )
                             .unwrap()
                             .and_then(|message| message.body)

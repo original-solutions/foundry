@@ -209,7 +209,7 @@ fn a_resumed_session_owed_a_conflict_starts_after_the_merge_in_its_own_worktree(
         .worker
         .calls()
         .iter()
-        .position(|call| matches!(call, Call::StartSession { .. }))
+        .rposition(|call| matches!(call, Call::StartSession { .. }))
         .unwrap();
     assert!(merges[0].0 <= started, "{merges:?} {started}");
     let first = firsts(&rig).remove(0).1.body.unwrap();

@@ -1066,7 +1066,7 @@ mod posted_findings {
             .pull_request(ctx.repo(), 12)
             .unwrap()
             .expect("the pull request is there");
-        gate.failure_message(&seen, &log, attempt, Kind::Conflict, &pull, None)
+        gate.failure_message(&seen, &log, attempt, Kind::Conflict, &pull, None, None)
             .unwrap()
             .body
             .unwrap()
@@ -1348,6 +1348,7 @@ mod posted_findings {
                     &flow.run,
                     &flow.rig.events(&flow.run),
                     room,
+                    None,
                 )
                 .unwrap()
                 .expect("the failure is owed")

@@ -340,6 +340,7 @@ use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::base_merge::{self, Needed};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
@@ -2577,6 +2578,7 @@ pub(super) fn unsent_failure(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
+    merged: Option<&str>,
 ) -> Result<Option<Message>, RunError> {
     let Some((attempt, owed)) = unsent(events) else {
         return Ok(None);
@@ -2586,7 +2588,7 @@ pub(super) fn unsent_failure(
     {
         return Ok(None);
     }
-    owed_message(ctx, run, events, attempt, owed, None)
+    owed_message(ctx, run, events, attempt, owed, None, merged)
 }
 
 pub(super) fn owed_failure(
@@ -2594,11 +2596,51 @@ pub(super) fn owed_failure(
     run: &RunId,
     events: &[RunEvent],
     room: usize,
+    merged: Option<&str>,
 ) -> Result<Option<Message>, RunError> {
     let Some((_, attempt, owed)) = owed(events) else {
         return Ok(None);
     };
-    owed_message(ctx, run, events, attempt, owed, Some(room))
+    owed_message(ctx, run, events, attempt, owed, Some(room), merged)
+}
+
+pub(super) fn unsent_base_merge(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<Needed>, RunError> {
+    match unsent(events) {
+        Some((attempt, Owed::Failure(kind))) => base_merge_of(ctx, run, events, attempt, kind),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn owed_base_merge(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<Needed>, RunError> {
+    match owed(events) {
+        Some((_, attempt, Owed::Failure(kind))) => base_merge_of(ctx, run, events, attempt, kind),
+        _ => Ok(None),
+    }
+}
+
+fn base_merge_of(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    attempt: u32,
+    kind: Kind,
+) -> Result<Option<Needed>, RunError> {
+    let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
+        return Ok(None);
+    };
+    let (seen, log) = gate.fresh()?;
+    let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), gate.pr)? else {
+        return Ok(None);
+    };
+    Ok(gate.base_to_merge(&seen, &log, attempt, kind, &pull))
 }
 
 fn owed_message(
@@ -2608,6 +2650,7 @@ fn owed_message(
     attempt: u32,
     owed: Owed,
     room: Option<usize>,
+    merged: Option<&str>,
 ) -> Result<Option<Message>, RunError> {
     let kind = match owed {
         Owed::Failure(kind) => kind,
@@ -2623,7 +2666,7 @@ fn owed_message(
         .tracker()?
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
-    gate.failure_message(&seen, &log, attempt, kind, &pull, room)
+    gate.failure_message(&seen, &log, attempt, kind, &pull, room, merged)
         .map(Some)
 }
 

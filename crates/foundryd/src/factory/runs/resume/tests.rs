@@ -7499,7 +7499,7 @@ mod each_run_as_its_own_hosts_login {
     }
 
     fn body(rig: &Rig, run: &RunId, seen: &Seen, branch: Option<&str>) -> String {
-        launch_message(&rig.ctx(), run, &[], seen, branch)
+        launch_message(&rig.ctx(), run, &[], seen, branch, None)
             .unwrap()
             .body
             .unwrap()

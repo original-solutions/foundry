@@ -283,6 +283,7 @@ use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
 use serde::Deserialize;
 
+use super::base_merge::Needed;
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, parse_machine, pending_relaunch,
     read_progress, step_text, text_stop,
@@ -2075,6 +2076,7 @@ fn first_message(
     seen: &Seen,
     round: &Round,
     last: &super::progress::PullRequest,
+    merged: Option<&str>,
 ) -> Message {
     let line = messages::feedback(
         ctx.repo(),
@@ -2086,10 +2088,29 @@ fn first_message(
         BODY_PATH,
     )
     .line;
-    Message {
+    let message = Message {
         line,
         body: Some(round.message.clone()),
+    };
+    match merged {
+        Some(merged) => messages::with_base_merge(message, merged),
+        None => message,
     }
+}
+
+fn base_to_merge(
+    ctx: &RunContext<'_>,
+    round: &Round,
+    last: &super::progress::PullRequest,
+) -> Result<Option<Needed>, RunError> {
+    if !round.items.iter().any(|item| item == CONFLICTS_ITEM) {
+        return Ok(None);
+    }
+    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
+    Ok(pull.map(|pull| Needed {
+        base: pull.base_ref,
+        must_merge: true,
+    }))
 }
 
 /// A round decided and not yet launched: the machine, the label, the earlier workspace's
@@ -2232,7 +2253,8 @@ fn launch_round(
             no_approval: NoApproval::Stuck,
             with_launch: None,
         },
-        || Ok(first_message(ctx, run, seen, round, last)),
+        || base_to_merge(ctx, round, last),
+        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
     )?;
     match step {
         RoundStep::GivenUp => {
@@ -2276,9 +2298,21 @@ fn resend_first(
     let Some(thread) = &seen.thread_id else {
         return Ok(FeedbackStep::None);
     };
-    let step = round::resend(ctx, run, RoundKind::Feedback, round.n, thread, || {
-        Ok(first_message(ctx, run, seen, round, last))
-    })?;
+    let workspace = seen
+        .worktree
+        .as_deref()
+        .or(seen.workspace.as_deref())
+        .map(workspace_id)
+        .transpose()?;
+    let step = round::resend(
+        ctx,
+        run,
+        RoundKind::Feedback,
+        round.n,
+        (thread, workspace),
+        || base_to_merge(ctx, round, last),
+        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
+    )?;
     Ok(match step {
         RoundStep::Resent { session } => FeedbackStep::Resent { session },
         RoundStep::Taken
@@ -5200,7 +5234,7 @@ mod tests {
 
         #[test]
         fn a_round_asked_to_merge_the_base_starts_after_the_merge_in_its_worktree() {
-            let mut world = decided_on("release-7");
+            let world = decided_on("release-7");
             world.rig.worker.on_merge_base(Ok(BaseMerge::InProgress {
                 paths: vec!["src/lib.rs".into()],
             }));
@@ -5236,7 +5270,7 @@ mod tests {
 
         #[test]
         fn a_round_whose_merge_conflicts_in_a_closed_folder_is_stuck_naming_the_file() {
-            let mut world = decided_on("release-7");
+            let world = decided_on("release-7");
             world.rig.worker.on_merge_base(Ok(BaseMerge::Closed {
                 paths: vec![CLOSED.into()],
             }));

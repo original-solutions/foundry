@@ -3248,6 +3248,7 @@ mod cleanup {
                 &flow.run,
                 &flow.rig.events(&flow.run),
                 room,
+                None,
             )
             .unwrap()
             .and_then(|message| message.body)

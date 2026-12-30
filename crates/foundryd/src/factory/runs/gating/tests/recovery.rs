@@ -1689,7 +1689,7 @@ pub(in crate::factory::runs::gating::tests) mod a_failure_owed_to_a_session_that
             );
             assert!(reason.contains("gate attempt 1"), "{reason}");
             assert_eq!(interruptions(&rig, &run), 0);
-            let owed = unsent_failure(&rig.ctx(), &run, &rig.events(&run))
+            let owed = unsent_failure(&rig.ctx(), &run, &rig.events(&run), None)
                 .unwrap()
                 .expect("the failure the stuck run could not send");
             assert!(owed.line.contains(BODY_PATH), "{owed:?}");

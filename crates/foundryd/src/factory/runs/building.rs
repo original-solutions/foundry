@@ -104,6 +104,7 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::activity::{MachineWaits, read_machine_waits};
+use super::base_merge;
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
 use super::redraft::{Redrafted, redraft};
@@ -1137,7 +1138,29 @@ impl Step<'_, '_> {
             }
             Carried::Owed { from, events } => (from, events),
         };
-        let Some(failure) = gating::unsent_failure(self.ctx, &from, &events)? else {
+        let needed = gating::unsent_base_merge(self.ctx, &from, &events)?;
+        let workspace = self
+            .seen
+            .worktree
+            .as_deref()
+            .or(self.seen.workspace.as_deref())
+            .map(workspace_id)
+            .transpose()?;
+        let merged = match workspace {
+            Some(workspace) => match base_merge::merge(self.ctx, workspace, needed.as_ref())? {
+                Ok(merged) => merged,
+                Err(stop) => {
+                    let stop = Stop {
+                        session_text: prepared(message),
+                        ..stop
+                    };
+                    return self.stuck(at, StuckCode::SessionStuck, stop).map(Some);
+                }
+            },
+            None => None,
+        };
+        let Some(failure) = gating::unsent_failure(self.ctx, &from, &events, merged.as_deref())?
+        else {
             return Ok(None);
         };
         let key = resumed::owed_failure_key(turn.turn);

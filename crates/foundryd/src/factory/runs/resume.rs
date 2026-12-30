@@ -1919,6 +1919,7 @@ fn launch_message(
     events: &[RunEvent],
     seen: &Seen,
     branch: Option<&str>,
+    merged: Option<&str>,
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
@@ -1938,10 +1939,12 @@ fn launch_message(
     );
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
-    Ok(match gating::owed_failure(ctx, run, events, room)? {
-        Some(failure) => messages::with_gate_failure(launch, failure),
-        None => launch,
-    })
+    Ok(
+        match gating::owed_failure(ctx, run, events, room, merged)? {
+            Some(failure) => messages::with_gate_failure(launch, failure),
+            None => launch,
+        },
+    )
 }
 
 /// The step an issue that was closed ends the run with, when it was. The sessions ended are
@@ -2315,7 +2318,8 @@ fn owed_resume(
             no_approval: NoApproval::Invalid,
             with_launch: gate_failure_unsent_back(events).map(sent_back),
         },
-        || launch_message(ctx, run, events, seen, branch),
+        || gating::owed_base_merge(ctx, run, events),
+        |merged| launch_message(ctx, run, events, seen, branch, merged),
     )?;
     resume_step(ctx, run, at, k, step)
 }
@@ -2359,9 +2363,24 @@ fn resend_first(
     if interruption.resumes != round.k {
         return skipped(run, "has no resume to carry on");
     }
-    let step = round::resend(ctx, run, RoundKind::Resume, round.k, thread, || {
-        launch_message(ctx, run, events, seen, interruption.branch.as_deref())
-    })?;
+    let step = round::resend(
+        ctx,
+        run,
+        RoundKind::Resume,
+        round.k,
+        (thread, old_workspace(seen)?),
+        || gating::owed_base_merge(ctx, run, events),
+        |merged| {
+            launch_message(
+                ctx,
+                run,
+                events,
+                seen,
+                interruption.branch.as_deref(),
+                merged,
+            )
+        },
+    )?;
     resume_step(ctx, run, at, round.k, step)
 }
 
