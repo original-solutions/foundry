@@ -1675,3 +1675,56 @@ pub trait Commenting: Tracker {
         write::newest_own(self, repo, issue, identity)
     }
 }
+
+#[cfg(test)]
+mod forwards_all_but {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, Tracker, TrackerError};
+
+    struct OwnBranch(FakeGitHub);
+
+    impl OwnBranch {
+        fn hub(&self) -> &FakeGitHub {
+            &self.0
+        }
+    }
+
+    impl Tracker for OwnBranch {
+        super::forward_tracker!(hub => ALL except default_branch, branch_tip);
+        super::forward_tracker!(hub => retry_stuck);
+
+        fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
+            Ok("the wrapper's branch".into())
+        }
+
+        fn branch_tip(&self, _: &str, _: &str) -> Result<String, TrackerError> {
+            Ok("the wrapper's tip".into())
+        }
+    }
+
+    #[test]
+    fn a_wrapper_answers_the_methods_it_names_and_forwards_the_rest() {
+        let fake = FakeGitHub::new("factory", Arc::new(|text: &str| text.to_owned()));
+        fake.set_tip("o/r", "main", "the fake's tip");
+        fake.put_file("o/r", "README.md", "sha", "the fake's file");
+        fake.put_repo_label("o/r", "the fake's label");
+        let wrapper = OwnBranch(fake);
+
+        assert_eq!(
+            wrapper.default_branch("o/r").unwrap(),
+            "the wrapper's branch"
+        );
+        assert_eq!(
+            wrapper.branch_tip("o/r", "main").unwrap(),
+            "the wrapper's tip"
+        );
+        assert_eq!(
+            wrapper.file_at("o/r", "README.md", "sha").unwrap(),
+            "the fake's file"
+        );
+        let labels = wrapper.label_names("o/r").unwrap();
+        assert!(labels.contains(&"the fake's label".to_owned()));
+        assert_eq!(labels, wrapper.hub().label_names("o/r").unwrap());
+    }
+}
