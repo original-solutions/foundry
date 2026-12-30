@@ -218,7 +218,7 @@ Not read: an instructor's edit of the pull request's title or body, or of somebo
 
 Conditions 5 and 6 are decided from `git diff --raw --numstat -M -z <base>...<head>` in the round's hardened repository copy, which the worker returns with the verdicts.
 
-These diff facts are recorded by the round of whichever review the project runs, not only the council's. A council round keeps them in its `council-ended` step. A review-gate round that ends with a verdict keeps them in a `review-facts` step of their own, in the same format and with the same size limit, with the round and the head. On `review: shadow` they are the review-gate round's; the shadow's are not kept. Facts that could not be read, or were too large to keep, leave the reason in their place, and the verdict stands.
+Only a council round records these diff facts, in its `council-ended` step. A review-gate round records none: nothing reads which files its diff touched. On `review: shadow` the shadow's are not kept. Facts that could not be read, or were too large to keep, leave the reason in their place, and the verdict stands. A ledger from an older build may hold `review-facts` steps of review-gate rounds; they are kept as written and read by nothing.
 
 Three outcomes:
 

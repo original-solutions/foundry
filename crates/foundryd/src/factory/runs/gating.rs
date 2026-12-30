@@ -1184,7 +1184,6 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
-    review_facts: BTreeSet<u32>,
     settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
@@ -2068,9 +2067,6 @@ impl Log {
                     },
                 };
                 self.saved.push(saved);
-            }
-            Step::ReviewFacts { k, .. } => {
-                self.review_facts.insert(k);
             }
             Step::ReviewPassed { k } => {
                 self.review_passed.insert(k);

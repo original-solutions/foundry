@@ -3456,9 +3456,8 @@ mod tests {
         }
     }
 
-    mod review_facts {
+    mod diff_facts_of_a_round {
         use super::*;
-        use crate::api::review_round::tests::review_facts::of_a_passed_round;
         use crate::factory::council::{FileFact, diff_facts};
 
         fn many_kinds() -> Repo {
@@ -3512,20 +3511,11 @@ mod tests {
             files(done(read).diff_facts)
         }
 
-        async fn after_review_gate(repo: &Repo) -> Option<Vec<FileFact>> {
-            files(
-                of_a_passed_round(&repo.path, &repo.base, &repo.head)
-                    .await
-                    .diff_facts,
-            )
-        }
-
         #[tokio::test]
-        async fn both_reviews_answer_the_same_files_for_one_branch() {
+        async fn a_round_answers_every_file_its_branch_changed() {
             let repo = many_kinds();
 
             let council = after_a_council(&repo).await;
-            let review_gate = after_review_gate(&repo).await;
 
             let file = "100644";
             assert_eq!(
@@ -3542,7 +3532,6 @@ mod tests {
                     fact(("logo.bin", "logo.bin"), (file, file), 'M', None),
                 ])
             );
-            assert_eq!(review_gate, council);
         }
 
         #[tokio::test]
@@ -3560,7 +3549,6 @@ mod tests {
             git(&tree, &["checkout", "-q", "--detach", &repo.head]);
 
             let council = after_a_council(&repo).await;
-            let review_gate = after_review_gate(&repo).await;
 
             let names: Vec<&str> = council
                 .as_deref()
@@ -3571,11 +3559,10 @@ mod tests {
             assert!(!names.is_empty());
             assert!(!names.contains(&".dw/x"), "{names:?}");
             assert_eq!(council, before);
-            assert_eq!(review_gate, council);
         }
 
         #[tokio::test]
-        async fn a_branch_that_changes_nothing_is_an_empty_list_after_either_review() {
+        async fn a_branch_that_changes_nothing_is_an_empty_list() {
             let mut repo = repo();
             git(
                 &repo.path,
@@ -3585,7 +3572,6 @@ mod tests {
             repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
 
             assert_eq!(after_a_council(&repo).await, Some(Vec::new()));
-            assert_eq!(after_review_gate(&repo).await, Some(Vec::new()));
         }
     }
 

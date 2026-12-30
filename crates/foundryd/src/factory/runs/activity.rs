@@ -383,7 +383,6 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
-        | Step::ReviewFacts { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. }
         | Step::ReviewSettlesSent { .. }

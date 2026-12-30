@@ -47,7 +47,6 @@ pub(in crate::factory::runs) struct CouncilOf {
     pub next_free: u64,
 }
 
-const NO_FACTS_SENT: &str = "the worker sent no diff facts";
 const COUNCIL_NO_CHANGE: &str =
     "the council was asked to review a head it already reviewed with findings still open";
 const COUNCIL_ROUNDS_SPENT: &str =
@@ -1360,9 +1359,6 @@ impl Gate<'_, '_> {
             return could_not("the review session's result file could not be read");
         };
         let code = i32::try_from(file.exit).unwrap_or(i32::MAX);
-        if verdict_on(&file, req).is_some() {
-            self.save_facts(&log, req, done)?;
-        }
         self.record_end(req, &log, &gate::name(self.run, req.k), code, || Ok(text))?;
         let (_, log) = self.fresh()?;
         let Some(ended) = log
@@ -1400,18 +1396,11 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         let workspace = workspace_id(created)?;
-        let Ok(
-            posted @ (ReviewRead {
-                state: ReviewState::Done,
-                posted: None | Some(true),
-                ..
-            }
-            | ReviewRead {
-                state: ReviewState::Running,
-                posted: Some(true),
-                ..
-            }),
-        ) = self.ctx.worker()?.review_state(workspace, &req.sha)
+        let Ok(ReviewRead {
+            state: ReviewState::Done,
+            posted: None | Some(true),
+            ..
+        }) = self.ctx.worker()?.review_state(workspace, &req.sha)
         else {
             return Ok(());
         };
@@ -1440,7 +1429,6 @@ impl Gate<'_, '_> {
                     req.attempt,
                 )?;
             }
-            self.save_facts(log, req, posted)?;
             self.save_round(log, req, saved)?;
         }
         Ok(())
@@ -1776,24 +1764,6 @@ impl Gate<'_, '_> {
                 self.review_stuck(stuck, None, saved.as_ref().map(|saved| (saved, findings)))
             }
         }
-    }
-
-    fn save_facts(&self, log: &Log, req: &Req, done: ReviewRead) -> Result<(), RunError> {
-        if log.review_facts.contains(&req.k) {
-            return Ok(());
-        }
-        let facts = done.diff_facts.ok_or_else(|| {
-            if done.diff_facts_failed.is_empty() {
-                NO_FACTS_SENT.to_owned()
-            } else {
-                done.diff_facts_failed
-            }
-        });
-        self.write(
-            &Step::review_facts(req.k, &req.sha, facts),
-            "review-facts",
-            Some(req.attempt),
-        )
     }
 
     fn save_round(&self, log: &Log, req: &Req, saved: &Saved) -> Result<(), RunError> {

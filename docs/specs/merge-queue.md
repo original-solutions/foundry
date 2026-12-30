@@ -213,7 +213,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 | Document | Change |
 |---|---|
 | A new ADR, amending 0148 | `auto` merges with no person and no council evidence, and names every CN8 condition it drops; the candidate proof stands in for "base is the tip" |
-| [council.md](council.md) | CN8 and CN9 name Q5; CN11's second exit criterion does not apply to a project that uses the queue; CN10's paths do not hold the queue; the diff facts are recorded by the review round of whichever review the project runs, not only the council's |
+| [council.md](council.md) | CN8 and CN9 name Q5; CN11's second exit criterion does not apply to a project that uses the queue; CN10's paths do not hold the queue |
 | [arbiter.md](arbiter.md), Risks | "A `wrong` ruling that is itself wrong": in a project whose queue is on, no person is put in front of it: the re-check, the review and the required checks are |
 | [gate-session.md](gate-session.md), Out | "The factory never merges unasked" gains "except by a project's merge queue" |
 | [unattended-work.md](unattended-work.md), B1 | the same exception |
