@@ -3243,13 +3243,12 @@ mod cleanup {
         assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
         assert!(sends(&flow.rig).is_empty());
         for room in [messages::BODY_LIMIT, 6000] {
-            let owed = crate::factory::runs::gating::owed_failure(
+            let owed = crate::factory::runs::gating::Owing::to_a_resume(
                 &flow.rig.ctx(),
                 &flow.run,
                 &flow.rig.events(&flow.run),
-                room,
-                None,
             )
+            .failure(Some(room), None)
             .unwrap()
             .and_then(|message| message.body)
             .expect("the failure is owed");

@@ -2,6 +2,7 @@ use foundry_proto::ids::WorkspaceId;
 
 use super::{RunContext, RunError, Stop};
 use crate::factory::messages;
+use crate::factory::worker::WorkerError;
 use crate::workspaces::BaseMerge;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +20,9 @@ pub(super) fn merge(
     };
     let answer = match ctx.worker()?.merge_base(workspace, base) {
         Ok(answer) => answer,
+        Err(error @ (WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            return Err(error.into());
+        }
         Err(error) => {
             tracing::warn!(%workspace, "the base was not merged for the session: {error}");
             return Ok(Ok(None));

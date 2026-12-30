@@ -9317,13 +9317,12 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         fleet_with(&mut flow, Some(2), SessionState::Finished, &[1], None, 0.0);
                         assert_eq!(ruled(&flow, STANDS), GateStep::Resuming { attempt: 1 });
                         let events = flow.rig.ledger.read(&flow.run).unwrap();
-                        let owed = crate::factory::runs::gating::owed_failure(
+                        let owed = crate::factory::runs::gating::Owing::to_a_resume(
                             &flow.ruled().ctx(),
                             &flow.run,
                             &events,
-                            crate::factory::messages::BODY_LIMIT,
-                            None,
                         )
+                        .failure(Some(crate::factory::messages::BODY_LIMIT), None)
                         .unwrap()
                         .and_then(|message| message.body)
                         .unwrap_or_default();
@@ -9380,13 +9379,12 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             assert!(has_step(&flow.rig, &flow.run, "turn-read 2"), "{state:?}");
                             let events = flow.rig.ledger.read(&flow.run).unwrap();
                             assert!(!ruling::owns(&events), "{state:?}");
-                            let owed = crate::factory::runs::gating::owed_failure(
+                            let owed = crate::factory::runs::gating::Owing::to_a_resume(
                                 &flow.ruled().ctx(),
                                 &flow.run,
                                 &events,
-                                crate::factory::messages::BODY_LIMIT,
-                                None,
                             )
+                            .failure(Some(crate::factory::messages::BODY_LIMIT), None)
                             .unwrap();
                             assert!(owed.is_none(), "{state:?}: {owed:?}");
                         }
@@ -9437,13 +9435,12 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"), "{state:?}");
                             let events = flow.rig.ledger.read(&flow.run).unwrap();
                             assert!(!ruling::owns(&events), "{state:?}");
-                            let owed = crate::factory::runs::gating::owed_failure(
+                            let owed = crate::factory::runs::gating::Owing::to_a_resume(
                                 &flow.ruled().ctx(),
                                 &flow.run,
                                 &events,
-                                crate::factory::messages::BODY_LIMIT,
-                                None,
                             )
+                            .failure(Some(crate::factory::messages::BODY_LIMIT), None)
                             .unwrap()
                             .and_then(|message| message.body)
                             .unwrap_or_default();

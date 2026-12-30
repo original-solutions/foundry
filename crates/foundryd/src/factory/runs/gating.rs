@@ -2574,100 +2574,109 @@ pub(super) fn went_unsent(events: &[RunEvent]) -> bool {
     unsent(events).is_some()
 }
 
-pub(super) fn unsent_failure(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-    merged: Option<&str>,
-) -> Result<Option<Message>, RunError> {
-    let Some((attempt, owed)) = unsent(events) else {
-        return Ok(None);
-    };
-    if let Some(last) = read_progress(events).last_pr
-        && ctx.tracker()?.pull_request(ctx.repo(), last.pr)?.is_none()
-    {
-        return Ok(None);
+pub(super) struct Owing<'a, 'c> {
+    ctx: &'a RunContext<'c>,
+    run: &'a RunId,
+    events: &'a [RunEvent],
+    owed: Option<(u32, Owed)>,
+    unsent: bool,
+    read: OnceCell<Option<OwedGate<'a, 'c>>>,
+}
+
+struct OwedGate<'a, 'c> {
+    gate: Gate<'a, 'c>,
+    seen: Seen,
+    log: Log,
+    pull: Option<PullRequest>,
+}
+
+impl<'a, 'c> Owing<'a, 'c> {
+    pub(super) fn unsent(ctx: &'a RunContext<'c>, run: &'a RunId, events: &'a [RunEvent]) -> Self {
+        Self {
+            ctx,
+            run,
+            events,
+            owed: unsent(events),
+            unsent: true,
+            read: OnceCell::new(),
+        }
     }
-    owed_message(ctx, run, events, attempt, owed, None, merged)
-}
 
-pub(super) fn owed_failure(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-    room: usize,
-    merged: Option<&str>,
-) -> Result<Option<Message>, RunError> {
-    let Some((_, attempt, owed)) = owed(events) else {
-        return Ok(None);
-    };
-    owed_message(ctx, run, events, attempt, owed, Some(room), merged)
-}
-
-pub(super) fn unsent_base_merge(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-) -> Result<Option<Needed>, RunError> {
-    match unsent(events) {
-        Some((attempt, Owed::Failure(kind))) => base_merge_of(ctx, run, events, attempt, kind),
-        _ => Ok(None),
+    pub(super) fn to_a_resume(
+        ctx: &'a RunContext<'c>,
+        run: &'a RunId,
+        events: &'a [RunEvent],
+    ) -> Self {
+        Self {
+            ctx,
+            run,
+            events,
+            owed: owed(events).map(|(_, attempt, owed)| (attempt, owed)),
+            unsent: false,
+            read: OnceCell::new(),
+        }
     }
-}
 
-pub(super) fn owed_base_merge(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-) -> Result<Option<Needed>, RunError> {
-    match owed(events) {
-        Some((_, attempt, Owed::Failure(kind))) => base_merge_of(ctx, run, events, attempt, kind),
-        _ => Ok(None),
+    pub(super) fn base_merge(&self) -> Result<Option<Needed>, RunError> {
+        let Some((attempt, Owed::Failure(kind))) = self.owed else {
+            return Ok(None);
+        };
+        if kind == Kind::Command {
+            return Ok(None);
+        }
+        Ok(self.read()?.and_then(|read| {
+            let pull = read.pull.as_ref()?;
+            read.gate
+                .base_to_merge(&read.seen, &read.log, attempt, kind, pull)
+        }))
     }
-}
 
-fn base_merge_of(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-    attempt: u32,
-    kind: Kind,
-) -> Result<Option<Needed>, RunError> {
-    let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
-        return Ok(None);
-    };
-    let (seen, log) = gate.fresh()?;
-    let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), gate.pr)? else {
-        return Ok(None);
-    };
-    Ok(gate.base_to_merge(&seen, &log, attempt, kind, &pull))
-}
+    pub(super) fn failure(
+        &self,
+        room: Option<usize>,
+        merged: Option<&str>,
+    ) -> Result<Option<Message>, RunError> {
+        let Some((attempt, owed)) = self.owed else {
+            return Ok(None);
+        };
+        if self.unsent && self.read()?.is_some_and(|read| read.pull.is_none()) {
+            return Ok(None);
+        }
+        let kind = match owed {
+            Owed::Failure(kind) => kind,
+            Owed::Ruling(k) => return ruling::ruled_message(self.ctx, self.run, self.events, k),
+        };
+        let Some(read) = self.read()? else {
+            return Err(RunError::Invalid(format!(
+                "run {} owes the failure of gate attempt {attempt} with no session or pull request on record",
+                self.run
+            )));
+        };
+        let pull = read.pull.as_ref().ok_or_else(gone)?;
+        read.gate
+            .failure_message(&read.seen, &read.log, attempt, kind, pull, room, merged)
+            .map(Some)
+    }
 
-fn owed_message(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-    attempt: u32,
-    owed: Owed,
-    room: Option<usize>,
-    merged: Option<&str>,
-) -> Result<Option<Message>, RunError> {
-    let kind = match owed {
-        Owed::Failure(kind) => kind,
-        Owed::Ruling(k) => return ruling::ruled_message(ctx, run, events, k),
-    };
-    let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
-        return Err(RunError::Invalid(format!(
-            "run {run} owes the failure of gate attempt {attempt} with no session or pull request on record"
-        )));
-    };
-    let (seen, log) = gate.fresh()?;
-    let pull = ctx
-        .tracker()?
-        .pull_request(ctx.repo(), gate.pr)?
-        .ok_or_else(gone)?;
-    gate.failure_message(&seen, &log, attempt, kind, &pull, room, merged)
-        .map(Some)
+    fn read(&self) -> Result<Option<&OwedGate<'a, 'c>>, RunError> {
+        if let Some(read) = self.read.get() {
+            return Ok(read.as_ref());
+        }
+        let read = match Gate::of_the_ledger(self.ctx, self.run, &read_progress(self.events))? {
+            Some(gate) => {
+                let (seen, log) = gate.fresh()?;
+                let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), gate.pr)?;
+                Some(OwedGate {
+                    gate,
+                    seen,
+                    log,
+                    pull,
+                })
+            }
+            None => None,
+        };
+        Ok(self.read.get_or_init(|| read).as_ref())
+    }
 }
 
 /// Whether the session is at work, so that nothing is gated or read of it yet. A session that

@@ -1343,13 +1343,12 @@ mod posted_findings {
                 &format!("gate-failing 1 {kind}")
             ));
             let owed = |room: usize| {
-                crate::factory::runs::gating::owed_failure(
+                crate::factory::runs::gating::Owing::to_a_resume(
                     &flow.rig.ctx(),
                     &flow.run,
                     &flow.rig.events(&flow.run),
-                    room,
-                    None,
                 )
+                .failure(Some(room), None)
                 .unwrap()
                 .expect("the failure is owed")
                 .body

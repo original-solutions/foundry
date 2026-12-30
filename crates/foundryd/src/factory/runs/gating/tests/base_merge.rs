@@ -149,7 +149,7 @@ fn a_run_goes_on_as_before_when_nothing_was_merged() {
         || Ok(BaseMerge::NotNeeded),
         || Ok(BaseMerge::LeftAlone),
         || Ok(BaseMerge::Unknown),
-        || Err(WorkerError::Unreachable("no route".into())),
+        || Err(WorkerError::Failed("no such call".into())),
     ];
     for answer in answers {
         let (rig, _run, step) = conflicting(answer());
@@ -166,6 +166,38 @@ fn a_run_goes_on_as_before_when_nothing_was_merged() {
     }
 }
 
+fn lost_links() -> [WorkerError; 2] {
+    [
+        WorkerError::Unreachable("the link was lost".into()),
+        WorkerError::NotRouted("the link was lost".into()),
+    ]
+}
+
+#[test]
+fn a_merge_whose_answer_was_lost_is_asked_for_again_before_the_session_is_told() {
+    for lost in lost_links() {
+        let (rig, run, hub) = built();
+        hub.set_mergeable("CONFLICTING");
+        rig.worker.on_merge_base(Err(lost.clone()));
+        let error = try_go(&rig, &run).unwrap_err();
+        assert!(
+            matches!(&error, RunError::Worker(error) if *error == lost),
+            "{error:?}"
+        );
+        assert_eq!(sends(&rig), vec![]);
+        assert!(!rig.finished(&run));
+
+        rig.worker.on_merge_base(Ok(merged()));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(rig.worker.base_merges().len(), 2);
+        let told = told(&rig);
+        assert!(
+            told.contains("The factory has already merged origin/main into this branch"),
+            "{told}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_gate_command_merges_nothing() {
     let (mut rig, run, _hub) = built();
@@ -177,6 +209,13 @@ fn a_failed_gate_command_merges_nothing() {
 }
 
 fn owed_a_conflict(answer: BaseMerge) -> (Rig, RunId, ResumeStep) {
+    let (rig, run, _hub) = placed_owing_a_conflict();
+    rig.worker.on_merge_base(Ok(answer));
+    let step = resume::advance(&rig.ctx(), &run).unwrap();
+    (rig, run, step)
+}
+
+fn placed_owing_a_conflict() -> (Rig, RunId, Arc<Hub>) {
     let (mut rig, run, hub) = built();
     hub.set_mergeable("CONFLICTING");
     show(&mut rig, &run, SessionState::Finished, 1, &[]);
@@ -184,9 +223,45 @@ fn owed_a_conflict(answer: BaseMerge) -> (Rig, RunId, ResumeStep) {
     assert_eq!(rig.worker.base_merges(), vec![]);
     placed(&mut rig, &run);
     assert_eq!(rig.worker.base_merges(), vec![]);
-    rig.worker.on_merge_base(Ok(answer));
+    (rig, run, hub)
+}
+
+#[test]
+fn a_resumed_session_is_not_started_until_the_merge_it_owes_is_answered() {
+    for lost in lost_links() {
+        let (rig, run, _hub) = placed_owing_a_conflict();
+        rig.worker.on_merge_base(Err(lost.clone()));
+        let error = resume::advance(&rig.ctx(), &run).unwrap_err();
+        assert!(
+            matches!(&error, RunError::Worker(error) if *error == lost),
+            "{error:?}"
+        );
+        assert_eq!(firsts(&rig), []);
+        assert!(!rig.finished(&run));
+
+        rig.worker.on_merge_base(Ok(merged()));
+        let step = resume::advance(&rig.ctx(), &run).unwrap();
+        assert!(matches!(step, ResumeStep::Started { .. }), "{step:?}");
+        let first = firsts(&rig).remove(0).1.body.unwrap();
+        assert!(
+            first.contains("The factory has already merged origin/main into this branch"),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_session_owed_a_failure_reads_its_pull_request_once() {
+    let (rig, run, hub) = placed_owing_a_conflict();
+    let before = hub.reads().len();
     let step = resume::advance(&rig.ctx(), &run).unwrap();
-    (rig, run, step)
+    assert!(matches!(step, ResumeStep::Started { .. }), "{step:?}");
+    let reads = hub.reads()[before..].to_vec();
+    assert_eq!(
+        reads.iter().filter(|read| read.contains("pr view")).count(),
+        1,
+        "{reads:#?}"
+    );
 }
 
 #[test]

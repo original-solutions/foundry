@@ -1919,6 +1919,7 @@ fn launch_message(
     events: &[RunEvent],
     seen: &Seen,
     branch: Option<&str>,
+    owing: &gating::Owing<'_, '_>,
     merged: Option<&str>,
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
@@ -1939,12 +1940,10 @@ fn launch_message(
     );
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
-    Ok(
-        match gating::owed_failure(ctx, run, events, room, merged)? {
-            Some(failure) => messages::with_gate_failure(launch, failure),
-            None => launch,
-        },
-    )
+    Ok(match owing.failure(Some(room), merged)? {
+        Some(failure) => messages::with_gate_failure(launch, failure),
+        None => launch,
+    })
 }
 
 /// The step an issue that was closed ends the run with, when it was. The sessions ended are
@@ -2299,6 +2298,7 @@ fn owed_resume(
         }
         (None, None) => return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k })),
     };
+    let owing = gating::Owing::to_a_resume(ctx, run, events);
     let step = round::carry_on(
         ctx,
         run,
@@ -2318,8 +2318,8 @@ fn owed_resume(
             no_approval: NoApproval::Invalid,
             with_launch: gate_failure_unsent_back(events).map(sent_back),
         },
-        || gating::owed_base_merge(ctx, run, events),
-        |merged| launch_message(ctx, run, events, seen, branch, merged),
+        || owing.base_merge(),
+        |merged| launch_message(ctx, run, events, seen, branch, &owing, merged),
     )?;
     resume_step(ctx, run, at, k, step)
 }
@@ -2363,13 +2363,14 @@ fn resend_first(
     if interruption.resumes != round.k {
         return skipped(run, "has no resume to carry on");
     }
+    let owing = gating::Owing::to_a_resume(ctx, run, events);
     let step = round::resend(
         ctx,
         run,
         RoundKind::Resume,
         round.k,
         (thread, old_workspace(seen)?),
-        || gating::owed_base_merge(ctx, run, events),
+        || owing.base_merge(),
         |merged| {
             launch_message(
                 ctx,
@@ -2377,6 +2378,7 @@ fn resend_first(
                 events,
                 seen,
                 interruption.branch.as_deref(),
+                &owing,
                 merged,
             )
         },

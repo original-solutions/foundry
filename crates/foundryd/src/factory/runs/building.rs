@@ -1138,7 +1138,8 @@ impl Step<'_, '_> {
             }
             Carried::Owed { from, events } => (from, events),
         };
-        let needed = gating::unsent_base_merge(self.ctx, &from, &events)?;
+        let owing = gating::Owing::unsent(self.ctx, &from, &events);
+        let needed = owing.base_merge()?;
         let workspace = self
             .seen
             .worktree
@@ -1159,8 +1160,7 @@ impl Step<'_, '_> {
             },
             None => None,
         };
-        let Some(failure) = gating::unsent_failure(self.ctx, &from, &events, merged.as_deref())?
-        else {
+        let Some(failure) = owing.failure(None, merged.as_deref())? else {
             return Ok(None);
         };
         let key = resumed::owed_failure_key(turn.turn);
