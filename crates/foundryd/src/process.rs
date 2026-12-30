@@ -601,6 +601,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_output_read_at_its_own_limit_ends_the_group_and_reaps_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "echo $$ > '{}'\nsleep 61.4209 &\necho $! > '{}'\nwait",
+            pid_file.display(),
+            gpid_file.display()
+        ));
+        let limit = Duration::from_secs(30);
+        let waiting = tokio::spawn(async move { output_within(&mut command, limit).await });
+        let (leader, gpid) =
+            tokio::task::spawn_blocking(move || (pid_in(&pid_file), pid_in(&gpid_file)))
+                .await
+                .unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(limit).await;
+        let output = waiting.await.unwrap();
+
+        let reaped = kill(Pid::from_raw(leader), None).is_err();
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(output.is_none(), "{output:?}");
+        assert!(reaped, "the command was not reaped");
+        assert!(gone, "the grandchild outlived the limit");
+    }
+
+    #[tokio::test]
     async fn an_output_read_that_ends_by_itself_leaves_what_the_command_started() {
         let dir = tempfile::tempdir().unwrap();
         let gpid_file = dir.path().join("gpid");
