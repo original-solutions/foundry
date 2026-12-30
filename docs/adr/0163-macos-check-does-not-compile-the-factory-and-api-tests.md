@@ -25,7 +25,7 @@ Status: accepted, 2026-12-26
 
 ## Consequences
 
-- Nothing fails when a new test module in the two folders lacks the second line. `macos-check` compiles it, runs none of it, and takes longer.
+- `each_test_module_in_api_and_factory_is_left_out` fails when a new test module in the two folders lacks the second line, with two exemptions: `factory::ledger::testing` and `factory::vims::rules::testing`. Without that line, `macos-check` compiles the module, runs none of it, and takes longer.
 - A `factory` or `api` module that gains macOS-only code and joins `MACOS_MODULES` loses the attribute from its whole folder first, because `MACOS_MODULES` names top-level modules. The tests fail until it does.
 
 ## Code
