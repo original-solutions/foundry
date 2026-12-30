@@ -228,13 +228,13 @@ describe("flow page", () => {
 describe("flow top bar marks", () => {
   const facts = { version: "0.9.0", update_refused: null };
 
-  async function showBar(machines: MachineView[]) {
+  async function showBar(machines: MachineView[], held: Record<string, MachineHeld> = {}) {
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
           <Bar />
         </Shell.Provider>,
-        { machines },
+        { machines, state: { ...emptyState, synced: true, held } },
       ),
       "/",
     );
@@ -251,6 +251,32 @@ describe("flow top bar marks", () => {
     await showBar([machine(ME, "studio", { sample: { ...facts, update_ready: null } })]);
     expect(screen.getByRole("link", { name: "Machines" })).toBeDefined();
     expect(screen.getByRole("link", { name: "Settings" })).toBeDefined();
+  });
+
+  describe("a waiting agent CLI update", () => {
+    const waiting: MachineHeld = { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] };
+
+    it("marks Settings and leads to the machines' settings", async () => {
+      await showBar([machine(ME, "studio")], { [ME]: waiting });
+      const link = screen.getByRole("link", { name: "Settings, CLI update waiting" });
+      expect(link.getAttribute("href")).toBe("/settings/machines");
+      expect(link.querySelector("[aria-hidden='true'].rounded-full")).not.toBeNull();
+    });
+
+    it("keeps the release's words when a release waits too", async () => {
+      await showBar([machine(ME, "studio", { sample: { ...facts, update_ready: "v0.9.1" } })], { [ME]: waiting });
+      expect(screen.getByRole("link", { name: "Settings, release waiting" })).toBeDefined();
+    });
+
+    it.each([
+      ["an offline", { status: "offline" as const }],
+      ["a removed", { listed: false }],
+    ])("lights no dot for %s machine", async (_, extra) => {
+      await showBar([machine(ME, "studio", extra)], { [ME]: waiting });
+      const link = screen.getByRole("link", { name: "Settings" });
+      expect(link.getAttribute("href")).toBe("/settings");
+      expect(link.querySelector("[aria-hidden='true'].rounded-full")).toBeNull();
+    });
   });
 });
 

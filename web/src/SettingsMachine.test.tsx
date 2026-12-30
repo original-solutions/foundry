@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
@@ -7,6 +7,7 @@ import { emptyState, fleet } from "./fleet";
 import { MACHINE_PAUSE_SINCE, NO_MAX_LOAD_PER_CORE } from "./generated/limits";
 import { SettingsMachine } from "./SettingsMachine";
 import { settingsToFind } from "./settingSpots";
+import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
@@ -14,6 +15,7 @@ import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 afterEach(() => {
   vi.unstubAllGlobals();
   forgetInstalls();
+  forgetCliUpdates();
 });
 
 const limited = settings({
@@ -1216,6 +1218,52 @@ describe("machine pause", () => {
       await behind(MACHINE_PAUSE_SINCE);
       expect(taking().disabled).toBe(false);
       expect(screen.queryByText(reason)).toBeNull();
+    });
+  });
+
+  describe("the agent CLI updates", () => {
+    const waiting: MachineHeld = { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] };
+    const update = () => screen.getByRole("region", { name: "Update" });
+    const release = [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })];
+
+    it("shows the Update section for a waiting CLI update alone, with this machine's rows and no release part", async () => {
+      const calls = mockFetch(new Response(null, { status: 202 }));
+      await show(OTHER, { held: { [OTHER]: waiting, [ME]: waiting } });
+      expect(within(update()).getAllByRole("listitem").map((r) => r.getAttribute("aria-label"))).toEqual(["laptop Codex"]);
+      expect(update().textContent).toContain("0.179.0 → 0.180.0");
+      expect(within(update()).queryByRole("button", { name: "Install" })).toBeNull();
+      expect(update().textContent).not.toContain("is ready");
+      fireEvent.click(within(update()).getByRole("button", { name: "Update Codex" }));
+      await waitFor(() => expect(update().textContent).toContain("Updating…"));
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/cli-update`, method: "POST", body: { provider: "codex" } }]);
+    });
+
+    it("shows both when a release waits too", async () => {
+      await show(OTHER, { records: release, held: { [OTHER]: waiting } });
+      expect(update().textContent).toContain("v0.9.1 is ready");
+      expect(within(update()).getByRole("button", { name: "Install" })).toBeDefined();
+      expect(within(update()).getByRole("button", { name: "Update Codex" })).toBeDefined();
+    });
+
+    it("shows the release alone, with no list, for a record written before the field", async () => {
+      await show(OTHER, { records: release, held: { [OTHER]: { ...waiting, cli_updates: undefined } } });
+      expect(within(update()).getByRole("button", { name: "Install" })).toBeDefined();
+      expect(within(update()).queryByRole("list")).toBeNull();
+    });
+
+    it("shows no section when neither waits, nor for a removed machine", async () => {
+      await show(OTHER, { held: { [ME]: waiting } });
+      expect(screen.queryByRole("region", { name: "Update" })).toBeNull();
+      cleanup();
+      await show(OTHER, { given: { ...limited, machines: limited.machines.filter((m) => m.id !== OTHER) }, held: { [OTHER]: waiting } });
+      expect(screen.getByRole("heading", { name: "laptop" })).toBeDefined();
+      expect(screen.queryByRole("region", { name: "Update" })).toBeNull();
+    });
+
+    it("reads Offline, with a button that cannot be pressed, for an offline machine", async () => {
+      await show(OTHER, { online: [ME], held: { [OTHER]: waiting } });
+      expect(within(update()).getByRole("listitem", { name: "laptop Codex" }).textContent).toContain("Offline");
+      expect(within(update()).getByRole<HTMLButtonElement>("button", { name: "Update Codex" }).disabled).toBe(true);
     });
   });
 });

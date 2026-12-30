@@ -233,6 +233,24 @@ describe("navEntries", () => {
     expect(entry("machines", { machines: [ready] }).machines?.[0].chip).toBe("update ready");
   });
 
+  describe("a waiting agent CLI update", () => {
+    const blank: MachineHeld = { logins: [], skill: true, default: null, gateway: null, vims: null };
+    const waiting: MachineHeld = { ...blank, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] };
+    const pick = (m: MachineView, held: MachineHeld) => entry("machines", { machines: [m], held: { [m.id]: held } }).machines?.[0].chip;
+
+    it("chips the machine update ready, ahead of coordinator and behind offline and paused", () => {
+      expect(pick(machine("m1"), waiting)).toBe("update ready");
+      expect(pick(machine("m1", { acting: true }), waiting)).toBe("update ready");
+      expect(pick(machine("m1", { status: "offline" }), waiting)).toBe("offline");
+      expect(pick(machine("m1", { paused: true }), waiting)).toBe("paused");
+    });
+
+    it("puts no chip on a machine with nothing waiting, nor on a removed one", () => {
+      expect(pick(machine("m1"), blank)).toBeUndefined();
+      expect(pick(machine("m1", { listed: false }), waiting)).toBeUndefined();
+    });
+  });
+
   describe("machine pause", () => {
     it("chips a paused machine paused, and one whose Max sessions is 0", () => {
       const machines = [machine("m1", { paused: true }), machine("m2", { limits: { max_sessions: 0, max_load_per_core: 2, min_free_disk: 1 } })];
