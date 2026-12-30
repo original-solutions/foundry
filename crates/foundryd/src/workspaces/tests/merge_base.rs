@@ -22,7 +22,17 @@ impl Merging {
         let mut files = vec![(SKILL, "one\n"), ("src/a.txt", "a\n")];
         files.extend_from_slice(more);
         let remote = s.project(&files);
-        let (id, worktree) = s.p1_workspace(&remote, BRANCH).await;
+        let (id, by_branch) = s.p1_workspace(&remote, BRANCH).await;
+        let worktree = s.workspaces.inner.id_folder(remote.project, id);
+        git(
+            &by_branch,
+            &[
+                "worktree",
+                "move",
+                by_branch.to_str().unwrap(),
+                worktree.to_str().unwrap(),
+            ],
+        );
         s.workspaces
             .inner
             .factory
@@ -161,7 +171,7 @@ async fn a_merge_that_applies_cleanly_is_committed_on_both_parents() {
 #[tokio::test]
 async fn the_merge_is_committed_as_the_projects_factory_login() {
     let secrets = Arc::new(MemorySecrets::default());
-    secrets.set("github/octocat", "a-token").unwrap();
+    secrets.set("github:octocat", "a-token").unwrap();
     let m = Merging::on(Setup::with_secrets(secrets), &[]).await;
     m.s.factory_on(m.remote.project, "octocat");
     m.base(&[(SKILL, "two\n")]);
@@ -441,7 +451,7 @@ async fn no_hook_filter_or_merge_driver_of_the_worktree_runs() {
     let clean = m.gitdir().join("config.worktree");
     std::fs::write(
         &clean,
-        format!("[filter \"evil\"]\n\tsmudge = {evil}\n[merge \"evil\"]\n\tdriver = {evil}\n"),
+        format!("[core]\n\tbare = false\n[filter \"evil\"]\n\tsmudge = {evil}\n[merge \"evil\"]\n\tdriver = {evil}\n"),
     )
     .unwrap();
     let _ = std::fs::remove_file(&ran);
@@ -466,6 +476,7 @@ async fn no_hook_filter_or_merge_driver_of_the_worktree_runs() {
     );
 
     git(&m.worktree, &["reset", "-q", "--hard", head.trim()]);
+    git(&m.worktree, &["fetch", "-q", "origin"]);
     git(
         &m.worktree,
         &["merge", "-q", "--no-edit", "--no-gpg-sign", "origin/main"],

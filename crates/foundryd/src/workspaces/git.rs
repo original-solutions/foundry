@@ -749,7 +749,7 @@ fn collect_loose_refs(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Strin
     Some(())
 }
 
-fn read_worktree_gitdir(folder: &Path) -> Option<PathBuf> {
+pub(super) fn read_worktree_gitdir(folder: &Path) -> Option<PathBuf> {
     let dot_git = std::fs::read_to_string(folder.join(".git")).ok()?;
     let gitdir_str = dot_git.trim().strip_prefix("gitdir:")?.trim();
     let p = Path::new(gitdir_str);
