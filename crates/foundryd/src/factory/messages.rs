@@ -1743,7 +1743,7 @@ mod tests {
         }
 
         fn paragraph(sent: &Sent) -> String {
-            director_paragraph("acme/w", 7, &stopped(), sent, TEXT)
+            director_paragraph(&stopped(), sent, TEXT)
         }
 
         #[test]
@@ -1784,8 +1784,6 @@ mod tests {
         fn an_edited_send_gives_the_persons_text_in_the_fence_after_the_edited_line() {
             let edited = "Use the first option, not the second.";
             let text = director_paragraph(
-                "acme/w",
-                7,
                 &stopped(),
                 &Sent::EditedByPerson {
                     machine: "foundry-w2",
@@ -1806,16 +1804,10 @@ mod tests {
         #[test]
         fn caps_the_text_like_an_instructor_s_comment() {
             let long = "a".repeat(INSTRUCTION_LIMIT + 5);
-            let text = director_paragraph(
-                "acme/w",
-                7,
-                &stopped(),
-                &Sent::Person { machine: "w2" },
-                &long,
-            );
+            let text = director_paragraph(&stopped(), &Sent::Person { machine: "w2" }, &long);
             assert!(
                 text.contains(&format!(
-                    "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters. Read the full text with: gh issue view 7 --repo acme/w --comments]",
+                    "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters.]",
                     "a".repeat(INSTRUCTION_LIMIT)
                 )),
                 "{}",
@@ -3364,7 +3356,7 @@ mod tests {
         const EDIT_HEAD: &str = "The body of rawphp/softfac#11 was edited by tom. Go back to your Contract step and work from the new body:\n\n";
 
         fn comment(body: &str) -> String {
-            comment_text(REPO, 11, "tom", body)
+            comment_text(REPO, 11, "5160447709", "tom", body)
         }
 
         fn edit(body: &str) -> String {
@@ -3377,6 +3369,7 @@ mod tests {
                 comment_text(
                     "rawphp/softfac",
                     11,
+                    "5160447709",
                     "tomkaczocha",
                     "Use serde here.\nThanks."
                 ),
@@ -3413,33 +3406,40 @@ mod tests {
 
         #[test]
         fn over_20000_characters_ends_with_a_line_that_says_where_to_read_the_rest() {
-            let cut = "[The factory cut this text at 20000 characters. Read the full text with: gh issue view 11 --repo rawphp/softfac --comments]";
+            let comment_cut = "[The factory cut this text at 20000 characters. Read the full text with: gh api repos/rawphp/softfac/issues/comments/5160447709 --jq .body]";
+            let edit_cut = "[The factory cut this text at 20000 characters. Read the full text with: gh issue view 11 --repo rawphp/softfac --json body --jq .body]";
             let long = "a".repeat(25_000);
-            assert!(comment(&long).ends_with(&format!("\n\n{}\n{cut}", "a".repeat(20_000))));
+            assert!(
+                comment(&long).ends_with(&format!("\n\n{}\n{comment_cut}", "a".repeat(20_000)))
+            );
             let exact = "b".repeat(20_000);
             assert!(comment(&exact).ends_with(&format!("\n\n{exact}")));
             assert!(!comment(&exact).contains("factory cut"));
             // Characters are counted as code points, not UTF-16 units.
             assert!(
-                edit(&"é".repeat(20_001)).ends_with(&format!("\n\n{}\n{cut}", "é".repeat(20_000)))
+                edit(&"é".repeat(20_001))
+                    .ends_with(&format!("\n\n{}\n{edit_cut}", "é".repeat(20_000)))
             );
             assert!(
                 edit(&"😀".repeat(20_001))
-                    .ends_with(&format!("\n\n{}\n{cut}", "😀".repeat(20_000)))
+                    .ends_with(&format!("\n\n{}\n{edit_cut}", "😀".repeat(20_000)))
             );
             assert!(!edit(&"😀".repeat(20_000)).contains("factory cut"));
             // Another repo and issue name themselves.
-            assert!(comment_text("acme/widgets", 7, "tom", &long).ends_with(
-                "\n[The factory cut this text at 20000 characters. Read the full text with: gh issue view 7 --repo acme/widgets --comments]"
+            assert!(comment_text("acme/widgets", 7, "42", "tom", &long).ends_with(
+                "\n[The factory cut this text at 20000 characters. Read the full text with: gh api repos/acme/widgets/issues/comments/42 --jq .body]"
             ));
         }
 
         #[test]
         fn cleans_a_login_to_one_line_and_cuts_it_at_100_characters_in_both_messages() {
             type Build = fn(&str, u64, &str, &str) -> String;
+            fn forwarded(repo: &str, issue: u64, author: &str, body: &str) -> String {
+                comment_text(repo, issue, "5160447709", author, body)
+            }
             let messages: [(Build, &str, &str); 2] = [
                 (
-                    comment_text,
+                    forwarded,
                     "Forwarded instructor comment on rawphp/softfac#11 from ",
                     ". Apply it at your next step boundary.",
                 ),
@@ -4168,7 +4168,7 @@ mod tests {
                 texts.push(dropped_comment("o/r", 1, "123", reason));
             }
             texts.push(time_limit_reason(60_000, Some(20 * 60_000)));
-            texts.push(comment_text("o/r", 1, "tom", "b"));
+            texts.push(comment_text("o/r", 1, "2", "tom", "b"));
             texts.push(body_edit_text("o/r", 1, "tom", "b"));
             texts.push(failure_text(&CommandFailure {
                 command: "c".to_string(),
@@ -4189,6 +4189,93 @@ mod tests {
             for text in texts {
                 for name in ["Paradev", "paradev", "T3", "this Mac"] {
                     assert!(!text.contains(name), "{name} in {text}");
+                }
+            }
+        }
+
+        mod a_cut_instruction_points_at_no_other_person_s_comment {
+            use super::*;
+            use crate::factory::director::Sent;
+
+            const REPO: &str = "acme/w";
+            const CUT: &str = "[The factory cut this text at 20000 characters.";
+
+            fn long() -> String {
+                "a".repeat(INSTRUCTION_LIMIT + 1)
+            }
+
+            fn stopped() -> RunId {
+                RunId::new(REPO, 7, 1).unwrap()
+            }
+
+            fn answered(url: &str, text: &str) -> String {
+                answered_paragraph(
+                    &stopped(),
+                    &Answered {
+                        url,
+                        fixes: &[("F1", text)],
+                        stands: &[("F2", text)],
+                        settled: &[],
+                    },
+                )
+            }
+
+            #[test]
+            fn a_comment_names_that_one_comment() {
+                let command = format!(
+                    "{CUT} Read the full text with: gh api repos/acme/w/issues/comments/42 --jq .body]"
+                );
+                assert!(asking_comment(REPO, 42, &long()).ends_with(&command));
+                assert!(comment_text(REPO, 7, "42", "tom", &long()).ends_with(&command));
+            }
+
+            #[test]
+            fn an_edited_body_names_the_body_only() {
+                assert!(body_edit_text(REPO, 7, "tom", &long()).ends_with(&format!(
+                "{CUT} Read the full text with: gh issue view 7 --repo acme/w --json body --jq .body]"
+            )));
+            }
+
+            #[test]
+            fn an_id_that_is_not_a_number_gives_no_command() {
+                for id in ["", "IC_kwDO", "42 --comments", "../../42", "42;id"] {
+                    let text = comment_text(REPO, 7, id, "tom", &long());
+                    assert!(text.ends_with(&format!("a\n{CUT}]")), "{id}");
+                }
+            }
+
+            #[test]
+            fn the_director_s_text_and_the_answers_name_no_command() {
+                let sent = Sent::Person { machine: "w2" };
+                for text in [
+                    director_paragraph(&stopped(), &sent, &long()),
+                    answered("https://github.com/acme/w/pull/12", &long()),
+                ] {
+                    assert!(text.contains(&format!("a\n{CUT}]")));
+                    assert!(!text.contains("Read the full text with"));
+                }
+            }
+
+            #[test]
+            fn nothing_sent_to_a_session_names_every_comment() {
+                let mut texts: Vec<String> = Vec::new();
+                for message in every_message() {
+                    texts.push(message.line);
+                    texts.extend(message.body);
+                }
+                let sent = Sent::Person { machine: "w2" };
+                for body in ["short", &long()] {
+                    texts.push(comment_text(REPO, 7, "42", "tom", body));
+                    texts.push(body_edit_text(REPO, 7, "tom", body));
+                    texts.push(asking_comment(REPO, 42, body));
+                    texts.extend(resume_first(Some(&asking_comment(REPO, 42, body))).body);
+                    texts.push(director_paragraph(&stopped(), &sent, body));
+                    texts.push(answered("https://github.com/acme/w/pull/12", body));
+                }
+                assert!(texts.iter().any(|text| text.contains("gh issue view")));
+                assert!(texts.iter().any(|text| text.contains("gh api repos/")));
+                for text in texts {
+                    assert!(!text.contains("--comments"), "{text}");
                 }
             }
         }
@@ -4713,7 +4800,6 @@ mod tests {
 
         fn paragraph(fixes: &[(&str, &str)], stands: &[(&str, &str)], settled: &[&str]) -> String {
             answered_paragraph(
-                "rawphp/softfac",
                 &RunId::new("rawphp/softfac", 8, 1).unwrap(),
                 &Answered {
                     url: "https://github.com/rawphp/softfac/pull/12",

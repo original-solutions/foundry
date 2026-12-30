@@ -6796,7 +6796,7 @@ mod tests {
             session: the_session(),
             message: messages::Message::new(
                 FORWARD_COMMENT_LINE.into(),
-                messages::comment_text(REPO, ISSUE, author, body),
+                messages::comment_text(REPO, ISSUE, "1", author, body),
             ),
             only_if_prompts: Some(1),
         }
@@ -7446,6 +7446,34 @@ mod tests {
             assert_eq!(forward_in(&world), outcome(1, false));
             assert_eq!(world.sends(), vec![comment_send("tom", "two")]);
             assert_eq!(forwarded_ids(&world), ["101", "102"]);
+        }
+
+        mod a_cut_comment {
+            use super::*;
+
+            #[test]
+            fn names_its_own_id_to_read_the_rest() {
+                let world = forwarding();
+                script(
+                    &world,
+                    vec![bare_comment("101", "tom", &"x".repeat(20_001))],
+                    None,
+                );
+                allow(&world, 1);
+                assert_eq!(forward_in(&world), outcome(1, false));
+                let sends = world.sends();
+                let [Call::Send { message, .. }] = sends.as_slice() else {
+                    panic!("{sends:?}");
+                };
+                let body = message.body.as_deref().unwrap();
+                assert!(
+                    body.ends_with(&format!(
+                        "Read the full text with: gh api repos/{REPO}/issues/comments/101 --jq .body]"
+                    )),
+                    "{}",
+                    &body[body.len() - 200..]
+                );
+            }
         }
 
         #[test]

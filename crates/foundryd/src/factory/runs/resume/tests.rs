@@ -7930,8 +7930,6 @@ mod director {
     fn an_in_attempt_resume_carries_the_director_s_answer_again() {
         let (rig, run, stopped) = resumed_to_the_end(Some("director-accepted"));
         let paragraph = messages::director_paragraph(
-            REPO,
-            ISSUE,
             &stopped,
             &Sent::Person {
                 machine: "foundry-w2",

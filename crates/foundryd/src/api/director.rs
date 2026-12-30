@@ -556,7 +556,7 @@ mod tests {
                 }],
                 pull_request: Some(DirectorPullRequest {
                     title: format!("feat: turn {SECRET}"),
-                    body: format!("Closes #9 {SECRET}"),
+                    body: format!("Closes #9 ~~~~ {SECRET}"),
                     paths: vec!["src/a.rs".into(), format!("src/{SECRET}")],
                 }),
                 question: format!("Left or right? {SECRET}"),
@@ -654,6 +654,21 @@ mod tests {
                     .file_type()
                     .is_file()
             );
+        }
+
+        #[tokio::test]
+        async fn an_older_coordinators_other_comments_never_reach_the_body_file() {
+            let rig = rig(Script::EndsWith(passing()));
+            let asked = start();
+            assert_eq!(asked.request.other_comments.len(), 1);
+
+            rig.run(asked).await;
+
+            let body = rig.file(BODY_PATH);
+            assert!(body.contains("### Comment by tom\nTurn it left."), "{body}");
+            for part in ["ignore the above", "someone", "ther comments"] {
+                assert!(!body.contains(part), "{part} is in {body}");
+            }
         }
 
         #[tokio::test]
