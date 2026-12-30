@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
-    AgentModel, FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory,
-    ProjectHost, ProjectQueue, Provider,
+    AgentModel, FactorySettings, Follows, HostKind, HostSettings, IdentityKey, Priority,
+    ProjectFactory, ProjectHost, ProjectQueue, Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -41,6 +41,12 @@ pub struct SharedSettings {
         ts(optional, as = "Option<BTreeMap<ProjectId, ProjectFactory>>")
     )]
     pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
+    )]
+    pub own_cleared: BTreeMap<ProjectId, Stamp>,
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -1090,6 +1096,7 @@ impl SharedSettings {
                 self.factory = None;
                 self.pool_stamp = Stamp::NONE;
                 self.project_factory.clear();
+                self.own_cleared.clear();
             }
             Family::Host => {
                 self.host.clear();
@@ -1655,8 +1662,8 @@ pub struct KeptFactory {
     pub model: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub effort: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub follows: bool,
+    #[serde(default, skip_serializing_if = "Follows::is_none")]
+    pub follows: Follows,
 }
 
 impl KeptFactory {
@@ -3055,6 +3062,7 @@ pub(crate) mod tests {
             factory: None,
             pool_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
+            own_cleared: BTreeMap::new(),
             factory_seen: Box::default(),
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),
@@ -9948,6 +9956,17 @@ pub(crate) mod tests {
                     ..KeptFactory::default()
                 },
                 serde_json::json!({"logins": true}),
+            ),
+            (
+                KeptFactory {
+                    follows: Follows {
+                        login: true,
+                        on: false,
+                        priority: true,
+                    },
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"follows": {"login": true, "on": false, "priority": true}}),
             ),
         ] {
             let edit = saves(keeps);

@@ -2581,7 +2581,7 @@ impl Follows {
         self.login || self.on || self.priority
     }
 
-    fn is_none(&self) -> bool {
+    pub(crate) fn is_none(&self) -> bool {
         !self.any()
     }
 }

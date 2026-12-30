@@ -11,6 +11,7 @@ export function EffortPicker({
   onMouseDown,
   id,
   className,
+  chevron = "text-(--set-muted)",
   disabled,
   "aria-label": label,
   "aria-labelledby": labelledBy,
@@ -24,6 +25,7 @@ export function EffortPicker({
   onMouseDown?: MouseEventHandler<HTMLSelectElement>;
   id?: string;
   className?: string;
+  chevron?: string;
   disabled?: boolean;
   "aria-label"?: string;
   "aria-labelledby"?: string;
@@ -53,7 +55,7 @@ export function EffortPicker({
         ))}
         {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
       </select>
-      <ChevronIcon className="pointer-events-none mr-2.5 -ml-6 text-(--set-muted)" />
+      <ChevronIcon className={`pointer-events-none mr-2.5 -ml-6 ${chevron}`} />
     </div>
   );
 }

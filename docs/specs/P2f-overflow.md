@@ -161,7 +161,7 @@ While `host:<project>` is on, an edit of `factory:<project>` that leaves its `on
 
 The project's table row:
 
-- **Factory**: one switch, "On" or "Off". Its label stays "Factory for <project>". Its help reads "Build this project's labelled issues. Off stops new claims. Runs already going carry on." It reads and writes as "The shape" says.
+- **Factory**: one setting, "Enabled" or "Disabled", with the label "Factory for <project>" ([P3-settings.md](P3-settings.md), Projects). It reads and writes as "The shape" says.
 - **Claims**: the column, its help and its "Paused"/"Claiming" switch go.
 - The review bar lists a change of the Factory switch once, as "{name} factory", and never as "{name} pause claims".
 

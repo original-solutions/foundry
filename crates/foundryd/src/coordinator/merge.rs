@@ -15,6 +15,7 @@ use foundry_proto::settings::{
 };
 use serde::Serialize;
 
+use super::edit_rules::same_logins;
 use crate::factory::on_github_https;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
@@ -81,6 +82,11 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.seen_mut(Family::Factory) = family_seen(held, Family::Factory);
         next.seen_mut(Family::Factory).insert(me, seq);
     }
+    if let Edit::SetProjectFactory { project, .. } = edit
+        && clears_its_own(held, &next, project)
+    {
+        next.own_cleared.insert(*project, at);
+    }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family().filter(|_| !queue_alone) {
         *next.seen_mut(family) = family_seen(held, family);
@@ -88,6 +94,19 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+fn clears_its_own(held: &SharedSettings, next: &SharedSettings, project: &ProjectId) -> bool {
+    let of = |settings: &SharedSettings| {
+        let factory = settings.project_factory.get(project).cloned();
+        factory.unwrap_or_default()
+    };
+    let (was, now) = (of(held), of(next));
+    (!was.model.is_empty() && now.model.is_empty())
+        || (!was.effort.is_empty() && now.effort.is_empty())
+        || (was.follows.login && !now.follows.login)
+        || (was.follows.on && !now.follows.on)
+        || (was.follows.priority && !now.follows.priority)
 }
 
 pub(crate) fn defaults_of(settings: &SharedSettings) -> Option<&ProjectDefaults> {
@@ -178,23 +197,15 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
     }
 }
 
-pub(crate) fn follows_next(
-    held: &SharedSettings,
-    defaults: &ProjectDefaults,
-    factory: &ProjectFactory,
-) -> Follows {
-    if let Some(was) = defaults_of(held) {
-        return follows_after(Some(was), defaults, factory);
+pub(super) fn still_followed(stored: &ProjectFactory, now: &ProjectFactory) -> Follows {
+    Follows {
+        login: stored.follows.login && same_logins(&now.logins, &stored.logins),
+        on: stored.follows.on && now.enabled() == stored.enabled(),
+        priority: stored.follows.priority && now.priority == stored.priority,
     }
-    let seeded = seeded_defaults(held);
-    let following = ProjectFactory {
-        follows: follows_after(None, &seeded, factory),
-        ..factory.clone()
-    };
-    follows_after(Some(&seeded), defaults, &following)
 }
 
-fn follows_after(
+pub(crate) fn follows_next(
     was: Option<&ProjectDefaults>,
     defaults: &ProjectDefaults,
     factory: &ProjectFactory,
@@ -229,7 +240,7 @@ fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> 
             .get(&project.id)
             .cloned()
             .unwrap_or_default();
-        let follows = follows_next(held, &defaults, &factory);
+        let follows = follows_next(defaults_of(held), &defaults, &factory);
         if follows == factory.follows {
             continue;
         }
@@ -487,9 +498,9 @@ pub(super) fn with_copy_among(
     keep_keys(held, &mut copy);
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
-        for side in [held, &copy] {
+        for (side, other) in [(held, &copy), (&copy, held)] {
             restore_machines(&mut merged, side);
-            restore_dropped(&mut merged, side, speak);
+            restore_dropped(&mut merged, side, other, speak);
         }
     }
     (merged, refused)
@@ -508,14 +519,28 @@ fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
     }
 }
 
-fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u16) {
+fn restore_dropped(
+    merged: &mut SharedSettings,
+    side: &SharedSettings,
+    other: &SharedSettings,
+    speak: u16,
+) {
+    let other_saw = family_seen(other, Family::Factory);
     for (project, factory) in &side.project_factory {
         let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
-        let same_change = stamp(merged, &key) == stamp(side, &key);
+        let (at, was) = (stamp(merged, &key), stamp(side, &key));
+        let same_change = at == was;
+        let dropped_since = speak >= PROJECT_DEFAULTS_SINCE
+            && at > was
+            && covers(&other_saw, was)
+            && merged
+                .own_cleared
+                .get(project)
+                .is_none_or(|cleared| *cleared <= was);
         let Some(kept) = merged.project_factory.get_mut(project) else {
             continue;
         };
-        if !same_change || speak < PROJECT_MODEL_SINCE {
+        if speak < PROJECT_MODEL_SINCE || !(same_change || dropped_since) {
             continue;
         }
         if kept.model.is_empty() {
@@ -525,7 +550,11 @@ fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u1
             kept.effort.clone_from(&factory.effort);
         }
         if speak >= PROJECT_DEFAULTS_SINCE && !kept.follows.any() {
-            kept.follows = factory.follows;
+            kept.follows = if same_change {
+                factory.follows
+            } else {
+                still_followed(factory, kept)
+            };
         }
     }
     if speak >= PROJECT_DEFAULTS_SINCE
@@ -1130,6 +1159,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             });
         }
     }
+    for (project, cleared) in a.own_cleared.iter().chain(&b.own_cleared) {
+        let held = out.own_cleared.entry(*project).or_insert(*cleared);
+        *held = (*held).max(*cleared);
+    }
     out.numbered = a.numbered.clone();
     for (id, stamp) in &b.numbered {
         keep_higher(&mut out.numbered, *id, *stamp);
@@ -1206,6 +1239,7 @@ fn same_settings_with_seens(
         factory,
         pool_stamp,
         project_factory,
+        own_cleared,
         factory_seen: _,
         host,
         project_host,
@@ -1244,6 +1278,7 @@ fn same_settings_with_seens(
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
         && project_factory == &b.project_factory
+        && own_cleared == &b.own_cleared
         && host == &b.host
         && project_host == &b.project_host
         && schedules == &b.schedules
@@ -1275,6 +1310,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         factory,
         pool_stamp,
         project_factory,
+        own_cleared,
         factory_seen,
         host,
         project_host,
@@ -1313,6 +1349,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
         && project_factory == &b.project_factory
+        && own_cleared == &b.own_cleared
         && factory_seen == &b.factory_seen
         && host == &b.host
         && project_host == &b.project_host
@@ -1458,6 +1495,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         factory,
         pool_stamp: _,
         project_factory,
+        own_cleared: _,
         factory_seen: _,
         host,
         project_host,

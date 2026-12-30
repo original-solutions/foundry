@@ -534,8 +534,7 @@ describe("SettingsProjects", () => {
       ]);
       expect(within(settingRow("demo", "Priority")).getByText("High gets about twice the share of Normal.")).toBeDefined();
       await go("foundry");
-      expect(control("foundry", "Priority")).toBeNull();
-      expect(shown("foundry", "Priority")).toBe("Normal");
+      expect(shown("foundry", "Priority")).toBe("normal");
       expect(bar()).toBeNull();
     });
 
@@ -1272,10 +1271,11 @@ describe("SettingsProjects", () => {
 });
 
 describe("SettingsProjects: the list and the defaults", () => {
+  const allFollow = { p1: { ...both.p1, follows: following }, p2: { ...both.p2, logins: ["bot"], login: "bot", follows: following } };
   const rings = (name: string) => screen.getByRole("button", { name: `Edit ${name}` }).querySelectorAll(".rounded-full.border-2").length;
 
   it("sums up the projects, marks each setting a ring when it follows the default and a chip when it overrides it, and explains both", async () => {
-    await show({ factory: { p1: both.p1, p2: { ...both.p2, priority: "high" } } });
+    await show({ fleetFactory: seeded(), factory: { ...allFollow, p2: { ...allFollow.p2, priority: "high", follows: { ...following, priority: false } } } });
     expect(screen.getByRole("heading", { name: "2 projects" })).toBeDefined();
     expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
     expect(screen.getByText("Select a project to edit its settings.")).toBeDefined();
@@ -1291,7 +1291,7 @@ describe("SettingsProjects: the list and the defaults", () => {
   });
 
   it("describes each project's button by its status and by what it overrides and follows", async () => {
-    await show({ factory: { p1: { ...both.p1, on: false }, p2: { ...both.p2, priority: "high" } } });
+    await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, on: false }, p2: { ...allFollow.p2, priority: "high", follows: { ...following, priority: false } } } });
     const describes = (name: string) =>
       screen
         .getByRole("button", { name: `Edit ${name}` })
@@ -1303,7 +1303,7 @@ describe("SettingsProjects: the list and the defaults", () => {
   });
 
   it("holds the defaults of Factory, Priority, Model and Effort for all projects, and the Default GitHub login", async () => {
-    await show();
+    await show({ factory: allFollow, fleetFactory: seeded() });
     expect(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").value).toBe("true");
     expect(Array.from(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").options).map((o) => o.text)).toEqual(["Enabled", "Disabled"]);
     expect(screen.getByLabelText<HTMLSelectElement>("Priority for all projects").value).toBe("normal");
@@ -1313,12 +1313,51 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(bar()).toBeNull();
   });
 
-  it.each([
-    { case: "counts each login of a project's list", factory: { p1: { ...both.p1, logins: ["bot", "ops"] }, p2: both.p2 }, login: "ops" },
-    { case: "counts only projects whose factory is on", factory: { p1: { ...both.p1, on: false }, p2: both.p2 }, login: "ops" },
-  ])("before the fleet has defaults, reads the Default GitHub login as the one most projects whose factory is on use: $case", async ({ factory, login }) => {
-    await show({ factory });
-    expect(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").value).toBe(login);
+  describe("before the fleet has its defaults", () => {
+    const reason = /^The defaults for GitHub login, Factory and Priority are not set yet\./;
+
+    it("shows the three as not set with the reason, takes no change to them, and keeps Model and Effort open", async () => {
+      const calls = mockFetch();
+      await show({ factory: both });
+      for (const label of ["Default GitHub login", "Factory for all projects", "Priority for all projects"]) {
+        const pick = screen.getByLabelText<HTMLSelectElement>(label);
+        expect(pick.disabled, label).toBe(true);
+        expect(Array.from(pick.options).map((o) => o.text), label).toEqual(["Not set yet"]);
+        fireEvent.change(pick, { target: { value: "" } });
+      }
+      expect(screen.getAllByText(reason)).toHaveLength(1);
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Model for all projects" }).disabled).toBe(false);
+      expect(screen.getByLabelText<HTMLSelectElement>("Effort for all projects").disabled).toBe(false);
+      expect(bar()).toBeNull();
+      expect(posts(calls)).toEqual([]);
+    });
+
+    it("counts only Model and Effort as inherited or overridden, and shows a project's own three as plain values", async () => {
+      await show({ factory: { p1: both.p1, p2: { ...both.p2, priority: "high", model: "sonnet" } } });
+      expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
+      expect(rings("demo")).toBe(2);
+      const chip = (text: string) => within(screen.getByRole("button", { name: "Edit foundry" })).getByText(text).parentElement!;
+      expect(chip("High").querySelector("svg")).toBeNull();
+      expect(chip("sonnet").querySelector("svg")).not.toBeNull();
+      await go("foundry");
+      expect(within(block("foundry")).getByText("1 override · 1 inherited setting")).toBeDefined();
+      expect(within(settingRow("foundry", "Priority")).getByText("Not set yet")).toBeDefined();
+      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: "Use default for Priority" }).disabled).toBe(true);
+      expect(within(block("foundry")).getAllByText(reason)).toHaveLength(1);
+      press("foundry", "Priority", "Use default");
+      expect(bar()).toBeNull();
+    });
+
+    it("saves a project's own three as they are set, naming no follow, and resets only Model and Effort", async () => {
+      const calls = mockFetch(json(200, { factory: { ...both.p1, priority: "low" } }));
+      await show({ factory: { ...both, p1: { ...both.p1, model: "sonnet" } } }, "demo");
+      choose("demo", "Priority", "low");
+      fireEvent.click(within(block("demo")).getByRole("button", { name: "Reset all to defaults" }));
+      expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · demo model sonnet → all projects' default", " · demo priority Normal → Low"]);
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], priority: "low", model: "" });
+    });
   });
 
   it("reads the defaults the fleet holds once it has them, and follows them in each project", async () => {
@@ -1334,16 +1373,17 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(within(block("foundry")).getByText("0 overrides · 5 inherited settings")).toBeDefined();
   });
 
-  it("counts an override that equals the new default among the projects that follow it", async () => {
-    await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, priority: "high", follows: { login: true, on: true, priority: false } }, p2: { ...both.p2, login: "bot", logins: ["bot"], follows: following } } });
-    fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "high" } });
-    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · All projects priority (2 projects follow) Normal → High"]);
-  });
-
-  it("counts no project whose Director login is the new default login, and counts a login in any case", async () => {
-    await show({ fleetFactory: seeded(), factory: { p1: { ...off, director: "Ops", follows: { ...following, login: false } }, p2: { ...both.p2, logins: ["OPS"], login: "OPS", follows: { ...following, login: false } } } });
-    fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: "ops" } });
-    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · Default GitHub login (1 project follows) bot → ops"]);
+  it("counts the projects that will follow a changed default: not one overridden in the bar, and one put back on it", async () => {
+    await show({ fleetFactory: seeded(), factory: { p1: allFollow.p1, p2: { ...allFollow.p2, priority: "high", follows: { ...following, priority: false } } } });
+    const lines = () => within(bar()!).getAllByRole("listitem").map((li) => li.textContent);
+    fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
+    expect(lines()).toEqual([" · All projects priority (1 project follows) Normal → Low"]);
+    await go("foundry");
+    press("foundry", "Priority", "Use default");
+    expect(lines()[0]).toBe(" · All projects priority (2 projects follow) Normal → Low");
+    await go("demo");
+    press("demo", "Priority", "Override");
+    expect(lines()[0]).toBe(" · All projects priority (1 project follows) Normal → Low");
   });
 
   it("saves a default with every other fleet setting as it is held", async () => {
@@ -1358,32 +1398,106 @@ describe("SettingsProjects: the list and the defaults", () => {
   });
 
   describe("a default saved together with an edit of a project", () => {
-    async function saved(fleetFactory: FactorySettings | undefined, factory: Record<string, ProjectFactory>, login: string, edit: () => void) {
+    const FLEET = "/api/factory/settings";
+    const DEMO = "/api/projects/p1/factory";
+    async function drafting(edit: () => void, given: Partial<Given> = {}, routes: Routes = {}, login?: string) {
       const daemon = fakeDaemon({
-        "POST /api/factory/settings": () => json(200, { settings: seeded({ login }) }),
-        "POST /api/projects/p1/factory": () => json(200, { factory: factory.p1 }),
+        [`POST ${FLEET}`]: () => json(200, { settings: seeded({ priority: "low" }) }),
+        [`POST ${DEMO}`]: () => json(200, { factory: { ...both.p1, follows: { ...following, priority: false } } }),
+        ...routes,
       });
-      await show({ factory, fleetFactory });
-      fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: login } });
+      await show({ factory: allFollow, fleetFactory: seeded(), ...given });
+      fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
+      if (login) fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: login } });
       await go("demo");
       edit();
-      fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
-      await waitFor(() => expect(posts(daemon.reads).filter((c) => c.url === "/api/projects/p1/factory")).toHaveLength(1));
-      return posts(daemon.reads).find((c) => c.url === "/api/projects/p1/factory")!.body;
+      const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+      save();
+      return { daemon, save, sent: () => posts(daemon.reads).filter((c) => c.url === FLEET || c.url === DEMO) };
     }
-    const own = { login: false, on: false, priority: false };
-    const onBot = { ...both, p2: { ...both.p2, logins: ["bot"], login: "bot" } };
 
-    it("keeps the project on the new default before the fleet has its defaults", async () => {
-      expect(await saved(undefined, onBot, "ops", () => type("Director login for demo", "director-bot"))).toMatchObject({ director: "director-bot", follows: following });
+    it("names only what the project already follows, true, when an unrelated setting of it is saved", async () => {
+      const { sent } = await drafting(() => type("Director login for demo", "director-bot"), { factory: { ...allFollow, p1: { ...both.p1, follows: { login: true, on: false, priority: true } } } });
+      await waitFor(() => expect(sent()).toHaveLength(2));
+      expect(sent().map((c) => c.url)).toEqual([FLEET, DEMO]);
+      expect(sent()[1].body).toEqual({ on: true, paused: false, logins: ["bot"], director: "director-bot", follows: { login: true, priority: true } });
     });
 
-    it("keeps an override pressed before the fleet has its defaults, though its value is the old default's", async () => {
-      expect(await saved(undefined, onBot, "ops", () => press("demo", "GitHub login", "Override"))).toMatchObject({ logins: ["bot"], follows: { ...following, login: false } });
+    it("keeps following when Override is pressed and then taken back by Use default or Reset all", async () => {
+      for (const back of [() => press("demo", "Priority", "Use default"), () => fireEvent.click(within(block("demo")).getByRole("button", { name: "Reset all to defaults" }))]) {
+        const { sent } = await drafting(() => {
+          press("demo", "Priority", "Override");
+          choose("demo", "Priority", "high");
+          back();
+          expect(within(settingRow("demo", "Priority")).getByText("Inherited")).toBeDefined();
+          expect(within(bar()!).getAllByRole("listitem")).toHaveLength(1);
+        });
+        await waitFor(() => expect(sent()).toHaveLength(1));
+        expect(sent()[0].url).toBe(FLEET);
+        cleanup();
+      }
     });
 
-    it("follows the new default when the project's own login is that login in another case", async () => {
-      expect(await saved(seeded(), { ...both, p1: { ...both.p1, logins: ["Ops"], login: "Ops", follows: own } }, "ops", () => type("Director login for demo", "director-bot"))).toMatchObject({ follows: { ...own, login: true } });
+    it("sends an override before the defaults, so the project never takes the new one", async () => {
+      const { sent } = await drafting(() => press("demo", "Priority", "Override"));
+      await waitFor(() => expect(sent()).toHaveLength(2));
+      expect(sent().map((c) => c.url)).toEqual([DEMO, FLEET]);
+      expect(sent()[0].body).toMatchObject({ priority: "normal", follows: { login: true, on: true, priority: false } });
+      await waitFor(() => expect(bar()).toBeNull());
+    });
+
+    it("sends an override that equals the new default after the defaults, so the project does not start to follow it", async () => {
+      const { sent } = await drafting(() => {
+        press("demo", "Priority", "Override");
+        choose("demo", "Priority", "low");
+      });
+      await waitFor(() => expect(sent()).toHaveLength(2));
+      expect(sent().map((c) => c.url)).toEqual([FLEET, DEMO]);
+      expect(sent()[1].body).toMatchObject({ priority: "low", follows: { priority: false } });
+    });
+
+    it("sends a project with an override of each kind before and after the defaults", async () => {
+      const { sent } = await drafting(
+        () => {
+          press("demo", "Priority", "Override");
+          choose("demo", "Priority", "low");
+          press("demo", "GitHub login", "Override");
+        },
+        {},
+        { [`POST ${FLEET}`]: () => json(200, { settings: seeded({ priority: "low", login: "ops" }) }) },
+        "ops",
+      );
+      await waitFor(() => expect(sent()).toHaveLength(3));
+      expect(sent().map((c) => c.url)).toEqual([DEMO, FLEET, DEMO]);
+      for (const at of [0, 2]) expect(sent()[at].body).toMatchObject({ logins: ["bot"], priority: "low", follows: { login: false, on: true, priority: false } });
+    });
+
+    it("sends a project with an override of each kind once when it is refused", async () => {
+      const { sent } = await drafting(
+        () => {
+          press("demo", "Priority", "Override");
+          choose("demo", "Priority", "low");
+          press("demo", "GitHub login", "Override");
+        },
+        {},
+        { [`POST ${DEMO}`]: () => json(503, { error: "no answer in time" }) },
+        "ops",
+      );
+      await waitFor(() => expect(within(bar()!).getByText(/The defaults were not saved/)).toBeDefined());
+      expect(sent().map((c) => c.url)).toEqual([DEMO]);
+    });
+
+    it("does not send the defaults when an override of them was not saved, says why, and saves both on the next try", async () => {
+      const { daemon, save, sent } = await drafting(() => press("demo", "Priority", "Override"), {}, { [`POST ${DEMO}`]: () => json(503, { error: "no answer in time" }) });
+      await waitFor(() => expect(within(bar()!).getAllByText(/no answer in time/).length).toBeGreaterThan(0));
+      expect(sent().map((c) => c.url)).toEqual([DEMO]);
+      expect(within(bar()!).getByText(/The defaults were not saved, as demo would have followed them: its override was not saved\./)).toBeDefined();
+      expect(control("demo", "Priority")!.value).toBe("normal");
+      daemon.answer(`POST ${DEMO}`, () => json(200, { factory: { ...both.p1, follows: { ...following, priority: false } } }));
+      save();
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(sent().map((c) => c.url)).toEqual([DEMO, DEMO, FLEET]);
+      expect(sent()[1].body).toMatchObject({ priority: "normal", follows: { priority: false } });
     });
   });
 
@@ -1404,7 +1518,7 @@ describe("SettingsProjects: the list and the defaults", () => {
 
   it("saves a changed Factory, Priority or login default as the project defaults, and shows a refusal of them over the list", async () => {
     const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(422, { error: "foundry cannot follow that default: its repo is not on GitHub", field: "project_defaults" }) });
-    await show();
+    await show({ factory: both, fleetFactory: seeded() });
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
     fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
     const outside = () => screen.queryAllByRole("alert").filter((a) => !bar()?.contains(a));
@@ -1457,17 +1571,17 @@ describe("SettingsProjects: a project's own settings", () => {
 
   it("resets every override to the defaults at once, and has nothing to reset once all are inherited", async () => {
     const calls = mockFetch(json(200, { factory: both.p1 }));
-    await show({ factory: { ...both, p1: { ...both.p1, priority: "high", model: "sonnet", effort: "low" } } }, "demo");
+    await show({ fleetFactory: seeded(), factory: { ...both, p1: { ...both.p1, priority: "high", model: "sonnet", effort: "low", follows: { ...following, priority: false } } } }, "demo");
     const reset = within(block("demo")).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
     expect(within(block("demo")).getByText("3 overrides · 2 inherited settings")).toBeDefined();
     fireEvent.click(reset);
-    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · demo model sonnet → all projects' default", " · demo effort low → all projects' default", " · demo priority High → Normal"]);
+    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · demo model sonnet → all projects' default", " · demo effort low → all projects' default", " · demo priority High → Normal (All projects)"]);
     expect(within(block("demo")).getByText("0 overrides · 5 inherited settings")).toBeDefined();
     expect(reset.disabled).toBe(true);
     expect(within(block("demo")).getByText("Overrides apply only to demo. Choose Use default to follow future changes to All projects.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Save 3 changes" }));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
-    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], priority: "normal", model: "", effort: "" });
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], priority: "normal", model: "", effort: "", follows: following });
   });
 
   it("marks the open project in the list beside it, and goes back to the list from the breadcrumb", async () => {
@@ -1490,9 +1604,9 @@ describe("SettingsProjects: what each project's factory is doing", () => {
   it("reads what it builds and gates, what is ready, idle or nothing ready, and factory off", async () => {
     await show({
       factory: { p1: both.p1, p2: off },
-      statuses: { p1: status("p1", { runs: [liveRun({ run: "o__demo__1__1", holds_slot: true }), liveRun({ run: "o__demo__2__1", holds_slot: true, holds_gate: true })], ready: [{ issue: 3, title: "t", reason: "r", run: null }] }) },
+      statuses: { p1: status("p1", { runs: [liveRun({ run: "o__demo__1__1", holds_slot: true }), liveRun({ run: "o__demo__2__1", holds_slot: true, holds_gate: true })], ready: [{ issue: 3, title: "t", reason: "r", run: null }, { issue: 4, title: "t", reason: "r", run: null, blocked_by: [{ number: 9 }] }] }) },
     });
-    await waitFor(() => expect(line("demo").textContent).toBe("1 building · 1 in the gate · 1 ready"));
+    await waitFor(() => expect(line("demo").textContent).toBe("1 building · 1 in the gate · 1 ready · 1 blocked"));
     expect(line("foundry").textContent).toBe("factory off");
     act(() => setGiven({ statuses: { p1: status("p1", { idle: "the gate is red" }) } }));
     expect(line("demo").textContent).toBe("idle");
@@ -2011,7 +2125,7 @@ describe("SettingsProjects setting access", () => {
     expect((within(block("foundry")).getByRole("switch", { name: "Overflow to Vims for foundry" }) as HTMLInputElement).disabled).toBe(true);
     expect(within(vimsRow("Vims template for foundry")).getByText(hostReason)).toBeDefined();
     expect(within(vimsRow("Overflow to Vims for foundry")).getByText(hostReason)).toBeDefined();
-    expect(within(settingRow("foundry", "Factory")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
+    expect(control("foundry", "Factory")!.disabled).toBe(false);
     expect(screen.queryByText(factoryReason)).toBeNull();
     type("Vims template for foundry", "other");
     expect(bar()).toBeNull();
@@ -2028,12 +2142,11 @@ describe("SettingsProjects setting access", () => {
     const foundry = within(block("foundry"));
     expect(foundry.getAllByText(factoryReason).length).toBeGreaterThan(0);
     expect(foundry.getAllByRole<HTMLButtonElement>("button", { name: /^Override / }).every((b) => b.disabled)).toBe(true);
-    expect(foundry.getByRole<HTMLButtonElement>("button", { name: /^Use default for / }).disabled).toBe(true);
+    expect(foundry.getAllByRole<HTMLButtonElement>("button", { name: /^Use default for / }).every((b) => b.disabled)).toBe(true);
     expect(foundry.getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" }).disabled).toBe(true);
     expect(control("foundry", "GitHub login")!.disabled).toBe(true);
     expect(input("Director login for foundry").disabled).toBe(true);
-    press("foundry", "Priority", "Override");
-    expect(control("foundry", "Priority")).toBeNull();
+    expect(control("foundry", "Priority")!.disabled).toBe(true);
     fireEvent.change(control("foundry", "GitHub login")!, { target: { value: "bot" } });
     press("foundry", "GitHub login", "Use default");
     fireEvent.click(foundry.getByRole("button", { name: "Reset all to defaults" }));
@@ -2064,7 +2177,7 @@ describe("SettingsProjects setting access", () => {
       fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
       expect(bar()).toBeNull();
       await go("foundry");
-      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
+      expect(control("foundry", "Priority")!.disabled).toBe(false);
       expect(posts(calls)).toEqual([]);
     });
 
@@ -2073,7 +2186,7 @@ describe("SettingsProjects setting access", () => {
       expect(within(settingRow("foundry", "Model")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
       expect(within(settingRow("foundry", "Effort")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
       expect(within(block("foundry")).getByText(modelReason)).toBeDefined();
-      expect(within(settingRow("foundry", "Priority")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(false);
+      expect(control("foundry", "Priority")!.disabled).toBe(false);
     });
   });
 

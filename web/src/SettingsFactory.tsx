@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
-import { ChevronIcon, InfoIcon } from "./accountIcons";
+import { InfoIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
-import { SettingSelect, settingBox, settingPick } from "./SettingSelect";
+import { SettingPick, SettingSelect, settingBox } from "./SettingSelect";
 import { ClaimBanner, Segmented, Stepper, UsageBar } from "./FactoryDial";
 import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexSent, everyFactoryField, factoryFields, factoryTexts, POOL_OPTIONS, reportedModels, type AgentChoice, type CodexTexts, type FactoryField, type FactoryGroup, type FactoryTexts } from "./factoryFields";
 import { CODEX_OPEN, EFFORTS } from "./generated/limits";
@@ -236,10 +236,9 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
           onModel={(model) => set("model", model)}
           disabled={!access.editable}
           trigger={() => (
-            <button type="button" id={at} className={`${settingPick()} sm:w-[14rem]`} {...name}>
-              <span className="min-w-0 flex-1 truncate">{values.model}</span>
-              <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
-            </button>
+            <SettingPick id={at} className="sm:w-[14rem]" {...name}>
+              {values.model}
+            </SettingPick>
           )}
         />
       );

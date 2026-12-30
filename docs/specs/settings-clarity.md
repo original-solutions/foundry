@@ -41,7 +41,7 @@ P3 put every control on one page. It did not make the controls explain themselve
 
 ## Goal
 
-A person can tell, from the page they are on, which model and effort a session will start with and why. Every shared field shows its default and can go back to it. A paused machine takes no new work of any kind and keeps its limits. A control this fleet cannot change is disabled, with its reason, before it is touched. No session Foundry starts credits the agent.
+A person can tell, from the page they are on, which model and effort a session will start with and why. Every Director and Council field with a default shows it and can go back to it. A paused machine takes no new work of any kind and keeps its limits. A control this fleet cannot change is disabled, with its reason, before it is touched. No session Foundry starts credits the agent.
 
 Done when every acceptance criterion below holds and `foundryd factory check` refuses a `.dw/config.yml` that the factory would refuse to load.
 
@@ -53,7 +53,7 @@ In:
 2. Copy that says which model applies where. Schedules and the Composer gain effort.
 3. An "In effect" block on each project: the fleet model and effort, every `limits` key with its value and whether it is the default, and whether the config loads.
 4. `foundryd factory check [<path>]`.
-5. A default on every Factory and Director field that has one, with "Use default".
+5. A default on every Director and Council field that has one, with "Use default".
 6. A machine pause of its own, which stops gates too and keeps the limits.
 7. Controls disabled before Save when the acting coordinator is too old for their field.
 8. Director modes shown as text while Off is their only choice.
@@ -147,7 +147,7 @@ Each refusal is a fixed sentence that names the allowed values and the field.
 
 | Idea | From | Why it is out |
 |------|------|---------------|
-| A model and effort per project | T3's project-scoped settings | No project needs a different model today. An override costs a wire field, gating, merge guards and UI, plus a block to explain it. Add it the day a project needs it: the pattern is routine. (Council, 2026-12-19, unanimous) |
+| A model and effort per project | T3's project-scoped settings | Left out of this spec (council, 2026-12-19), and added since: [ADR 0180](../adr/0180-a-project-can-set-its-own-model-and-effort.md) |
 | A switch for agent credit | Cloudroom's "Remove AI co-authors" | One behaviour for every session is simpler than a switch, and matches the rule factory sessions already follow. If someone running Foundry wants credit, a switch that defaults to off is the fallback. (Council, 2026-12-19, unanimous) |
 | A destructive-command guard | Cloudroom's Command Guard | <ul><li>A pattern list is not a boundary, and a setting for one would read as safety it does not give.</li><li>Factory sessions deny any permission prompt that still appears (the `PermissionRequest` hook), and force pushes are left to GitHub rulesets ([unattended-work.md](unattended-work.md), B6).</li><li>The real gap stays open: factory sessions run with skip-permissions on fleet machines that include a personal Mac. So a session-permissions spec is filed as a tracked issue with this spec, not left out quietly. (Council, 2026-12-19, unanimous)</li></ul> |
 | A fallback model, or a switch of account, when the pool is spent | T3, Cloudroom | <ul><li>[ai-accounts.md](ai-accounts.md) decided that no rule picks a second account because the first hit its limit.</li><li>Another model on the same subscription draws on the same pool.</li><li>`defer_bulk` ([pool-pressure.md](pool-pressure.md)) is the lever that exists.</li></ul> |
@@ -222,7 +222,7 @@ Tests first, per `AGENTS.md`.
 | # | Issue | Depends on |
 |---|-------|------------|
 | 1 | `EFFORTS`, `KNOWN_MODELS` and `is_effort` in proto (SC1). `ModelPicker` moved to its own file, and `EffortPicker`, on Factory, AI accounts and New session (SC2, SC3). Effort validation on change. The SC5 copy | none |
-| 2 | `web_limits.rs` as named JSON values, and the defaults, with `Default:` and "Use default" on Factory and Director (SC9) | 1 |
+| 2 | `web_limits.rs` as named JSON values, and the defaults, with `Default:` and "Use default" on Director (SC9) | 1 |
 | 3 | `protocols` in the web fleet state, `settingAccess`, and the `*_SINCE` constants in `generated/limits.ts` (SC12) | 2 |
 | 4 | Director modes as text (SC13) | none |
 | 5 | Machine pause: the family, the edit, the route, both placement paths, overflow, the switch, the board and chip marks (SC10, SC11, `MACHINE_PAUSE_SINCE`). The guide's pause section | 3 |
@@ -250,7 +250,7 @@ Filed with this spec, outside the table: a tracked issue for a session-permissio
 
 **Words.**
 - Person-facing text that says "arbiter" says Director: SC4, SC5, SC10, acceptance criterion 5, and Testing → Pause. SC4 and SC5 then read "The Director always uses `fable`, at this effort".
-- All four Director sessions, the drafts, the rulings, the standing conversation and the hand-off, start on `ARBITER_MODEL` at Settings → Factory's effort.
+- All four Director sessions, the drafts, the rulings, the standing conversation and the hand-off, start on `ARBITER_MODEL` at Settings → Factory's effort, except that a ruling on a project with its own effort uses that effort (SC4).
 - The constant `ARBITER_MODEL` keeps its name.
 
 **The ignored key.**
@@ -309,7 +309,7 @@ Filed with this spec, outside the table: a tracked issue for a session-permissio
 1. The Factory, AI accounts, New session, Composer and Schedules forms say or show which model and effort a session will start with.
 2. Each open project shows every `limits` value, with `default` marked, and whether its config loads.
 3. No route accepts a changed effort outside `EFFORTS`, and a legacy stored effort blocks no other save.
-4. Every Factory and Director field with a default that saves through the review bar shows it, and "Use default" restores it there. Pause Director, the machine pause, and Director modes shown as text under SC13 have neither.
+4. Every Director and Council field with a default that saves through the review bar shows it, and "Use default" restores it there. Pause Director, the machine pause, and Director modes shown as text under SC13 have neither.
 5. A paused machine receives no run, chosen-machine task, gate, review or Director session, and has the same limits after unpausing. A claim no machine can take, whether its machines are busy or paused, overflows to Vims when the project has Overflow to Vims on and Vims has room. With every eligible machine paused, a gate, ruling or Director draft waits with the pause reason, and records no failure.
 6. A control whose family or field the acting coordinator is too old for is disabled, with its reason, before it is edited.
 7. A commit made in any session Foundry starts carries no co-author trailer.

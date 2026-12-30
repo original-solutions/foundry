@@ -113,12 +113,12 @@ describe("the open project", () => {
 });
 
 describe("an override", () => {
-  it("opens its control before the fleet has project defaults, and is saved with no follows", async () => {
+  it("is not offered before the fleet has project defaults: the project's own value is edited as it is, and saved with no follows", async () => {
     const calls = fakeDaemon({ "POST /api/projects/p1/factory": () => json(200, { factory: { ...working, priority: "high" }, unreadable: false }) }).reads;
     await show();
     open("demo");
     const region = await project("demo");
-    press(region, "Priority", "Override");
+    expect(within(region).queryByRole("button", { name: "Override Priority" })).toBeNull();
     fireEvent.change(within(region).getByLabelText("Priority for demo"), { target: { value: "high" } });
     expect(lines()).toEqual([" · demo priority Normal → High"]);
     fireEvent.click(within(bar()).getByRole("button", { name: "Save 1 change" }));
@@ -133,13 +133,6 @@ describe("an override", () => {
     open("demo");
     press(await project("demo"), "Priority", "Use default");
     expect(lines()).toEqual([" · demo priority High → Normal (All projects)"]);
-  });
-
-  it("goes back to the default with no follows while the fleet has none", async () => {
-    await show({ factory: { p1: { ...working, priority: "high" }, p2: working } });
-    open("demo");
-    press(await project("demo"), "Priority", "Use default");
-    expect(lines()).toEqual([" · demo priority High → Normal"]);
   });
 });
 
@@ -186,15 +179,15 @@ describe("a project saved together with a default", () => {
   });
 
   it.each([
-    ["starts to follow a new default its own value equals", json(200, { settings: HIGH_LOW }), true],
-    ["does not follow a new default that was refused", json(409, { error: "no", field: "project_defaults" }), false],
-  ])("%s", async (_, answer, follows) => {
+    ["does not start to follow a new default its own value equals", json(200, { settings: HIGH_LOW })],
+    ["does not follow a new default that was refused", json(409, { error: "no", field: "project_defaults" })],
+  ])("%s", async (_, answer) => {
     const own: ProjectFactory = { ...working, priority: "low", follows: { ...following, priority: false } };
     const sent = await saved({ factory: { p1: own, p2: follower } }, answer, async () => {
       pick("Priority for all projects", "low");
       await direct("boss");
     });
-    expect(sent).toMatchObject({ follows: { ...following, priority: follows } });
+    expect(sent.follows).toEqual({ login: true, on: true });
   });
 
   it("does not start to follow a default login that is its Director login", async () => {
@@ -205,7 +198,7 @@ describe("a project saved together with a default", () => {
       open("demo");
       press(await project("demo"), "Effort", "Override");
     });
-    expect(sent).toMatchObject({ follows: { ...following, login: false } });
+    expect(sent.follows).toEqual({ on: true, priority: true });
   });
 });
 
@@ -217,19 +210,6 @@ describe("a default", () => {
     expect(screen.getByLabelText<HTMLSelectElement>("Effort for all projects").selectedOptions[0].textContent).toBe("hihg (not a known effort)");
   });
 
-  it("reads as Disabled before the fleet has one, while no project's factory is on", async () => {
-    const off: ProjectFactory = { ...working, on: false };
-    await show({ factory: { p1: off, p2: off } });
-    expect(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").value).toBe("false");
-  });
-
-  it("counts one login written in two cases as one before the fleet has a default", async () => {
-    const three = [...projects, { id: "p3", name: "third", repo: "https://github.com/o/third" }];
-    const as = (login: string): ProjectFactory => ({ ...working, logins: [login], login });
-    await show({ projects: three, factory: { p1: as("bot-b"), p2: as("bot-a"), p3: as("Bot-A") }, logins: ["bot-a", "bot-b"] });
-    expect(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").value).toBe("bot-a");
-  });
-
   it("names how many projects follow a change to it", async () => {
     await show({ fleet: seeded, factory: { p1: { ...working, follows: following }, p2: { ...working, follows: { ...following, priority: false } } } });
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
@@ -237,18 +217,24 @@ describe("a default", () => {
   });
 
   it("reads as none while no login is chosen, so a held one can be picked", async () => {
-    await show({ factory: { p1: { ...working, logins: [], login: "" }, p2: { ...working, logins: [], login: "" } } });
+    const none: ProjectFactory = { ...working, logins: [], login: "", follows: following };
+    await show({ fleet: { ...seeded, project_defaults: { login: "", on: true, priority: "normal" } }, factory: { p1: none, p2: none } });
     const pick = screen.getByLabelText<HTMLSelectElement>("Default GitHub login");
     expect(pick.selectedOptions[0].textContent).toBe("None");
     fireEvent.change(pick, { target: { value: "bot" } });
     expect(lines()).toEqual([" · Default GitHub login (2 projects follow) (none) → bot"]);
   });
 
+  it("offers no way back to none once a login is chosen", async () => {
+    await show({ fleet: seeded, logins: ["bot", "ops"] });
+    expect(Array.from(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").options).map((o) => o.text)).toEqual(["bot", "ops"]);
+  });
+
   it("says how to add a login when no other is held", async () => {
-    await show({ logins: [] });
+    await show({ fleet: seeded, logins: [] });
     expect(screen.getByText("foundryd secret set github:<login>")).toBeDefined();
     cleanup();
-    await show({ logins: ["bot", "ops"] });
+    await show({ fleet: seeded, logins: ["bot", "ops"] });
     expect(screen.queryByText("foundryd secret set github:<login>")).toBeNull();
   });
 });

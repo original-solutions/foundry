@@ -1,9 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
-import { ChevronIcon } from "./accountIcons";
 import { providerLabel } from "./accounts";
 import { factoryOverview, post, refused, refusedField } from "./api";
-import { EffortPicker } from "./EffortPicker";
 import { factoryKey } from "./factory";
 import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
 import type { CouncilSaved } from "./generated/rest";
@@ -14,7 +12,7 @@ import { ModelPicker } from "./ModelPicker";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { SettingSelect, settingBox, settingPick } from "./SettingSelect";
+import { SettingEffort, SettingPick, SettingSelect, settingBox } from "./SettingSelect";
 import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
 import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, onSeat, seatAgent, seatAgents, seatsChooseAgent, spotOn, type CouncilKey, type CouncilPart, type CouncilTexts } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
@@ -228,13 +226,13 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
               <>
                 {modelRow(lens.lens, "grok_model", "Grok model", "The model this seat reviews with on Grok.")}
                 {agentRow(lens.lens, "grok_effort", "Grok effort", "The effort this seat reviews at on Grok.", (control) => (
-                  <EffortPicker
+                  <SettingEffort
                     id={control}
                     disabled={!access.editable}
                     value={values[`${lens.lens}_grok_effort`] ?? ""}
                     unset="Choose an effort"
                     onChange={(effort) => setAgent(lens.lens, { grok_effort: effort })}
-                    className={`${settingBox()} font-mono`}
+                    className="font-mono"
                   />
                 ))}
               </>
@@ -255,10 +253,9 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                       onModel={(model) => set(modelKey, model)}
                       disabled={!access.editable}
                       trigger={() => (
-                        <button type="button" id={modelControl} className={`${settingPick()} font-mono`}>
-                          <span className="min-w-0 flex-1 truncate">{ownModel ?? fallback(factoryModel)}</span>
-                          <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
-                        </button>
+                        <SettingPick id={modelControl} className="font-mono">
+                          {ownModel ?? fallback(factoryModel)}
+                        </SettingPick>
                       )}
                     />
                     {ownModel && <UseDefault label={modelLabel} onUse={() => set(modelKey, undefined)} />}
@@ -272,13 +269,13 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                   {...mark(effortKey)}
                 >
                   <Locked access={access}>
-                    <EffortPicker
+                    <SettingEffort
                       id={effortControl}
                       disabled={!access.editable}
                       value={ownEffort ?? ""}
                       unset={fallback(factoryEffort)}
                       onChange={(effort) => set(effortKey, effort)}
-                      className={`${settingBox()} font-mono`}
+                      className="font-mono"
                     />
                     {ownEffort && <UseDefault label={effortLabel} onUse={() => set(effortKey, undefined)} />}
                   </Locked>

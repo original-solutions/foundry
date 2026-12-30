@@ -1,5 +1,6 @@
-import type { SelectHTMLAttributes } from "react";
+import type { ComponentProps, SelectHTMLAttributes } from "react";
 import { ChevronIcon } from "./accountIcons";
+import { EffortPicker } from "./EffortPicker";
 
 type Tone = "plain" | "override";
 
@@ -9,7 +10,19 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
 };
 
 export const settingBox = (tone: Tone = "plain") => `h-10 w-full rounded-lg border text-sm ${LOOK[tone].box}`;
-export const settingPick = (tone: Tone = "plain") => `${settingBox(tone)} flex items-center gap-2 pr-9 pl-3 text-left disabled:opacity-50`;
+
+export function SettingPick({ tone = "plain", className = "", children, ...pick }: ComponentProps<"button"> & { tone?: Tone }) {
+  return (
+    <button {...pick} type="button" className={`${settingBox(tone)} flex items-center gap-2 px-3 text-left disabled:opacity-50 ${className}`}>
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      <ChevronIcon className={`shrink-0 ${LOOK[tone].chevron}`} />
+    </button>
+  );
+}
+
+export function SettingEffort({ tone = "plain", className = "", ...effort }: Omit<ComponentProps<typeof EffortPicker>, "chevron"> & { tone?: Tone }) {
+  return <EffortPicker {...effort} className={`${settingBox(tone)} ${className}`} chevron={LOOK[tone].chevron} />;
+}
 
 export function SettingSelect({ tone = "plain", width = "", mono = false, options, ...select }: Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & { tone?: Tone; width?: string; mono?: boolean; options: readonly { value: string; label: string }[] }) {
   return (

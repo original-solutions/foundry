@@ -3538,36 +3538,24 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
-    #[serde(default, deserialize_with = "whole_follows")]
+    #[serde(default)]
     #[cfg_attr(test, ts(optional))]
-    follows: Option<Follows>,
+    follows: Option<FollowsEdit>,
 }
 
-fn whole_follows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Follows>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Whole {
-        login: bool,
-        on: bool,
-        priority: bool,
-    }
-    let Some(sent) = Option::<Map<String, Value>>::deserialize(d)? else {
-        return Ok(None);
-    };
-    if sent.is_empty() {
-        return Ok(Some(Follows::default()));
-    }
-    let Whole {
-        login,
-        on,
-        priority,
-    } = serde_json::from_value(Value::Object(sent))
-        .map_err(|error| D::Error::custom(format!("follows: {error}")))?;
-    Ok(Some(Follows {
-        login,
-        on,
-        priority,
-    }))
+#[derive(Clone, Copy, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FollowsAsk"))]
+#[serde(deny_unknown_fields)]
+struct FollowsEdit {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    login: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    on: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    priority: Option<bool>,
 }
 
 fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::Error> {
@@ -3583,7 +3571,17 @@ fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::
 }
 
 impl ProjectEdit {
+    fn follows(&self) -> Follows {
+        let sent = self.follows.unwrap_or_default();
+        Follows {
+            login: sent.login.unwrap_or_default(),
+            on: sent.on.unwrap_or_default(),
+            priority: sent.priority.unwrap_or_default(),
+        }
+    }
+
     fn keeps(&self) -> KeptFactory {
+        let sent = self.follows.unwrap_or_default();
         KeptFactory {
             machines: self.machines.is_none(),
             director: self.director.is_none(),
@@ -3594,7 +3592,11 @@ impl ProjectEdit {
                 .is_some_and(|login| !login.trim().is_empty()),
             model: self.model.is_none(),
             effort: self.effort.is_none(),
-            follows: self.follows.is_none(),
+            follows: Follows {
+                login: sent.login.is_none(),
+                on: sent.on.is_none(),
+                priority: sent.priority.is_none(),
+            },
         }
     }
 
@@ -3690,6 +3692,7 @@ async fn project_factory(
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
+    let follows = edit.follows();
     let fields = edit.queue_fields();
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
@@ -3822,7 +3825,7 @@ async fn project_factory(
         machines: edit.machines.into_iter().flatten().collect(),
         model: edit.model.unwrap_or_default(),
         effort: edit.effort.unwrap_or_default(),
-        follows: edit.follows.unwrap_or_default(),
+        follows,
         ..ProjectFactory::default()
     };
     if default_login.is_some()
@@ -8576,6 +8579,19 @@ mod view_tests {
             })
         }
 
+        fn seed(fleet: &[Served]) {
+            for machine in fleet {
+                let mut store = machine.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.factory = Some(FactorySettings {
+                    project_defaults: Some(ProjectDefaults::default()),
+                    ..FactorySettings::default()
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+        }
+
         fn defaults_of(machine: &Served) -> Option<ProjectDefaults> {
             machine
                 .settings()
@@ -8591,6 +8607,7 @@ mod view_tests {
                 ..Default::default()
             };
             let fleet = fleet(2, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            seed(&fleet);
             let saver = &fleet[0];
             let (status, answer) = saver
                 .post(
@@ -8666,6 +8683,7 @@ mod view_tests {
                 ..Default::default()
             };
             let fleet = fleet(2, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            seed(&fleet);
             let (coordinator, other) = (&fleet[0], &fleet[1]);
             coordinator
                 .secrets
@@ -8710,6 +8728,7 @@ mod view_tests {
                 ..Default::default()
             };
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(stored)).await;
+            seed(&fleet);
             let alone = &fleet[0];
             let (status, answer) = alone
                 .post(
@@ -8740,6 +8759,7 @@ mod view_tests {
         async fn a_project_edit_turning_a_flag_on_takes_the_default_and_one_leaving_follows_out_keeps_it()
          {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            seed(&fleet);
             let alone = &fleet[0];
             let (status, answer) = alone
                 .post(
@@ -8783,7 +8803,7 @@ mod view_tests {
                 .post(
                     &project_path(),
                     Some(
-                        json!({ "on": false, "paused": false, "priority": "high", "follows": {} }),
+                        json!({ "on": false, "paused": false, "priority": "high", "follows": { "login": false, "on": false, "priority": false } }),
                     ),
                 )
                 .await;
@@ -8793,12 +8813,13 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn defaults_or_follows_sent_in_part_or_with_an_unknown_key_are_refused() {
+        async fn defaults_sent_in_part_and_follows_with_an_unknown_key_are_refused() {
             let follower = ProjectFactory {
                 follows: Follows::ALL,
                 ..Default::default()
             };
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            seed(&fleet);
             let alone = &fleet[0];
             let (status, answer) = alone
                 .post(
@@ -8822,8 +8843,8 @@ mod view_tests {
                 assert_eq!(answer["field"], json!("project_defaults"), "{answer}");
             }
             for follows in [
-                json!({ "priority": true }),
                 json!({ "login": true, "on": true, "priority": true, "model": true }),
+                json!({ "priority": "yes" }),
             ] {
                 let sent = json!({ "on": true, "paused": false, "logins": ["softfac-bot"], "follows": follows });
                 let (status, answer) = alone.post(&project_path(), Some(sent.clone())).await;
@@ -8831,6 +8852,40 @@ mod view_tests {
             }
             assert_eq!(defaults_of(alone), defaults);
             assert_eq!(factory_of(alone), factory);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_save_that_names_one_flag_keeps_the_others() {
+            let follower = ProjectFactory {
+                follows: Follows::ALL,
+                ..Default::default()
+            };
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), Some(follower)).await;
+            seed(&fleet);
+            let alone = &fleet[0];
+            for (follows, kept) in [
+                (
+                    json!({ "login": true, "on": true, "priority": true }),
+                    json!({ "login": true, "on": true, "priority": true }),
+                ),
+                (
+                    json!({ "priority": false }),
+                    json!({ "login": true, "on": true, "priority": false }),
+                ),
+                (
+                    json!({}),
+                    json!({ "login": true, "on": true, "priority": false }),
+                ),
+                (
+                    json!({ "priority": true, "login": null }),
+                    json!({ "login": true, "on": true, "priority": true }),
+                ),
+            ] {
+                let sent = json!({ "on": false, "paused": false, "priority": "normal", "follows": follows });
+                let (status, answer) = alone.post(&project_path(), Some(sent.clone())).await;
+                assert_eq!(status, 200, "{sent}: {answer}");
+                assert_eq!(answer["factory"]["follows"], kept, "{sent}: {answer}");
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -12544,6 +12599,7 @@ mod view_tests {
 
         mod while_the_queue_is_on {
             use super::*;
+            use foundry_proto::factory::Follows;
             use foundry_proto::factory::MergeQueue;
             use foundry_proto::settings::{KeptFactory, SettingKey, Stamp, StampKey};
 
@@ -12902,7 +12958,7 @@ mod view_tests {
                     logins: false,
                     model: true,
                     effort: true,
-                    follows: true,
+                    follows: Follows::ALL,
                 };
                 let keeps = |named: Value| parsed(named).keeps();
                 assert_eq!(keeps(json!({})), all);
@@ -12958,6 +13014,18 @@ mod view_tests {
                         },
                     ),
                     (json!({"model": null, "effort": null}), all),
+                    (json!({"follows": null}), all),
+                    (json!({"follows": {}}), all),
+                    (
+                        json!({"follows": {"on": false}}),
+                        KeptFactory {
+                            follows: Follows {
+                                on: false,
+                                ..Follows::ALL
+                            },
+                            ..all
+                        },
+                    ),
                 ] {
                     assert_eq!(keeps(named.clone()), kept, "{named}");
                 }

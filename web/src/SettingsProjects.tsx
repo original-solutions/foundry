@@ -10,27 +10,28 @@ import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { CODEX_OPEN, DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
-import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, MergeQueueGate } from "./generated/rest";
+import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, FollowsAsk, MergeQueueGate } from "./generated/rest";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { codexSent, codexTexts } from "./factoryFields";
 import { readFactory, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
-import { EffortPicker } from "./EffortPicker";
+import { MoreIcon } from "./icons";
 import { button, dangerButton, field, inlineField, largeButton, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { projectSpot, readProject } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { localTimes } from "./localTimes";
-import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, sameLogins, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
+import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
 import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
-import { SettingSelect, settingBox, settingPick } from "./SettingSelect";
+import { SettingEffort, SettingPick, SettingSelect } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
+import { rightNow } from "./slots";
 import { Switch } from "./Switch";
 
 type Values = Record<string, boolean | string>;
@@ -74,6 +75,8 @@ const SETTING_HELP: Record<Setting, string> = {
   effort: "The effort a new run starts with.",
 };
 const FOLLOWING = "follows All projects";
+const NOT_SET = "Not set yet";
+const UNSEEDED = "The defaults for GitHub login, Factory and Priority are not set yet. The acting coordinator sets them about a minute after it has heard from every machine that may already hold them. Until then each project keeps its own. If a machine is gone for good, remove it in Settings → Machines.";
 const ON_OPTIONS = [
   { value: "true", label: "Enabled" },
   { value: "false", label: "Disabled" },
@@ -97,13 +100,6 @@ const withValue = (offered: readonly string[], value: string) => [...offered, ..
 
 const loginChoices = (held: readonly string[], value: string) => (value === "" ? [{ value: "", label: "None" }, ...withValue(held, value)] : withValue(held, value));
 
-function takesDefault(setting: Followed, value: string, held: string, director: string): boolean {
-  if (setting !== "login") return value === held;
-  const logins = parseLogins(value);
-  if (logins.length > 0) return sameLogins(logins, [held]);
-  return held === "" || !sameLogins([director], [held]);
-}
-
 const inWords = (setting: Setting) => (setting === "login" ? SETTING_LABEL.login : SETTING_LABEL[setting].toLowerCase());
 
 function heldLogins(held: PageProps["state"]["held"], machines: MachineView[]): string[] {
@@ -111,23 +107,6 @@ function heldLogins(held: PageProps["state"]["held"], machines: MachineView[]): 
   return [...new Set(Object.entries(held).flatMap(([id, h]) => (listed.has(id) ? h.logins : [])))].sort();
 }
 
-function commonLogin(factories: ProjectFactory[]): string {
-  const counted = new Map<string, { login: string; count: number }>();
-  for (const f of factories.filter(factoryReads)) {
-    const listed = f.logins.filter((login, i) => f.logins.findIndex((other) => sameLogins([other], [login])) === i);
-    for (const login of listed) {
-      const key = login.toLowerCase();
-      const found = counted.get(key) ?? { login, count: 0 };
-      counted.set(key, { ...found, count: found.count + 1 });
-    }
-  }
-  return [...counted.values()].sort((a, b) => b.count - a.count)[0]?.login ?? "";
-}
-
-function commonlyOn(factories: ProjectFactory[]): boolean {
-  const on = factories.filter(factoryReads).length;
-  return on > 0 && on * 2 >= factories.length;
-}
 const keyMergeQueue = (id: string) => `${id}:merge_queue`;
 const keyReleaseManager = (id: string) => `${id}:release_manager`;
 const keyVims = (id: string) => `${id}:vims`;
@@ -203,12 +182,12 @@ function StackIcon() {
   );
 }
 
-function Mark({ shown }: { shown: string }) {
+function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
   if (shown === "")
     return <span aria-hidden className="relative z-10 inline-block size-4 rounded-full border-2 border-(--set-accent-text) bg-(--set-card)" />;
   return (
-    <span className="relative z-10 inline-flex items-center gap-1.5 rounded-md border border-(--set-accent-text)/50 bg-(--set-card) px-2.5 py-1.5 text-[13px] font-semibold text-(--set-accent-text)">
-      {branchIcon}
+    <span className={`relative z-10 inline-flex items-center gap-1.5 rounded-md border bg-(--set-card) px-2.5 py-1.5 text-[13px] ${plain ? "border-(--set-border) text-(--set-text)" : "border-(--set-accent-text)/50 font-semibold text-(--set-accent-text)"}`}>
+      {!plain && branchIcon}
       <span className="min-w-0 break-words">{shown}</span>
     </span>
   );
@@ -216,11 +195,15 @@ function Mark({ shown }: { shown: string }) {
 
 function statusWords(status: FactoryStatus | undefined): { line: string; busy: boolean } {
   if (!status) return { line: "no status yet", busy: false };
-  const building = status.runs.filter((r) => r.holds_slot && !r.holds_gate).length;
-  const gating = status.runs.filter((r) => r.holds_gate).length;
-  const ready = status.ready.length;
-  const parts = [building > 0 && `${building} building`, gating > 0 && `${gating} in the gate`, ready > 0 && `${ready} ready`].filter((part): part is string => typeof part === "string");
-  if (parts.length > 0) return { line: parts.join(" · "), busy: building + gating > 0 };
+  const { building, gates, waiting, blocked } = rightNow([status]);
+  const counted: [number, string][] = [
+    [building, "building"],
+    [gates, "in the gate"],
+    [waiting, "ready"],
+    [blocked, "blocked"],
+  ];
+  const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
+  if (parts.length > 0) return { line: parts.join(" · "), busy: building + gates > 0 };
   return { line: status.idle ? "idle" : "nothing ready", busy: false };
 }
 
@@ -487,7 +470,6 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
   const renaming = useRenaming();
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const navigate = useNavigate();
   const selected = readProject(useLocation({ select: (l) => l.hash }))?.mark;
   const setSelected = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
@@ -515,8 +497,8 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const fields = fieldsOf(projects, vimsIds, (value) => allowedLine(machines, value, nameOf));
   const [fleetAnswer, setFleetAnswer] = useState<{ value: FactorySettings; seq: number } | undefined>();
   const fleet = fleetAnswer && fleetAnswer.seq === state.settings.seq ? fleetAnswer.value : (state.settings.factory ?? FACTORY_DEFAULTS);
-  const known = context ? projects.map((p) => context[p.id] ?? FACTORY_OFF) : [];
-  const now: Values = { [FLEET_MODEL]: fleet.model, [FLEET_EFFORT]: fleet.effort, [FLEET_LOGIN]: fleet.project_defaults?.login ?? commonLogin(known), [FLEET_ON]: fleet.project_defaults?.on ?? commonlyOn(known), [FLEET_PRIORITY]: fleet.project_defaults?.priority ?? "normal" };
+  const seeded = fleet.project_defaults !== undefined;
+  const now: Values = { [FLEET_MODEL]: fleet.model, [FLEET_EFFORT]: fleet.effort, [FLEET_LOGIN]: fleet.project_defaults?.login ?? "", [FLEET_ON]: fleet.project_defaults?.on ?? false, [FLEET_PRIORITY]: fleet.project_defaults?.priority ?? "normal" };
   for (const p of projects) {
     const saved = savedOf(p.id);
     if (saved) Object.assign(now, flat(p.id, saved));
@@ -552,10 +534,11 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
 
   const discard = () => {
     draft.discard();
-    setOpened(new Set());
     setRefused({});
     setFleetRefusal(undefined);
   };
+
+  const firstDefault = () => changes.find((c) => fleetKeys.includes(c.key))?.key ?? FLEET_MODEL;
 
   const saveFleet = async (): Promise<{ landed: Values; refusal?: Refusal }> => {
     if (!changes.some((c) => fleetKeys.includes(c.key))) return { landed: {} };
@@ -588,17 +571,21 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)) || FOLLOWED.some((setting) => heldBack(p.id, setting)));
+    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
     const land = send([...fleetKeys, ...changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)])].filter((key) => key in sent));
-    const fleetSaved = await saveFleet();
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
-    const movedDefaults = fleetSaved.refusal === undefined && FOLLOWED.some(defaultMoves);
-    const sendsFollows = defaultsAccess.editable && (seeded || movedDefaults);
-    const followsNext = (p: Project, setting: Followed) => followsAfter(p.id, setting, fleetSaved.refusal === undefined);
+    const followsSent = (p: Project): FollowsAsk => {
+      const named: FollowsAsk = {};
+      for (const setting of FOLLOWED) {
+        const flag = keyFollows(p.id, setting);
+        if (isChanged(flag) || now[flag] === true) named[setting] = values[flag] === true;
+      }
+      return named;
+    };
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
-      const factoryChanged = touched(factoryKeys(p.id)) || (movedDefaults && FOLLOWED.some((setting) => heldBack(p.id, setting)));
+      const factoryChanged = touched(factoryKeys(p.id));
       const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
       const storedHost = hostOf(p.id) ?? hostView(undefined);
       const vimsEdited = touched([keyVims(p.id)]);
@@ -622,7 +609,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyModel(p.id)) ? { model: String(values[keyModel(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyEffort(p.id)) ? { effort: String(values[keyEffort(p.id)]) } : {}),
-              ...(sendsFollows ? { follows: { login: followsNext(p, "login"), on: followsNext(p, "on"), priority: followsNext(p, "priority") } } : {}),
+              ...(seeded && defaultsAccess.editable ? { follows: followsSent(p) } : {}),
             },
             touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
             { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]) },
@@ -655,15 +642,24 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       for (const step of steps) if (!(await step())) break;
       return outcome;
     };
-    const results = await Promise.all(changed.map(saveOne));
+    const overrides = (p: Project, equalsNew: boolean) =>
+      FOLLOWED.some((setting) => {
+        const flag = keyFollows(p.id, setting);
+        return isChanged(fleetKeyOf[setting]) && isChanged(flag) && values[flag] === false && (valueOf(p.id, setting) === String(values[fleetKeyOf[setting]])) === equalsNew;
+      });
+    const saveAll = async (these: Project[]) => Promise.all(these.map(async (p) => ({ p, result: await saveOne(p) })));
+    const before = await saveAll(changed.filter((p) => overrides(p, false)));
+    const heldUp = before.find(({ result }) => result.refusal && !result.factory);
+    const fleetSaved = heldUp ? { landed: {}, refusal: { key: firstDefault(), message: `The defaults were not saved, as ${heldUp.p.name} would have followed them: its override was not saved.` } } : await saveFleet();
+    const after = await saveAll(changed.filter((p) => !overrides(p, false) || (!heldUp && overrides(p, true))));
+    const results = [...before, ...after];
     const refusals: Refusal[] = fleetSaved.refusal ? [fleetSaved.refusal] : [];
     setFleetRefusal(fleetSaved.refusal);
     const nextRefused: Record<string, ProjectRefusal> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
     const landed: Values = { ...fleetSaved.landed };
-    results.forEach((result, i) => {
-      const p = changed[i];
+    results.forEach(({ p, result }) => {
       if (result.refusal) {
         nextRefused[p.id] = result.refusal;
         refusals.push(result.refusal);
@@ -681,7 +677,6 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
-    setOpened(new Set());
     land(landed);
     if (Object.keys(kept).length > 0 || Object.keys(fleetSaved.landed).length > 0) void client.invalidateQueries({ queryKey: factoryKey });
     return refusals;
@@ -692,31 +687,17 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const reading = readFactory(overview, state.factory, state.settings, nameOf);
   const defaults: Defaults = { login: String(values[FLEET_LOGIN]), on: values[FLEET_ON] === true, priority: String(values[FLEET_PRIORITY]) as Priority, model: String(values[FLEET_MODEL]), effort: String(values[FLEET_EFFORT]) };
   const valueOf = (pid: string, setting: Setting, from: Values = values) => String(from[settingKey[setting](pid)]);
-  const seeded = fleet.project_defaults !== undefined;
   const reasonOf = (access: Access) => (access.editable ? undefined : access.reason);
+  const hasDefault = (setting: Setting) => !followed(setting) || seeded;
+  const defaultLock = (setting: Setting) => (followed(setting) ? (reasonOf(defaultsAccess) ?? (seeded ? undefined : UNSEEDED)) : undefined);
   const lockOf = (setting: Setting, forAll: boolean): string | undefined =>
-    reasonOf(factoryAccess) ?? (followed(setting) ? (forAll || seeded ? reasonOf(defaultsAccess) : undefined) : forAll ? undefined : reasonOf(modelAccess));
+    reasonOf(factoryAccess) ?? (forAll ? defaultLock(setting) : !followed(setting) ? reasonOf(modelAccess) : seeded ? reasonOf(defaultsAccess) : undefined);
+  const followLock = (setting: Setting) => lockOf(setting, false) ?? defaultLock(setting);
   const isChanged = (key: string) => changes.some((c) => c.key === key);
-  const defaultMoves = (setting: Followed) => isChanged(fleetKeyOf[setting]);
-  const equalsDefault = (pid: string, setting: Followed, project: Values, fleetFrom: Values) => takesDefault(setting, valueOf(pid, setting, project), String(fleetFrom[fleetKeyOf[setting]]), String(now[keyDirector(pid)]));
-  const followsNow = (pid: string, setting: Followed) => (seeded ? now[keyFollows(pid, setting)] === true : equalsDefault(pid, setting, now, now));
-  const heldBack = (pid: string, setting: Followed) => !seeded && defaultMoves(setting) && opened.has(settingKey[setting](pid)) && !isChanged(settingKey[setting](pid));
-  const followsAfter = (pid: string, setting: Followed, moves = true): boolean => {
-    const flag = keyFollows(pid, setting);
-    if (isChanged(flag)) return values[flag] === true;
-    if (moves && heldBack(pid, setting)) return false;
-    if (isChanged(settingKey[setting](pid))) return !seeded && equalsDefault(pid, setting, values, moves ? values : now);
-    return followsNow(pid, setting) || (moves && defaultMoves(setting) && equalsDefault(pid, setting, now, values));
-  };
-  const followsIn = (pid: string, setting: Setting, from: Values) => {
-    if (!followed(setting)) return valueOf(pid, setting, from) === "";
-    if (from === now) return followsNow(pid, setting);
-    return seeded ? from[keyFollows(pid, setting)] === true : followsAfter(pid, setting);
-  };
-  const inherits = (pid: string, setting: Setting) => followsIn(pid, setting, values) && !opened.has(settingKey[setting](pid));
-  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && (followed(setting) ? followsAfter(p.id, setting) : followsIn(p.id, setting, now))).length;
-  const overridesOf = (pid: string, from: Values = now) => SETTINGS.filter((s) => !followsIn(pid, s, from));
-  const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id).length > 0).length;
+  const followsIn = (pid: string, setting: Setting, from: Values) => (followed(setting) ? from[keyFollows(pid, setting)] === true : valueOf(pid, setting, from) === "");
+  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && followsIn(p.id, setting, values)).length;
+  const overridesOf = (pid: string, from: Values) => SETTINGS.filter((s) => hasDefault(s) && !followsIn(pid, s, from));
+  const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id, now).length > 0).length;
   const markOf = (key: string) => changeMark({ changed: changes.some((c) => c.key === key), stale: stale.includes(key) });
   const selectedProject = projects.find((p) => projectSpot(p.id) === selected);
   useEffect(() => {
@@ -773,7 +754,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             {!compact && own.length > 0 && (
               <span className="mt-2.5 flex flex-wrap gap-2 @4xl:hidden">
                 {own.map((setting) => (
-                  <Mark key={setting} shown={`${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`} />
+                  <Mark key={setting} plain={!hasDefault(setting)} shown={`${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`} />
                 ))}
               </span>
             )}
@@ -782,7 +763,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             <>
               {COLUMNS.map((setting) => (
                 <span key={setting} className={`${rail} -my-3.5 hidden w-36 shrink-0 place-items-center self-stretch py-3.5 @4xl:grid`}>
-                  <Mark shown={shownOf(p.id, setting)} />
+                  <Mark plain={!hasDefault(setting)} shown={shownOf(p.id, setting)} />
                 </span>
               ))}
             </>
@@ -824,14 +805,14 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           onModel={(model) => setDefault("model", model)}
           disabled={locked}
           trigger={() => (
-            <button type="button" aria-label={label} title={defaults.model} disabled={locked} className={settingPick()}>
-              <span className="min-w-0 flex-1 truncate text-left">{defaults.model}</span>
-              <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
-            </button>
+            <SettingPick aria-label={label} title={defaults.model} disabled={locked}>
+              {defaults.model}
+            </SettingPick>
           )}
         />
       );
-    if (setting === "effort") return <EffortPicker aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} className={settingBox()} />;
+    if (setting === "effort") return <SettingEffort aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} />;
+    if (!seeded) return <SettingSelect aria-label={label} value="" disabled options={[{ value: "", label: NOT_SET }]} />;
     const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginOptions(defaults.login);
     return <SettingSelect aria-label={label} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} options={options} />;
   };
@@ -862,45 +843,39 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           onModel={(next) => set(p.id, key, next)}
           disabled={!!lockOf(setting, false)}
           trigger={() => (
-            <button type="button" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)} className={settingPick("override")}>
-              <span className="min-w-0 flex-1 truncate text-left">{v || defaults.model}</span>
-              <ChevronIcon className="-mr-6 shrink-0" />
-            </button>
+            <SettingPick tone="override" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)}>
+              {v || defaults.model}
+            </SettingPick>
           )}
         />
       );
-    if (setting === "effort") return <EffortPicker aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} className={settingBox("override")} />;
+    if (setting === "effort") return <SettingEffort tone="override" aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} />;
     const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginOptions(v);
-    return <SettingSelect tone="override" aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} options={options} />;
+    return <SettingSelect tone={seeded ? "override" : "plain"} aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} options={options} />;
   };
 
   const fromDefault = (pid: string, setting: Setting): Values => {
-    if (!followed(setting)) return { [settingKey[setting](pid)]: "" };
-    const value = setting === "on" ? defaults.on : setting === "login" ? defaults.login : defaults.priority;
-    return { ...(seeded ? { [keyFollows(pid, setting)]: true } : {}), [settingKey[setting](pid)]: value };
+    const key = settingKey[setting](pid);
+    if (!followed(setting)) return { [key]: "" };
+    const flag = keyFollows(pid, setting);
+    return { [flag]: true, [key]: now[flag] === true ? now[key] : defaults[setting] };
   };
 
   const override = (p: Project, setting: Setting) => {
     if (lockOf(setting, false)) return;
-    if (!followed(setting)) return draft.set({ [settingKey[setting](p.id)]: defaults[setting] });
-    if (seeded) return draft.set({ [keyFollows(p.id, setting)]: false });
-    setOpened((keys) => new Set(keys).add(settingKey[setting](p.id)));
+    draft.set(followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
   };
 
-  const close = (pid: string, settings: readonly Setting[]) => setOpened((keys) => new Set([...keys].filter((key) => !settings.some((setting) => settingKey[setting](pid) === key))));
-
-  const resetLock = (p: Project) => SETTINGS.filter((s) => !followsIn(p.id, s, values)).some((s) => lockOf(s, false));
+  const resetLock = (p: Project) => overridesOf(p.id, values).some((s) => followLock(s));
 
   const toDefault = (p: Project, setting: Setting) => {
-    if (lockOf(setting, false)) return;
-    close(p.id, [setting]);
+    if (followLock(setting)) return;
     draft.set(fromDefault(p.id, setting));
   };
 
   const resetAll = (p: Project) => {
     if (resetLock(p)) return;
-    close(p.id, SETTINGS);
-    draft.set(Object.assign({}, ...SETTINGS.filter((s) => !followsIn(p.id, s, values)).map((s) => fromDefault(p.id, s))));
+    draft.set(Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s))));
   };
 
   const menu = (p: Project) => (
@@ -913,7 +888,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       }}
     >
       <Popover.Trigger aria-label={`More for ${p.name}`} className="grid size-9 place-items-center rounded-lg text-(--set-muted) hover:bg-(--set-raised) hover:text-(--set-text)">
-        …
+        <MoreIcon />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
@@ -956,7 +931,8 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const overflow = values[keyVims(p.id)] === true;
     const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
     const idle = status?.idle;
-    const own = saved ? SETTINGS.filter((s) => !inherits(p.id, s)).length : 0;
+    const own = saved ? overridesOf(p.id, values).length : 0;
+    const inheritable = SETTINGS.filter(hasDefault).length;
     const problems = readingOf(p)?.facts.problems.filter((problem) => problem.line && problem.todo.act) ?? [];
     return (
       <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
@@ -966,7 +942,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               <ProjectFace project={p.name} className="size-5 text-[9px]" />
               <span className="min-w-0 break-words">{p.name}</span>
             </h3>
-            {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${SETTINGS.length - own} inherited ${SETTINGS.length - own === 1 ? "setting" : "settings"}`}</p>}
+            {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inheritable - own} inherited ${inheritable - own === 1 ? "setting" : "settings"}`}</p>}
           </div>
           <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
             Reset all to defaults
@@ -985,7 +961,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ))}
             </div>
           )}
-          {saved && [...new Set(SETTINGS.map((setting) => lockOf(setting, false)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />)}
+          {saved && [...new Set(SETTINGS.map((setting) => followLock(setting)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />)}
           <RemoveRefusal project={p} removal={removal} />
           <RenameRefusal project={p} renaming={renaming} />
           {note && note.key === undefined && !note.vimsLogin && (
@@ -1019,10 +995,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             <tbody className="@max-xl:block">
               {SETTINGS.map((setting) => {
                 const key = settingKey[setting](p.id);
-                const inherited = inherits(p.id, setting);
+                const inherited = followsIn(p.id, setting, values);
+                const overridden = !inherited && hasDefault(setting);
+                const byDefault = hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET;
                 const mark = changeMark({ changed: isChanged(key), stale: isStale(key) });
                 return (
-                  <tr key={setting} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${inherited ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
+                  <tr key={setting} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
                     <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
                       <p className="text-[15px] font-semibold text-(--set-text)">{SETTING_LABEL[setting]}</p>
                       <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
@@ -1033,10 +1011,10 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     <td className="px-2 py-4 align-middle @max-xl:p-0">
                       <span className="flex items-center gap-3">
                         <span className="hidden text-[13px] whitespace-nowrap text-(--set-muted) @max-xl:inline">Default</span>
-                        <span title={settingText(setting, followValue(setting, defaults), defaults)} className={`min-w-0 truncate text-[15px] ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>{settingText(setting, followValue(setting, defaults), defaults)}</span>
+                        <span title={byDefault} className={`min-w-0 truncate text-[15px] ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>{byDefault}</span>
                         <span aria-hidden className="flex flex-1 items-center gap-1 text-(--set-dim) @max-xl:hidden">
-                          {inherited ? <Mark shown="" /> : branchIcon}
-                          <span className={`h-px flex-1 ${inherited ? "bg-(--set-border)" : "bg-(--set-accent-text)"}`} />›
+                          {inherited ? <Mark shown="" /> : overridden && branchIcon}
+                          <span className={`h-px flex-1 ${overridden ? "bg-(--set-accent-text)" : "bg-(--set-border)"}`} />›
                         </span>
                       </span>
                     </td>
@@ -1048,7 +1026,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                           {branchIcon}
                         </button>
                       ) : (
-                        <UseDefault label={SETTING_LABEL[setting]} disabled={!!lockOf(setting, false)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
+                        <UseDefault label={SETTING_LABEL[setting]} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
                       )}
                     </td>
                   </tr>
@@ -1232,7 +1210,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               <span className="w-64 min-w-0 max-sm:flex-1">{defaultControl("login", "Default GitHub login")}</span>
             </span>
           </div>
-          <div className="text-right max-sm:text-left">{storedLogins.length === 0 && loginHint(defaults.login)}</div>
+          <div className="text-right max-sm:text-left">{seeded && storedLogins.length === 0 && loginHint(defaults.login)}</div>
           {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-2 text-right max-sm:text-left" />)}
           {fleetRefusal && (
             <p role="alert" className="mt-2 text-xs text-(--set-err)">

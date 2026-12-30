@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, AgentModel, FactorySettings, HostKind, HostOptions, HostSettings, IdentityKey,
-    PoolMode, ProjectDefaults, ProjectFactory, ProjectHost, ProjectQueue, Provider,
+    AccountKind, AgentModel, FactorySettings, Follows, HostKind, HostOptions, HostSettings,
+    IdentityKey, PoolMode, ProjectDefaults, ProjectFactory, ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
@@ -27,7 +27,7 @@ use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{github_repo, on_github_https};
 use crate::store::{Store, StoreError};
 
-use super::merge::{defaults_of, follows_next};
+use super::merge::{defaults_of, follows_next, still_followed};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -643,7 +643,7 @@ pub(super) fn held_back_for_model(edit: &Edit, speaks: u16, held: Held) -> bool 
         && speaks >= edit.key().setting().since()
 }
 
-fn same_logins(a: &[String], b: &[String]) -> bool {
+pub(super) fn same_logins(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
@@ -768,7 +768,9 @@ pub(super) fn keep_unnamed(
         keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
         keeps.model |= speaks < PROJECT_MODEL_SINCE;
         keeps.effort |= speaks < PROJECT_MODEL_SINCE;
-        keeps.follows |= speaks < PROJECT_DEFAULTS_SINCE;
+        if speaks < PROJECT_DEFAULTS_SINCE {
+            keeps.follows = Follows::ALL;
+        }
     }
     let sent = factory.clone();
     fill_unnamed(held, project, factory, keeps);
@@ -820,32 +822,53 @@ pub(crate) fn fill_unnamed(
             None => factory.logins.truncate(1),
         }
     }
-    if keeps.follows {
-        factory.follows = follows_kept(held, project, factory);
+    if keeps.follows.any() {
+        let stored = held.project_factory.get(project).cloned();
+        let kept = still_followed(&stored.unwrap_or_default(), factory);
+        let follows = &mut factory.follows;
+        for (flag, kept, unnamed) in [
+            (&mut follows.login, kept.login, keeps.follows.login),
+            (&mut follows.on, kept.on, keeps.follows.on),
+            (&mut follows.priority, kept.priority, keeps.follows.priority),
+        ] {
+            if unnamed {
+                *flag = kept;
+            }
+        }
     }
     if let Some(defaults) = defaults_of(held) {
         *factory = factory.clone().followed(defaults);
     }
 }
 
-fn follows_kept(
-    held: &SharedSettings,
-    project: &ProjectId,
-    factory: &ProjectFactory,
-) -> foundry_proto::factory::Follows {
-    let stored = held
-        .project_factory
-        .get(project)
-        .cloned()
-        .unwrap_or_default();
-    let mut follows = stored.follows;
-    follows.login &= same_logins(&factory.logins, &stored.logins);
-    follows.on &= factory.enabled() == stored.enabled();
-    follows.priority &= factory.priority == stored.priority;
-    follows
-}
-
 pub(super) const PROJECT_DEFAULTS: &str = "project_defaults";
+
+pub(super) fn unseeded_refusal(
+    held: &SharedSettings,
+    edit: &Edit,
+    unheard: &[MachineId],
+) -> Option<Refusal> {
+    let Edit::SetFactory { settings } = edit else {
+        return None;
+    };
+    if settings.project_defaults.is_none() || defaults_of(held).is_some() {
+        return None;
+    }
+    let names: Vec<String> = unheard.iter().map(|id| held.machine_name(*id)).collect();
+    let why = if names.is_empty() {
+        "they are not set yet, and it sets them itself within about a minute".to_owned()
+    } else {
+        format!(
+            "they are not set yet, and may already be set on {}, which it has not heard from \
+             since it started",
+            names.join(", ")
+        )
+    };
+    Some(Refusal::of(
+        format!("keeps the project defaults as they are: {why}"),
+        Some(PROJECT_DEFAULTS),
+    ))
+}
 
 fn defaults_refusal(
     store: &Store,
@@ -858,7 +881,8 @@ fn defaults_refusal(
     let Some(defaults) = settings.project_defaults.as_ref() else {
         return Ok(None);
     };
-    if defaults_of(held) == Some(defaults) {
+    let was = defaults_of(held);
+    if was == Some(defaults) {
         return Ok(None);
     }
     for project in &held.projects {
@@ -868,7 +892,7 @@ fn defaults_refusal(
             .cloned()
             .unwrap_or_default();
         let following = ProjectFactory {
-            follows: follows_next(held, defaults, &stored),
+            follows: follows_next(was, defaults, &stored),
             ..stored.clone()
         };
         let followed = following.clone().followed(defaults);

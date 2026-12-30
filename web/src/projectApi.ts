@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
+import type { FollowsAsk } from "./generated/rest";
 import type { MergeQueue } from "./generated/wire";
 
 export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
@@ -29,7 +30,7 @@ export interface FactoryEdit {
   machines?: string[];
   model?: string;
   effort?: string;
-  follows?: { login: boolean; on: boolean; priority: boolean };
+  follows?: FollowsAsk;
 }
 
 export function parseLogins(text: string): string[] {
