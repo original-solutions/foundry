@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, RunEvent, RunId};
+use foundry_proto::factory::{HostKind, Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
@@ -659,10 +659,17 @@ impl Driver<'_, '_> {
     fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<(), RunError> {
         let ctx = self.ctx;
         let poster = self.poster()?;
+        let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
+        let mut wanted =
+            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id);
+        if let Some(seats) = &recorded {
+            let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+            wanted = wanted.seats_on(self.shared, &providers);
+        }
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,
-            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id),
+            wanted,
             placing::Need::Shadow,
             &shadow.run,
             &shadow.name,
@@ -678,7 +685,6 @@ impl Driver<'_, '_> {
             self.record(shadow, seen, Vec::new(), false, comment)?;
             return self.archive(shadow);
         }
-        let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
         let mut kept = Kept {
             run: shadow.run.clone(),
             start: self.start(shadow, pr, seen, None, recorded.clone())?,

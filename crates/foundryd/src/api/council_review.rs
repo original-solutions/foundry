@@ -19,7 +19,7 @@ use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
 };
 use crate::factory::ledger::steps::CouncilSite;
-use crate::factory::messages::Message;
+use crate::factory::messages::{BODY_LIMIT, Message};
 use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilFindingHeld, CouncilFindingState, CouncilNoRun,
     CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
@@ -1009,11 +1009,14 @@ impl Job {
         if next == Next::CleanPass {
             return done(&opened, &one, None, &first, None, true, after_one, facts);
         }
-        let blocks: Vec<String> = first
-            .iter()
-            .map(|verdict| redact(&council::block(verdict)))
-            .collect();
-        let follow_up = council::follow_up(&blocks);
+        let Some(follow_up) = council::follow_up_within(&first, BODY_LIMIT, &|text| redact(text))
+        else {
+            return could(
+                CouncilNoRun::Unprepared,
+                "the first turn's verdicts are too long to send to the seats",
+                Some(2),
+            );
+        };
         for (at, session) in sessions.iter().enumerate() {
             let message = Message::new(council::follow_up_line(count), follow_up.clone());
             if let Err(read) = self.send(*session, message, cap, at + 1).await {
@@ -3274,6 +3277,97 @@ mod tests {
             assert_eq!(given.len(), 280);
             assert_eq!(given.iter().collect::<HashSet<_>>().len(), 280);
             assert_eq!(done.next_free, 281);
+        }
+
+        fn raising(site: &str, text: &str) -> String {
+            let findings: Vec<String> = (0..council::FINDING_LIMIT)
+                .map(|_| format!("FINDING: new | {site} | {text}"))
+                .collect();
+            no_with(&findings.join("\n"))
+        }
+
+        async fn followed(seats: usize, site: &str, text: &str) -> Vec<String> {
+            let repo = repo();
+            let scripts = vec![answers(raising(site, text), Some(yes())); seats];
+            let (host, read) =
+                read_of(&repo, &vec![CouncilLens::Correctness; seats], scripts).await;
+            done(read);
+            let sent = host.sent();
+            assert_eq!(sent.len(), seats);
+            sent.iter()
+                .map(|(_, message)| message.body.clone().unwrap())
+                .collect()
+        }
+
+        fn carries_every_seat(body: &str, seats: usize) {
+            assert!(
+                body.len() <= crate::factory::messages::BODY_LIMIT,
+                "{}",
+                body.len()
+            );
+            assert!(body.starts_with("# The council's first turn"), "{body}");
+            for seat in 1..=seats {
+                assert!(body.contains(&format!("\n## Seat {seat}\n")), "{seat}");
+            }
+            for id in 1..=seats * council::FINDING_LIMIT {
+                assert!(body.contains(&format!("\nFINDING: c{id} | ")), "c{id}");
+            }
+            assert_eq!(body.matches("\nCOUNCIL-READY: no\n").count(), seats);
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_too_long_for_one_message_cuts_text_and_keeps_every_seat_and_id() {
+            for text in ["x".repeat(500), "€".repeat(500)] {
+                for body in followed(8, "src/a.rs:7", &text).await {
+                    carries_every_seat(&body, 8);
+                    assert!(body.contains(
+                        "The findings' text is cut to fit this message. Every finding keeps its id."
+                    ));
+                    assert_eq!(body.matches(" | src/a.rs:7 | ").count(), 160);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_whose_places_alone_are_too_long_leaves_them_out() {
+            let site = format!("src/{}.rs:7", "deep/".repeat(120));
+
+            for body in followed(7, &site, &"x".repeat(500)).await {
+                carries_every_seat(&body, 7);
+                assert!(body.contains(
+                    "The findings' places are left out and their text is cut to fit this message."
+                ));
+                assert!(!body.contains("deep/"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_that_fits_is_sent_whole() {
+            for body in followed(3, "src/a.rs:7", &"x".repeat(500)).await {
+                carries_every_seat(&body, 3);
+                assert!(!body.contains("to fit this message"));
+                assert_eq!(body.matches(&"x".repeat(500)).count(), 60);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_that_cannot_carry_every_verdict_could_not_run_and_sends_nothing() {
+            let repo = repo();
+            let seats = 160;
+            let scripts = vec![answers(raising("-", "x"), Some(yes())); seats];
+
+            let (host, read) = read_of(&repo, &vec![CouncilLens::Intent; seats], scripts).await;
+
+            assert_eq!(
+                could_not_run(&read),
+                (
+                    CouncilNoRun::Unprepared,
+                    "the first turn's verdicts are too long to send to the seats".to_owned(),
+                    Some(2)
+                )
+            );
+            assert!(host.sent().is_empty());
+            all_started_are_ended(&host);
         }
     }
 

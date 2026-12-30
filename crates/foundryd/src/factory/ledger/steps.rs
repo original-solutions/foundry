@@ -2082,7 +2082,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (kind, rest) = rest.split_once(' ')?;
             let (k, json) = rest.split_once(' ')?;
             let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
-            if seats.is_empty() {
+            if seats.is_empty() || seats.iter().any(|seat| seat.lens == CouncilLens::Unknown) {
                 return None;
             }
             Some(Step::CouncilSeats {

@@ -6,7 +6,7 @@ use super::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
 use foundry_proto::settings::SharedSettings;
@@ -571,7 +571,11 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_waits(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
+    fn council_waits(
+        &self,
+        req: &Req,
+        seats: &[CouncilSeatStart],
+    ) -> Result<Option<GateStep>, RunError> {
         let Some(machine) = req.machine_id() else {
             return Ok(None);
         };
@@ -591,9 +595,7 @@ impl Gate<'_, '_> {
                 ),
             }));
         }
-        let project = self.ctx.project;
-        let seats = placing::For::project(&project.fleet_login, self.shared, project.id);
-        if let Some(reason) = placing::seats_wait(self.ctx.view, &seats, machine) {
+        if let Some(reason) = self.seats_wait(machine, seats) {
             return Ok(Some(GateStep::Waiting {
                 reason: format!(
                     "waiting for its machine: {}: {reason}",
@@ -602,6 +604,18 @@ impl Gate<'_, '_> {
             }));
         }
         self.waits_to_hear(machine)
+    }
+
+    fn seats_wait(&self, machine: MachineId, seats: &[CouncilSeatStart]) -> Option<String> {
+        let project = self.ctx.project;
+        let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+        let seats = placing::For::project(&project.fleet_login, self.shared, project.id)
+            .seats_on(self.shared, &providers);
+        placing::seats_wait(self.ctx.view, &seats, machine)
+    }
+
+    fn seats_on_record(req: &Req) -> Option<&Vec<CouncilSeatStart>> {
+        req.council.as_ref()?.seats.as_ref()
     }
 
     pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
@@ -664,7 +678,8 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_waits(gate_req)?
+            && let Some(step) =
+                self.council_waits(gate_req, &self.ctx.council_seats(self.shared))?
         {
             return Ok(step);
         }
@@ -729,13 +744,16 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(req)? {
+        let seats = Self::seats_on_record(req)
+            .cloned()
+            .unwrap_or_else(|| ctx.council_seats(self.shared));
+        if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
         }
-        let start = match self.council_start(req) {
+        let start = match self.council_start(req, seats) {
             Ok(Ok(start)) => start,
             Ok(Err(why)) => return could_not(&why),
             Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
@@ -792,7 +810,8 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(req)? {
+        let seats = self.ctx.council_seats(self.shared);
+        if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -806,7 +825,7 @@ impl Gate<'_, '_> {
             });
         }
         self.keep_council_start();
-        let start = match self.council_start(req) {
+        let start = match self.council_start(req, seats) {
             Ok(Ok(start)) => start,
             Ok(Err(why)) => return could_not(&why),
             Err(RunError::Tracker(error)) => {
@@ -826,11 +845,7 @@ impl Gate<'_, '_> {
     }
 
     fn record_seats(&self, req: &Req, start: &CouncilReviewStart) -> Result<(), RunError> {
-        if req
-            .council
-            .as_ref()
-            .is_some_and(|council| council.seats.is_some())
-        {
+        if Self::seats_on_record(req) == Some(&start.seats) {
             return Ok(());
         }
         self.write(
@@ -842,10 +857,13 @@ impl Gate<'_, '_> {
             "council-seats",
             Some(req.attempt),
         )
-        .map(drop)
     }
 
-    fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
+    fn council_start(
+        &self,
+        req: &Req,
+        seats: Vec<CouncilSeatStart>,
+    ) -> Result<Result<CouncilReviewStart, String>, RunError> {
         let ctx = self.ctx;
         if let Err(why) = ctx.council_poster()? {
             return Ok(Err(why));
@@ -871,11 +889,7 @@ impl Gate<'_, '_> {
             base,
             head: req.sha.clone(),
             next_free: record.next_free(),
-            seats: req
-                .council
-                .as_ref()
-                .and_then(|council| council.seats.clone())
-                .unwrap_or_else(|| ctx.council_seats(self.shared)),
+            seats,
         };
         ctx.council_start(of, &record).map(Ok)
     }

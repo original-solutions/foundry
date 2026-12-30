@@ -2064,7 +2064,7 @@ mod beside_the_run {
 }
 
 mod council_list {
-    use foundry_proto::settings::CouncilLens;
+    use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
 
     use super::super::council::council_list::{FIVE, all_ready, seated};
     use super::*;
@@ -2130,5 +2130,66 @@ mod council_list {
             would(&comment).contains("No council seat had the intent lens."),
             "{comment}"
         );
+    }
+
+    fn on_codex(flow: &mut Flow) {
+        flow.settings.council = CouncilSettings::of(vec![LensSeat {
+            lens: CouncilLens::Correctness,
+            seat: CouncilSeat {
+                agent: None,
+                codex: Some(foundry_proto::factory::AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }),
+                model: None,
+                effort: None,
+            },
+        }]);
+    }
+
+    #[test]
+    fn a_shadow_started_again_keeps_the_seats_it_was_first_asked_with() {
+        for read in [
+            CouncilReviewRead::Lost,
+            CouncilReviewRead::Waits {
+                reason: "no room".into(),
+            },
+        ] {
+            let mut flow = begin(Review::Shadow);
+            seated(&mut flow, &FIVE);
+            let mut side = Side::asked_of(flow);
+            side.flow.rig.worker.on_start_council(unreachable());
+            side.starts();
+            seated(&mut side.flow, &FIVE[..1]);
+            side.restarts();
+            side.reads(read);
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), 2);
+            assert_eq!(starts[0].seats.len(), FIVE.len());
+            assert_eq!(starts[1].seats, starts[0].seats);
+            assert_eq!(side.flow.count("council-seats "), 1);
+            side.reads(all_ready(&FIVE));
+            assert!(!side.only_comment().contains(COULD_NOT));
+        }
+    }
+
+    #[test]
+    fn a_shadow_whose_workspace_is_asked_for_again_keeps_its_seats_and_their_agents() {
+        let mut flow = begin(Review::Shadow);
+        seated(&mut flow, &FIVE);
+        let mut side = Side::asked_of(flow);
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert!(side.flow.starts().is_empty());
+        assert_eq!(side.flow.count("council-seats "), 1);
+        on_codex(&mut side.flow);
+        side.starts();
+        let lenses: Vec<CouncilLens> = side.flow.starts()[0]
+            .seats
+            .iter()
+            .map(|seat| seat.lens)
+            .collect();
+        assert_eq!(lenses, FIVE);
+        assert_eq!(side.flow.count("council-seats "), 1);
     }
 }

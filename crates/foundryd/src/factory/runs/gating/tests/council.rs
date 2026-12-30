@@ -1038,7 +1038,7 @@ mod start {
         }
     }
 
-    fn put_a_seat_on_codex(flow: &mut Flow) {
+    pub(super) fn put_a_seat_on_codex(flow: &mut Flow) {
         flow.settings.council = flow.settings.council.clone().with(
             foundry_proto::settings::CouncilLens::ShippingRisk,
             CouncilSeat {
@@ -3184,6 +3184,9 @@ mod seat_agent {
 pub(super) mod council_list {
     use foundry_proto::settings::LensSeat;
 
+    use super::start::{
+        its_machine_has, openai_key, put_a_seat_on_codex, waits_for, with_a_codex_seat,
+    };
     use super::*;
 
     pub(in crate::factory::runs::gating::tests) const FIVE: [CouncilLens; 5] = [
@@ -3374,19 +3377,91 @@ pub(super) mod council_list {
         }
     }
 
-    #[test]
-    fn a_start_sent_again_after_the_list_changed_sends_the_seats_first_sent() {
-        let mut flow = five();
-        flow.started();
-        seated(&mut flow, &FIVE[..1]);
+    fn waits_again(flow: &mut Flow) -> GateStep {
         flow.rig
             .worker
             .on_council_state(Ok(CouncilReviewRead::Waits {
-                reason: "no room".into(),
+                reason: "the seat's key was refused".into(),
             }));
+        flow.rig.clock.advance(COUNCIL_START_EVERY);
+        flow.go()
+    }
+
+    fn answers(flow: &mut Flow, read: CouncilReviewRead) -> GateStep {
+        flow.rig.worker.on_council_state(Ok(read));
+        flow.go()
+    }
+
+    fn a_seat_on_codex_and_one_on_claude(flow: &mut Flow) {
+        seated(flow, &FIVE[2..4]);
+        put_a_seat_on_codex(flow);
+    }
+
+    #[test]
+    fn a_review_that_waits_starts_again_with_the_seats_settings_names_now() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        a_seat_on_codex_and_one_on_claude(&mut flow);
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+        assert_eq!(flow.starts().len(), 1);
+
+        its_machine_has(&mut flow, with_a_codex_seat(), Vec::new());
+        waits_for(waits_again(&mut flow), "OpenAI API key");
+        assert_eq!(flow.starts().len(), 1);
+
+        seated(&mut flow, &FIVE);
+        waits_again(&mut flow);
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(starts[1].seats.len(), FIVE.len());
+        assert!(
+            starts[1]
+                .seats
+                .iter()
+                .all(|seat| seat.provider == Provider::Claude)
+        );
+        assert_eq!(flow.count("council-seats "), 2);
+
+        let step = answers(&mut flow, all_ready(&FIVE));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn a_review_recorded_again_is_judged_by_the_seats_recorded_last() {
+        let mut flow = five();
+        flow.started();
+        seated(&mut flow, &FIVE[..1]);
+        waits_again(&mut flow);
+        assert_eq!(flow.starts()[1].seats.len(), 1);
+        answers(&mut flow, all_ready(&FIVE));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+    }
+
+    #[test]
+    fn a_review_that_waits_with_the_same_seats_records_them_once() {
+        let mut flow = five();
+        flow.started();
+        waits_again(&mut flow);
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[1].seats, starts[0].seats);
+        assert_eq!(flow.count("council-seats "), 1);
+    }
+
+    #[test]
+    fn a_start_no_machine_answered_for_is_sent_again_with_the_seats_on_record() {
+        let mut flow = five();
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
         flow.rig
-            .clock
-            .advance(crate::factory::runs::gating::COUNCIL_START_EVERY);
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("down".into())));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1, "{:#?}", flow.steps());
+        assert!(!flow.has("council-started "));
+
+        a_seat_on_codex_and_one_on_claude(&mut flow);
         flow.go();
         let starts = flow.starts();
         assert_eq!(starts.len(), 2, "{:#?}", flow.steps());

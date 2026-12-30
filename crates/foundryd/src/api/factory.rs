@@ -190,7 +190,7 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
+    CouncilFindingHeld, CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart,
     CouncilSeatStart, DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard,
     LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
@@ -1201,13 +1201,36 @@ async fn council_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
     } else if let Some(read) = api.councils.remembered(id, &ask.run, &ask.commit) {
         read
     } else {
-        result_in_worktree(api, id, FactoryFile::CouncilResult, &ask.commit)
+        let file = FactoryFile::CouncilResult;
+        let found = result_in_worktree(api, id, file, &ask.commit)
             .await?
-            .and_then(|found| found.text)
-            .and_then(|text| super::council_review::read_result(&text, &ask.run, &ask.commit))
-            .unwrap_or(CouncilReviewRead::Lost)
+            .unwrap_or_default();
+        if found.too_large.iter().any(|path| path == file.path()) {
+            result_too_large()
+        } else {
+            found
+                .text
+                .and_then(|text| super::council_review::read_result(&text, &ask.run, &ask.commit))
+                .unwrap_or(CouncilReviewRead::Lost)
+        }
     };
-    hidden_state(api, read.redacted(), "the council review").await
+    hidden_state(api, carried_whole(read.redacted()), "the council review").await
+}
+
+fn result_too_large() -> CouncilReviewRead {
+    CouncilReviewRead::CouldNotRun {
+        kind: CouncilNoRun::Unprepared,
+        reason: "the council's result is too large to read back".to_owned(),
+        turn: None,
+    }
+}
+
+fn carried_whole(read: CouncilReviewRead) -> CouncilReviewRead {
+    let size = serde_json::to_vec(&read).map_or(usize::MAX, |bytes| bytes.len());
+    if size > super::carry::CARRIED_FILE {
+        return result_too_large();
+    }
+    read
 }
 
 async fn council_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
@@ -1226,16 +1249,7 @@ async fn result_in_worktree(
     let found = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(
-                file_read(
-                    &Git::new(),
-                    &worktree,
-                    file,
-                    &commit,
-                    super::carry::CARRIED_FILE,
-                )
-                .await,
-            )
+            Ok::<_, ApiError>(file_read(&Git::new(), &worktree, file, &commit, usize::MAX).await)
         })
         .await;
     match found {
@@ -17065,6 +17079,84 @@ mod council_review_routes {
                 assert_eq!(status, StatusCode::ACCEPTED, "{lenses:?}: {said}");
                 assert!(api.councils.has(id, "9-1-a1", HEAD));
             }
+        }
+
+        fn a_result_of(seats: usize, words: usize) -> Value {
+            let verdict = |seat: usize| {
+                let findings: Vec<Value> = (0..20)
+                    .map(|n| {
+                        serde_json::json!({
+                            "id": format!("c{}", seat * 20 + n + 1), "text": "x".repeat(words)
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "ready": false, "win": "high", "risk": "low", "findings": findings
+                })
+            };
+            let seats: Vec<Value> = (0..seats)
+                .map(|seat| {
+                    serde_json::json!({
+                        "lens": "correctness", "model": "opus", "effort": "high",
+                        "turn_one": verdict(seat).to_string(),
+                        "turn_two": verdict(seat).to_string(),
+                        "verdicts": [verdict(seat), verdict(seat)]
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "state": "done", "clean_pass": false, "seats": seats, "next_free": 241
+            })
+        }
+
+        async fn read_back(outcome: &Value) -> (usize, Value) {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+            let (worktree, head) = a_repo_in(&api, id).await;
+            std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+            let text = format!("head {head}\nrun 9-1-a1\n{outcome}\n");
+            std::fs::write(worktree.join(RESULT), &text).unwrap();
+            let (status, said) =
+                answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            (text.len(), serde_json::from_str(&said).unwrap())
+        }
+
+        #[tokio::test]
+        async fn a_result_of_many_seats_at_the_finding_limit_is_read_back_whole() {
+            for (seats, over) in [(12, 256 * 1024), (60, 2 * 1024 * 1024)] {
+                let (size, said) = read_back(&a_result_of(seats, 500)).await;
+
+                assert!(size > over, "{size}");
+                assert_eq!(said["state"], "done", "{seats}");
+                assert_eq!(said["seats"].as_array().unwrap().len(), seats);
+            }
+        }
+
+        #[test]
+        fn a_kept_result_over_the_carry_limit_could_not_run_and_a_smaller_one_is_unchanged() {
+            let saying = |bytes: usize| CouncilReviewRead::CouldNotRun {
+                kind: CouncilNoRun::NoVerdict,
+                reason: "x".repeat(bytes),
+                turn: Some(1),
+            };
+            let limit = crate::api::carry::CARRIED_FILE;
+
+            assert_eq!(carried_whole(saying(limit - 200)), saying(limit - 200));
+            assert_eq!(carried_whole(saying(limit)), result_too_large());
+        }
+
+        #[tokio::test]
+        async fn a_result_too_large_to_read_back_could_not_run_and_is_not_lost() {
+            let (_, said) = read_back(&a_result_of(2, 256 * 1024)).await;
+
+            assert_eq!(
+                said,
+                serde_json::json!({
+                    "state": "could_not_run", "kind": "unprepared",
+                    "reason": "the council's result is too large to read back"
+                })
+            );
         }
     }
 
