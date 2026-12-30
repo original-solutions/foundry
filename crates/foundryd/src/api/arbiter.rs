@@ -7,13 +7,12 @@ use std::time::Duration;
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use futures::future::BoxFuture;
 
+pub(crate) use super::session_job::Look;
 use super::session_job::{
-    self, Kind, LiveHost, Running, first_lines, holds_result, names_head, plain_factory, read_text,
-    remove_stale, write_new, write_result,
+    self, Kind, Running, SessionHost, first_lines, holds_result, names_head, plain_factory,
+    read_text, remove_stale, write_new, write_result,
 };
-pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::decision;
 use crate::factory::job_failure::JobFailure;
@@ -38,28 +37,6 @@ pub(crate) struct Files {
     head: String,
     run: String,
     body: String,
-}
-
-pub(crate) trait ArbiterHost: Send + Sync + 'static {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>>;
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
-
-    fn transcript(&self, session: SessionId) -> Option<String>;
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
 #[derive(Default)]
@@ -89,38 +66,6 @@ impl Kind for Arbiter {
         sessions
             .start_arbiter_session(workspace, worktree, start, first)
             .await
-    }
-}
-
-impl ArbiterHost for LiveHost<Arbiter> {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        self.prepare_files(workspace, files)
-    }
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>> {
-        self.open_session(workspace, start, first, stopped)
-    }
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        self.look_session(session)
-    }
-
-    fn transcript(&self, session: SessionId) -> Option<String> {
-        self.transcript_of(session)
-    }
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        self.end_sessions(workspace)
     }
 }
 
@@ -199,7 +144,7 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
 
 #[derive(Clone)]
 pub(crate) struct Rulings {
-    host: Arc<dyn ArbiterHost>,
+    host: Arc<dyn SessionHost<Arbiter>>,
     jobs: Running,
     phases: Arc<Mutex<HashMap<WorkspaceId, Arc<Mutex<Phase>>>>>,
     gh: PathBuf,
@@ -208,7 +153,7 @@ pub(crate) struct Rulings {
 }
 
 impl Rulings {
-    pub(crate) fn new(host: Arc<dyn ArbiterHost>) -> Self {
+    pub(crate) fn new(host: Arc<dyn SessionHost<Arbiter>>) -> Self {
         Self {
             host,
             jobs: Running::default(),
@@ -319,7 +264,7 @@ enum Phase {
 struct Job {
     workspace: WorkspaceId,
     start: RulingStart,
-    host: Arc<dyn ArbiterHost>,
+    host: Arc<dyn SessionHost<Arbiter>>,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -671,7 +616,7 @@ mod tests {
     use futures::future::BoxFuture;
     use uuid::Uuid;
 
-    use super::super::session_job::{SessionHost, Unprepared};
+    use super::super::session_job::Unprepared;
     use super::*;
     use crate::factory::arbiter::{BODY_PATH, PATCH_PATH, TIME_LIMIT};
     use crate::factory::messages::Message;

@@ -117,8 +117,8 @@ impl<K: Kind + Default> LiveHost<K> {
     }
 }
 
-impl<K: Kind> LiveHost<K> {
-    pub(super) fn prepare_files(
+impl<K: Kind> SessionHost<K> for LiveHost<K> {
+    fn prepare(
         &self,
         workspace: WorkspaceId,
         files: K::Files,
@@ -146,7 +146,7 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn open_session(
+    fn start(
         &self,
         workspace: WorkspaceId,
         start: ArbiterStart,
@@ -179,7 +179,7 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn look_session(&self, session: SessionId) -> BoxFuture<'static, Look> {
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             look_at(
@@ -195,49 +195,17 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn transcript_of(&self, session: SessionId) -> Option<String> {
+    fn transcript(&self, session: SessionId) -> Option<String> {
         self.sessions.transcript(session)
     }
 
-    pub(super) fn end_sessions(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             if let Err(error) = sessions.end_factory(workspace).await {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::NOT_ENDED);
             }
         })
-    }
-}
-
-impl<K: Kind> SessionHost<K> for LiveHost<K> {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: K::Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        self.prepare_files(workspace, files)
-    }
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>> {
-        self.open_session(workspace, start, first, stopped)
-    }
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        self.look_session(session)
-    }
-
-    fn transcript(&self, session: SessionId) -> Option<String> {
-        self.transcript_of(session)
-    }
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        self.end_sessions(workspace)
     }
 }
 
