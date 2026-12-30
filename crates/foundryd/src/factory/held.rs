@@ -1492,27 +1492,20 @@ pub(crate) mod tests {
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let me = MachineId::random();
         let skill = dir.path().join("hub");
-        let task = tokio::spawn(run_with(
-            store.clone(),
-            me,
-            counting,
-            None,
-            keys_in(KeysMode::Static),
-            unread(),
-            Some(skill.clone()),
+        let task = tokio::spawn(run(HeldConfig {
+            secrets: counting,
+            hub: Some(skill.clone()),
             review,
             sandbox,
             links,
             claude,
             codex,
-            AntigravityWatch::new(Vec::new(), Arc::default()),
-            Vec::new(),
-            CliUpdates::none(),
-            Some(dir.path().to_path_buf()),
-            Some(build_sources(dir.path())),
-            clock.clone(),
-            Some(freshness.clone()),
-        ));
+            data: Some(dir.path().to_path_buf()),
+            builds: Some(build_sources(dir.path())),
+            clock: clock.clone(),
+            freshness: Some(freshness.clone()),
+            ..bare_config(store.clone(), me)
+        }));
         let rig = Rig {
             dir,
             store,
@@ -1529,6 +1522,55 @@ pub(crate) mod tests {
     fn unread() -> Arc<crate::gateway::Reader> {
         let secrets = Arc::new(crate::secrets::MemorySecrets::default());
         Arc::new(crate::gateway::Reader::new(None, secrets))
+    }
+
+    fn bare_config(store: Arc<Mutex<Store>>, me: MachineId) -> HeldConfig {
+        HeldConfig {
+            store,
+            me,
+            secrets: Arc::new(crate::secrets::MemorySecrets::default()),
+            install: None,
+            keys: keys_in(KeysMode::Static),
+            reader: unread(),
+            hub: None,
+            review: None,
+            sandbox: None,
+            links: None,
+            claude: Vec::new(),
+            codex: Vec::new(),
+            agy: AntigravityWatch::new(Vec::new(), Arc::default()),
+            grok: Vec::new(),
+            updates: CliUpdates::none(),
+            data: None,
+            builds: None,
+            clock: Arc::new(FakeClock::new()),
+            freshness: None,
+        }
+    }
+
+    fn bare_check<'a>(
+        store: &'a Mutex<Store>,
+        me: MachineId,
+        secrets: &'a dyn Secrets,
+    ) -> Check<'a> {
+        Check {
+            store,
+            me,
+            secrets,
+            watch: Box::leak(Box::default()),
+            review: false,
+            sandbox: Err(None),
+            install: None,
+            keys: KeysMode::Static,
+            refused: &|_| None,
+            epoch: None,
+            last: None,
+            claude: None,
+            agents: Vec::new(),
+            unread_agents: Vec::new(),
+            cli_updates: Vec::new(),
+            freshness: None,
+        }
     }
 
     fn held(rig: &Rig) -> Option<MachineHeld> {
@@ -1878,45 +1920,13 @@ pub(crate) mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
-        .unwrap();
+        let first = check(bare_check(&store, me, &secrets)).unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
-        let again = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            Some(first.clone()),
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
+        let again = check(Check {
+            last: Some(first.clone()),
+            ..bare_check(&store, me, &secrets)
+        })
         .unwrap();
         assert_eq!(again, first);
         assert_eq!(version_of(&store, me), version);
@@ -1958,25 +1968,7 @@ pub(crate) mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
-        .unwrap();
+        let held = check(bare_check(&store, me, &secrets)).unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -2015,25 +2007,7 @@ pub(crate) mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
-        .unwrap();
+        let held = check(bare_check(&store, me, &secrets)).unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -2044,25 +2018,7 @@ pub(crate) mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
-        .unwrap();
+        let first = check(bare_check(&store, me, &secrets)).unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
@@ -2070,24 +2026,10 @@ pub(crate) mod tests {
             inner: FileSecrets::new(dir.path().join("secrets.json")),
         };
         assert!(
-            check(
-                &store,
-                me,
-                &unreadable,
-                &Mutex::default(),
-                false,
-                Err(None),
-                None,
-                KeysMode::Static,
-                |_| None,
-                None,
-                Some(first.clone()),
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
+            check(Check {
+                last: Some(first.clone()),
+                ..bare_check(&store, me, &unreadable)
+            })
             .is_err()
         );
 
@@ -2102,27 +2044,7 @@ pub(crate) mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(
-            check(
-                &store,
-                me,
-                &secrets,
-                &Mutex::default(),
-                false,
-                Err(None),
-                None,
-                KeysMode::Static,
-                |_| None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
-            .is_err()
-        );
+        assert!(check(bare_check(&store, me, &secrets)).is_err());
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -2130,48 +2052,16 @@ pub(crate) mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
-        .unwrap();
+        let first = check(bare_check(&store, me, &secrets)).unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
         let path = dir.path().join("secrets.json");
         std::fs::write(&path, "{}").unwrap();
-        let second = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            Some(first),
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
+        let second = check(Check {
+            last: Some(first),
+            ..bare_check(&store, me, &secrets)
+        })
         .unwrap();
         assert!(second.logins.is_empty());
         assert!(version_of(&store, me) > version);
@@ -2252,30 +2142,14 @@ pub(crate) mod tests {
         let lists = Arc::new(AtomicUsize::new(0));
         let clock = Arc::new(FakeClock::new());
         let me = MachineId::random();
-        let task = tokio::spawn(run_with(
-            store.clone(),
-            me,
-            Arc::new(Panicking {
+        let task = tokio::spawn(run(HeldConfig {
+            secrets: Arc::new(Panicking {
                 panicking: panicking.clone(),
                 lists: lists.clone(),
             }),
-            None,
-            keys_in(KeysMode::Static),
-            unread(),
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            AntigravityWatch::new(Vec::new(), Arc::default()),
-            Vec::new(),
-            CliUpdates::none(),
-            None,
-            None,
-            clock.clone(),
-            None,
-        ));
+            clock: clock.clone(),
+            ..bare_config(store.clone(), me)
+        }));
         let rig = Rig {
             dir,
             store,
@@ -2351,24 +2225,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(
-            &store,
-            me,
-            &secrets,
-            &Mutex::default(),
-            false,
-            Err(None),
-            None,
-            KeysMode::Static,
-            |_| None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
+        let result = check(bare_check(&store, me, &secrets));
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
@@ -2828,24 +2685,12 @@ pub(crate) mod tests {
         impl Worker {
             fn unheard(&self) -> Vec<ProjectId> {
                 let last = self.store.lock().unwrap().held(self.me).unwrap();
-                check(
-                    &self.store,
-                    self.me,
-                    &self.secrets,
-                    &Mutex::default(),
-                    false,
-                    Ok(()),
-                    None,
-                    KeysMode::Static,
-                    |_| None,
-                    None,
+                check(Check {
+                    sandbox: Ok(()),
                     last,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Some(&self.freshness),
-                )
+                    freshness: Some(&self.freshness),
+                    ..bare_check(&self.store, self.me, &self.secrets)
+                })
                 .unwrap();
                 let held = self.store.lock().unwrap().held(self.me).unwrap();
                 held.unwrap().unheard
@@ -2980,24 +2825,10 @@ pub(crate) mod tests {
         fn url_of(secrets: &MemorySecrets, install: Option<&str>) -> GatewayUrlSource {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-            check(
-                &store,
-                MachineId::random(),
-                secrets,
-                &Mutex::default(),
-                false,
-                Err(None),
+            check(Check {
                 install,
-                KeysMode::Static,
-                |_| None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
+                ..bare_check(&store, MachineId::random(), secrets)
+            })
             .unwrap()
             .gateway
             .unwrap()
@@ -3035,24 +2866,10 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
             for install in [None, Some(INSTALL)] {
-                let held = check(
-                    &store,
-                    MachineId::random(),
-                    &secrets,
-                    &Mutex::default(),
-                    false,
-                    Err(None),
+                let held = check(Check {
                     install,
-                    KeysMode::Static,
-                    |_| None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                )
+                    ..bare_check(&store, MachineId::random(), &secrets)
+                })
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
                 assert!(!json.contains("unique.test"), "{json}");
@@ -3095,24 +2912,12 @@ pub(crate) mod tests {
         ) -> Option<SessionKeys> {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-            check(
-                &store,
-                MachineId::random(),
-                secrets,
-                &Mutex::default(),
-                false,
-                Err(None),
+            check(Check {
                 install,
                 keys,
                 refused,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
+                ..bare_check(&store, MachineId::random(), secrets)
+            })
             .unwrap()
             .session_keys
         }
@@ -3236,27 +3041,12 @@ pub(crate) mod tests {
                 )
                 .with_mode(KeysMode::Issued, dir.path()),
             );
-            let task = tokio::spawn(run_with(
-                store.clone(),
-                me,
-                Arc::new(MemorySecrets::default()),
-                Some(INSTALL.to_owned()),
-                keys.clone(),
-                unread(),
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                AntigravityWatch::new(Vec::new(), Arc::default()),
-                Vec::new(),
-                CliUpdates::none(),
-                None,
-                None,
-                clock.clone(),
-                None,
-            ));
+            let task = tokio::spawn(run(HeldConfig {
+                install: Some(INSTALL.to_owned()),
+                keys: keys.clone(),
+                clock: clock.clone(),
+                ..bare_config(store.clone(), me)
+            }));
             let refused = || {
                 let store = lock(&store);
                 let held = store.held(me).unwrap()?;
@@ -3282,27 +3072,11 @@ pub(crate) mod tests {
                 Store::open(dir.path().join("foundry.db")).unwrap(),
             ));
             let me = MachineId::random();
-            let task = tokio::spawn(run_with(
-                store.clone(),
-                me,
-                Arc::new(MemorySecrets::default()),
-                Some(INSTALL.to_owned()),
-                keys_in(KeysMode::Issued),
-                unread(),
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                AntigravityWatch::new(Vec::new(), Arc::default()),
-                Vec::new(),
-                CliUpdates::none(),
-                None,
-                None,
-                Arc::new(FakeClock::new()),
-                None,
-            ));
+            let task = tokio::spawn(run(HeldConfig {
+                install: Some(INSTALL.to_owned()),
+                keys: keys_in(KeysMode::Issued),
+                ..bare_config(store.clone(), me)
+            }));
             let read = || lock(&store).held(me).unwrap();
             wait_for(|| read().is_some()).await;
             task.abort();
@@ -3905,27 +3679,11 @@ pub(crate) mod tests {
                 changed: Arc<AtomicBool>,
             ) -> Self {
                 let clock = Arc::new(FakeClock::new());
-                let task = tokio::spawn(run_with(
-                    store.clone(),
-                    me,
-                    Arc::new(crate::secrets::MemorySecrets::default()),
-                    None,
-                    keys_in(KeysMode::Static),
-                    unread(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    AntigravityWatch::new(agy, changed),
-                    Vec::new(),
-                    CliUpdates::none(),
-                    None,
-                    None,
-                    clock.clone(),
-                    None,
-                ));
+                let task = tokio::spawn(run(HeldConfig {
+                    agy: AntigravityWatch::new(agy, changed),
+                    clock: clock.clone(),
+                    ..bare_config(store.clone(), me)
+                }));
                 Self {
                     store,
                     me,
@@ -4320,27 +4078,12 @@ pub(crate) mod tests {
                 let store = Store::open(dir.path().join("foundry.db")).unwrap();
                 let store = Arc::new(Mutex::new(store));
                 let (me, clock) = (MachineId::random(), Arc::new(FakeClock::new()));
-                let task = tokio::spawn(run_with(
-                    store.clone(),
-                    me,
-                    Arc::new(crate::secrets::MemorySecrets::default()),
-                    None,
-                    keys_in(KeysMode::Static),
-                    unread(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    AntigravityWatch::new(Vec::new(), Arc::default()),
-                    vec![dir.path().join("grok").display().to_string()],
-                    CliUpdates::none(),
-                    Some(dir.path().join("data")),
-                    None,
-                    clock.clone(),
-                    None,
-                ));
+                let task = tokio::spawn(run(HeldConfig {
+                    grok: vec![dir.path().join("grok").display().to_string()],
+                    data: Some(dir.path().join("data")),
+                    clock: clock.clone(),
+                    ..bare_config(store.clone(), me)
+                }));
                 Self {
                     dir,
                     store,
@@ -5151,24 +4894,12 @@ pub(crate) mod tests {
         ) -> MachineHeld {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-            check(
-                &store,
-                MachineId::random(),
-                secrets,
-                &Mutex::default(),
-                false,
-                Err(None),
+            check(Check {
                 install,
-                mode,
-                |_| None,
-                epoch.map(|epoch| (URL.to_owned(), epoch)),
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
+                keys: mode,
+                epoch: epoch.map(|epoch| (URL.to_owned(), epoch)),
+                ..bare_check(&store, MachineId::random(), secrets)
+            })
             .unwrap()
         }
 
@@ -5306,27 +5037,14 @@ pub(crate) mod tests {
 
             async fn begin(&mut self, install: Option<String>, secrets: &Arc<MemorySecrets>) {
                 tokio::time::pause();
-                self.task = Some(tokio::spawn(run_with(
-                    self.store.clone(),
-                    self.me,
-                    secrets.clone(),
+                self.task = Some(tokio::spawn(run(HeldConfig {
+                    secrets: secrets.clone(),
                     install,
-                    keys_in(KeysMode::Issued),
-                    self.reader.clone(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    AntigravityWatch::new(Vec::new(), Arc::default()),
-                    Vec::new(),
-                    CliUpdates::none(),
-                    None,
-                    None,
-                    self.clock.clone(),
-                    None,
-                )));
+                    keys: keys_in(KeysMode::Issued),
+                    reader: self.reader.clone(),
+                    clock: self.clock.clone(),
+                    ..bare_config(self.store.clone(), self.me)
+                })));
                 wait_for(|| self.reported().is_some()).await;
             }
 
@@ -5395,27 +5113,10 @@ pub(crate) mod tests {
         fn keys_of(secrets: &MemorySecrets) -> (bool, bool) {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-            let keys = check(
-                &store,
-                MachineId::random(),
-                secrets,
-                &Mutex::default(),
-                false,
-                Err(None),
-                None,
-                KeysMode::Static,
-                |_| None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
-            .unwrap()
-            .gateway
-            .unwrap();
+            let keys = check(bare_check(&store, MachineId::random(), secrets))
+                .unwrap()
+                .gateway
+                .unwrap();
             (keys.key, keys.management)
         }
 
@@ -5475,25 +5176,7 @@ pub(crate) mod tests {
                 let secrets = KeyUnreadable { inner, key };
                 let dir = tempfile::tempdir().unwrap();
                 let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-                let held = check(
-                    &store,
-                    MachineId::random(),
-                    &secrets,
-                    &Mutex::default(),
-                    false,
-                    Err(None),
-                    None,
-                    KeysMode::Static,
-                    |_| None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                )
-                .unwrap();
+                let held = check(bare_check(&store, MachineId::random(), &secrets)).unwrap();
                 assert_eq!(held.gateway, None, "{key}");
             }
         }
@@ -6067,6 +5750,17 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn review_check_runs_python3_for_the_link_under_the_given_home() {
+            let review = review_check(Some("/home/svc".into())).unwrap();
+            assert_eq!(
+                review.link,
+                Path::new("/home/svc/.claude/skills/review-gate")
+            );
+            assert_eq!(review.python, Path::new("python3"));
+            assert!(review_check(None).is_none());
+        }
+
+        #[test]
         fn review_link_is_under_the_given_home() {
             assert_eq!(
                 review_link(Some("/home/svc".into())),
@@ -6082,24 +5776,10 @@ pub(crate) mod tests {
         const URL: &str = "https://hooks.example.test/unique-hook-mark";
 
         fn reported(store: &Mutex<Store>, me: MachineId, secrets: &dyn Secrets) -> MachineHeld {
-            check(
-                store,
-                me,
-                secrets,
-                &Mutex::default(),
-                false,
-                Ok(()),
-                None,
-                KeysMode::Static,
-                |_| None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
+            check(Check {
+                sandbox: Ok(()),
+                ..bare_check(store, me, secrets)
+            })
             .unwrap()
         }
 
