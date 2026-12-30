@@ -29459,6 +29459,34 @@ mod a_starting_ask {
         }
 
         #[test]
+        fn it_is_not_sent_once_its_pull_request_is_gone_and_the_run_ends_stuck_on_that() {
+            for (gone, sent) in [(false, 1), (true, 0)] {
+                let mut rig = Rig::new();
+                let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+                passes(&mut rig);
+                rig.worker.inner.on_send(Ok(2));
+                if gone {
+                    rig.hub.lock().pulls.remove(&12);
+                }
+                ended_turn(&mut rig, SessionState::Idle, 1);
+                assert_eq!(sends_to(&rig, replacement()).len(), sent, "gone: {gone}");
+                let stuck = rig
+                    .ledger
+                    .read(&next_run(&run))
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event.event == "stuck")
+                    .any(|event| {
+                        event
+                            .data
+                            .to_string()
+                            .contains("PR #12 but it does not exist")
+                    });
+                assert_eq!(stuck, gone);
+            }
+        }
+
+        #[test]
         fn a_send_whose_answer_was_lost_is_settled_by_the_turn_that_followed_it() {
             let mut rig = Rig::new();
             let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);

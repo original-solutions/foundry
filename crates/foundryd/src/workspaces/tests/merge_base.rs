@@ -758,13 +758,35 @@ async fn a_base_that_conflicts_after_an_unpushed_merge_is_left_for_the_session()
 
 #[tokio::test]
 async fn a_merge_of_the_base_the_session_made_is_not_told_as_the_daemons() {
-    let m = Merging::new(&[]).await;
-    let base = m.base(&[("src/theirs.txt", "theirs\n")]);
-    m.said(&["fetch", "-q", "origin", "main"]);
-    let subject = "Merge remote-tracking branch 'origin/main' into fac/7-1";
-    m.said(&["merge", "-q", "--no-ff", "-m", subject, &base]);
+    let daemon = "Merge remote-tracking branch 'origin/main' into fac/7-1";
+    for (name, email, subject, told) in [
+        ("foundryd", "foundryd@localhost", daemon, true),
+        ("foundryd", "foundryd@localhost", "Merge main", false),
+        ("a session", "a@session", daemon, false),
+    ] {
+        let m = Merging::new(&[]).await;
+        let base = m.base(&[("src/theirs.txt", "theirs\n")]);
+        m.said(&["fetch", "-q", "origin", "main"]);
+        m.said(&[
+            "-c",
+            &format!("user.name={name}"),
+            "-c",
+            &format!("user.email={email}"),
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            subject,
+            &base,
+        ]);
 
-    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+        let expected = if told {
+            BaseMerge::Merged { commit: m.head() }
+        } else {
+            BaseMerge::NotNeeded
+        };
+        assert_eq!(m.merge().await, expected, "{name}: {subject}");
+    }
 }
 
 #[tokio::test]
@@ -841,15 +863,19 @@ mod a_daemon_stopped_in_the_middle_of_a_merge {
 
     #[tokio::test]
     async fn leaves_a_lock_that_is_not_its_own() {
-        let (m, _, _) = stopped("merge-tree", false).await;
-        let locked = m.gitdir().join("index.lock");
-        let theirs = m.gitdir().join("theirs");
-        std::fs::write(&theirs, "theirs\n").unwrap();
-        std::fs::rename(&theirs, &locked).unwrap();
+        for (at, ran) in [("merge-tree", false), ("merge", true)] {
+            let (m, _, _) = stopped(at, ran).await;
+            let locked = m.gitdir().join("index.lock");
+            let theirs = m.gitdir().join("theirs");
+            std::fs::write(&theirs, "theirs\n").unwrap();
+            std::fs::rename(&theirs, &locked).unwrap();
+            let written = m.text(SKILL);
 
-        assert_eq!(m.merge().await, BaseMerge::LeftAlone);
+            assert_eq!(m.merge().await, BaseMerge::LeftAlone, "{at}");
 
-        assert_eq!(std::fs::read_to_string(&locked).unwrap(), "theirs\n");
+            assert_eq!(std::fs::read_to_string(&locked).unwrap(), "theirs\n");
+            assert_eq!(m.text(SKILL), written, "{at}");
+        }
     }
 
     #[tokio::test]
