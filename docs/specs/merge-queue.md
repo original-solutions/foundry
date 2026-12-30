@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P2's Ready for merge. A project with the queue on merges its factory pull requests one after another, each as the head that passed the gate. The Release Manager, a read-only session like the Director's, decides the order. Code does every write.
 
-Status: built, and off for every project until a person turns it on. Amended on 2026-12-30 (#2578) by Tom's decision: a pull request in the queue has passed its gate, so the queue merges its head directly and tests nothing again ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)). The amendment drops Q7 (the window of three), Q8 (the proof), Q9 (a stale candidate), Q10 (a required check that fails on a candidate), Q13 (a check that never finishes) and Q14 (a red default branch tests each pull request alone), with the sections "Candidates" and "A head that holds the tip" and the landing tree of "The merge". It also drops the limit of two send-backs from Q11. The numbers of the decisions that stay are unchanged, and Q18 is new. The first design was approved by Tom on 2026-12-24, by merging #2227, after three council rounds; #2259 was the last issue of its cut. Git history holds it. See [docs/specs/README.md](README.md) for build status.
+Status: built, and off for every project until a person turns it on. Amended on 2026-12-30 (#2578) by Tom's decision: a pull request in the queue has passed its gate, so the queue merges its head directly and tests nothing again ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)). The amendment drops Q7 (the window of three), Q8 (the proof), Q9 (a stale candidate), Q10 (a required check that fails on a candidate), Q13 (a check that never finishes) and Q14 (a red default branch tests each pull request alone), with the sections "Candidates" and "A head that holds the tip" and the landing tree of "The merge". "Candidates" now says only what a machine on an older build still does. It also drops the limit of two send-backs from Q11. The numbers of the decisions that stay are unchanged, and Q18 is new. The first design was approved by Tom on 2026-12-24, by merging #2227, after three council rounds; #2259 was the last issue of its cut. Git history holds it. See [docs/specs/README.md](README.md) for build status.
 
 This is the first of two specs. The second gives the Release Manager releases: when to cut one, its notes, and watching it reach the fleet. Nothing here depends on it.
 
@@ -120,6 +120,10 @@ A project can have pull requests in the queue, and branches on GitHub, from a bu
 - A stop recorded for a check that did not run, or for other content, no longer stops the queue.
 - A `Try again` press has nothing to start here. The next pass drops it, so no later coordinator takes it for a new one.
 - A pass deletes a `foundry-queue/` or `foundry-queue-build/` branch when a step in this project's ledgers names it, and cancels the push runs still going on it. Other branches of those names are left alone.
+
+### Candidates
+
+The queue of this build makes none. Only a coordinator on an older build still builds a candidate on a `foundry-queue-build/` branch and pushes it to a `foundry-queue/` branch. `.github/workflows/check.yml` keeps its `foundry-queue/**` push trigger for that machine alone: once every machine that can coordinate runs this build, nothing pushes there and the trigger never fires.
 
 ### State
 
