@@ -3373,6 +3373,31 @@ mod tests {
         }
     }
 
+    mod base_merge {
+        use super::super::*;
+
+        #[test]
+        fn the_base_merge_route_is_read_as_its_own_worker_and_is_mounted_once() {
+            let id = uuid::Uuid::new_v4();
+            let path = BASE_MERGE_ROUTE.replace("{id}", &id.to_string());
+            assert!(carries(&path), "{path} is taken from a peer");
+            assert!(!WORKER_ROUTES.contains(&BASE_MERGE_ROUTE));
+            assert_eq!(worker(&path), Some(Worker::MergeBase(WorkspaceId(id))));
+        }
+
+        #[test]
+        fn a_base_merge_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/merge-base".to_owned(),
+                format!("/api/workspaces/{id}/factory/merge-base/more"),
+                format!("/api/workspaces/{id}/merge-base"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
     mod issue_labels_from_the_board {
         use super::*;
 

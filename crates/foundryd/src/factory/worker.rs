@@ -6617,6 +6617,23 @@ mod tests {
         }
 
         #[test]
+        fn a_routed_base_merge_goes_to_the_owning_host_which_leaves_it_alone_else_to_the_fleet() {
+            let (fleet, host) = (FakeWorker::new(), the_host());
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let (other, vim) = (WorkspaceId(id(20)), WorkspaceId(id(10)));
+            let merged = BaseMerge::Merged {
+                commit: "b".repeat(40),
+            };
+            fleet.on_merge_base(Ok(merged.clone()));
+            assert_eq!(routed.merge_base(other, "main"), Ok(merged));
+            assert_eq!(routed.merge_base(vim, "main"), Ok(BaseMerge::LeftAlone));
+            assert_eq!(fleet.base_merges(), [(0, other, "main".to_owned())]);
+        }
+
+        #[test]
         fn a_routed_release_manager_call_goes_to_the_owning_host_which_refuses_it_else_to_the_fleet()
          {
             let (fleet, host) = (FakeWorker::new(), the_host());

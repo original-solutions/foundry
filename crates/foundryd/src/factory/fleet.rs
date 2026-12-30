@@ -2667,6 +2667,54 @@ mod tests {
         }
     }
 
+    mod base_merge {
+        use super::*;
+        use crate::workspaces::BaseMerge;
+
+        #[test]
+        fn a_base_merge_names_the_workspace_in_its_path_and_the_base_in_its_body() {
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                base_merge_request(WorkspaceId(id), "main"),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/merge-base"),
+                    body: Some(serde_json::json!({ "base": "main" })),
+                }
+            );
+        }
+
+        #[test]
+        fn each_answer_is_read_one_from_a_later_build_is_unknown_and_a_refusal_is_a_failure() {
+            let read = |body: &str| base_merge_read(&answer(200, body));
+            assert_eq!(read(r#"{"state":"not_needed"}"#), Ok(BaseMerge::NotNeeded));
+            assert_eq!(read(r#"{"state":"left_alone"}"#), Ok(BaseMerge::LeftAlone));
+            assert_eq!(
+                read(r#"{"state":"merged","commit":"abc"}"#),
+                Ok(BaseMerge::Merged {
+                    commit: "abc".into()
+                })
+            );
+            assert_eq!(
+                read(r#"{"state":"in_progress","paths":["src/a.rs"]}"#),
+                Ok(BaseMerge::InProgress {
+                    paths: vec!["src/a.rs".into()]
+                })
+            );
+            assert_eq!(
+                read(r#"{"state":"closed","paths":[".agents/a.md"]}"#),
+                Ok(BaseMerge::Closed {
+                    paths: vec![".agents/a.md".into()]
+                })
+            );
+            assert_eq!(read(r#"{"state":"later"}"#), Ok(BaseMerge::Unknown));
+            assert!(matches!(read("[]"), Err(WorkerError::Failed(_))));
+            assert_eq!(
+                base_merge_read(&answer(404, r#"{"error":"no route"}"#)),
+                Err(WorkerError::Failed("no route".into()))
+            );
+        }
+    }
+
     mod director {
         use super::*;
         use crate::factory::worker::{
