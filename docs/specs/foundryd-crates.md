@@ -180,7 +180,9 @@ Some of these tests run on macOS today. `macos-check` selects tests by top modul
 
 A move can also bring a test into a job. The Grok sign-in tests in `accounts.rs` name `sessions`, so they move there, and `macos-check` starts to run them. That is allowed. The issue's pull request lists each test that joins a job, and the job must pass with it. What no move may do is take a test out of a job.
 
-`release-cfg` selects `daemon`, `tailscale` and `secrets`. No test leaves those three. The tests in `api/tests.rs` that name `daemon` join both jobs in issue I.
+`release-cfg` selects `daemon`, `tailscale` and `secrets`. No test leaves those three.
+
+The tests in `api/tests.rs` that name `daemon` are most of that file: at least 232 of its 291 tests start a whole daemon through its `Daemon` helper, which calls `daemon::build`. Neither job runs them today, and both would if they moved into `daemon`. So issue I moves them to a test module of their own in `foundryd`, `crates/foundryd/src/api_tests.rs`, which neither job selects. Tests that start no daemon stay in `api/tests.rs`. The new module keeps the `#[cfg(not(macos_check))]` line that `api/tests.rs` is declared with today, because it uses test helpers of `api` that have the line too. ADR 0163 allows the line only in `api/` and `factory/`, so issue I adds this module to the ADR.
 
 ### Test helpers and TypeScript types
 
@@ -273,11 +275,15 @@ Nine issues. Each one builds, passes the gate and merges on its own, and the dae
 | F | The tests of `factory` name nothing above it | The five factory files in the third row, the test files that receive them, and the comment baseline | none |
 | G | Cut `foundry-factory` | Its modules, `factory/config.rs` among them, the Cargo files, `check.yml`, `web/src/factoryReadout.test.ts`, the path pages | E, F |
 | H | Cut `foundry-coordinator`, measure it against the exit criterion, and write the result in this spec | `coordinator.rs`, `coordinator/`, the Cargo files, `check.yml` and `factory/config.rs` if the crate holds a `macos_too` module, the path pages, `docs/specs/foundryd-crates.md` | G |
-| I | Cut `foundry-api`. The tests in `api/tests.rs` that name `daemon` move to `foundryd` first, in the same issue | `api/`, `attention.rs`, `digest`, `build.rs`, the Cargo files, `check.yml`, `factory/config.rs`, `web/src/cards.test.ts`, the path pages | H |
+| I | Cut `foundry-api`. The tests in `api/tests.rs` that name `daemon` move to `api_tests.rs` in `foundryd` first, in the same issue | `api/`, the new `crates/foundryd/src/api_tests.rs`, `crates/foundryd/src/lib.rs`, which declares it, ADR 0163, `attention.rs`, `digest`, `build.rs`, the Cargo files, `check.yml`, `factory/config.rs`, `web/src/cards.test.ts`, the path pages | H |
 
 In the Files column, "the Cargo files" are the root `Cargo.toml` and `Cargo.lock`, the new crate's `Cargo.toml`, and `Cargo.toml` and `src/lib.rs` of `foundryd` and of each crate that imports the moved modules. The checks find the new crate by themselves, so no move edits `module_graph.rs` or `no_comments.rs`.
 
-"The path pages" are the files that name source files by path: `crates/foundryd/tests/comment_baseline.txt`, `docs/code-map.md`, the Code sections in `docs/adr/`, `AGENTS.md`, `README.md`, `docs/specs/README.md`, and the pages in `docs/feature-map/` whose Source line names a moved file. Tests fail on a stale path in all of them but `AGENTS.md` and the feature map, so each move searches those two by hand. An issue that names one of these groups in its Files writes the files out.
+"The path pages" are the files that name source files by path: `crates/foundryd/tests/comment_baseline.txt`, `docs/code-map.md`, the Code sections in `docs/adr/`, `AGENTS.md`, `README.md`, `docs/specs/README.md`, and every other file in the repo that names a moved file. Those include `docs/install.md` (`update.rs`, `store/mod.rs`), `docs/claude-code-contract.md` (`sessions/claude.rs`), any page in `docs/feature-map/` that names a moved file, in its Source line or below it, the other specs, and the `web/src/*_cases.json` files.
+
+Tests fail on a stale path in the comment baseline, the code map, the Code sections and the two index pages. No test reads the paths in the rest, `AGENTS.md` among them. So each move ends with a search of the whole repo for `crates/foundryd/src/` and `crates/foundryd/build.rs`. It must find no path whose file or folder was there before the move and is gone after it.
+
+An issue that names one of these groups in its Files runs that search first and writes the files out.
 
 "The test files that receive them" include the file that declares a new test module, such as `api/mod.rs`.
 
