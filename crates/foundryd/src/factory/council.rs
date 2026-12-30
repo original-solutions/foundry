@@ -3614,6 +3614,51 @@ mod tests {
         }
 
         #[test]
+        fn new_words_on_two_closed_ids_are_two_findings_written_once_each() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "one"),
+                    raised("c2", "two"),
+                    raised("c3", "three"),
+                    raised("c4", "four"),
+                    saved(1, &["c1", "c2", "c3", "c4"], &[], &[]),
+                    saved(2, &["c1"], &["c2", "c3"], &["c4"]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let completed = Completed {
+                given_open: owned(&["c1"]),
+                ..ended(
+                    &record,
+                    [
+                        &["FINDING: c3 | src/b.rs:9 | third again", "STILL-OPEN: none"],
+                        &["FINDING: c2 | src/c.rs:2 | second again", "STILL-OPEN: c1"],
+                        &["STILL-OPEN: c1"],
+                    ],
+                )
+            };
+            let steps = complete(&record, &completed);
+            assert_eq!(
+                new_ones(&steps),
+                [
+                    ("c5", NEXT, Some(2), "second again"),
+                    ("c6", NEXT, Some(9), "third again")
+                ]
+            );
+            write(&ledger, &attempt(1), &steps[..1]);
+            let again = complete(&read(&ledger, CouncilKind::Review), &completed);
+            assert_eq!(again, steps[1..]);
+            write(&ledger, &attempt(1), &again);
+            assert_eq!(
+                read(&ledger, CouncilKind::Review).open(),
+                owned(&["c1", "c2", "c3", "c5", "c6"])
+            );
+        }
+
+        #[test]
         fn words_on_an_id_the_review_was_given_open_are_not_a_new_finding() {
             let (_dir, _ledger, record) = held();
             let says_c3: &[&str] = &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"];

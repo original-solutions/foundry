@@ -2216,6 +2216,18 @@ mod reopening {
     }
 
     #[test]
+    fn what_turn_one_said_under_a_closed_id_is_kept_when_the_last_turn_only_lists_it() {
+        use super::super::council::{after_turn_one, found, holds, verdict};
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let says = || verdict(false, vec![found("c1", "the token is logged")], &[]);
+        side.reads(after_turn_one([says(), says(), says()], holds(&["c1"])));
+        assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
+        assert_eq!(kept_words(&side)[1].1, "the token is logged");
+    }
+
+    #[test]
     fn an_older_shadow_leaves_closed_what_one_older_still_closed_before_the_newest_ended() {
         let mut side = Side::running();
         side.flow.rig.config.limits.gate_retries = 9;
