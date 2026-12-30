@@ -2271,10 +2271,10 @@ mod tests {
         let path = dir.path().join("secrets.lock");
         let held = lock_file(&path, LOCK_WAIT).unwrap();
         std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| lock_file(&path, Duration::from_millis(500)).map(drop));
+            let waiting = scope.spawn(|| lock_file(&path, Duration::from_secs(2)).map(drop));
             // Past the wait in all, but each step stamps the lock as a new holder taking it does.
-            for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(200));
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
                 held.set_modified(SystemTime::now()).unwrap();
             }
             drop(held);
