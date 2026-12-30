@@ -21,4 +21,4 @@ Every Vims room check, and one tidy pass per factory pass, reads the newest `hos
 - `crates/foundryd/src/store/factory.rs`: `newest_host_runs`
 - `crates/foundryd/src/store/factory.rs`: `ended_host_runs_memo`
 - `crates/foundryd/src/store/factory.rs`: `remember_ended_host_run`
-- `crates/foundryd/src/store/factory.rs`: `holds_no_workspace`
+- `crates/foundry-proto/src/factory.rs`: `vims`

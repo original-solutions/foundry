@@ -4196,4 +4196,13 @@ mod rules_still_copied_after_174 {
             "ask newest_per_run; a queue's records are keyed by project, and three reads of host sessions by session"
         );
     }
+
+    #[test]
+    fn a_host_records_vims_run_is_opened_only_by_the_record_itself() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["HostRunBody", "::", "Vims"])),
+            pinned(&[("factory/vims/worker.rs", 1)]),
+            "ask HostRun::vims; the Vims worker builds the record"
+        );
+    }
 }

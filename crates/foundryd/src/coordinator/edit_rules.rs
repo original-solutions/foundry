@@ -1499,10 +1499,10 @@ fn left_on_host(
 ) -> Result<bool, StoreError> {
     let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     if let Some(repo) = repo {
-        let held_one = store.host_runs(&repo)?.iter().any(|host| {
-            let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
-            !vims.workspaces.is_empty()
-        });
+        let held_one = store
+            .host_runs(&repo)?
+            .iter()
+            .any(|host| !host.vims().workspaces.is_empty());
         if held_one {
             return Ok(true);
         }

@@ -21,8 +21,8 @@ use foundry_proto::director_thread::{
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
-    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
-    RunAnswerRecord, RunEvent, RunId, SessionTurn,
+    HostRun, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk, RunAnswerRecord,
+    RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -1877,7 +1877,7 @@ impl Store {
                 }
                 Err(error) => return Err(error),
             };
-            if remembers && holds_no_workspace(&host) {
+            if remembers && host.vims().workspaces.is_empty() {
                 remember_ended_host_run(&self.db, &id, version);
             }
             if !keep(&host.run) {
@@ -2386,12 +2386,6 @@ fn ended_host_runs_memo(db: &Db) -> bool {
         tracing::debug!(%error, "every ended host_run record is read again this count");
     }
     made.is_ok()
-}
-
-fn holds_no_workspace(host: &HostRun) -> bool {
-    match &host.body {
-        HostRunBody::Vims(vims) => vims.workspaces.is_empty(),
-    }
 }
 
 fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
