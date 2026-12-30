@@ -103,7 +103,7 @@ describe("ClaimBanner", () => {
     render(<ClaimBanner id="claims" paused summary="0 of 3 runs going" {...marks} onChange={vi.fn()} />);
     const banner = document.querySelector('[data-land="paused"]')!;
     expect(banner.getAttribute("data-changed")).toBe(changed);
-    expect(banner.getAttribute("data-stale")).toBe(stale);
+    expect(banner.getAttribute("data-moved")).toBe(stale);
     expect(banner.className.includes("border-l-amber-400")).toBe(marks.stale);
   });
 });
@@ -248,7 +248,7 @@ describe("SettingsFactory", () => {
 
   it("draws under Runs at once and Gates at once a bar of the slots in use, filled against the number typed", async () => {
     await showBusy(busy([run(1), run(2, { holds_gate: true })]), { max_runs: 4 });
-    const fill = (label: string) => row(label).querySelector<HTMLElement>("[style]")?.style.width;
+    const fill = (label: string) => row(label).querySelector<HTMLElement>("span[style]")?.style.width;
     expect(row("Runs at once").textContent).toContain("2 going now");
     expect(row("Gates at once").textContent).toContain("1 checking now");
     expect(fill("Runs at once")).toBe("50%");
@@ -585,7 +585,7 @@ describe("SettingsFactory", () => {
     type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
     expect(row("Runs at once").textContent).toContain("changed elsewhere");
-    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
+    expect(row("Runs at once").getAttribute("data-moved")).toBe("true");
     expect(control("Runs at once").value).toBe("5");
     expect(bar()?.textContent).toContain("Runs at once 4 → 5");
 
@@ -609,7 +609,7 @@ describe("SettingsFactory", () => {
   it("does not mark a field that changed elsewhere while it was untouched", async () => {
     const { client } = await show();
     await overviewChanges(client, { max_runs: 4 });
-    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-moved")).toBeNull();
     expect(bar()).toBeNull();
   });
 
@@ -657,9 +657,9 @@ describe("SettingsFactory", () => {
     const { client } = await show();
     type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
-    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
+    expect(row("Runs at once").getAttribute("data-moved")).toBe("true");
     type("Runs at once", "6");
-    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-moved")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
 
@@ -668,11 +668,11 @@ describe("SettingsFactory", () => {
     type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
-    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-moved")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
 
     await overviewChanges(client, { max_runs: 7 });
-    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
+    expect(row("Runs at once").getAttribute("data-moved")).toBe("true");
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
@@ -686,7 +686,7 @@ describe("SettingsFactory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
     expect(screen.getByRole("button", { name: "Save 2 changes" })).toBeDefined();
     await overviewChanges(client, { max_runs: 4, max_gates: 1 });
-    expect(row("Max gates").getAttribute("data-stale")).toBe("true");
+    expect(row("Max gates").getAttribute("data-moved")).toBe("true");
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
   });
 
@@ -753,7 +753,7 @@ describe("SettingsFactory", () => {
     });
     expect(control("Runs at once").value).toBe("6");
     expect(bar()?.textContent).toContain("Runs at once 5 → 6");
-    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-moved")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
 
@@ -1100,7 +1100,7 @@ describe("builds on Codex", () => {
       const calls = await showBuilds({ codex });
       type("Codex model", "gpt-mine");
       await overviewChanges(client, { codex: { ...codex, model: "gpt-theirs" } });
-      expect(row("Codex model").getAttribute("data-stale")).toBe("true");
+      expect(row("Codex model").getAttribute("data-moved")).toBe("true");
       expect(row("Codex model").textContent).toContain("This changed elsewhere, to gpt-theirs, since you edited it.");
       expect(control("Codex model").value).toBe("gpt-mine");
       fireEvent.click(screen.getByRole("button", { name: "Look again" }));

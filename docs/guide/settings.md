@@ -102,7 +102,7 @@ The page reads `One vendor: these seats can share blind spots.` when all three s
 
 ### Set the defaults
 
-The list opens with **Default GitHub login** above it and an **All projects** row that holds the other four. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own value equals the new default uses the default from then on.
+The list opens with **Default GitHub login** above it and an **All projects** row that holds the other four. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own GitHub login, Factory or Priority equals the new default uses the default from then on. A project's own Model or Effort stays its own until you press **Use default**.
 
 Each project below has one row. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project first.
 

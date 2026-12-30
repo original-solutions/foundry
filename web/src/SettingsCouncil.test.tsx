@@ -223,7 +223,7 @@ describe("council", () => {
       const calls = await hold({}, json(200, { settings: { correctness: { model: "opus" }, shipping_risk: {}, intent: {} } }));
       pickModel(model("Correctness"), "opus");
       await incoming(2, { correctness: { model: "haiku" } });
-      expect(row(model("Correctness")).getAttribute("data-stale")).toBe("true");
+      expect(row(model("Correctness")).getAttribute("data-moved")).toBe("true");
       expect(row(model("Correctness")).textContent).toContain("This changed elsewhere, to haiku, since you edited it.");
       expect(model("Correctness").textContent).toBe("opus");
       expect(change("Correctness model")).toContain("Correctness model haiku → opus");
@@ -240,8 +240,8 @@ describe("council", () => {
       const calls = await hold({}, json(200, { settings: { correctness: { model: "opus" }, shipping_risk: {}, intent: { model: "fable", effort: "low" } } }));
       pickModel(model("Correctness"), "opus");
       await incoming(2, { intent: { model: "fable", effort: "low" } });
-      expect(row(model("Intent")).getAttribute("data-stale")).toBeNull();
-      expect(row(effort("Intent")).getAttribute("data-stale")).toBeNull();
+      expect(row(model("Intent")).getAttribute("data-moved")).toBeNull();
+      expect(row(effort("Intent")).getAttribute("data-moved")).toBeNull();
       expect(model("Intent").textContent).toBe("fable");
       expect(effort("Intent").value).toBe("low");
       expect(bar()!.textContent).not.toContain("Intent");
@@ -256,7 +256,7 @@ describe("council", () => {
       const codexModel = () => within(seat("Intent")).getByLabelText("Codex model") as HTMLInputElement;
       fireEvent.change(codexModel(), { target: { value: "gpt-mine" } });
       await incoming(2, { intent: { codex: { model: "gpt-theirs", effort: "high" } } });
-      expect(row(codexModel()).getAttribute("data-stale")).toBe("true");
+      expect(row(codexModel()).getAttribute("data-moved")).toBe("true");
       expect(row(codexModel()).textContent).toContain("This changed elsewhere, to gpt-theirs, since you edited it.");
       expect(codexModel().value).toBe("gpt-mine");
       fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));

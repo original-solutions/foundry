@@ -2674,6 +2674,27 @@ chmod 755 "$bin/grok"
             build(config(home)).await.unwrap()
         }
 
+        #[tokio::test]
+        async fn a_built_node_seeds_the_project_defaults_by_itself() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir(home.path().join("data")).unwrap();
+            let node = built(home.path()).await;
+            let seeded = || {
+                let held = node.store.lock().unwrap().settings().unwrap();
+                held.factory
+                    .is_some_and(|factory| factory.project_defaults.is_some())
+            };
+            assert!(!seeded());
+            tokio::time::pause();
+            for _ in 0..5 {
+                tokio::time::sleep(crate::coordinator::SEED_EVERY).await;
+                if seeded() {
+                    break;
+                }
+            }
+            assert!(seeded());
+        }
+
         async fn built_with(
             home: &Path,
             holder: PathBuf,

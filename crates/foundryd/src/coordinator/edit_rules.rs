@@ -768,13 +768,14 @@ pub(super) fn keep_unnamed(
         keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
         keeps.model |= speaks < PROJECT_MODEL_SINCE;
         keeps.effort |= speaks < PROJECT_MODEL_SINCE;
-        if speaks < PROJECT_DEFAULTS_SINCE {
-            keeps.follows = false;
-            factory.follows = follows_kept(held, project, factory);
-        }
+        keeps.follows |= speaks < PROJECT_DEFAULTS_SINCE;
     }
+    let sent = factory.clone();
     fill_unnamed(held, project, factory, keeps);
-    if !keeps.director && !keeps.logins {
+    if let Some(why) = taken_default_refusal(held, project, &sent, factory) {
+        return Err(why);
+    }
+    if !keeps.director && !keeps.logins && !takes_default_login(&sent, factory) {
         return Ok(());
     }
     match new_login_is_director(held, project, factory) {
@@ -904,6 +905,41 @@ fn defaults_refusal(
     Ok(None)
 }
 
+fn takes_default_login(sent: &ProjectFactory, factory: &ProjectFactory) -> bool {
+    factory.follows.login && !same_logins(&sent.logins, &factory.logins)
+}
+
+fn taken_default_refusal(
+    held: &SharedSettings,
+    project: &ProjectId,
+    sent: &ProjectFactory,
+    factory: &ProjectFactory,
+) -> Option<Refusal> {
+    if !factory.on {
+        return None;
+    }
+    if factory.logins.is_empty() && takes_default_login(sent, factory) {
+        return Some(Refusal::of(
+            "the edit was not made: the project follows the default login, which is blank, and \
+             its factory cannot be on with no login"
+                .to_owned(),
+            Some(field::LOGINS),
+        ));
+    }
+    let was_on = held.project_factory.get(project).is_some_and(|was| was.on);
+    let on_github = held
+        .project(*project)
+        .is_none_or(|project| on_github_https(&project.repo));
+    (factory.follows.on && !sent.on && !was_on && !on_github).then(|| {
+        Refusal::of(
+            "the edit was not made: the project follows the default that turns its factory on, \
+             and its repo is not an HTTPS GitHub URL"
+                .to_owned(),
+            Some(field::ON),
+        )
+    })
+}
+
 fn new_login_is_director<'a>(
     held: &SharedSettings,
     project: &ProjectId,
@@ -924,7 +960,8 @@ fn kept_clash(login: &str, keeps: &KeptFactory, speaks: Option<u16>) -> Refusal 
              {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
         ),
         None if keeps.director => "the project's Director login".to_owned(),
-        None => "the project's factory logins".to_owned(),
+        None if keeps.logins => "the project's factory logins".to_owned(),
+        None => "the default login the project follows".to_owned(),
     };
     let refusal = DirectorRefusal::FactoryLogin(login.to_owned());
     Refusal::of(

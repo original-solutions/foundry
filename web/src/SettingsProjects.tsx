@@ -17,7 +17,7 @@ import { readFactory, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
-import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
+import { button, dangerButton, field, inlineField, largeButton, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { projectSpot, readProject } from "./landing";
 import { ProjectFace } from "./ProjectFace";
@@ -28,6 +28,7 @@ import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
+import { SettingSelect, settingBox, settingPick } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
 import { Switch } from "./Switch";
@@ -95,6 +96,13 @@ function settingText(setting: Setting, value: string, d?: Defaults): string {
 const withValue = (offered: readonly string[], value: string) => [...offered, ...(value && !offered.includes(value) ? [value] : [])].map((v) => ({ value: v, label: v }));
 
 const loginChoices = (held: readonly string[], value: string) => (value === "" ? [{ value: "", label: "None" }, ...withValue(held, value)] : withValue(held, value));
+
+function takesDefault(setting: Followed, value: string, held: string, director: string): boolean {
+  if (setting !== "login") return value === held;
+  const logins = parseLogins(value);
+  if (logins.length > 0) return sameLogins(logins, [held]);
+  return held === "" || !sameLogins([director], [held]);
+}
 
 const inWords = (setting: Setting) => (setting === "login" ? SETTING_LABEL.login : SETTING_LABEL[setting].toLowerCase());
 
@@ -173,10 +181,7 @@ const HELP = {
   machines: "Only these machines build this project and run its gate. When none of them can take an issue, it waits, and it does not overflow to Vims. A run already going keeps its machine.",
 };
 const rail = "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-(--set-accent-text)/40";
-const overrideBox = "h-10 w-full rounded-lg border border-(--set-accent-text)/50 bg-(--set-accent-wash) text-sm font-medium text-(--set-accent-text)";
-const overridePick = `${overrideBox} pr-9 pl-3 disabled:opacity-50`;
-const sideButton = "inline-flex h-10 items-center justify-between gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50";
-const rowButton = `${sideButton} w-40 @max-xl:w-auto`;
+const rowButton = `${largeButton} w-40 @max-xl:w-auto`;
 
 function ResetIcon() {
   return (
@@ -185,9 +190,6 @@ function ResetIcon() {
     </svg>
   );
 }
-
-const defaultBox = "h-10 w-full rounded-lg border border-(--set-border) bg-(--set-card) text-sm text-(--set-text)";
-const defaultPick = `flex ${defaultBox} items-center gap-2 pr-9 pl-3 disabled:opacity-50`;
 
 const branchIcon = <BranchIcon className="size-3.5 shrink-0 text-(--set-accent-text)" />;
 
@@ -222,13 +224,13 @@ function statusWords(status: FactoryStatus | undefined): { line: string; busy: b
   return { line: status.idle ? "idle" : "nothing ready", busy: false };
 }
 
-function StatusLine({ shown, status, on, unread }: { shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
+function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
   if (on === undefined) return null;
   const problem = shown?.facts.problems.find((pr) => pr.todo.act && pr.line);
   const { line, busy } = unread ? { line: unread, busy: false } : statusWords(status);
   const [dot, words, tone] = problem ? ["bg-(--set-err)", problem.line ?? "", "text-(--set-err)"] : !on ? ["bg-(--set-dim)", "factory off", "text-(--set-muted)"] : [busy ? "bg-(--set-accent-text)" : "bg-(--set-dim)", line, "text-(--set-muted)"];
   return (
-    <p className={`mt-1 flex min-w-0 items-baseline gap-2 pl-0.5 text-[13px] ${tone}`}>
+    <p id={id} className={`mt-1 flex min-w-0 items-baseline gap-2 pl-0.5 text-[13px] ${tone}`}>
       <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${dot}`} />
       <span className="truncate" title={words}>
         {words}
@@ -586,22 +588,17 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
+    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)) || FOLLOWED.some((setting) => heldBack(p.id, setting)));
     const sent = { ...edits };
     const land = send([...fleetKeys, ...changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)])].filter((key) => key in sent));
     const fleetSaved = await saveFleet();
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
-    const defaultChanged = (setting: Followed) => fleetSaved.refusal === undefined && changes.some((c) => c.key === fleetKeyOf[setting]);
-    const startsToFollow = (p: Project, setting: Followed) =>
-      defaultChanged(setting) && equalsDefault(p.id, setting, values) && !(setting === "login" && defaults.login !== "" && sameLogins([String(values[keyDirector(p.id)])], [defaults.login]));
-    const followsNext = (p: Project, setting: Followed): boolean => {
-      const key = keyFollows(p.id, setting);
-      if (changes.some((c) => c.key === key)) return values[key] === true;
-      return now[key] === true ? !changes.some((c) => c.key === settingKey[setting](p.id)) : startsToFollow(p, setting);
-    };
+    const movedDefaults = fleetSaved.refusal === undefined && FOLLOWED.some(defaultMoves);
+    const sendsFollows = defaultsAccess.editable && (seeded || movedDefaults);
+    const followsNext = (p: Project, setting: Followed) => followsAfter(p.id, setting, fleetSaved.refusal === undefined);
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
-      const factoryChanged = touched(factoryKeys(p.id));
+      const factoryChanged = touched(factoryKeys(p.id)) || (movedDefaults && FOLLOWED.some((setting) => heldBack(p.id, setting)));
       const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
       const storedHost = hostOf(p.id) ?? hostView(undefined);
       const vimsEdited = touched([keyVims(p.id)]);
@@ -625,7 +622,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyModel(p.id)) ? { model: String(values[keyModel(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyEffort(p.id)) ? { effort: String(values[keyEffort(p.id)]) } : {}),
-              ...(seeded ? { follows: { login: followsNext(p, "login"), on: followsNext(p, "on"), priority: followsNext(p, "priority") } } : {}),
+              ...(sendsFollows ? { follows: { login: followsNext(p, "login"), on: followsNext(p, "on"), priority: followsNext(p, "priority") } } : {}),
             },
             touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
             { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]) },
@@ -699,16 +696,25 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const reasonOf = (access: Access) => (access.editable ? undefined : access.reason);
   const lockOf = (setting: Setting, forAll: boolean): string | undefined =>
     reasonOf(factoryAccess) ?? (followed(setting) ? (forAll || seeded ? reasonOf(defaultsAccess) : undefined) : forAll ? undefined : reasonOf(modelAccess));
-  const equalsDefault = (pid: string, setting: Followed, from: Values) => {
-    const value = valueOf(pid, setting, from);
-    return (setting === "login" && value === "") || value === String(from === now ? now[fleetKeyOf[setting]] : values[fleetKeyOf[setting]]);
+  const isChanged = (key: string) => changes.some((c) => c.key === key);
+  const defaultMoves = (setting: Followed) => isChanged(fleetKeyOf[setting]);
+  const equalsDefault = (pid: string, setting: Followed, project: Values, fleetFrom: Values) => takesDefault(setting, valueOf(pid, setting, project), String(fleetFrom[fleetKeyOf[setting]]), String(now[keyDirector(pid)]));
+  const followsNow = (pid: string, setting: Followed) => (seeded ? now[keyFollows(pid, setting)] === true : equalsDefault(pid, setting, now, now));
+  const heldBack = (pid: string, setting: Followed) => !seeded && defaultMoves(setting) && opened.has(settingKey[setting](pid)) && !isChanged(settingKey[setting](pid));
+  const followsAfter = (pid: string, setting: Followed, moves = true): boolean => {
+    const flag = keyFollows(pid, setting);
+    if (isChanged(flag)) return values[flag] === true;
+    if (moves && heldBack(pid, setting)) return false;
+    if (isChanged(settingKey[setting](pid))) return !seeded && equalsDefault(pid, setting, values, moves ? values : now);
+    return followsNow(pid, setting) || (moves && defaultMoves(setting) && equalsDefault(pid, setting, now, values));
   };
   const followsIn = (pid: string, setting: Setting, from: Values) => {
     if (!followed(setting)) return valueOf(pid, setting, from) === "";
-    return seeded ? from[keyFollows(pid, setting)] === true : equalsDefault(pid, setting, from);
+    if (from === now) return followsNow(pid, setting);
+    return seeded ? from[keyFollows(pid, setting)] === true : followsAfter(pid, setting);
   };
   const inherits = (pid: string, setting: Setting) => followsIn(pid, setting, values) && !opened.has(settingKey[setting](pid));
-  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && (followsIn(p.id, setting, now) || (followed(setting) && equalsDefault(p.id, setting, values)))).length;
+  const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && (followed(setting) ? followsAfter(p.id, setting) : followsIn(p.id, setting, now))).length;
   const overridesOf = (pid: string, from: Values = now) => SETTINGS.filter((s) => !followsIn(pid, s, from));
   const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id).length > 0).length;
   const markOf = (key: string) => changeMark({ changed: changes.some((c) => c.key === key), stale: stale.includes(key) });
@@ -739,12 +745,14 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const projectLine = (p: Project, chosen: boolean, onPick: () => void, compact: boolean) => {
     const saved = savedOf(p.id);
     const own = saved ? COLUMNS.filter((setting) => shownOf(p.id, setting) !== "") : [];
+    const described = `${id}-${p.id}-about`;
     return (
       <div key={p.id} className="contents">
         <button
           type="button"
           aria-current={chosen || undefined}
           aria-label={`Edit ${p.name}`}
+          aria-describedby={`${described}-status ${described}-settings`}
           data-opens={projectSpot(p.id)}
           onClick={onPick}
           className={`group flex w-full items-center gap-3 border-l-2 px-5 py-3.5 text-left ${chosen ? "border-l-(--set-accent-text) bg-(--set-accent-wash)" : "border-l-transparent hover:bg-(--set-raised)/50"}`}
@@ -756,7 +764,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                 {p.name}
               </span>
             </span>
-            <StatusLine shown={readingOf(p)} status={state.factory?.[p.id]} on={saved ? now[keyOn(p.id)] === true : undefined} unread={unread} />
+            <StatusLine id={`${described}-status`} shown={readingOf(p)} status={state.factory?.[p.id]} on={saved ? now[keyOn(p.id)] === true : undefined} unread={unread} />
+            {saved && (
+              <span id={`${described}-settings`} className="sr-only">
+                {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
+              </span>
+            )}
             {!compact && own.length > 0 && (
               <span className="mt-2.5 flex flex-wrap gap-2 @4xl:hidden">
                 {own.map((setting) => (
@@ -811,27 +824,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           onModel={(model) => setDefault("model", model)}
           disabled={locked}
           trigger={() => (
-            <button type="button" aria-label={label} title={defaults.model} disabled={locked} className={defaultPick}>
+            <button type="button" aria-label={label} title={defaults.model} disabled={locked} className={settingPick()}>
               <span className="min-w-0 flex-1 truncate text-left">{defaults.model}</span>
               <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
             </button>
           )}
         />
       );
-    if (setting === "effort") return <EffortPicker aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} className={defaultBox} />;
+    if (setting === "effort") return <EffortPicker aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} className={settingBox()} />;
     const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginOptions(defaults.login);
-    return (
-      <>
-        <select aria-label={label} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} className={`${defaultPick} appearance-none`}>
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-        <ChevronIcon className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-(--set-muted)" />
-      </>
-    );
+    return <SettingSelect aria-label={label} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} options={options} />;
   };
 
   const storedLogins = heldLogins(state.held, machines);
@@ -860,27 +862,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
           onModel={(next) => set(p.id, key, next)}
           disabled={!!lockOf(setting, false)}
           trigger={() => (
-            <button type="button" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)} className={`${overridePick} flex items-center`}>
+            <button type="button" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)} className={settingPick("override")}>
               <span className="min-w-0 flex-1 truncate text-left">{v || defaults.model}</span>
               <ChevronIcon className="-mr-6 shrink-0" />
             </button>
           )}
         />
       );
-    if (setting === "effort") return <EffortPicker aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} className={overrideBox} />;
+    if (setting === "effort") return <EffortPicker aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} className={settingBox("override")} />;
     const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginOptions(v);
-    return (
-      <span className="relative block">
-        <select aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} className={`${overridePick} appearance-none`}>
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-        <ChevronIcon className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-(--set-accent-text)" />
-      </span>
-    );
+    return <SettingSelect tone="override" aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} options={options} />;
   };
 
   const fromDefault = (pid: string, setting: Setting): Values => {
@@ -960,7 +951,6 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const status = state.factory?.[p.id];
     const unended = note?.runs ? unendedRuns(note.runs, status, nameOf) : [];
     const listRuns = unended.length > 0;
-    const isChanged = (key: string) => changes.some((c) => c.key === key);
     const isStale = (key: string) => stale.includes(key);
     const noteFor = (key: string) => noteOf(p.id, key);
     const overflow = values[keyVims(p.id)] === true;
@@ -978,7 +968,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
             </h3>
             {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${SETTINGS.length - own} inherited ${SETTINGS.length - own === 1 ? "setting" : "settings"}`}</p>}
           </div>
-          <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={sideButton}>
+          <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
             Reset all to defaults
             <ResetIcon />
           </button>

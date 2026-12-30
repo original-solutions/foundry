@@ -120,8 +120,11 @@ use edit_rules::{
 #[cfg(test)]
 use merge::with_copy;
 #[cfg(test)]
-use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, defaults_of, known, normalized, put, seeded_defaults, vouch, with_copy_among};
+use merge::{NUMBERED_KEPT, same_settings, stamp};
+use merge::{
+    Value, defaults_of, family_seen, known, normalized, put, seeded_defaults, vouch,
+    with_copy_among,
+};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1354,7 +1357,10 @@ impl Coordinator {
             return Ok(true);
         }
         let online = self.peers.online();
-        if acting(&held.priority, &online) != self.me || !self.caught_up(&held, &online) {
+        if acting(&held.priority, &online) != self.me
+            || !self.caught_up(&held, &online)
+            || !self.heard_who_may_have_seeded(&held)
+        {
             return Ok(false);
         }
         let me = self.me;
@@ -1370,6 +1376,13 @@ impl Coordinator {
             Ok(true)
         })
         .await
+    }
+
+    fn heard_who_may_have_seeded(&self, held: &SharedSettings) -> bool {
+        let taken = lock(&self.taken);
+        family_seen(held, Family::Factory)
+            .keys()
+            .all(|id| *id == self.me || taken.contains_key(id) || held.machine(*id).is_none())
     }
 
     fn schedule_effort_kept(&self, from: Option<MachineId>, mut edit: Edit) -> Edit {
@@ -10846,6 +10859,7 @@ mod tests {
                         machines: forwarded,
                         model: forwarded,
                         effort: forwarded,
+                        follows: forwarded,
                         ..KeptFactory::default()
                     },
                 };
@@ -11033,6 +11047,7 @@ mod tests {
                     machines: true,
                     model: true,
                     effort: true,
+                    follows: true,
                     ..KeptFactory::default()
                 },
             };
@@ -11397,6 +11412,7 @@ mod tests {
                 KeptFactory {
                     model: true,
                     effort: true,
+                    follows: true,
                     ..KeptFactory::default()
                 },
                 paused("sonnet", "low"),
@@ -11910,6 +11926,100 @@ mod tests {
             assert!(!none.project_factory.contains_key(&gh.id));
         }
 
+        #[test]
+        fn a_new_project_under_a_blank_default_login_starts_off_and_does_not_follow_factory() {
+            let held = numbered(
+                &base(),
+                &set_defaults(defaults("", true, Priority::High)),
+                id(A),
+            );
+            let gh = on_github(7, "p");
+            let next = numbered(
+                &held,
+                &Edit::SetProject {
+                    project: gh.clone(),
+                },
+                id(A),
+            );
+            let stored = factory_of(&next, &gh);
+            assert!(!stored.on);
+            assert!(stored.logins.is_empty());
+            assert_eq!(
+                stored.follows,
+                Follows {
+                    on: false,
+                    ..Follows::ALL
+                }
+            );
+        }
+
+        fn unseeded_after_a_change_by(peer: MachineId) -> SharedSettings {
+            let mut held = base();
+            held.machines = vec![SettingsMachine {
+                id: peer,
+                name: "peer".into(),
+                address: "100.64.0.9".into(),
+                key: Hex::default(),
+            }];
+            held.projects = vec![on_github(1, "a")];
+            numbered(
+                &held,
+                &Edit::SetFactory {
+                    settings: FactorySettings::default(),
+                },
+                peer,
+            )
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_seeding_loop_waits_for_a_machine_that_may_have_seeded_and_ends_once_it_seeds()
+        {
+            let (_dir, coordinator) = alone();
+            let peer = id(B);
+            lock(&coordinator.store)
+                .apply_settings(unseeded_after_a_change_by(peer))
+                .unwrap();
+            let seeding = tokio::spawn(super::super::seed_project_defaults(Arc::clone(
+                &coordinator,
+            )));
+            tokio::time::sleep(SEED_EVERY * 3 + STEP).await;
+            assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
+            assert!(!seeding.is_finished());
+
+            lock(&coordinator.taken).insert(peer, Instant::now());
+            tokio::time::sleep(SEED_EVERY * 2).await;
+            assert!(defaults_of(&coordinator.held().await.unwrap()).is_some());
+            assert!(seeding.is_finished());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_no_longer_listed_holds_no_seeding_back() {
+            let (_dir, coordinator) = alone();
+            let mut held = unseeded_after_a_change_by(id(B));
+            held.machines.clear();
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            assert!(coordinator.seed_project_defaults().await.unwrap());
+        }
+
+        #[test]
+        fn defaults_a_copy_lost_on_an_older_build_come_back_from_the_side_that_holds_them() {
+            let p = on_github(7, "p");
+            let held = one_follower(&p);
+            let older = stripped(&held);
+            let upgraded = numbered(
+                &older,
+                &set_fleet(&older, |settings| settings.max_runs = 4),
+                id(B),
+            );
+            for merged in [
+                with_copy(&held, PROJECT_DEFAULTS_SINCE, upgraded.clone()),
+                with_copy(&upgraded, PROJECT_DEFAULTS_SINCE, held.clone()),
+            ] {
+                assert_eq!(defaults_of(&merged), defaults_of(&held));
+                assert_eq!(fleet_of(&merged).max_runs, 4);
+            }
+        }
+
         fn stale_copy_from_b(
             held: &SharedSettings,
             project: &Project,
@@ -12043,6 +12153,79 @@ mod tests {
                 edited_from_older(factory(&["bot"], true, Priority::High, Follows::default()))
                     .await;
             assert_eq!(kept.follows, Follows::ALL);
+        }
+
+        #[tokio::test]
+        async fn an_edit_from_an_older_machine_that_leaves_priority_out_keeps_following_it() {
+            let p = on_github(7, "p");
+            let (_dir, coordinator) = alone_with(std::slice::from_ref(&p));
+            let peer = MachineId::random();
+            lock(&coordinator.speaks).insert(peer, BEFORE_DEFAULTS);
+            let director_only = Edit::SetProjectFactory {
+                project: p.id,
+                factory: ProjectFactory {
+                    director: "boss".into(),
+                    ..factory(&["bot"], true, Priority::Normal, Follows::default())
+                },
+                fields: Vec::new(),
+                keeps: KeptFactory {
+                    priority: true,
+                    ..KeptFactory::default()
+                },
+            };
+            for (from, edit) in [
+                (None, set_defaults(defaults("bot", true, Priority::High))),
+                (
+                    None,
+                    edit_of(&p, factory(&["bot"], true, Priority::High, Follows::ALL)),
+                ),
+                (Some(peer), director_only),
+            ] {
+                coordinator
+                    .edit_from(from, Instant::now(), EditId::random(), edit)
+                    .await
+                    .unwrap();
+            }
+            let stored = factory_of(&coordinator.held().await.unwrap(), &p);
+            assert_eq!(stored.director, "boss");
+            assert_eq!(stored.priority, Priority::High);
+            assert_eq!(stored.follows, Follows::ALL);
+        }
+
+        #[test]
+        fn an_edit_a_default_changed_under_is_refused_when_the_default_breaks_it() {
+            let gh = on_github(7, "p");
+            let local = project(8, "q");
+            let naming_boss = ProjectFactory {
+                director: "boss".into(),
+                ..factory(&["bot"], true, Priority::Normal, Follows::ALL)
+            };
+            let turned_on = factory(&["bot"], true, Priority::Normal, Follows::ALL);
+            let left_off = ProjectFactory {
+                paused: true,
+                ..factory(&["bot"], false, Priority::Normal, Follows::ALL)
+            };
+            for (p, login, sent, at) in [
+                (&gh, "boss", &naming_boss, Some(field::DIRECTOR)),
+                (&gh, "", &turned_on, Some(field::LOGINS)),
+                (&local, "bot", &left_off, Some(field::ON)),
+                (&gh, "bot", &naming_boss, None),
+                (&gh, "ops", &turned_on, None),
+                (&gh, "bot", &left_off, None),
+            ] {
+                let mut held = base();
+                held.projects = vec![p.clone()];
+                held.factory = Some(FactorySettings {
+                    project_defaults: Some(defaults(login, true, Priority::Normal)),
+                    ..FactorySettings::default()
+                });
+                let kept = keep_unnamed(&held, &mut edit_of(p, sent.clone()), None);
+                assert_eq!(
+                    kept.err().and_then(|refusal| refusal.field),
+                    at,
+                    "{login} {sent:?}"
+                );
+            }
         }
 
         async fn edited_leaving_follows_out(sent: ProjectFactory) -> ProjectFactory {
@@ -13152,6 +13335,7 @@ mod tests {
                 director: true,
                 model: true,
                 effort: true,
+                follows: true,
                 ..KeptFactory::default()
             };
             assert_eq!(edits, [keeping(both, paused(now.clone()))]);

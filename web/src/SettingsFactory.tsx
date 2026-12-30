@@ -4,6 +4,7 @@ import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
+import { SettingSelect, settingBox, settingPick } from "./SettingSelect";
 import { ClaimBanner, Segmented, Stepper, UsageBar } from "./FactoryDial";
 import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexSent, everyFactoryField, factoryFields, factoryTexts, POOL_OPTIONS, reportedModels, type AgentChoice, type CodexTexts, type FactoryField, type FactoryGroup, type FactoryTexts } from "./factoryFields";
 import { CODEX_OPEN, EFFORTS } from "./generated/limits";
@@ -59,17 +60,11 @@ export function CodexControl({ part, id, values, models, onChange }: { part: key
   const value = values[part];
   if (part === "agent") {
     return (
-      <select id={id} value={value} onChange={(e) => onChange({ agent: e.target.value as AgentChoice })} className={field}>
-        {AGENT_OPTIONS.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.text}
-          </option>
-        ))}
-      </select>
+      <SettingSelect id={id} value={value} onChange={(e) => onChange({ agent: e.target.value as AgentChoice })} options={AGENT_OPTIONS.map((o) => ({ value: o.value, label: o.text }))} />
     );
   }
   if (part === "codex_model" && models.length === 0) {
-    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={`${field} font-mono`} />;
+    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={`${settingBox()} px-3 font-mono`} />;
   }
   const offered = part === "codex_model" ? models.map((m) => m.model) : codexEfforts(models, values.codex_model);
   const pick = (picked: string) => {
@@ -84,18 +79,9 @@ export const CHOOSE_MODEL = "Choose a model";
 
 export function OfferedSelect({ id, value, offered, unset, onPick }: { id: string; value: string; offered: readonly string[]; unset: string; onPick: (picked: string) => void }) {
   return (
-    <select id={id} value={value} onChange={(e) => onPick(e.target.value)} className={`${field} font-mono`}>
-      <option value="">{unset}</option>
-      {[...offered, ...(value && !offered.includes(value) ? [value] : [])].map((o) => (
-        <option key={o} value={o}>
-          {o}
-        </option>
-      ))}
-    </select>
+    <SettingSelect id={id} value={value} onChange={(e) => onPick(e.target.value)} mono options={[{ value: "", label: unset }, ...[...offered, ...(value && !offered.includes(value) ? [value] : [])].map((o) => ({ value: o, label: o }))]} />
   );
 }
-
-const pick = "h-10 w-full appearance-none rounded-lg border border-(--set-border) bg-(--set-card) pr-9 pl-3 text-left text-sm text-(--set-text) disabled:opacity-50";
 
 const GROUPS: { group: FactoryGroup; title: string; sub?: string }[] = [
   { group: "runs", title: "Runs", sub: "What each run starts with, and how many run at once" },
@@ -241,16 +227,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
     const name = def.name !== undefined && def.name !== def.label ? { "aria-label": def.name } : {};
     if (def.kind === "select")
       return (
-        <span className="relative block w-full sm:w-[25rem]">
-          <select id={at} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={pick} {...name}>
-            {POOL_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.text}
-              </option>
-            ))}
-          </select>
-          <ChevronIcon className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-(--set-muted)" />
-        </span>
+        <SettingSelect id={at} width="w-full sm:w-[25rem]" value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} options={POOL_OPTIONS.map((o) => ({ value: o.value, label: o.text }))} {...name} />
       );
     if (def.kind === "model")
       return (
@@ -259,7 +236,7 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
           onModel={(model) => set("model", model)}
           disabled={!access.editable}
           trigger={() => (
-            <button type="button" id={at} className={`${pick} flex items-center gap-2 sm:w-[14rem]`} {...name}>
+            <button type="button" id={at} className={`${settingPick()} sm:w-[14rem]`} {...name}>
               <span className="min-w-0 flex-1 truncate">{values.model}</span>
               <ChevronIcon className="-mr-6 shrink-0 text-(--set-muted)" />
             </button>

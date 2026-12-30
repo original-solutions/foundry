@@ -389,7 +389,7 @@ describe("SettingsProjects", () => {
 
       await waitFor(() => expect(bar()?.textContent).toContain("robot → robot2"));
       expect(loginOf("demo")).toBe("robot2");
-      expect(settingRow("demo", "GitHub login").getAttribute("data-stale")).toBeNull();
+      expect(settingRow("demo", "GitHub login").getAttribute("data-moved")).toBeNull();
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
       expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
     });
@@ -512,11 +512,11 @@ describe("SettingsProjects", () => {
       act(() => setGiven({ factory: { ...both, p1: { on: true, logins: ["ops2"], login: "ops2", paused: false, priority: "normal" } } }));
 
       const row = settingRow("demo", "GitHub login");
-      expect(row.getAttribute("data-stale")).toBe("true");
+      expect(row.getAttribute("data-moved")).toBe("true");
       expect(row.textContent).toContain("This changed elsewhere, to ops2, since you edited it.");
       fireEvent.click(screen.getByRole("button", { name: "Look again" }));
       expect(calls).toHaveLength(0);
-      expect(settingRow("demo", "GitHub login").getAttribute("data-stale")).toBeNull();
+      expect(settingRow("demo", "GitHub login").getAttribute("data-moved")).toBeNull();
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
     });
   });
@@ -552,7 +552,7 @@ describe("SettingsProjects", () => {
       choose("demo", "Priority", "low");
       act(() => setGiven({ factory: { ...both, p1: { ...both.p1, priority: "high" } } }));
       const row = settingRow("demo", "Priority");
-      expect(row.hasAttribute("data-stale")).toBe(true);
+      expect(row.hasAttribute("data-moved")).toBe(true);
       expect(row.textContent).toContain("This changed elsewhere, to High, since you edited it.");
     });
 
@@ -1284,10 +1284,22 @@ describe("SettingsProjects: the list and the defaults", () => {
     const foundry = screen.getByRole("button", { name: "Edit foundry" });
     expect(within(foundry).getByText("Priority: High")).toBeDefined();
     expect(within(foundry).getByText("High")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Edit demo" }).textContent).not.toContain("Priority:");
+    expect(within(screen.getByRole("button", { name: "Edit demo" })).queryByText(/^Priority: /)).toBeNull();
     expect(screen.getByText("Uses default")).toBeDefined();
     expect(screen.getByText("Project override")).toBeDefined();
     expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+  });
+
+  it("describes each project's button by its status and by what it overrides and follows", async () => {
+    await show({ factory: { p1: { ...both.p1, on: false }, p2: { ...both.p2, priority: "high" } } });
+    const describes = (name: string) =>
+      screen
+        .getByRole("button", { name: `Edit ${name}` })
+        .getAttribute("aria-describedby")!
+        .split(" ")
+        .map((id) => document.getElementById(id)!.textContent);
+    expect(describes("demo")[0]).toBe("factory off");
+    expect(describes("foundry")[1]).toBe("GitHub login: uses default, Factory: uses default, Priority: High, Model: uses default, Effort: uses default");
   });
 
   it("holds the defaults of Factory, Priority, Model and Effort for all projects, and the Default GitHub login", async () => {
@@ -1326,6 +1338,53 @@ describe("SettingsProjects: the list and the defaults", () => {
     await show({ fleetFactory: seeded(), factory: { p1: { ...both.p1, priority: "high", follows: { login: true, on: true, priority: false } }, p2: { ...both.p2, login: "bot", logins: ["bot"], follows: following } } });
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "high" } });
     expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · All projects priority (2 projects follow) Normal → High"]);
+  });
+
+  it("counts no project whose Director login is the new default login, and counts a login in any case", async () => {
+    await show({ fleetFactory: seeded(), factory: { p1: { ...off, director: "Ops", follows: { ...following, login: false } }, p2: { ...both.p2, logins: ["OPS"], login: "OPS", follows: { ...following, login: false } } } });
+    fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: "ops" } });
+    expect(within(bar()!).getAllByRole("listitem").map((li) => li.textContent)).toEqual([" · Default GitHub login (1 project follows) bot → ops"]);
+  });
+
+  it("saves a default with every other fleet setting as it is held", async () => {
+    const fleet: FactorySettings = { ...seeded(), paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900 };
+    const defaults = { login: "bot", on: true, priority: "low" as const };
+    const daemon = fakeDaemon({ "POST /api/factory/settings": () => json(200, { settings: { ...fleet, project_defaults: defaults } }) });
+    await show({ factory: both, fleetFactory: fleet });
+    fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(posts(daemon.reads).at(-1)!.body).toEqual({ paused: true, pool: "defer_bulk", model: "sonnet", effort: "max", max_runs: 7, max_gates: 5, poll_seconds: 45, feedback_seconds: 900, project_defaults: defaults });
+  });
+
+  describe("a default saved together with an edit of a project", () => {
+    async function saved(fleetFactory: FactorySettings | undefined, factory: Record<string, ProjectFactory>, login: string, edit: () => void) {
+      const daemon = fakeDaemon({
+        "POST /api/factory/settings": () => json(200, { settings: seeded({ login }) }),
+        "POST /api/projects/p1/factory": () => json(200, { factory: factory.p1 }),
+      });
+      await show({ factory, fleetFactory });
+      fireEvent.change(screen.getByLabelText("Default GitHub login"), { target: { value: login } });
+      await go("demo");
+      edit();
+      fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+      await waitFor(() => expect(posts(daemon.reads).filter((c) => c.url === "/api/projects/p1/factory")).toHaveLength(1));
+      return posts(daemon.reads).find((c) => c.url === "/api/projects/p1/factory")!.body;
+    }
+    const own = { login: false, on: false, priority: false };
+    const onBot = { ...both, p2: { ...both.p2, logins: ["bot"], login: "bot" } };
+
+    it("keeps the project on the new default before the fleet has its defaults", async () => {
+      expect(await saved(undefined, onBot, "ops", () => type("Director login for demo", "director-bot"))).toMatchObject({ director: "director-bot", follows: following });
+    });
+
+    it("keeps an override pressed before the fleet has its defaults, though its value is the old default's", async () => {
+      expect(await saved(undefined, onBot, "ops", () => press("demo", "GitHub login", "Override"))).toMatchObject({ logins: ["bot"], follows: { ...following, login: false } });
+    });
+
+    it("follows the new default when the project's own login is that login in another case", async () => {
+      expect(await saved(seeded(), { ...both, p1: { ...both.p1, logins: ["Ops"], login: "Ops", follows: own } }, "ops", () => type("Director login for demo", "director-bot"))).toMatchObject({ follows: { ...own, login: true } });
+    });
   });
 
   it("saves a changed model or effort default with the fleet's settings, and no project defaults", async () => {
@@ -1806,7 +1865,7 @@ describe("SettingsProjects: Vims", () => {
     await showVims({ projectHost: { p2: hostOn() } });
     type("Vims template for foundry", "mine");
     act(() => setGiven({ projectHost: { p2: hostOn({ template: "theirs" }) } }));
-    expect(rowOf("Vims template for foundry").getAttribute("data-stale")).toBe("true");
+    expect(rowOf("Vims template for foundry").getAttribute("data-moved")).toBe("true");
     expect(rowOf("Vims template for foundry").textContent).toContain("This changed elsewhere, to theirs, since you edited it.");
     expect(input("Vims template for foundry").value).toBe("mine");
   });
@@ -1989,7 +2048,7 @@ describe("SettingsProjects setting access", () => {
     fireEvent.change(screen.getByLabelText("Priority for all projects"), { target: { value: "low" } });
     act(() => setGiven({ fleetFactory: fleet("high") }));
     const row = screen.getByLabelText("Priority for all projects").closest("[data-row]")!;
-    expect(row.getAttribute("data-stale")).toBe("true");
+    expect(row.getAttribute("data-moved")).toBe("true");
     expect(row.parentElement!.textContent).toContain("This changed elsewhere, to High, since you edited it.");
   });
 
@@ -2089,6 +2148,14 @@ describe("SettingsProjects setting access", () => {
       }
       expect(bar()).toBeNull();
       expect(posts(calls)).toEqual([]);
+    });
+
+    it("saves a setting that is not locked without naming what the project follows, which an older coordinator refuses", async () => {
+      const calls = await behind(PROJECT_DEFAULTS_SINCE - 1, "demo", seeded);
+      type("Director login for demo", "director-bot");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["bot"], director: "director-bot" });
     });
 
     it.each([

@@ -147,7 +147,7 @@ or "Model pool: free", "Model pool: no enabled accounts · issues without priori
 
 ### Settings
 
-Settings → Factory gains "When the model pool is spent", a select of "Claim as usual" (`ignore`) and "Hold back issues without priority:high" (`defer_bulk`). It joins the review bar and saves through today's `POST /api/factory/settings`, as P3's "Saving" says.
+Settings → Factory has the select "Hold back" under the heading "When the model pool is spent", with the options "Nothing" (`ignore`) and "Issues without priority:high" (`defer_bulk`). It joins the review bar and saves through today's `POST /api/factory/settings`, as P3's "Saving" says.
 
 ### The constant
 

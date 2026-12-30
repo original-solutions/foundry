@@ -709,6 +709,13 @@ describe("the Director's thread", () => {
     expect(bar()).toBeNull();
   });
 
+  it("makes the field of Compact at wide enough for the value it holds", async () => {
+    await show(undefined);
+    expect(compactAt().style.width).toBe("8ch");
+    fireEvent.change(compactAt(), { target: { value: "20" } });
+    expect(compactAt().style.width).toBe("4ch");
+  });
+
   it("saves Compact at in steps of 10000", async () => {
     const calls = await show(undefined, json(200, { settings: { ...defaults, compact_at: 170000 } }));
     press("Raise Compact at");

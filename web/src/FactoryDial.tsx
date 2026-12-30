@@ -110,7 +110,8 @@ export function Stepper({
             value={scaled(value, scale)}
             onChange={(e) => onChange(unscaled(e.target.value, scale))}
             aria-label={name}
-            className="h-full w-10 appearance-none bg-transparent text-center font-flow-mono text-sm tabular-nums text-(--set-text) outline-none disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none"
+            style={{ width: `${Math.max(4, String(scaled(value, scale)).length + 2)}ch` }}
+            className="h-full appearance-none bg-transparent text-center font-flow-mono text-sm tabular-nums text-(--set-text) outline-none disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none"
           />
           {unit && <span className="text-xs text-(--set-dim)">{unit}</span>}
         </label>

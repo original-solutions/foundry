@@ -528,9 +528,7 @@ fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u1
             kept.follows = factory.follows;
         }
     }
-    let key = StampKey::Setting(SettingKey::Factory);
     if speak >= PROJECT_DEFAULTS_SINCE
-        && stamp(merged, &key) == stamp(side, &key)
         && defaults_of(merged).is_none()
         && let (Some(kept), Some(defaults)) = (merged.factory.as_mut(), defaults_of(side))
     {

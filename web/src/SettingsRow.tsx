@@ -62,7 +62,7 @@ export function Section({ id, title, sub, action, land, className, children }: {
 export function changeMark({ changed = false, stale = false }: { changed?: boolean; stale?: boolean }) {
   return {
     className: `border-l-2 ${stale ? "border-l-amber-400" : changed ? "border-l-sky-400" : "border-l-transparent"}`,
-    attributes: { "data-row": "", "data-changed": changed || undefined, "data-stale": stale || undefined },
+    attributes: { "data-row": "", "data-changed": changed || undefined, "data-moved": stale || undefined },
   };
 }
 
