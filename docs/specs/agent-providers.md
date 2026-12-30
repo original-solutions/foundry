@@ -350,7 +350,7 @@ Read on 2026-12-22. The question for each is whether a subscription may run with
 - [Acceptable Use Policy][xa-aup], effective 2026-08-14, forbids "Accessing the Services through unauthorized automated or non-human means, whether through a bot, script, or otherwise".
 - [Grok Build, enterprise][gk-ent] gives browser sign-in for "Interactive terminals with a browser" and an API key for "Scripts, CI/CD, headless automation".
 
-**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3, and the answer is no.
+**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3: the answer is no for builds and scheduled tasks. A council seat may, by Tom's decision of 2026-12-30, though the terms still do not say.
 
 ## Testing
 
