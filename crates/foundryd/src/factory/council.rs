@@ -3207,7 +3207,11 @@ mod tests {
                 verdict(vec![found("c3", "three again, reworded")], Some(&["c1"])),
                 verdict(vec![found("c5", "a new one")], Some(&[])),
             ];
-            let steps = complete(&record, &completed(2, false, seats));
+            let review = Completed {
+                given_open: record.open(),
+                ..completed(2, false, seats)
+            };
+            let steps = complete(&record, &review);
             assert_eq!(
                 steps,
                 vec![
