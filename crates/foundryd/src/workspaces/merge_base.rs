@@ -1,24 +1,24 @@
+mod held;
+
 use std::collections::BTreeSet;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
+use self::held::{Held, Left, Started, copy_index, on_disk, plain};
 use super::git::read_worktree_gitdir;
 use super::{Inner, WorkspaceError, Workspaces, branch_refused, carried_logins, is_commit_id};
-use super::{remove_any, stderr_tail};
 use crate::git_auth::GitAuth;
-use crate::process;
 
-const CLOSED: [&str; 3] = [".claude", ".codex", ".agents"];
+pub(crate) const CLOSED_FOLDERS: [&str; 3] = [".claude", ".codex", ".agents"];
 const UNDERWAY: [&str; 4] = [
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
     "rebase-merge",
     "rebase-apply",
 ];
-const MERGE_FILES: [&str; 3] = ["MERGE_MSG", "MERGE_MODE", "MERGE_HEAD"];
 const HELD: &str = "refs/heads/held";
 const FETCHED: &str = "refs/heads/fetched";
 const NO_LOGIN: (&str, &str) = ("foundryd", "foundryd@localhost");
@@ -45,7 +45,7 @@ pub enum BaseMerge {
 
 pub(super) fn closed(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or_default();
-    CLOSED.contains(&first.to_ascii_lowercase().as_str())
+    CLOSED_FOLDERS.contains(&first.to_ascii_lowercase().as_str())
 }
 
 enum Halt {
@@ -61,7 +61,7 @@ impl<E: Into<WorkspaceError>> From<E> for Halt {
 
 struct Merge<'a> {
     inner: &'a Inner,
-    scratch: &'a Path,
+    scratch: PathBuf,
     clone: PathBuf,
     worktree: PathBuf,
     branch: String,
@@ -71,17 +71,16 @@ struct Merge<'a> {
 struct Plan {
     tree: String,
     conflicts: BTreeSet<String>,
-    written: BTreeSet<String>,
 }
 
 enum Planned {
-    Nothing,
+    Nothing { conflicts: bool },
     Refused(Vec<String>),
     Merge(Plan),
 }
 
 struct Said {
-    code: i32,
+    yes: bool,
     out: String,
 }
 
@@ -111,7 +110,7 @@ impl Workspaces {
 }
 
 impl Inner {
-    async fn merge_base(
+    pub(super) async fn merge_base(
         &self,
         project: ProjectId,
         workspace: WorkspaceId,
@@ -121,48 +120,34 @@ impl Inner {
             return Err(WorkspaceError::BranchRefused(base.to_owned()));
         }
         let body = self.live(workspace).await?;
-        let worktree = self.folder(&body).await;
-        let scratch = self.merge_scratch(workspace).await?;
-        let done = async {
-            let (tip, identity) = self.base_tip(project, base, &body.branch, &scratch).await?;
-            let merge = Merge {
-                inner: self,
-                scratch: &scratch,
-                clone: self.clone_path(project),
-                worktree,
-                branch: body.branch,
-                identity,
-            };
-            merge.run(base, &tip).await
-        }
-        .await;
-        if let Err(error) = remove_any(&scratch).await {
-            tracing::warn!(
-                path = %scratch.display(),
-                %error,
-                "a merge's scratch repository could not be removed; the next merge removes it first"
-            );
-        }
-        match done {
-            Ok(done) => Ok(done),
-            Err(Halt::Left(why)) => {
-                tracing::info!(%workspace, why, "the base branch was not merged for a build");
-                Ok(BaseMerge::LeftAlone)
-            }
-            Err(Halt::Failed(error)) => Err(error),
-        }
-    }
-
-    async fn merge_scratch(&self, workspace: WorkspaceId) -> Result<PathBuf, WorkspaceError> {
-        let parent = self.data.join("fetches");
-        let scratch = parent.join(format!("merge-{workspace}.git"));
-        tokio::fs::create_dir_all(&parent).await?;
-        remove_any(&scratch).await?;
-        let mut init = crate::git_auth::isolated(&self.git, &parent);
-        init.args(["init", "--quiet", "--bare", "--template=", "--"])
-            .arg(&scratch);
-        self.said("init", init).await?;
-        Ok(scratch)
+        let stem = format!("merge-{workspace}");
+        let mut merge = Merge {
+            inner: self,
+            scratch: self.fetch_path(&stem),
+            clone: self.clone_path(project),
+            worktree: self.folder(&body).await,
+            branch: body.branch,
+            identity: (NO_LOGIN.0.to_owned(), NO_LOGIN.1.to_owned()),
+        };
+        merge.recover().await?;
+        let done = self
+            .in_fetch_repo(&stem, async |scratch: &Path| {
+                let (tip, login) = self.base_tip(project, base, &merge.branch, scratch).await?;
+                if let Some(login) = login {
+                    let email = format!("{login}@users.noreply.github.com");
+                    merge.identity = (login, email);
+                }
+                match merge.run(base, &tip).await {
+                    Ok(done) => Ok(Ok(done)),
+                    Err(Halt::Left(why)) => Ok(Err(why)),
+                    Err(Halt::Failed(error)) => Err(error),
+                }
+            })
+            .await?;
+        Ok(done.unwrap_or_else(|why| {
+            tracing::info!(%workspace, why, "the base branch was not merged for a build");
+            BaseMerge::LeftAlone
+        }))
     }
 
     async fn base_tip(
@@ -171,7 +156,7 @@ impl Inner {
         base: &str,
         branch: &str,
         scratch: &Path,
-    ) -> Result<(String, (String, String)), WorkspaceError> {
+    ) -> Result<(String, Option<String>), WorkspaceError> {
         let clone = &self.clone_path(project);
         self.hold(scratch, clone, branch).await?;
         let (repo, logins) = self
@@ -193,39 +178,28 @@ impl Inner {
             .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
             .args(["--no-recurse-submodules", "--", &repo])
             .arg(format!("+refs/heads/{base}:{FETCHED}"));
-        self.said("fetch", fetch).await?;
+        self.git_output("fetch", fetch, &[0]).await?;
         let mut read = self.beside(scratch, clone, None);
         read.args(["rev-parse", "--verify", "--quiet", FETCHED]);
-        let tip = self.said("rev-parse", read).await?.out.trim().to_owned();
+        let (_, tip) = self.git_output("rev-parse", read, &[0, 1]).await?;
+        let tip = tip.trim().to_owned();
         if !is_commit_id(&tip) {
             return Err(WorkspaceError::Git {
                 command: "fetch",
                 stderr: format!("the project's remote gave no commit for the branch {base}"),
             });
         }
-        let identity = auth.as_ref().map_or_else(
-            || (NO_LOGIN.0.to_owned(), NO_LOGIN.1.to_owned()),
-            |auth| {
-                let login = auth.login();
-                (
-                    login.to_owned(),
-                    format!("{login}@users.noreply.github.com"),
-                )
-            },
-        );
-        Ok((tip, identity))
+        Ok((tip, auth.map(|auth| auth.login().to_owned())))
     }
 
     async fn hold(&self, scratch: &Path, clone: &Path, branch: &str) -> Result<(), WorkspaceError> {
-        let mut read = crate::git_auth::isolated(&self.git, clone);
-        crate::git_auth::in_repo(&mut read, clone);
-        read.args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("refs/heads/{branch}^{{commit}}"));
-        let head = self.said("rev-parse", read).await?.out;
-        if !head.is_empty() {
+        let head = self
+            .rev(clone, &format!("refs/heads/{branch}^{{commit}}"))
+            .await?;
+        if let Some(head) = head {
             let mut held = self.beside(scratch, clone, None);
-            held.args(["update-ref", HELD, head.trim()]);
-            self.said("update-ref", held).await?;
+            held.args(["update-ref", HELD, &head]);
+            self.git_output("update-ref", held, &[0]).await?;
         }
         Ok(())
     }
@@ -246,58 +220,106 @@ impl Inner {
         run.env("GIT_OBJECT_DIRECTORY", clone.join("objects"));
         run
     }
-
-    async fn said(
-        &self,
-        command: &'static str,
-        run: std::process::Command,
-    ) -> Result<Said, WorkspaceError> {
-        let failed = |stderr: String| WorkspaceError::Git { command, stderr };
-        let mut run = tokio::process::Command::from(run);
-        let out = process::output_within(&mut run, self.git_within)
-            .await
-            .ok_or_else(|| failed("did not finish in time and was stopped".to_owned()))?
-            .map_err(|error| failed(format!("git could not be run: {error}")))?;
-        match out.status.code() {
-            Some(code @ (0 | 1)) => Ok(Said {
-                code,
-                out: String::from_utf8_lossy(&out.stdout).into_owned(),
-            }),
-            _ => Err(failed(stderr_tail(&String::from_utf8_lossy(&out.stderr)))),
-        }
-    }
 }
 
 impl Merge<'_> {
+    async fn recover(&self) -> Result<(), WorkspaceError> {
+        let Some(gitdir) = self.gitdir().await? else {
+            return Ok(());
+        };
+        let Some(left) = Left::find(&gitdir, &self.scratch).await? else {
+            return Ok(());
+        };
+        if let Some(started) = &left.merge {
+            self.take_back(&gitdir, &left, started).await?;
+        }
+        left.release().await?;
+        tracing::info!(
+            worktree = %self.worktree.display(),
+            "a merge of the base branch that was cut short was taken back"
+        );
+        Ok(())
+    }
+
+    async fn take_back(
+        &self,
+        gitdir: &Path,
+        left: &Left,
+        started: &Started,
+    ) -> Result<(), WorkspaceError> {
+        let Started { head, tip, tree } = started;
+        if !self.on_branch(gitdir).await? {
+            return Ok(());
+        }
+        let Some(at) = self.at().await? else {
+            return Ok(());
+        };
+        if at != *head {
+            let made = self.git("log", &["-1", "--format=%T %P", &at]).await?;
+            if made.out.trim() != format!("{tree} {head} {tip}") {
+                return Ok(());
+            }
+            self.move_branch(head, &at).await?;
+        }
+        left.take_merge_files_back().await?;
+        self.stand_on(head).await?;
+        self.undo(tree).await?;
+        self.keep_closed_folders().await;
+        Ok(())
+    }
+
     async fn run(&self, base: &str, tip: &str) -> Result<BaseMerge, Halt> {
-        let gitdir = own_gitdir(&self.worktree, &self.clone)
+        let gitdir = self
+            .gitdir()
+            .await?
             .ok_or(Halt::Left("the worktree's git folder is not its own"))?;
-        if !on_branch(&gitdir, &self.branch) {
+        if !self.on_branch(&gitdir).await? {
             return Err(Halt::Left("the worktree is not on its branch"));
         }
-        if UNDERWAY.iter().any(|name| there(&gitdir.join(name))) {
+        if any_there(UNDERWAY.map(|name| gitdir.join(name)).into()).await? {
             return Err(Halt::Left("another git command is under way"));
         }
-        let held = HeldIndex::take(&gitdir)?.ok_or(Halt::Left("the index is locked"))?;
+        let held = Held::take(&gitdir, &self.scratch)
+            .await?
+            .ok_or(Halt::Left("the index is locked"))?;
+        let done = self.run_locked(base, tip, &gitdir, &held).await;
+        let released = held.release().await;
+        let done = done?;
+        released?;
+        Ok(done)
+    }
+
+    async fn run_locked(
+        &self,
+        base: &str,
+        tip: &str,
+        gitdir: &Path,
+        held: &Held,
+    ) -> Result<BaseMerge, Halt> {
         let head = self
-            .inner
-            .rev(
-                &self.clone,
-                &format!("refs/heads/{}^{{commit}}", self.branch),
-            )
+            .at()
             .await?
             .ok_or(Halt::Left("the branch has no commit"))?;
-        std::fs::write(self.scratch.join("HEAD"), format!("{head}\n"))?;
-        copy_index(&gitdir.join("index"), &self.scratch.join("index"))?;
-
-        if there(&gitdir.join("MERGE_HEAD")) {
-            return self.under_way(&gitdir, &head, tip).await;
+        self.stand_on(&head).await?;
+        copy_index(gitdir, &self.scratch).await?;
+        if self.hides_files().await? {
+            return Err(Halt::Left("the index hides files from git"));
         }
+        if any_there(vec![gitdir.join("MERGE_HEAD")]).await? {
+            return self.under_way(gitdir, &head, tip).await;
+        }
+        let subject = format!(
+            "Merge remote-tracking branch 'origin/{base}' into {}",
+            self.branch
+        );
         if self.is_ancestor(tip, &head).await? {
-            return Ok(BaseMerge::NotNeeded);
+            return Ok(self.earlier(&subject, tip).await?);
         }
         let plan = match self.plan(&head, tip).await? {
-            Planned::Nothing => return Ok(BaseMerge::NotNeeded),
+            Planned::Nothing { conflicts: true } => return Ok(BaseMerge::NotNeeded),
+            Planned::Nothing { conflicts: false } => {
+                return Ok(self.earlier(&subject, tip).await?);
+            }
             Planned::Refused(paths) => {
                 return if self.dirty().await? {
                     Err(Halt::Left("the worktree has uncommitted changes"))
@@ -310,49 +332,50 @@ impl Merge<'_> {
         if self.dirty().await? {
             return Err(Halt::Left("the worktree has uncommitted changes"));
         }
-        if self.in_the_way(&head, &plan).await? {
+        if self.in_the_way(&head, &plan.tree).await? {
             return Err(Halt::Left("an untracked file is in the merge's way"));
         }
-        let done = self.merge(base, &head, tip, &plan, &gitdir, held).await;
-        if done.is_err() {
-            self.undo(&plan).await;
+        held.starts(Started {
+            head: head.clone(),
+            tip: tip.to_owned(),
+            tree: plan.tree.clone(),
+        })
+        .await?;
+        let done = self.merge(&subject, &head, tip, &plan, held).await;
+        if done.is_err()
+            && let Err(error) = self.undo(&plan.tree).await
+        {
+            tracing::warn!(
+                worktree = %self.worktree.display(),
+                error = %crate::secrets::redact(&error.to_string()),
+                "a merge of the base branch that failed could not be undone"
+            );
         }
+        self.keep_closed_folders().await;
         done
     }
 
     async fn merge(
         &self,
-        base: &str,
+        subject: &str,
         head: &str,
         tip: &str,
         plan: &Plan,
-        gitdir: &Path,
-        held: HeldIndex,
+        held: &Held,
     ) -> Result<BaseMerge, Halt> {
-        let subject = format!(
-            "Merge remote-tracking branch 'origin/{base}' into {}",
-            self.branch
-        );
         self.git(
             "merge",
-            &["--no-ff", "--no-commit", "--no-stat", "-m", &subject, tip],
+            &["--no-ff", "--no-commit", "--no-stat", "-m", subject, tip],
         )
         .await?;
-        if !there(&self.scratch.join("MERGE_HEAD"))
+        if !any_there(vec![self.scratch.join("MERGE_HEAD")]).await?
             || self.unmerged().await? != plan.conflicts
             || !self.closed_files_are_in(&plan.tree).await?
         {
             return Err(unlike_the_plan());
         }
-        let index = self.scratch.join("index");
         if !plan.conflicts.is_empty() {
-            let placed = place(self.scratch, gitdir).and_then(|()| held.install(&index));
-            if let Err(error) = placed {
-                for name in MERGE_FILES {
-                    let _ = std::fs::remove_file(gitdir.join(name));
-                }
-                return Err(error.into());
-            }
+            held.install_unfinished().await?;
             return Ok(BaseMerge::InProgress {
                 paths: plan.conflicts.iter().cloned().collect(),
             });
@@ -360,29 +383,68 @@ impl Merge<'_> {
         let staged = self
             .git("diff-index", &["--cached", "--quiet", &plan.tree, "--"])
             .await?;
-        if staged.code != 0 {
+        if !staged.yes {
             return Err(unlike_the_plan());
         }
         let commit = self
             .git(
                 "commit-tree",
-                &[&plan.tree, "-p", head, "-p", tip, "-m", &subject],
+                &[&plan.tree, "-p", head, "-p", tip, "-m", subject],
             )
             .await?
             .out
             .trim()
             .to_owned();
         self.move_branch(&commit, head).await?;
-        if let Err(error) = held.install(&index) {
+        if let Err(error) = held.install().await {
             self.move_branch(head, &commit).await?;
             return Err(error.into());
         }
         Ok(BaseMerge::Merged { commit })
     }
 
+    async fn earlier(&self, subject: &str, tip: &str) -> Result<BaseMerge, WorkspaceError> {
+        let pushed = self
+            .inner
+            .rev(
+                &self.clone,
+                &format!("refs/remotes/origin/{}^{{commit}}", self.branch),
+            )
+            .await?;
+        let reached: Vec<String> = pushed
+            .iter()
+            .map(String::as_str)
+            .chain([tip])
+            .map(|commit| format!("^{commit}"))
+            .collect();
+        let mut args = vec![
+            "--first-parent",
+            "--merges",
+            "--format=%H%x00%P%x00%cn <%ce>%x00%s",
+            "HEAD",
+        ];
+        args.extend(reached.iter().map(String::as_str));
+        let made = self.git("log", &args).await?;
+        let (name, email) = &self.identity;
+        let daemon = format!("{name} <{email}>");
+        for line in made.out.lines() {
+            let [commit, parents, by, said] = line.split('\0').collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            let merged = parents.split(' ').nth(1).unwrap_or_default();
+            if by == daemon && said == subject && self.is_ancestor(merged, tip).await? {
+                return Ok(BaseMerge::Merged {
+                    commit: commit.to_owned(),
+                });
+            }
+        }
+        Ok(BaseMerge::NotNeeded)
+    }
+
     async fn under_way(&self, gitdir: &Path, head: &str, tip: &str) -> Result<BaseMerge, Halt> {
         const OTHER: Halt = Halt::Left("a merge the daemon did not start is under way");
-        let merging = read_plain(&gitdir.join("MERGE_HEAD"))?;
+        let from = gitdir.join("MERGE_HEAD");
+        let merging = on_disk(move || read_plain(&from)).await?;
         let merging = merging.trim();
         if !is_commit_id(merging) || !self.is_ancestor(merging, tip).await? {
             return Err(OTHER);
@@ -421,50 +483,50 @@ impl Merge<'_> {
             });
         }
         let conflicts: BTreeSet<String> = said.map(str::to_owned).collect();
-        let written = self.differing(head, &tree).await?;
+        let writes: BTreeSet<String> = self.closed_differing(head, &tree).await?;
         let mut refused: BTreeSet<String> = conflicts
             .iter()
             .filter(|path| closed(path))
             .cloned()
             .collect();
-        let writes: Vec<&String> = written.iter().filter(|path| closed(path)).collect();
         if writes.is_empty() && refused.is_empty() {
-            return Ok(Planned::Nothing);
+            return Ok(Planned::Nothing {
+                conflicts: !conflicts.is_empty(),
+            });
         }
         let fork = self.git("merge-base", &[head, tip]).await?;
-        let ours = self.differing(fork.out.trim(), head).await?;
-        let not_theirs = self.differing(tip, &tree).await?;
-        refused.extend(
-            writes
-                .into_iter()
-                .filter(|path| ours.contains(*path) || not_theirs.contains(*path))
-                .cloned(),
-        );
+        let ours = self.closed_differing(fork.out.trim(), head).await?;
+        refused.extend(writes.intersection(&ours).cloned());
+        refused.extend(self.closed_differing(tip, &tree).await?);
         if !refused.is_empty() {
             return Ok(Planned::Refused(refused.into_iter().collect()));
         }
-        Ok(Planned::Merge(Plan {
-            tree,
-            conflicts,
-            written,
-        }))
+        Ok(Planned::Merge(Plan { tree, conflicts }))
     }
 
-    async fn differing(&self, from: &str, to: &str) -> Result<BTreeSet<String>, WorkspaceError> {
+    async fn closed_differing(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<BTreeSet<String>, WorkspaceError> {
         let said = self
             .git(
                 "diff-tree",
                 &["-r", "-z", "--no-renames", "--name-only", from, to],
             )
             .await?;
-        Ok(said.paths().map(str::to_owned).collect())
+        Ok(said
+            .paths()
+            .filter(|path| closed(path))
+            .map(str::to_owned)
+            .collect())
     }
 
     async fn is_ancestor(&self, commit: &str, of: &str) -> Result<bool, WorkspaceError> {
         let said = self
             .git("merge-base", &["--is-ancestor", commit, of])
             .await?;
-        Ok(said.code == 0)
+        Ok(said.yes)
     }
 
     async fn unmerged(&self) -> Result<BTreeSet<String>, WorkspaceError> {
@@ -474,6 +536,13 @@ impl Merge<'_> {
             .filter_map(|entry| entry.split_once('\t'))
             .map(|(_, path)| path.to_owned())
             .collect())
+    }
+
+    async fn hides_files(&self) -> Result<bool, WorkspaceError> {
+        let said = self.git("ls-files", &["-v", "-z"]).await?;
+        Ok(said
+            .paths()
+            .any(|entry| entry.starts_with(|tag: char| tag == 'S' || tag.is_ascii_lowercase())))
     }
 
     async fn closed_files_are_in(&self, tree: &str) -> Result<bool, WorkspaceError> {
@@ -504,14 +573,18 @@ impl Merge<'_> {
                 ],
             )
             .await?;
-        let mut entries = said.paths();
-        Ok(entries.any(|entry| match entry.strip_prefix("?? ") {
-            Some(path) => !closed(path) && !is_empty_file(&self.worktree.join(path)),
-            None => true,
-        }))
+        let mut untracked = Vec::new();
+        for entry in said.paths() {
+            match entry.strip_prefix("?? ") {
+                Some(path) if closed(path) => {}
+                Some(path) => untracked.push(self.worktree.join(path)),
+                None => return Ok(true),
+            }
+        }
+        Ok(on_disk(move || Ok(!untracked.iter().all(|path| is_empty_file(path)))).await?)
     }
 
-    async fn in_the_way(&self, head: &str, plan: &Plan) -> Result<bool, WorkspaceError> {
+    async fn in_the_way(&self, head: &str, tree: &str) -> Result<bool, WorkspaceError> {
         let said = self
             .git(
                 "diff-tree",
@@ -522,30 +595,86 @@ impl Merge<'_> {
                     "--name-only",
                     "--diff-filter=A",
                     head,
-                    &plan.tree,
+                    tree,
                 ],
             )
             .await?;
-        Ok(said
-            .paths()
-            .filter(|path| plan.written.contains(*path))
-            .any(|path| there(&self.worktree.join(path))))
+        Ok(any_there(said.paths().map(|path| self.worktree.join(path)).collect()).await?)
     }
 
-    async fn undo(&self, plan: &Plan) {
-        let _ = std::fs::remove_file(self.scratch.join("index.lock"));
-        let undone = async {
-            self.git("read-tree", &[&plan.tree]).await?;
-            self.git("reset", &["--hard", "--quiet", "HEAD"]).await
-        }
+    async fn undo(&self, tree: &str) -> Result<(), WorkspaceError> {
+        let (lock, written) = (
+            self.scratch.join("index.lock"),
+            self.scratch.join("written"),
+        );
+        on_disk(move || crate::removal::gone(std::fs::remove_file(lock))).await?;
+        let written = written.to_string_lossy();
+        self.git(
+            "diff-tree",
+            &[
+                "-r",
+                "-z",
+                "--no-renames",
+                "--name-only",
+                &format!("--output={written}"),
+                "HEAD",
+                tree,
+            ],
+        )
+        .await?;
+        self.git("read-tree", &[tree]).await?;
+        self.git(
+            "restore",
+            &[
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                &format!("--pathspec-from-file={written}"),
+                "--pathspec-file-nul",
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn keep_closed_folders(&self) {
+        let folders = CLOSED_FOLDERS.map(|name| self.worktree.join(name));
+        let kept = on_disk(move || {
+            for folder in folders.iter().filter(|folder| !there(folder)) {
+                crate::private_folder::make(folder)?;
+            }
+            Ok(())
+        })
         .await;
-        if let Err(error) = undone {
+        if let Err(error) = kept {
             tracing::warn!(
                 worktree = %self.worktree.display(),
-                error = %crate::secrets::redact(&error.to_string()),
-                "a merge of the base branch that failed could not be undone"
+                %error,
+                "a folder closed to the session could not be put back after a merge"
             );
         }
+    }
+
+    async fn gitdir(&self) -> io::Result<Option<PathBuf>> {
+        let (worktree, clone) = (self.worktree.clone(), self.clone.clone());
+        on_disk(move || Ok(own_gitdir(&worktree, &clone))).await
+    }
+
+    async fn on_branch(&self, gitdir: &Path) -> io::Result<bool> {
+        let (head, on) = (
+            gitdir.join("HEAD"),
+            format!("ref: refs/heads/{}", self.branch),
+        );
+        on_disk(move || Ok(read_plain(&head).is_ok_and(|head| head.trim() == on))).await
+    }
+
+    async fn at(&self) -> Result<Option<String>, WorkspaceError> {
+        let branch = format!("refs/heads/{}^{{commit}}", self.branch);
+        self.inner.rev(&self.clone, &branch).await
+    }
+
+    async fn stand_on(&self, head: &str) -> io::Result<()> {
+        tokio::fs::write(self.scratch.join("HEAD"), format!("{head}\n")).await
     }
 
     async fn move_branch(&self, to: &str, from: &str) -> Result<(), WorkspaceError> {
@@ -554,66 +683,33 @@ impl Merge<'_> {
         run.args(["update-ref", "--no-deref"])
             .arg(format!("refs/heads/{}", self.branch))
             .args([to, from]);
-        match self.inner.said("update-ref", run).await?.code {
-            0 => Ok(()),
-            _ => Err(WorkspaceError::Git {
-                command: "update-ref",
-                stderr: "the branch moved while the base was merged".to_owned(),
-            }),
-        }
+        self.inner.git_output("update-ref", run, &[0]).await?;
+        Ok(())
     }
 
     async fn git(&self, command: &'static str, args: &[&str]) -> Result<Said, WorkspaceError> {
         let mut run = crate::git_auth::isolated(&self.inner.git, &self.worktree);
-        crate::git_auth::in_repo(&mut run, self.scratch);
+        crate::git_auth::in_repo(&mut run, &self.scratch);
         crate::git_auth::only_local_remotes(&mut run);
         let (name, email) = &self.identity;
         run.env("GIT_WORK_TREE", &self.worktree)
             .env("GIT_OBJECT_DIRECTORY", self.clone.join("objects"))
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_AUTHOR_NAME", name)
             .env("GIT_AUTHOR_EMAIL", email)
             .env("GIT_COMMITTER_NAME", name)
             .env("GIT_COMMITTER_EMAIL", email)
             .arg(command)
             .args(args);
-        self.inner.said(command, run).await
-    }
-}
-
-struct HeldIndex {
-    gitdir: PathBuf,
-    file: std::fs::File,
-    installed: bool,
-}
-
-impl HeldIndex {
-    fn take(gitdir: &Path) -> io::Result<Option<Self>> {
-        match std::fs::File::create_new(gitdir.join("index.lock")) {
-            Ok(file) => Ok(Some(Self {
-                gitdir: gitdir.to_owned(),
-                file,
-                installed: false,
-            })),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn install(mut self, from: &Path) -> io::Result<()> {
-        self.file.write_all(&std::fs::read(from)?)?;
-        self.file
-            .set_modified(std::fs::metadata(from)?.modified()?)?;
-        std::fs::rename(self.gitdir.join("index.lock"), self.gitdir.join("index"))?;
-        self.installed = true;
-        Ok(())
-    }
-}
-
-impl Drop for HeldIndex {
-    fn drop(&mut self) {
-        if !self.installed {
-            let _ = std::fs::remove_file(self.gitdir.join("index.lock"));
-        }
+        let answers: &[i32] = match command {
+            "merge" | "merge-tree" | "merge-base" | "diff-index" => &[0, 1],
+            _ => &[0],
+        };
+        let (code, out) = self.inner.git_output(command, run, answers).await?;
+        Ok(Said {
+            yes: code == 0,
+            out,
+        })
     }
 }
 
@@ -628,47 +724,18 @@ fn there(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
+async fn any_there(paths: Vec<PathBuf>) -> io::Result<bool> {
+    on_disk(move || Ok(paths.iter().any(|path| there(path)))).await
+}
+
 fn is_empty_file(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|meta| !meta.is_dir() && !meta.is_symlink() && meta.len() == 0)
 }
 
-fn plain(path: &Path) -> io::Result<()> {
-    if path.symlink_metadata()?.is_file() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "{} is not a plain file",
-            path.display()
-        )))
-    }
-}
-
 fn read_plain(path: &Path) -> io::Result<String> {
     plain(path)?;
     std::fs::read_to_string(path)
-}
-
-fn copy_index(from: &Path, to: &Path) -> io::Result<()> {
-    plain(from)?;
-    let mut file = std::fs::File::create_new(to)?;
-    file.write_all(&std::fs::read(from)?)?;
-    file.set_modified(std::fs::metadata(from)?.modified()?)
-}
-
-fn place(from: &Path, gitdir: &Path) -> io::Result<()> {
-    for name in MERGE_FILES {
-        let partial = gitdir.join(format!("{name}.lock"));
-        let mut file = std::fs::File::create_new(&partial)?;
-        let placed = std::fs::read(from.join(name))
-            .and_then(|text| file.write_all(&text))
-            .and_then(|()| std::fs::rename(&partial, gitdir.join(name)));
-        if let Err(error) = placed {
-            let _ = std::fs::remove_file(&partial);
-            return Err(error);
-        }
-    }
-    Ok(())
 }
 
 fn own_gitdir(worktree: &Path, clone: &Path) -> Option<PathBuf> {
@@ -679,9 +746,4 @@ fn own_gitdir(worktree: &Path, clone: &Path) -> Option<PathBuf> {
     let back = read_plain(&gitdir.join("gitdir")).ok()?;
     let back = gitdir.join(back.trim()).canonicalize().ok()?;
     (gitdir.parent()? == registered && back == dot_git.canonicalize().ok()?).then_some(gitdir)
-}
-
-fn on_branch(gitdir: &Path, branch: &str) -> bool {
-    read_plain(&gitdir.join("HEAD"))
-        .is_ok_and(|head| head.trim() == format!("ref: refs/heads/{branch}"))
 }

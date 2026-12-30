@@ -419,11 +419,16 @@ impl Inner {
         done
     }
 
+    pub(super) fn fetch_path(&self, stem: &str) -> PathBuf {
+        self.data.join("fetches").join(format!("{stem}.git"))
+    }
+
     async fn fetch_repo(&self, stem: &str) -> Result<PathBuf, WorkspaceError> {
-        let parent = self.data.join("fetches");
-        let bare = parent.join(format!("{stem}.git"));
+        let bare = self.fetch_path(stem);
         remove_any(&bare).await?;
-        let partial = self.partial_bare(&parent, stem, false).await?;
+        let partial = self
+            .partial_bare(&self.data.join("fetches"), stem, false)
+            .await?;
         tokio::fs::rename(&partial, &bare).await?;
         Ok(bare)
     }
@@ -548,12 +553,11 @@ impl Inner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let failed = |stderr: String| WorkspaceError::Git { command, stderr };
-        let mut run = tokio::process::Command::new(&self.git);
+        let mut run = std::process::Command::new(&self.git);
         if let Some((auth, repo)) = auth {
-            auth.apply(run.as_std_mut());
-            crate::git_auth::in_repo(run.as_std_mut(), dir);
-            crate::git_auth::allow_local_remote(run.as_std_mut(), repo);
+            auth.apply(&mut run);
+            crate::git_auth::in_repo(&mut run, dir);
+            crate::git_auth::allow_local_remote(&mut run, repo);
         }
         if let Some(index) = index {
             run.env("GIT_INDEX_FILE", index);
@@ -563,6 +567,17 @@ impl Inner {
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(stdin);
+        Ok(self.git_output(command, run, &[0]).await?.1)
+    }
+
+    pub(super) async fn git_output(
+        &self,
+        command: &'static str,
+        run: std::process::Command,
+        answers: &[i32],
+    ) -> Result<(i32, String), WorkspaceError> {
+        let failed = |stderr: String| WorkspaceError::Git { command, stderr };
+        let mut run = tokio::process::Command::from(run);
         let out = match process::output_within(&mut run, self.git_within).await {
             Some(Ok(out)) => out,
             Some(Err(e)) => return Err(failed(format!("git could not be run: {e}"))),
@@ -573,12 +588,14 @@ impl Inner {
                 )));
             }
         };
-        if !out.status.success() {
-            return Err(failed(
+        match out.status.code() {
+            Some(code) if answers.contains(&code) => {
+                Ok((code, String::from_utf8_lossy(&out.stdout).into_owned()))
+            }
+            _ => Err(failed(
                 String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ));
+            )),
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     pub(super) async fn clone_for(

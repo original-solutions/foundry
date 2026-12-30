@@ -165,7 +165,6 @@ async fn a_merge_that_applies_cleanly_is_committed_on_both_parents() {
     );
     assert!(!m.gitdir().join("MERGE_HEAD").exists());
     assert!(!m.gitdir().join("index.lock").exists());
-    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
 }
 
 #[tokio::test]
@@ -196,6 +195,7 @@ async fn a_file_the_base_adds_or_removes_under_a_closed_folder_is_taken_in() {
 
     assert_eq!(m.text(".claude/commands/new.md"), "new\n");
     assert!(!m.worktree.join(".codex/old.toml").exists());
+    assert!(m.worktree.join(".codex").is_dir());
     assert_eq!(m.status(), "");
 }
 
@@ -590,5 +590,300 @@ fn a_closed_folder_is_one_at_the_root_in_any_case() {
     }
     for open in ["web/.claude/a", ".claude-notes", "claude/a", ".github/a"] {
         assert!(!super::super::merge_base::closed(open), "{open}");
+    }
+}
+
+const HOOKS: &str = ".claude/settings.json";
+
+impl Merging {
+    async fn fails(&self) {
+        let (head, status) = (self.head(), self.status());
+        self.asked().await.unwrap_err();
+        assert_eq!(self.head(), head);
+        self.is_untouched(&status);
+    }
+
+    fn is_untouched(&self, status: &str) {
+        assert_eq!(self.status(), status);
+        assert_eq!(self.text(SKILL), "one\n");
+        assert!(!self.worktree.join("src/theirs.txt").exists());
+        assert!(!self.gitdir().join("MERGE_HEAD").exists());
+        assert!(!self.gitdir().join("index.lock").exists());
+    }
+
+    fn commit_without_writing(&self, name: &str) {
+        let from = self.s.data.path().join("not-written");
+        std::fs::write(&from, "{}\n").unwrap();
+        let blob = self.said(&["hash-object", "-w", from.to_str().unwrap()]);
+        let entry = format!("100644,{blob},{name}");
+        self.said(&["update-index", "--add", "--cacheinfo", &entry]);
+        self.said(&["commit", "-q", "-m", "not on disk"]);
+        self.said(&["update-index", "--skip-worktree", name]);
+    }
+
+    async fn stop_the_daemon(&self, at: &str, ran: bool) {
+        let folder = tempfile::tempdir_in(self.s.data.path()).unwrap();
+        let (script, reached) = (folder.path().join("git"), folder.path().join("reached"));
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let real = real.trim();
+        let first = if ran {
+            format!("'{real}' \"$@\"")
+        } else {
+            ":".to_owned()
+        };
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *' {at} '*)\n{first}\ntouch '{}'\nexec sleep 30;;\nesac\n\
+                 exec '{real}' \"$@\"\n",
+                reached.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stopped = self
+            .s
+            .workspaces_as(self.s.me, self.s.store.clone())
+            .with_git(&script);
+        tokio::select! {
+            done = stopped.inner.merge_base(self.remote.project, self.id, "main") => {
+                panic!("the merge ended before the daemon was stopped: {done:?}")
+            }
+            () = until_there(&reached) => {}
+        }
+        assert!(self.gitdir().join("index.lock").exists());
+    }
+}
+
+#[tokio::test]
+async fn an_index_that_hides_a_file_from_git_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.commit_without_writing(HOOKS);
+    m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+
+    m.is_left_alone().await;
+    m.said(&["update-index", "--assume-unchanged", "src/a.txt"]);
+    m.write(&[("src/a.txt", "an edit\n")]);
+    m.is_left_alone().await;
+
+    assert!(!m.worktree.join(HOOKS).exists());
+    assert_eq!(m.text("src/a.txt"), "an edit\n");
+
+    let m = Merging::new(&[]).await;
+    m.said(&["update-index", "--assume-unchanged", "src/a.txt"]);
+    m.write(&[("src/a.txt", "an edit\n")]);
+    m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+
+    m.is_left_alone().await;
+
+    assert_eq!(m.text("src/a.txt"), "an edit\n");
+}
+
+#[tokio::test]
+async fn a_closed_file_only_the_branch_changed_is_named() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[(HOOKS, "{}\n")]);
+    m.base(&[(SKILL, "two\n")]);
+
+    m.is_closed(&[HOOKS]).await;
+}
+
+#[tokio::test]
+async fn a_merge_that_cannot_be_handed_over_is_undone() {
+    let m = Merging::new(&[]).await;
+    m.commit(&[("src/a.txt", "ours\n")]);
+    m.base(&[
+        (SKILL, "two\n"),
+        ("src/a.txt", "theirs\n"),
+        ("src/theirs.txt", "theirs\n"),
+    ]);
+    let left = m.gitdir().join("MERGE_MSG.lock");
+    std::fs::write(&left, "").unwrap();
+
+    m.fails().await;
+
+    assert_eq!(m.text("src/a.txt"), "ours\n");
+    std::fs::remove_file(left).unwrap();
+    assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+}
+
+#[tokio::test]
+async fn a_merge_whose_branch_cannot_be_moved_is_undone() {
+    let m = Merging::new(&[(".codex/old.toml", "old\n")]).await;
+    let src = m.remote.src();
+    git(&src, &["rm", "-q", ".codex/old.toml"]);
+    m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+    let left = m.clone().join(format!("{BRANCH_REF}.lock"));
+    std::fs::write(&left, "").unwrap();
+
+    m.fails().await;
+
+    assert_eq!(m.text(".codex/old.toml"), "old\n");
+    std::fs::remove_file(left).unwrap();
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+}
+
+#[tokio::test]
+async fn a_merge_that_is_not_pushed_is_told_again_until_it_is() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    let merged = m.merge().await;
+    assert_eq!(merged, BaseMerge::Merged { commit: m.head() });
+
+    assert_eq!(m.merge().await, merged);
+    m.commit(&[("src/more.txt", "more\n")]);
+    assert_eq!(m.merge().await, merged);
+    m.base(&[("src/later.txt", "later\n")]);
+    assert_eq!(m.merge().await, merged);
+
+    let pushed = format!("refs/remotes/origin/{BRANCH}");
+    m.said(&["update-ref", &pushed, "HEAD"]);
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+}
+
+#[tokio::test]
+async fn a_base_that_conflicts_after_an_unpushed_merge_is_left_for_the_session() {
+    let m = Merging::new(&[]).await;
+    m.base(&[(SKILL, "two\n")]);
+    assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+    m.commit(&[("src/a.txt", "ours\n")]);
+    m.base(&[("src/a.txt", "theirs\n")]);
+
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+}
+
+#[tokio::test]
+async fn a_merge_of_the_base_the_session_made_is_not_told_as_the_daemons() {
+    let m = Merging::new(&[]).await;
+    let base = m.base(&[("src/theirs.txt", "theirs\n")]);
+    m.said(&["fetch", "-q", "origin", "main"]);
+    let subject = "Merge remote-tracking branch 'origin/main' into fac/7-1";
+    m.said(&["merge", "-q", "--no-ff", "-m", subject, &base]);
+
+    assert_eq!(m.merge().await, BaseMerge::NotNeeded);
+}
+
+#[tokio::test]
+async fn a_merge_of_something_else_under_way_is_left_alone() {
+    let m = Merging::new(&[]).await;
+    m.said(&["checkout", "-q", "-b", "side"]);
+    m.commit(&[("src/side.txt", "side\n")]);
+    m.said(&["checkout", "-q", BRANCH]);
+    m.said(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    let merging = std::fs::read(m.gitdir().join("MERGE_HEAD")).unwrap();
+    m.base(&[(SKILL, "two\n")]);
+
+    m.is_left_alone().await;
+
+    assert_eq!(
+        std::fs::read(m.gitdir().join("MERGE_HEAD")).unwrap(),
+        merging
+    );
+}
+
+mod a_daemon_stopped_in_the_middle_of_a_merge {
+    use super::*;
+
+    async fn stopped(at: &str, ran: bool) -> (Merging, String, String) {
+        let m = Merging::new(&[]).await;
+        let head = m.head();
+        let base = m.base(&[(SKILL, "two\n"), ("src/theirs.txt", "theirs\n")]);
+        m.stop_the_daemon(at, ran).await;
+        (m, head, base)
+    }
+
+    #[tokio::test]
+    async fn merges_afresh_on_the_next_ask() {
+        for (at, ran) in [
+            ("merge-tree", false),
+            ("merge", false),
+            ("merge", true),
+            ("update-ref --no-deref", true),
+        ] {
+            let (m, head, base) = stopped(at, ran).await;
+
+            let merged = m.merge().await;
+
+            assert_eq!(merged, BaseMerge::Merged { commit: m.head() }, "{at}");
+            assert_eq!(m.parents(), [head, base], "{at}");
+            assert_eq!(m.status(), "", "{at}");
+            assert_eq!(m.text(SKILL), "two\n", "{at}");
+            assert!(!m.gitdir().join("index.lock").exists(), "{at}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hands_a_conflict_over_on_the_next_ask() {
+        let m = Merging::new(&[]).await;
+        m.commit(&[("src/a.txt", "ours\n")]);
+        let base = m.base(&[(SKILL, "two\n"), ("src/a.txt", "theirs\n")]);
+        m.stop_the_daemon("merge", true).await;
+        let gitdir = m.gitdir();
+        std::fs::write(gitdir.join("MERGE_MSG"), "half\n").unwrap();
+        std::fs::write(gitdir.join("MERGE_MODE.lock"), "").unwrap();
+        std::fs::write(gitdir.join("MERGE_HEAD"), format!("{base}\n")).unwrap();
+
+        assert_eq!(m.merge().await, in_progress(&["src/a.txt"]));
+
+        assert_eq!(m.text(SKILL), "two\n");
+        assert!(!gitdir.join("index.lock").exists());
+        assert!(!gitdir.join("MERGE_MODE.lock").exists());
+        m.write(&[("src/a.txt", "both\n")]);
+        m.said(&["add", "src/a.txt"]);
+        m.said(&["commit", "-q", "--no-edit"]);
+        assert_eq!(m.status(), "");
+        assert_eq!(m.parents()[1], base);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_lock_that_is_not_its_own() {
+        let (m, _, _) = stopped("merge-tree", false).await;
+        let locked = m.gitdir().join("index.lock");
+        let theirs = m.gitdir().join("theirs");
+        std::fs::write(&theirs, "theirs\n").unwrap();
+        std::fs::rename(&theirs, &locked).unwrap();
+
+        assert_eq!(m.merge().await, BaseMerge::LeftAlone);
+
+        assert_eq!(std::fs::read_to_string(&locked).unwrap(), "theirs\n");
+    }
+
+    #[tokio::test]
+    async fn keeps_an_edit_made_since_and_takes_its_own_files_back() {
+        let (m, head, _) = stopped("merge", true).await;
+        assert_eq!(m.text(SKILL), "two\n");
+        m.write(&[("src/ours.txt", "an edit\n")]);
+
+        assert_eq!(m.merge().await, BaseMerge::LeftAlone);
+
+        assert_eq!(m.head(), head);
+        assert_eq!(m.text("src/ours.txt"), "an edit\n");
+        m.is_untouched("M src/ours.txt");
+    }
+
+    #[tokio::test]
+    async fn leaves_a_branch_that_moved_since() {
+        for (at, ran) in [("merge-tree", false), ("merge", true)] {
+            let (m, head, _) = stopped(at, ran).await;
+            let tree = m.said(&["rev-parse", "HEAD^{tree}"]);
+            let moved = m.said(&["commit-tree", &tree, "-p", &head, "-m", "moved"]);
+            m.said(&["update-ref", BRANCH_REF, &moved]);
+
+            let done = m.merge().await;
+
+            assert!(!m.gitdir().join("index.lock").exists());
+            if ran {
+                assert_eq!(done, BaseMerge::LeftAlone);
+                assert_eq!(m.head(), moved);
+                assert_eq!(m.text(SKILL), "two\n");
+            } else {
+                assert!(matches!(done, BaseMerge::Merged { .. }));
+                assert_eq!(m.parents()[0], moved);
+            }
+        }
     }
 }
