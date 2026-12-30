@@ -289,6 +289,7 @@ struct Kept {
     merge_look: Option<MergeLook>,
     gate_session_stalled: Option<(SessionId, Duration)>,
     ci_failing: BTreeMap<CiRead, CiFailing>,
+    carry_refused: Option<(u32, String)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -600,6 +601,17 @@ impl RunReads {
 
     pub fn merge_left(&self, run: &RunId) -> bool {
         self.merge_look(run).is_some_and(|look| look.left)
+    }
+
+    pub(super) fn carry_refused(&self, run: &RunId, attempt: u32, sha: &str) -> bool {
+        self.runs
+            .get(run)
+            .and_then(|kept| kept.carry_refused.as_ref())
+            .is_some_and(|(refused, head)| *refused == attempt && head.eq_ignore_ascii_case(sha))
+    }
+
+    pub(super) fn keep_carry_refused(&mut self, run: &RunId, attempt: u32, sha: &str) {
+        self.runs.entry(run.clone()).or_default().carry_refused = Some((attempt, sha.to_owned()));
     }
 
     pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {
