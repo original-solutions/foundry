@@ -1454,6 +1454,21 @@ describe("SettingsProjects: the list and the defaults", () => {
       }
     });
 
+    it.each([
+      ["Override", () => press("demo", "Priority", "Override")],
+      ["Use default", () => press("demo", "Factory", "Use default")],
+      ["Reset all", () => fireEvent.click(within(block("demo")).getByRole("button", { name: "Reset all to defaults" }))],
+    ])("takes the refusal of the last save away when %s is pressed", async (_, next) => {
+      const refusal = "the factory of demo cannot be turned on";
+      mockFetch(json(422, { error: refusal, field: "on" }));
+      await show({ factory: allFollow, fleetFactory: seeded() }, "demo");
+      press("demo", "Factory", "Override");
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+      await within(settingRow("demo", "Factory")).findByText(refusal);
+      next();
+      expect(within(block("demo")).queryByText(refusal)).toBeNull();
+    });
+
     it("sends an override before the defaults, so the project never takes the new one", async () => {
       const { sent } = await drafting(() => press("demo", "Priority", "Override"));
       await waitFor(() => expect(sent()).toHaveLength(2));

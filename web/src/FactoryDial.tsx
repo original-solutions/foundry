@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { numberIn, stepped } from "./dial";
+import { inUnits, numberIn, stepped } from "./dial";
 import { rove } from "./roving";
 import { changeMark } from "./SettingsRow";
 import { Switch } from "./Switch";
@@ -70,7 +70,7 @@ export function UsageBar({ used, of, words, warm = false }: { used: number; of: 
 const stepButton =
   "grid h-9 w-10 place-items-center bg-(--set-card) text-base leading-none text-(--set-muted) select-none enabled:hover:bg-(--set-raised) enabled:hover:text-(--set-text) enabled:active:bg-(--set-border) disabled:cursor-not-allowed disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
 
-const scaled = (value: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(value)) ? value : String(numberIn(value) / scale));
+const scaled = (value: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(value)) ? value : inUnits(numberIn(value), scale));
 const unscaled = (typed: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(typed)) ? typed : String(Math.round(numberIn(typed) * scale)));
 
 export function Stepper({

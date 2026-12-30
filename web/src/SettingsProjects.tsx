@@ -224,9 +224,9 @@ function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Show
 
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
-const childRow = "bg-neutral-950 text-xs text-neutral-300 @max-3xl:flex @max-3xl:flex-wrap @max-3xl:gap-x-3 @max-3xl:px-4 @max-3xl:py-2.5";
+const childRow = "text-xs text-neutral-300 @max-3xl:flex @max-3xl:flex-wrap @max-3xl:gap-x-3 @max-3xl:px-4 @max-3xl:py-2.5";
 const childCell = "px-3 py-1.5 align-top @max-3xl:p-0 @max-3xl:empty:hidden";
-const treeCell = "border-l border-neutral-700 py-1.5 pr-3 pl-4 align-top @max-3xl:w-full @max-3xl:border-l-0 @max-3xl:p-0 @max-3xl:pb-1";
+const treeCell = "border-l border-(--set-border) py-1.5 pr-3 pl-4 align-top @max-3xl:w-full @max-3xl:border-l-0 @max-3xl:p-0 @max-3xl:pb-1";
 
 const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "high", label: "High" },
@@ -530,12 +530,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
   useLeaveGuard(changes.length > 0);
 
+  const edit = (projectId: string, next: Values) => {
+    setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
+    draft.set(next);
+  };
+
   const set = (projectId: string, key: string, value: boolean | string) => {
     if (!factoryAccess.editable && (factoryKeys(projectId).includes(key) || fleetKeys.includes(key))) return;
     if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
     if (!modelAccess.editable && (key === keyModel(projectId) || key === keyEffort(projectId))) return;
-    setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
-    draft.set({ [key]: value });
+    edit(projectId, { [key]: value });
   };
 
   const discard = () => {
@@ -899,19 +903,19 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
 
   const override = (p: Project, setting: Setting) => {
     if (lockOf(setting, false)) return;
-    draft.set(followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
+    edit(p.id, followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
   };
 
   const resetLock = (p: Project) => overridesOf(p.id, values).some((s) => followLock(s));
 
   const toDefault = (p: Project, setting: Setting) => {
     if (followLock(setting)) return;
-    draft.set(fromDefault(p.id, setting));
+    edit(p.id, fromDefault(p.id, setting));
   };
 
   const resetAll = (p: Project) => {
     if (resetLock(p)) return;
-    draft.set(Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s))));
+    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s))));
   };
 
   const menu = (p: Project) => (

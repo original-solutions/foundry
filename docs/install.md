@@ -366,7 +366,7 @@ curl -s -X POST http://127.0.0.1:7433/api/projects/<project id>/factory \
   -H 'Content-Type: application/json' -d '{"on": true, "paused": true, "logins": ["<login>"]}'
 ```
 
-To turn it off, send `{"on": false, "paused": false}`. Use the port you gave `install` if it is not 7433.
+To turn it off, send `{"on": false, "paused": false}`. A project that follows the default login keeps it. A project with logins of its own loses them unless you send them too, so the next turn-on takes the acting coordinator's default login. Use the port you gave `install` if it is not 7433.
 
 ### Move a repo from the runner to Foundry
 

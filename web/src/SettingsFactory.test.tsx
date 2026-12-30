@@ -271,6 +271,17 @@ describe("SettingsFactory", () => {
     expect(row("Runs at once").textContent).not.toContain("No run starts");
   });
 
+  it("shows part minutes to two places, and sends them as whole seconds", async () => {
+    const { calls } = await show(json(200, { settings: { ...saved, feedback_seconds: 80 } }), json(200, overview({ feedback_seconds: 80 })));
+    expect(control("Feedback minutes").value).toBe("5");
+    type("Feedback minutes", "1.33");
+    expect(control("Feedback minutes").value).toBe("1.33");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ feedback_seconds: 80 });
+    expect(control("Feedback minutes").value).toBe("1.33");
+  });
+
   it("edits Check PRs for feedback every in minutes, and sends it in seconds", async () => {
     const { calls } = await show(json(200, { settings: { ...saved, feedback_seconds: 600 } }), json(200, overview({ feedback_seconds: 600 })));
     expect(control("Feedback minutes").value).toBe("5");

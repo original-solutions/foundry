@@ -1,4 +1,5 @@
 import type { FactorySettings, PoolMode } from "./api";
+import { inUnits } from "./dial";
 import type { MachineView } from "./fleet";
 import { CODEX_OPEN, EFFORTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, MachineHeld, Provider } from "./generated/wire";
@@ -93,7 +94,7 @@ export interface FactoryField extends Field<FactoryTexts> {
 }
 
 const blankOr = (show: (v: unknown) => string) => (v: unknown) => (String(v).trim() === "" ? "" : show(v));
-const inMinutes = blankOr((v) => `${Number(v) / 60} min`);
+const inMinutes = blankOr((v) => `${inUnits(Number(v), 60)} min`);
 
 export const everyFactoryField: FactoryField[] = [
   { key: "paused", label: "Claim new issues", help: "Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
