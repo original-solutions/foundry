@@ -921,18 +921,7 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         && on_limit == &b.on_limit
 }
 
-fn same_settings_with_seens(
-    a: &SharedSettings,
-    b: &SharedSettings,
-    family_seens: &BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]>,
-    side: usize,
-) -> bool {
-    if Family::ALL
-        .into_iter()
-        .all(|family| a.seen_of(family) == &family_seens[&family][side])
-    {
-        return same_settings(a, b);
-    }
+fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
     let SharedSettings {
         seq: _,
         machines,
@@ -996,89 +985,26 @@ fn same_settings_with_seens(
         && dismissed == &b.dismissed
         && council == &b.council
         && away == &b.away
+}
+
+fn same_settings_with_seens(
+    a: &SharedSettings,
+    b: &SharedSettings,
+    family_seens: &BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]>,
+    side: usize,
+) -> bool {
+    same_payload(a, b)
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
 }
 
+#[cfg(test)]
 pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
-    let SharedSettings {
-        seq: _,
-        machines,
-        priority,
-        projects,
-        limits,
-        stamps,
-        seen,
-        overwritten,
-        numbered,
-        factory,
-        pool_stamp,
-        project_factory,
-        factory_seen,
-        host,
-        project_host,
-        host_seen,
-        schedules,
-        schedule_seen,
-        skills,
-        skill_seen,
-        lessons,
-        lesson_seen,
-        accounts,
-        account_seen,
-        director,
-        director_seen,
-        learnings,
-        learning_seen,
-        paused,
-        pause_seen,
-        dismissed,
-        dismissed_seen,
-        council,
-        council_seen,
-        away,
-        away_seen,
-        codex_seen,
-        queue_seen,
-    } = a;
-    machines == &b.machines
-        && priority == &b.priority
-        && projects == &b.projects
-        && limits == &b.limits
-        && stamps == &b.stamps
-        && seen == &b.seen
-        && overwritten == &b.overwritten
-        && numbered == &b.numbered
-        && factory == &b.factory
-        && pool_stamp == &b.pool_stamp
-        && project_factory == &b.project_factory
-        && factory_seen == &b.factory_seen
-        && host == &b.host
-        && project_host == &b.project_host
-        && host_seen == &b.host_seen
-        && schedules == &b.schedules
-        && schedule_seen == &b.schedule_seen
-        && skills == &b.skills
-        && skill_seen == &b.skill_seen
-        && lessons == &b.lessons
-        && lesson_seen == &b.lesson_seen
-        && accounts == &b.accounts
-        && account_seen == &b.account_seen
-        && director == &b.director
-        && director_seen == &b.director_seen
-        && learnings == &b.learnings
-        && learning_seen == &b.learning_seen
-        && paused == &b.paused
-        && dismissed == &b.dismissed
-        && pause_seen == &b.pause_seen
-        && dismissed_seen == &b.dismissed_seen
-        && council == &b.council
-        && away == &b.away
-        && council_seen == &b.council_seen
-        && away_seen == &b.away_seen
-        && codex_seen == &b.codex_seen
-        && queue_seen == &b.queue_seen
+    same_payload(a, b)
+        && Family::ALL
+            .into_iter()
+            .all(|family| a.seen_of(family) == b.seen_of(family))
 }
 
 fn higher_of_each(
@@ -1622,5 +1548,372 @@ mod perf_merge_tests {
             vec![a, b]
         );
         assert_eq!(merged.seq, 2);
+    }
+}
+
+#[cfg(test)]
+mod settings_comparison_tests {
+    use super::*;
+    use foundry_proto::factory::{
+        FactorySettings, HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions,
+        VimsSettings,
+    };
+    use foundry_proto::ids::SessionId;
+    use foundry_proto::settings::{
+        AwaySettings, CouncilLens, Hour, Learning, LensSeat, Lesson, Limits, Machine, Minute,
+        Project, SessionDefaults, Skill, When,
+    };
+    use foundry_proto::units::{Bytes, EpochMs};
+
+    type Change = fn(&mut SharedSettings);
+
+    const PAYLOAD_CHANGES: [(&str, Change); 23] = [
+        ("machines", |s| {
+            s.machines.push(Machine {
+                id: MachineId::random(),
+                name: "a".into(),
+                address: "100.64.0.1:7000".into(),
+                key: Default::default(),
+            })
+        }),
+        ("priority", |s| s.priority.push(MachineId::random())),
+        ("projects", |s| {
+            s.projects.push(Project {
+                id: ProjectId::random(),
+                name: "a".into(),
+                repo: "o/a".into(),
+            })
+        }),
+        ("limits", |s| {
+            let limits = Limits {
+                max_sessions: 1,
+                max_load_per_core: 1.0,
+                min_free_disk: Bytes(1),
+            };
+            s.limits.insert(MachineId::random(), limits);
+        }),
+        ("stamps", |s| {
+            let key = StampKey::Setting(SettingKey::Priority);
+            s.stamps.insert(key, stamped(1));
+        }),
+        ("seen", |s| {
+            s.seen.insert(MachineId::random(), 1);
+        }),
+        ("overwritten", |s| {
+            let overwritten = Overwritten {
+                kept: None,
+                lost: None,
+                lost_stamp: Stamp::NONE,
+            };
+            s.overwritten.insert(SettingKey::Priority, overwritten);
+        }),
+        ("numbered", |s| {
+            s.numbered.insert(EditId::random(), stamped(1));
+        }),
+        ("factory", |s| s.factory = Some(FactorySettings::default())),
+        ("pool_stamp", |s| s.pool_stamp = stamped(1)),
+        ("project_factory", |s| {
+            s.project_factory
+                .insert(ProjectId::random(), ProjectFactory::default());
+        }),
+        ("host", |s| {
+            let host = HostSettings::Vims(VimsSettings::default());
+            s.host.insert(HostKind::Vims, host);
+        }),
+        ("project_host", |s| {
+            let host = ProjectHost {
+                on: true,
+                paused: false,
+                login: "a".into(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            };
+            s.project_host.insert(ProjectId::random(), host);
+        }),
+        ("schedules", |s| {
+            let schedule = Schedule {
+                id: ScheduleId::random(),
+                project: ProjectId::random(),
+                base: None,
+                name: "a".into(),
+                model: "opus".into(),
+                prompt: "a".into(),
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                zone: "UTC".into(),
+                paused: false,
+                armed: EpochMs(1),
+                fired: None,
+                effort: None,
+                limit_minutes: None,
+                on_limit: None,
+                limit_stamp: Stamp::NONE,
+            };
+            s.schedules.insert(schedule.id, schedule);
+        }),
+        ("skills", |s| {
+            let skill = Skill {
+                id: SkillId::random(),
+                name: "a".into(),
+                description: "a".into(),
+                digest: "a".into(),
+                size: 1,
+                files: 1,
+            };
+            s.skills.insert(skill.id, skill);
+        }),
+        ("lessons", |s| {
+            let lesson = Lesson {
+                id: LessonId([1; 16]),
+                skill: "a".into(),
+                text: "a".into(),
+                session: SessionId::random(),
+                project: None,
+                at: 1,
+                exported: false,
+            };
+            s.lessons.insert(lesson.id, lesson);
+        }),
+        ("accounts", |s| {
+            s.accounts.defaults = Some(SessionDefaults {
+                provider: "claude".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+            })
+        }),
+        ("director", |s| s.director.paused = !s.director.paused),
+        ("learnings", |s| {
+            let learning = Learning { text: "a".into() };
+            s.learnings
+                .insert(ProjectId::random(), BTreeMap::from([(1, learning)]));
+        }),
+        ("paused", |s| {
+            s.paused.insert(MachineId::random());
+        }),
+        ("dismissed", |s| {
+            s.dismissed.insert("workspace_idle:a".into());
+        }),
+        ("council", |s| {
+            s.council = CouncilSettings::of(vec![LensSeat {
+                lens: CouncilLens::Intent,
+                seat: Default::default(),
+            }])
+        }),
+        ("away", |s| {
+            s.away = Some(AwaySettings {
+                digest_at: "07:30".into(),
+                zone: "UTC".into(),
+                notify: BTreeSet::new(),
+            })
+        }),
+    ];
+
+    fn stamped(seq: u64) -> Stamp {
+        let by = MachineId::random();
+        Stamp { seq, by }
+    }
+
+    fn effective(
+        first: &SharedSettings,
+        second: &SharedSettings,
+    ) -> BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]> {
+        Family::ALL
+            .into_iter()
+            .map(|family| {
+                let seens = [family_seen(first, family), family_seen(second, family)];
+                (family, seens)
+            })
+            .collect()
+    }
+
+    fn with_histories() -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        for (seq, family) in (1..).zip(Family::ALL) {
+            settings.seen_mut(family).insert(MachineId::random(), seq);
+        }
+        settings
+    }
+
+    fn setting_of(family: Family) -> SettingKey {
+        match family {
+            Family::Factory => SettingKey::Factory,
+            Family::Host => SettingKey::Host(HostKind::Vims),
+            Family::Schedule => SettingKey::Schedule(ScheduleId::random()),
+            Family::Skill => SettingKey::Skill(SkillId::random()),
+            Family::Lesson => SettingKey::Lesson(LessonId([1; 16])),
+            Family::Account => SettingKey::AccountDefaults,
+            Family::Director => SettingKey::Director,
+            Family::Learning => SettingKey::Learning(ProjectId::random(), 1),
+            Family::Pause => SettingKey::Paused(MachineId::random()),
+            Family::Council => SettingKey::Council,
+            Family::Away => SettingKey::Away,
+            Family::Codex => SettingKey::AccountOrder(Provider::Codex),
+            Family::Queue => SettingKey::ProjectQueue(ProjectId::random()),
+            Family::Dismissed => SettingKey::Dismissed("workspace_idle:a".into()),
+        }
+    }
+
+    fn inferring(family: Family, stamp: Stamp) -> SharedSettings {
+        let mut settings = SharedSettings {
+            seq: stamp.seq,
+            ..SharedSettings::default()
+        };
+        settings
+            .stamps
+            .insert(StampKey::Setting(setting_of(family)), stamp);
+        settings
+    }
+
+    #[test]
+    fn a_difference_in_any_payload_field_is_seen_when_the_histories_are_identical() {
+        let held = with_histories();
+        for (field, change) in PAYLOAD_CHANGES {
+            let mut other = held.clone();
+            change(&mut other);
+            let seens = Family::ALL
+                .into_iter()
+                .map(|family| (family, [(); 2].map(|()| held.seen_of(family).clone())))
+                .collect();
+            for (a, b) in [(&held, &other), (&other, &held)] {
+                assert!(!same_payload(a, b), "{field}");
+                assert!(!same_settings(a, b), "{field}");
+                assert!(!same_settings_with_seens(a, b, &seens, 0), "{field}");
+                assert!(!same_settings_with_seens(a, b, &seens, 1), "{field}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_difference_in_seq_alone_is_the_same_settings() {
+        let mut held = with_histories();
+        for (_, change) in PAYLOAD_CHANGES {
+            change(&mut held);
+        }
+        for family in Family::ALL {
+            *held.seen_mut(family) = family_seen(&held, family);
+        }
+        let mut later = held.clone();
+        later.seq += 1;
+        let seens = effective(&held, &later);
+        assert!(same_payload(&held, &later));
+        assert!(same_settings(&held, &later));
+        assert!(same_settings_with_seens(&held, &later, &seens, 0));
+        assert!(same_settings_with_seens(&later, &held, &seens, 1));
+    }
+
+    #[test]
+    fn each_family_history_is_compared_apart_from_the_payload() {
+        let held = with_histories();
+        for family in Family::ALL {
+            let mut other = held.clone();
+            other.seen_mut(family).insert(MachineId::random(), 1);
+            let seens = effective(&held, &other);
+            assert!(same_payload(&held, &other), "{family:?}");
+            assert!(!same_settings(&held, &other), "{family:?}");
+            assert!(!same_settings(&other, &held), "{family:?}");
+            assert!(
+                !same_settings_with_seens(&held, &other, &seens, 0),
+                "{family:?}"
+            );
+            assert!(
+                !same_settings_with_seens(&other, &held, &seens, 1),
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_supplied_side_is_compared_by_its_inferred_history_not_its_raw_one() {
+        for family in Family::ALL {
+            let raw = inferring(family, stamped(3));
+            let mut settled = raw.clone();
+            *settled.seen_mut(family) = family_seen(&raw, family);
+            let empty = SharedSettings::default();
+            assert!(!same_settings(&raw, &settled), "{family:?}");
+            for (seens, side) in [(effective(&raw, &empty), 0), (effective(&empty, &raw), 1)] {
+                assert!(
+                    same_settings_with_seens(&raw, &settled, &seens, side),
+                    "{family:?} on side {side}"
+                );
+                assert!(
+                    !same_settings_with_seens(&raw, &raw, &seens, side),
+                    "{family:?} on side {side}"
+                );
+                assert!(
+                    !same_settings_with_seens(&raw, &settled, &seens, 1 - side),
+                    "{family:?} on side {side}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_keeps_the_top_seq_when_its_copy_infers_the_merged_history() {
+        for family in Family::ALL {
+            let top = inferring(family, stamped(3));
+            let behind = SharedSettings::default();
+            for merged in [merge(&top, &behind), merge(&behind, &top)] {
+                assert_eq!(merged.seq, 3, "{family:?}");
+                assert_eq!(merged.seen_of(family), &family_seen(&top, family));
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_advances_when_the_other_copy_adds_to_the_inferred_history() {
+        for family in Family::ALL {
+            let top = inferring(family, stamped(3));
+            let mut other = SharedSettings::default();
+            other.seen_mut(family).insert(MachineId::random(), 2);
+            for merged in [merge(&top, &other), merge(&other, &top)] {
+                assert_eq!(merged.seq, 4, "{family:?}");
+                assert_eq!(merged.seen_of(family).len(), 2, "{family:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_factory_history_inferred_from_the_ordinary_one_keeps_the_top_seq() {
+        let mut top = inferring(Family::Factory, stamped(3));
+        top.seen.insert(MachineId::random(), 2);
+        let behind = SharedSettings::default();
+        for merged in [merge(&top, &behind), merge(&behind, &top)] {
+            assert_eq!(merged.seq, 3);
+            assert_eq!(merged.factory_seen.len(), 2);
+        }
+    }
+
+    #[test]
+    fn raw_and_effective_comparisons_agree_when_the_inferred_history_is_the_raw_one() {
+        let mut held = with_histories();
+        for family in Family::ALL {
+            let stamp = stamped(3);
+            held.stamps
+                .insert(StampKey::Setting(setting_of(family)), stamp);
+            held.seen_mut(family).insert(stamp.by, stamp.seq);
+        }
+        let mut others = vec![held.clone()];
+        for (_, change) in PAYLOAD_CHANGES {
+            let mut other = held.clone();
+            change(&mut other);
+            others.push(other);
+        }
+        for family in Family::ALL {
+            let mut other = held.clone();
+            other.seen_mut(family).insert(MachineId::random(), 1);
+            others.push(other);
+        }
+        for (at, other) in others.iter().enumerate() {
+            let seens = effective(&held, other);
+            for family in Family::ALL {
+                assert_eq!(&seens[&family][0], held.seen_of(family));
+                assert_eq!(&seens[&family][1], other.seen_of(family));
+            }
+            let raw = same_settings(&held, other);
+            assert_eq!(raw, at == 0);
+            assert_eq!(raw, same_settings_with_seens(&held, other, &seens, 0));
+            assert_eq!(raw, same_settings_with_seens(other, &held, &seens, 1));
+        }
     }
 }
