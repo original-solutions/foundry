@@ -324,7 +324,7 @@ impl Cli {
             _ => &update.installed,
         };
         self.failed = (!at_least(installed, &update.latest)).then(|| Failed {
-            text: said(provider, outcome, installed),
+            text: said(provider, outcome, update, installed),
             installed: installed.clone(),
         });
         self.update = None;
@@ -352,7 +352,7 @@ impl Cli {
     }
 }
 
-fn said(provider: Provider, outcome: &Outcome, installed: &str) -> String {
+fn said(provider: Provider, outcome: &Outcome, update: &Update, installed: &str) -> String {
     let word = word(provider);
     match outcome {
         Outcome::Failed { machine } => {
@@ -361,7 +361,14 @@ fn said(provider: Provider, outcome: &Outcome, installed: &str) -> String {
         Outcome::TimedOut => format!("`{word} update` did not finish within 10 minutes."),
         Outcome::Succeeded => {
             let name = name(provider);
-            format!("`{word} update` ran, and {name} is still {installed}.")
+            let latest = &update.latest;
+            if installed == update.installed {
+                format!("`{word} update` ran, and {name} is still {installed}.")
+            } else {
+                format!(
+                    "`{word} update` ran, and {name} is now {installed}, but the latest is {latest}."
+                )
+            }
         }
     }
 }

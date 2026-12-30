@@ -650,7 +650,12 @@ mod an_update {
             (
                 "echo a@example.com",
                 "0.179.5",
-                "`codex update` ran, and Codex is still 0.179.5.",
+                "`codex update` ran, and Codex is now 0.179.5, but the latest is 0.180.0.",
+            ),
+            (
+                "echo a@example.com",
+                "0.179.0",
+                "`codex update` ran, and Codex is still 0.179.0.",
             ),
         ] {
             let (_, noted) = settled(body, at(installed)).await;
@@ -879,7 +884,12 @@ mod an_update {
 
     #[test]
     fn is_named_as_a_person_would_type_and_say_it() {
-        let texts = ALL.map(|provider| said(provider, &Outcome::Succeeded, "1.0.0"));
+        let update = Update {
+            installed: "1.0.0".into(),
+            latest: "1.0.2".into(),
+            step: Step::Running,
+        };
+        let texts = ALL.map(|provider| said(provider, &Outcome::Succeeded, &update, "1.0.0"));
         assert_eq!(
             texts,
             [
