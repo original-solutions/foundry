@@ -66,7 +66,7 @@ const removeRow = async (words: string) => {
 const posts = (reads: { url: string; method: string; body?: unknown }[]) => reads.filter((c) => c.method === "POST").map(({ url, body }) => ({ url, body }));
 
 const SIGN_IN = "POST /api/machines/w5/accounts/sign-in";
-const signingIn = (routes: Routes = {}) => fakeDaemon({ [SIGN_IN]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${SIGN_IN}/s1`]: () => json(200, { state: "pending" }), ...routes });
+const signingIn = (routes: Routes = {}) => fakeDaemon({ [SIGN_IN]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${SIGN_IN}/s1`]: () => json(200, { state: "pending" }), [`${SIGN_IN}/s1/cancel`]: () => json(200, {}), ...routes });
 const modal = async () => within(await screen.findByTestId("add-account-modal"));
 async function adding() {
   fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
@@ -275,7 +275,7 @@ describe("Add account for Grok", () => {
 
 describe("Grok on a machine that installs it", () => {
   const BARE = "POST /api/machines/bare/accounts/sign-in";
-  const signingInThere = () => signingIn({ [BARE]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${BARE}/s1`]: () => json(200, { state: "pending" }) });
+  const signingInThere = () => signingIn({ [BARE]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${BARE}/s1`]: () => json(200, { state: "pending" }), [`${BARE}/s1/cancel`]: () => json(200, {}) });
 
   it.each([
     ["Open sign-in terminal", { provider: "grok", label: "lab" }],
@@ -310,5 +310,94 @@ describe("Grok on a machine that installs it", () => {
     fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
     await screen.findByTestId("sign-in-terminal-modal");
     expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/bare/accounts/sign-in", body: { provider: "grok", label: "work" } }]);
+  });
+});
+
+describe("Closing a Grok sign-in", () => {
+  const cancels = (reads: Parameters<typeof posts>[0]) => posts(reads).filter((c) => c.url.endsWith("/cancel"));
+  const one = [{ url: "/api/machines/w5/accounts/sign-in/s1/cancel", body: undefined }];
+  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  const terminal = async () => within(await screen.findByTestId("sign-in-terminal-modal"));
+  async function start() {
+    const add = await adding();
+    fireEvent.click(add.getByRole("radio", { name: "name-w5" }));
+    fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "lab" } });
+    fireEvent.click(add.getByRole("button", { name: "Open sign-in terminal" }));
+    return add;
+  }
+
+  it("cancels it once while it is pending", async () => {
+    const { reads } = signingIn();
+    await page();
+    await start();
+    fireEvent.click((await terminal()).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(cancels(reads)).toEqual(one));
+    await settle();
+    expect(cancels(reads)).toEqual(one);
+  });
+
+  it.each([
+    ["signed-in-modal", { state: "signed_in", email: "lab", plan: {} }],
+    ["sign-in-failed-modal", { state: "failed", reason: "not logged in" }],
+  ])("cancels nothing once it shows %s", async (result, outcome) => {
+    const { reads } = signingIn({ [`${SIGN_IN}/s1`]: () => json(200, outcome) });
+    await page();
+    await start();
+    fireEvent.click(within(await screen.findByTestId(result)).getByRole("button", { name: "Done" }));
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(cancels(reads)).toEqual([]);
+  });
+
+  it("cancels nothing when the page goes after the terminal ended, while the machine checks the sign-in", async () => {
+    const { reads } = signingIn();
+    const view = await page();
+    await start();
+    const shown = await terminal();
+    fireEvent.click(shown.getByRole("button", { name: "terminal t1 on w5" }));
+    expect(shown.getByText("Checking the sign-in on name-w5.")).toBeDefined();
+    view.unmount();
+    await settle();
+    expect(cancels(reads)).toEqual([]);
+  });
+
+  it("cancels the next sign-in after one whose terminal ended", async () => {
+    let started = 0;
+    const { reads } = signingIn({
+      [SIGN_IN]: () => json(200, { sign_in: `s${++started}`, terminal: `t${started}` }),
+      [`${SIGN_IN}/s1`]: () => json(200, { state: "failed", reason: "not logged in" }),
+      [`${SIGN_IN}/s2`]: () => json(200, { state: "pending" }),
+      [`${SIGN_IN}/s2/cancel`]: () => json(200, {}),
+    });
+    await page();
+    await start();
+    fireEvent.click((await terminal()).getByRole("button", { name: "terminal t1 on w5" }));
+    fireEvent.click(within(await screen.findByTestId("sign-in-failed-modal")).getByRole("button", { name: "Done" }));
+    await start();
+    fireEvent.click((await terminal()).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(cancels(reads).map((c) => c.url)).toEqual(["/api/machines/w5/accounts/sign-in/s2/cancel"]));
+  });
+
+  it("cancels it once when the page goes while its terminal runs", async () => {
+    const { reads } = signingIn();
+    const view = await page();
+    await start();
+    await terminal();
+    view.unmount();
+    await waitFor(() => expect(cancels(reads)).toEqual(one));
+  });
+
+  it("cancels a start answered after the dialog closed, and opens on the form again", async () => {
+    let answer: (response: Response) => void = () => {};
+    const { reads } = signingIn({ [SIGN_IN]: () => new Promise<Response>((done) => (answer = done)) });
+    await page();
+    const add = await start();
+    await waitFor(() => expect(posts(reads)).toHaveLength(1));
+    fireEvent.click(add.getByRole("button", { name: "Cancel" }));
+    expect(cancels(reads)).toEqual([]);
+    await act(async () => answer(json(200, { sign_in: "s1", terminal: "t1" })));
+    await waitFor(() => expect(cancels(reads)).toEqual(one));
+    expect((await adding()).getByRole("button", { name: "Open sign-in terminal" })).toBeDefined();
+    expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
   });
 });
