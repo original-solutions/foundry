@@ -16,7 +16,7 @@ The import fails the same way in both cases.
 `lazyPart` loads a part when it is first drawn, and draws nothing until it has it. When the import fails it asks `reloadIfStale`, which compares the entry script this page runs with the one the daemon serves now. The entry script names every part's file, so its name changes whenever one of theirs does.
 
 - They differ: the page reloads. The router has already changed the address, so it lands on the page being opened. After the reload the two are equal, so it cannot loop.
-- They are equal, or the daemon does not answer: the import's error goes to the nearest error boundary. A failed import is not kept, so **Try again** loads the part again.
+- They are equal, or the daemon does not answer within 5 seconds: the import's error goes to the nearest error boundary. A failed import is not kept, so **Try again** loads the part again. An answer after the 5 seconds is ignored, so the page never reloads under a person who is reading the error.
 
 `preloadPages` loads the four pages in the background after the app opens, so that opening one later is immediate. A failed preload shows nothing and does not reload. Opening that page tries again.
 
