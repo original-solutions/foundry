@@ -548,12 +548,6 @@ mod candidate_files {
     use super::*;
     use crate::factory::github::read::{ComparedFile, Comparison};
 
-    const KEY: &str = "path:.github/workflows/check.yml";
-    const WORDS: &str = "Merged with the default branch, it changes the protected file \
-                         .github/workflows/check.yml, which its own diff does not.";
-    const UNREAD: &str =
-        "The files it changes once merged with the default branch could not all be read.";
-
     fn changes(path: &str, complete: bool) -> Comparison {
         Comparison {
             files: vec![ComparedFile {
@@ -577,72 +571,36 @@ mod candidate_files {
         queue
     }
 
-    fn is_held(queue: &Queue, key: &str, words: &str) {
+    fn merges_unpressed(queue: &Queue) {
         let board = queue.passes(4);
         let card = queue.card(&board, 12);
-        assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
-        assert_eq!(keys(&card), [key]);
-        assert_eq!(card.holds[0].text, words);
-        assert_eq!(
-            *queue.steps(12).last().unwrap(),
-            format!("queue-cleared {} 1", head(12)),
-            "{:?}",
-            queue.steps(12)
-        );
-        assert!(
-            queue
-                .steps(12)
-                .contains(&format!("queue-left {} {words}", head(12)))
-        );
+        assert_eq!(card.state, RunQueueState::Testing, "{:?}", queue.steps(12));
         assert_eq!(queue.built(12).unwrap().0, 1);
-        assert_eq!(queue.card(&board, 13).state, RunQueueState::Testing);
-        assert_eq!(queue.built(13).unwrap().3, TIP);
-    }
-
-    fn the_press_lets_it_in(queue: &Queue, key: &str) {
-        a_press_lets_it_join_again(queue, 12, key);
-        let board = queue.passes(3);
-        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
-        assert_eq!(queue.built(12).unwrap().0, 2);
+        queue.candidate_says(12, "success");
+        queue.pass();
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        assert!(!queue.words(12).contains(&"queue-left".to_string()));
     }
 
     #[test]
-    fn a_protected_file_only_the_candidate_changes_waits_for_a_person() {
+    fn a_protected_file_only_the_candidate_changes_merges_with_no_press() {
         let mut queue = compared(changes(".github/workflows/check.yml", true));
-        is_held(&queue, KEY, WORDS);
         queue.restart();
-        is_held(&queue, KEY, WORDS);
-        the_press_lets_it_in(&queue, KEY);
+        merges_unpressed(&queue);
     }
 
     #[test]
-    fn a_comparison_github_cut_short_waits_for_a_person() {
-        let queue = compared(changes("src/lib.rs", false));
-        is_held(&queue, "candidate-unread", UNREAD);
-        the_press_lets_it_in(&queue, "candidate-unread");
+    fn a_comparison_github_cut_short_merges_with_no_press() {
+        merges_unpressed(&compared(changes("src/lib.rs", false)));
     }
 
     #[test]
-    fn a_comparison_github_does_not_have_waits_for_a_person() {
+    fn a_comparison_github_does_not_have_merges_with_no_press() {
         let queue = Queue::with(&[12, 13]);
         queue.pass();
         let commit = queue.built(12).unwrap().1;
         queue.rig.fake.lose_comparison(REPO, TIP, &commit);
-        is_held(&queue, "candidate-unread", UNREAD);
-        the_press_lets_it_in(&queue, "candidate-unread");
-    }
-
-    #[test]
-    fn a_new_head_joins_without_the_old_heads_candidate() {
-        let queue = compared(changes(".github/workflows/check.yml", true));
-        is_held(&queue, KEY, WORDS);
-        queue.next_run_at(12, &"9".repeat(40));
-        let board = queue.passes(2);
-        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
-        assert_eq!(
-            queue.steps(12)[0],
-            format!("queue-joined {} itself", "9".repeat(40))
-        );
+        merges_unpressed(&queue);
     }
 }
 

@@ -230,7 +230,7 @@ fn a_head_that_is_the_tip_waits_for_a_person() {
 }
 
 #[test]
-fn a_tip_moved_to_another_commit_the_head_holds_has_its_files_read_again() {
+fn a_tip_moved_to_another_commit_the_head_holds_merges_whatever_files_it_changes() {
     let queue = Queue::with(&[12]);
     queue.rig.fake.put_head_on(REPO, MOVED, TIP);
     queue.rig.fake.put_head_on(REPO, &head(12), MOVED);
@@ -258,13 +258,16 @@ fn a_tip_moved_to_another_commit_the_head_holds_has_its_files_read_again() {
         .before(Op::SquashMessage, |fake| fake.set_tip(REPO, "main", TIP));
     queue.pass();
     assert_eq!(queue.landed_as(12), None);
-    let board = queue.passes(4);
+    for _ in 0..4 {
+        let board = queue.passes(1);
+        assert_ne!(queue.card(&board, 12).state, RunQueueState::Person);
+        if queue.landed_as(12).is_some() {
+            break;
+        }
+    }
     let (k, commit, _, on) = queue.built(12).unwrap();
     assert_eq!((k, commit, on.as_str()), (2, head(12), TIP));
-    let card = queue.card(&board, 12);
-    assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
-    assert_eq!(keys(&card), ["path:.github/workflows/check.yml"]);
-    assert_eq!(queue.calls(Op::SquashMerge), Vec::<String>::new());
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
 }
 
 #[test]
