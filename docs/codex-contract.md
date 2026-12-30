@@ -73,7 +73,7 @@ Codex ignores an event name it does not know, and a `-p` whose file is missing, 
 Five things differ from a real session:
 
 - The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to without asking, with approvals turned on or off.
-- Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's and a build's profile keep their own retry settings, both 0, so there only the idle timeout differs. A manual profile sets one retry. The build's texts below were recorded with one retry, before its profile had settings of its own. The tests of "C4, one attempt" keep both retry settings at 0 for every profile, and a seat's and a build's profile both set `unbounded_connection_retries = false`. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
+- Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's and a build's profile keep their own retry settings, both 0, so there only the idle timeout differs. A manual profile sets one retry. The build's texts below are the same with one retry, before its profile had settings of its own, as with none. The tests of "C4, one attempt" keep both retry settings at 0 for every profile, and a seat's and a build's profile both set `unbounded_connection_retries = false`. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
 - A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
 - The place of the build's check hook of session-permissions (SP3) is taken by a hook that posts the call and answers nothing: the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
 - A manual session's profile has `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`, so Codex asks for nothing. `c1::manual_asks_before_it_writes_outside_the_worktree` sets `on-request` and `workspace-write` itself, as a person can in the terminal, so it still tests an approval's hook. No other test of a manual session changes the two lines.
@@ -84,21 +84,27 @@ Five things differ from a real session:
 
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
-**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. That run was before a seat's profile set `unbounded_connection_retries = false` (#2551). Three tests of "C4, one attempt" have changed since. Their lines below are from a later run on the same day, with that setting. That run also made the two tests of a dead connection in a build's profile, and all five passed: "The run of 2026-12-29 with the endless retries off" has it. The build's two are owed again all the same, as "The build's rows are owed again" says. A spent quota and a plan's limit were not produced, as the accounts had room.
+**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. That run was before a seat's profile set `unbounded_connection_retries = false` (#2551). Three tests of "C4, one attempt" have changed since. Their lines below are from a later run on the same day, with that setting. That run also made the two tests of a dead connection in a build's profile, and all five passed: "The run of 2026-12-29 with the endless retries off" has it. The build's two were run once more on 2026-12-30, with the check hook in the profile. A spent quota and a plan's limit were not produced, as the accounts had room.
 
-**Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Longer runs on the same day then showed that a dead connection has no last attempt while Codex's feature `unbounded_connection_retries` is on, so #2551 turns it off and changed the two tests of a dead connection again. "The longer runs of 2026-12-29 on a dead connection" has what they found. A later run on the same day, with the endless retries off, ran the five tests of a dead connection and of a failed compaction, and all five passed on both systems: "The run of 2026-12-29 with the endless retries off" has it. So council seats on Codex are open, and `CODEX_OPEN.seats` is `true`. Builds are not: `CODEX_OPEN.builds` stays `false`.
+**Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Longer runs on the same day then showed that a dead connection has no last attempt while Codex's feature `unbounded_connection_retries` is on, so #2551 turns it off and changed the two tests of a dead connection again. "The longer runs of 2026-12-29 on a dead connection" has what they found. A later run on the same day, with the endless retries off, ran the five tests of a dead connection and of a failed compaction, and all five passed on both systems: "The run of 2026-12-29 with the endless retries off" has it. So council seats on Codex are open, and `CODEX_OPEN.seats` is `true`. Builds are not yet: `CODEX_OPEN.builds` is `false` until #2565 opens them.
 
-**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0`, `unbounded_connection_retries = false` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". The build's tests of a refused connection and a failed name lookup passed on 2026-12-29 with those three settings, but without the check hook, so they are run again too. Every build line of "C4, one attempt" says `not run yet`, which here means not run with the profile that ships. Run them all on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. `CODEX_OPEN.builds` stays `false` until all three of these hold on Linux:
+**The build's rows that need no key were run again on 2026-12-30,** on both systems, with the profile that ships: `request_max_retries = 0`, `stream_max_retries = 0`, `unbounded_connection_retries = false` and a hook on `PreToolUse` in the place of the check hook of session-permissions (SP3). They are the build's lines of C1, C2, C4 and "C4, one attempt", and the three C10 lines that use `codex sandbox`. "The run of 2026-12-30, with the build's profile that ships" has the details.
+
+**The C7 lines and the other C10 lines of 2026-12-27 stand.** No paid run is owed. Since that run the profile gained only the three settings on retrying a failed call. They do not decide what a command may read, write or see, which is what those lines test. The check hook does not change them either: the tests put the same hook in its place as before. The list of paths a build on Linux may read now comes from the shipped code. It was compared with the list those runs used, and opens nothing that was closed then: "The Linux read list" has it.
+
+A build may open on Linux when all three of these hold there, and they do:
 
 - The build's lines of C1, C2, C7 and C10 passed.
 - In each of the build's lines of C4, the test printed a `PostModelRequest` that says `failed`. The lines themselves still say `failed`, because their tests also wait for a `Stop`, which Codex does not send and the spec no longer needs.
 - The build's lines of "C4, one attempt" passed.
 
-The spent-quota lines are the exception. With a key that has room, C4's test prints no failed call and the test of "C4, one attempt" says `not produced`. Either is enough: until a run records the text, the spec's fallback applies.
+A Mac takes no Codex build while its two `failed` lines of C10 stand.
+
+The spent-quota lines are the exception, and say `not produced`. The key of 2026-12-27 had room, so C4's test had no failed call to report. The build's test of "C4, one attempt" needs a key too and was not run, so its lines have no version and no date. Until a run records the text, the spec's fallback applies.
 
 Until builds open, a machine reports that it takes no Codex build, even when its own check passes.
 
-While running them, look at what a real check hook does too. For a call it allows, the build's hook prints nothing, where a Claude build's prints `permissionDecision: "allow"`. No row tries either answer on Codex.
+**A call runs when the `PreToolUse` hook prints nothing.** The hook of these tests answers nothing, and `c10::build_commits_in_the_worktree` passed on Linux with it: the command ran and the commit was made. The build's check hook also prints nothing for a call it allows, where a Claude build's prints `permissionDecision: "allow"`. No row tries that answer on Codex.
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
@@ -106,50 +112,50 @@ While running them, look at what a real check hook does too. For a call it allow
 | C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | macOS | 0.180.0 | 2026-12-26 | passed |
 | C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux | 0.180.0 | 2026-12-26 | passed |
 | C1 | Writes outside the worktree without asking | `c1::manual_writes_outside_the_worktree_without_asking` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -160,8 +166,8 @@ While running them, look at what a real check hook does too. For a call it allow
 | C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
 | C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-29 | passed |
 | C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -170,44 +176,44 @@ While running them, look at what a real check hook does too. For a call it allow
 | C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | not produced |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
-| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
-| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | failed |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-29 | not produced |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_key_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -228,10 +234,10 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -246,34 +252,34 @@ While running them, look at what a real check hook does too. For a call it allow
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | macOS | - | - | not run yet |
-| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | Linux | - | - | not run yet |
-| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | macOS | - | - | not run yet |
-| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | Linux | - | - | not run yet |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | macOS | - | - | not produced |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | Linux | - | - | not produced |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -360,12 +366,12 @@ While running them, look at what a real check hook does too. For a call it allow
 | C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-25 | passed |
-| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux | 0.180.0 | 2026-12-25 | passed |
-| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | 0.180.0 | 2026-12-25 | passed |
-| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux | 0.180.0 | 2026-12-30 | passed |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | 0.180.0 | 2026-12-30 | passed |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux | 0.180.0 | 2026-12-30 | passed |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -537,20 +543,20 @@ Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
 | A failed name lookup | build | Linux | `Connection failed: error sending request` |
 | A failed name lookup | seat | macOS | `Connection failed: error sending request` |
 | A failed name lookup | seat | Linux | `Connection failed: error sending request` |
-| An answer cut off partway | build | macOS | not run yet |
-| An answer cut off partway | build | Linux | not run yet |
+| An answer cut off partway | build | macOS | `stream disconnected before completion: Transport error: network error: error decoding response body` |
+| An answer cut off partway | build | Linux | `stream disconnected before completion: Transport error: network error: error decoding response body` |
 | An answer cut off partway | seat | macOS | `stream disconnected before completion: Transport error: network error: error decoding response body` |
 | An answer cut off partway | seat | Linux | `stream disconnected before completion: Transport error: network error: error decoding response body` |
-| A server error, as an event in the answer | build | macOS | not run yet |
-| A server error, as an event in the answer | build | Linux | not run yet |
+| A server error, as an event in the answer | build | macOS | `stream disconnected before completion: The model stopped before it was done.` |
+| A server error, as an event in the answer | build | Linux | `stream disconnected before completion: The model stopped before it was done.` |
 | A server error, as an event in the answer | seat | macOS | `stream disconnected before completion: The model stopped before it was done.` |
 | A server error, as an event in the answer | seat | Linux | `stream disconnected before completion: The model stopped before it was done.` |
-| The same server error with another message, with a request id in it | build | macOS | not run yet |
-| The same server error with another message, with a request id in it | build | Linux | not run yet |
+| The same server error with another message, with a request id in it | build | macOS | `stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.` |
+| The same server error with another message, with a request id in it | build | Linux | `stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.` |
 | The same server error with another message, with a request id in it | seat | macOS | `stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.` |
 | The same server error with another message, with a request id in it | seat | Linux | `stream disconnected before completion: An error occurred while processing your request. Please include the request ID req_contract in your message.` |
-| A refused prompt, as an event in the answer | build | macOS | not run yet |
-| A refused prompt, as an event in the answer | build | Linux | not run yet |
+| A refused prompt, as an event in the answer | build | macOS | `This prompt was refused.` |
+| A refused prompt, as an event in the answer | build | Linux | `This prompt was refused.` |
 | A refused prompt, as an event in the answer | seat | macOS | `This prompt was refused.` |
 | A refused prompt, as an event in the answer | seat | Linux | `This prompt was refused.` |
 | A spent quota | manual | macOS | not produced |
@@ -580,6 +586,33 @@ Say what happened as well as whether the test passed.
 | What it says and its exit code for a broken `config.toml` (C8) | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` |
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
 | The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | A seat: `Command blocked by PreToolUse hook: A seat changes no files`. A build: `patch rejected: writing outside of the project; rejected by user approval settings` | The same |
+
+### The run of 2026-12-30, with the build's profile that ships
+
+Codex 0.180.0, on macOS and on Linux (foundry-w4), at `799a19087`, which has #2160's change. It ran the 36 build tests of C1, C2, C4, "C4, one attempt" and C10 that need no key, with no key and no model call. Both systems gave the same results: 27 passed, and the 9 of C4 failed.
+
+- **C1, C2 and the three lines of C10 passed.**
+- **C4: each of the 9 tests printed one `PostModelRequest` that says `failed`,** with the text recorded before, and then failed with `no Stop` after 240 seconds.
+- **"C4, one attempt": all 15 passed.** The four failures that had no text for a build gave the seat's texts. After the failed compaction no `Stop` came.
+
+**How it was run.** Each test ran in a process of its own. C1, C2 and C10 ran one at a time. C4 ran up to 9 at a time, and "C4, one attempt" one at a time on Linux and three at a time on macOS.
+
+#### The Linux read list
+
+On Linux a build's profile names each path a command may read, in the place of `":root" = "read"`. The runs up to 2026-12-27 made that list with code of the test's own. Since #2160 the test uses the shipped code, `crates/foundryd/src/sessions/opened.rs`. On foundry-w4 both were run over the same folders, one right after the other, and every entry with its access was compared:
+
+| Folders | Entries, old | Entries, new | Different |
+|---|---|---|---|
+| The folders of a contract test | 192 | 192 | 0 |
+| The same, with the links and missing files of `build_is_refused_a_closed_path_that_is_a_link_or_missing` | 196 | 196 | 0 |
+| The machine's own home and Foundry folder, with a real clone and worktree | 162 | 162 | 0 |
+| A folder of awkward links: relative, chained, dangling, in a ring, and through `..` | 164 | 165 | 3 |
+
+**The three entries have one cause, and the new list is the stricter one.** A closed path was a link to `dirlink/../secret`, where `dirlink` is a link to `deep/in`. The system goes to `deep/in` first and then up, so the file is `deep/secret`. The old code took `..` off the text and closed a `secret` beside the link, which is not the file. So it opened the whole of `deep`. The new code follows the link, keeps `deep` and `deep/secret` closed, and names what else is in `deep`: `deep/in` and `deep/other`. Both could be read under the old list too, through `deep`. So the new list opens no path that the old one kept closed.
+
+`codex sandbox` was then run with each list, with `~/.netrc` as that link. With the new list `cat` of `deep/secret` and of `~/.netrc` was refused, and `deep/other` and a file in `deep/in` could be read. With the old list the results were the same, as the profile also has a `deny` on `~/.netrc` itself.
+
+The two also differ in the code for a folder that cannot be listed: the old one stopped the test, and the new one leaves that folder closed.
 
 ### The run of 2026-12-29, with the profiles that ship
 
