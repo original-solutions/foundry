@@ -30,7 +30,7 @@ To have the factory build what is left, an instructor edits the issue's body to 
 
 **Resume** and a comment on a stuck issue are held the same way. The Director does not retry an issue whose pull request has merged, even after such an edit, and a retry it sent just before the merge is held. An answer from the Director is held too, whether it was sent before or after the merge. When the factory cannot read the merge or the edits from GitHub, the issue keeps its label and waits with that reason. The factory reads them again on a later pass, for an issue set to `factory:ready`, for a comment and for a resume already under way, whose card says why it waits. It does not try **Resume** again for you: the card refuses it with the reason, and you press it again.
 
-Because an instructor has written on the issue, the factory never merges its next pull request by itself (see [Let the factory merge](#let-the-factory-merge)): you merge it, or press **Add to queue** where the project [merges through a queue](#merge-through-a-queue).
+Because an instructor has written on the issue, the factory never merges its next pull request by itself under `autonomy: merge` (see [Let the factory merge](#let-the-factory-merge)): you merge it. A [merge queue](#merge-through-a-queue) does not hold it for that.
 
 ## Turn a project's factory on
 
@@ -112,7 +112,7 @@ After you settle a finding from Foundry, do not put any machine back on a Foundr
 
 An instructor can also settle a finding with a comment on the pull request, on a line of its own: `settle c<n>: <reason>`, such as `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that. If you also settle the finding from the peek before that review is saved, the record keeps your reason and `person@foundry`, not the instructor's reason and login.
 
-Under [`autonomy: merge`](#let-the-factory-merge), a pull request with a finding settled by a person, either way, is never merged by the factory: you merge it. A [merge queue](#merge-through-a-queue) on `Automatic` holds one settled by an instructor's comment until a person presses **Add to queue**, and does not hold one settled from the peek.
+Under [`autonomy: merge`](#let-the-factory-merge), a pull request with a finding settled by a person, either way, is never merged by the factory: you merge it. A [merge queue](#merge-through-a-queue) does not hold it, however the finding was settled.
 
 ### Try it in shadow first
 
@@ -209,7 +209,7 @@ Set the mode in the project's open row in [Settings → Projects](settings.md#pr
 
 - `Off`. The board and **Merge** are as [the rest of this page](#let-the-factory-merge) says.
 - `When I press`. Nothing joins until a person presses **Add to queue** on its card.
-- `Automatic`. A pull request joins by itself once it is ready, unless something on it [waits for a person](#what-still-waits-for-a-person).
+- `Automatic`. A pull request that passed its gate and its review joins by itself. A few [still wait for a person](#what-still-waits-for-a-person).
 
 While the mode is not `Off`, the queue is the only way Foundry merges for that project. Its cards have the [queue's buttons](board.md#a-project-with-a-merge-queue) in place of **Merge**, and an old page that still sends a merge is refused with `This project merges through its queue.` You can still merge on GitHub: the queue then builds again what it was testing, and sends nothing back for it.
 
@@ -234,18 +234,17 @@ The queue checks its conditions as it runs too. When one stops holding, it stops
 
 ### What still waits for a person
 
-With `Automatic`, these hold a pull request until a person presses **Add to queue**:
+With `Automatic`, only these wait until a person presses **Add to queue**:
 
-- It changes a [protected path](#let-the-factory-merge).
-- Its gate results list an acceptance criterion that needs a person.
-- An instructor has written on it, or on its issue since it was first set to `factory:ready`. An edit of the issue's body counts, and so does a comment marked as a person's decision.
-- One of its findings, in any run, was settled by the Director's ruling.
+- A pull request of a project whose `factory.review` is `off`, because nothing scored its change.
+- One that a person [took out of the queue](board.md#a-project-with-a-merge-queue).
+- One the queue could not merge, such as one it sent back twice or one GitHub refused. The card says which it is.
 
-What Foundry cannot read holds it too, and so do a problem in the `merge` block of `.dw/config.yml` and a project whose `factory.review` is `off`. The card says which it is.
+Nothing else about it waits for you. An instructor's comments and edits, a finding settled by a ruling, an acceptance criterion that needs a person, an open review thread and a change to a [protected path](#let-the-factory-merge) do not hold it: those hold `autonomy: merge` only. So a change to `.github/` or `.dw/` can merge before anyone has looked at it. Use `When I press` for a project where you want to look at each one first.
 
-`Automatic` does not ask for what `autonomy: merge` asks of the council: no clean first turn, no `WIN: high` and `RISK: low`, and no limit on the size of the change. The project's own review must still have passed the commit.
+To stop a pull request, press **Take out of the queue** or request changes in a review on GitHub. An instructor's comment works too: it starts a feedback round, and the pull request is out of the queue until the new commit has passed. A comment written just before the merge can come too late.
 
-A press covers the holds its card showed, for that commit only. A new commit, or words an instructor writes after the card was drawn, needs a new press.
+With `When I press`, one press is enough for a commit, whatever is written later. A new commit needs a new press.
 
 ### The order
 

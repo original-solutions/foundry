@@ -1,6 +1,6 @@
 # 165. A merge queue on `auto` merges without the council's evidence
 
-Status: accepted, 2026-12-27
+Status: accepted, 2026-12-27. Amended by [ADR 0177](0177-a-merge-queue-on-automatic-asks-nobody.md): the four holds, the hold on what cannot be read and the keys a press waives are gone.
 
 ## Context
 
@@ -37,7 +37,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
 
 ## Code
 
-- `crates/foundryd/src/factory/queue/entry.rs`: `project`, `read`, `judge`, `Hold`, `Press`, `may_join`, `settled_by_any_press`, `words_holds`, `unread_holds`, `candidate_holds`, `NOT_AUTONOMY_PR`, `UP_TO_DATE_REQUIRED`, `waits_for`
+- `crates/foundryd/src/factory/queue/entry.rs`: `project`, `read`, `judge`, `Hold`, `Press`, `may_join`, `NOT_AUTONOMY_PR`, `UP_TO_DATE_REQUIRED`, `waits_for`
 - `crates/foundryd/src/factory/queue/drive/merge.rs`: `merge`, `judged_again`, `lands_as_tested`, `ask_landing`, `read_what_landed`
 - `crates/foundryd/src/factory/queue/rules.rs`: `decide`, `Hold`, `Landing`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `QueueOrdered`, `QueueSentBack`

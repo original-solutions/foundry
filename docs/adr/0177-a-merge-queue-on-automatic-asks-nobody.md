@@ -1,0 +1,36 @@
+# 177. A merge queue on Automatic asks nobody
+
+Status: accepted, 2026-12-30. Amends [ADR 0165](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md) and [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md).
+
+## Context
+
+ADR 0165 let a merge queue on `auto` merge with no person, and kept four holds: a protected path, a receipt criterion that needs a person, an instructor's words, and a finding settled by a ruling. Evidence that could not be read held too. Each waited for a person's press.
+
+The holds stopped finished work. #2559 had passed its gate and scored 5/5, and its card gave seven reasons to wait, all of them old comments and edits. Nothing was left to do on it. An instructor who writes on an issue before or while it is built is working with the factory, and what they wrote was there before the head was gated.
+
+## Decision
+
+- Under `auto`, a pull request that meets the conditions below joins the queue by itself. Tom decided this on 2026-12-30.
+- The conditions are those ADR 0165 kept outside its holds: the factory's own open pull request, not a draft, to the default branch; the run at `factory:pr-open` with its issue open; no feedback or conflict round waiting; the head the gate and the project's review passed; every required check green on it; no review that requests changes.
+- "The review passed" is read from the run's own ledger. A `score:5` label is not read, because anyone who can label could set it.
+- The queue does not read an instructor's words, protected paths, the receipt's criteria, rulings, the files a review read, or the `merge` block of `.dw/config.yml`. None of them holds a pull request, in either mode, and neither does a read of them that fails.
+- An open review thread no longer keeps a pull request out. The review's own findings are scored before its head passes.
+- Under `press`, the one hold is that nobody has pressed for this head. A press is for a head, not for a list of reasons, so nothing written after it takes it back. A new head needs a new press.
+- A project with `review: off` still waits for a press under `auto`, because nothing scored its diff.
+- An instructor still stops a pull request by writing. A comment read while the run is at `factory:pr-open` starts a feedback round, and the pull request is out of the queue until the round's head has passed. The label `queue:out` and a review that requests changes stop it too, and both are read again for the send.
+- The holds the queue records itself stay: sent back twice, nothing to merge, a refused build or merge, a lost answer, no landing tree, and a landing with another tree.
+- `autonomy: merge` is unchanged. ADR 0148's rule on an instructor's words, the protected paths of council.md CN10 and the read of rulings hold there as before.
+
+## Consequences
+
+- A pull request that changes `.github/`, `.dw/` or an agent's rules can merge before a person has looked at it. What is left is the review that scored the diff and the required checks. A project that wants a person before each merge uses `press`.
+- A comment written in the seconds before the send, or one the coordinator cannot read, does not stop that merge.
+- A Director's `wrong` ruling can merge with nobody having read it.
+- The queue makes fewer calls to GitHub on each pass: no timeline, no comments with their edits, and no comparison for the protected paths.
+
+## Code
+
+- `crates/foundryd/src/factory/queue/entry.rs`: `judge`, `may_join`, `Facts`, `Hold`, `Press`
+- `crates/foundryd/src/factory/queue/drive.rs`: `judge`
+- `crates/foundryd/src/factory/council.rs`: `changes_condition`
+- `web/src/flow/QueueActions.tsx`: `personLine`, `besidePress`

@@ -240,7 +240,7 @@ After a merge the coordinator posts a comment with the squash commit and the rev
 
 Paths are compared without regard to case. A renamed file is checked under both its old and its new path. Copies are not detected. A diff fact that cannot be read counts as touching a protected path. The check is code; no seat judges it.
 
-The same paths hold a pull request in a project's merge queue until a person presses for it ([merge-queue.md](merge-queue.md), Q3), whichever review the project runs.
+These paths hold `autonomy: merge` only. A project's merge queue does not read them ([merge-queue.md](merge-queue.md), Q3).
 
 ### Proof before removal
 
