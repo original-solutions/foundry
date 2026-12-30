@@ -529,6 +529,16 @@ mod grok {
             assert!(written.contains(&line), "{line} in {written}");
         }
     }
+
+    #[test]
+    fn the_web_reads_the_oldest_grok_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const GROK_OLDEST_VERSION = \"{}\";\n",
+            crate::grok_auth::OLDEST_VERSION
+        );
+        assert!(written.contains(&line), "{line} in {written}");
+    }
 }
 
 mod antigravity {
@@ -543,6 +553,16 @@ mod antigravity {
         ] {
             assert!(written.contains(&line), "{line} in {written}");
         }
+    }
+
+    #[test]
+    fn the_web_reads_the_oldest_antigravity_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const ANTIGRAVITY_OLDEST_VERSION = \"{}\";\n",
+            crate::antigravity::OLDEST_VERSION
+        );
+        assert!(written.contains(&line), "{line} in {written}");
     }
 }
 

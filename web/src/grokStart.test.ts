@@ -106,6 +106,16 @@ describe("grokRefusal", () => {
     for (const v of ["1.0.116", "1.0.1000", "1.1.0", "2", undefined, "nightly"]) expect(refusal(v)).toBeUndefined();
   });
 
+  it("refuses an early build of 1.0.116", () => {
+    for (const v of ["1.0.116-beta.2", "1.0.116-beta.2+build.7"]) {
+      expect(refusal(v)).toEqual({ words: `Grok on studio is ${v}. Foundry needs 1.0.116 or later. Run \`grok update\` there.` });
+    }
+  });
+
+  it("takes a rebuild of 1.0.116 and an early build of a later version", () => {
+    for (const v of ["1.0.116+build.7", "1.0.116+build-7", "1.0.117-rc.1", "1.0.1000"]) expect(refusal(v)).toBeUndefined();
+  });
+
   it("names what stops the account, and the button for it", () => {
     expect(grokRefusal(grok, "studio", undefined)).toEqual({ words: "No Grok account on studio.", button: "add" });
     expect(refusal("1.0.116", account("1", "Work", { status: "signed_out" }))).toEqual({ words: "Work is signed out on studio.", button: "sign_in" });
