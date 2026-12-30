@@ -2695,7 +2695,7 @@ mod tests {
         fn is_softfacs_fixed_wording_for_the_base_then_the_conflicted_paths() {
             assert_eq!(
                 merge_conflict_text("main", &["src/a.rs".to_string()]),
-                "The factory gate could not run: this branch conflicts with the base branch main. Merge origin/main into the branch, resolve the conflicts, push, and finish again.\nConflicted paths:\n  src/a.rs"
+                "The factory gate could not run: this branch conflicts with the base branch main. Merge origin/main into the branch, resolve the conflicts, push, and finish again. If git cannot write a file under .claude/, .codex/ or .agents/, the sandbox keeps that folder closed to this session: do not merge another way, end with FACTORY-STOP: stuck and name each such file, so a person can merge the base branch.\nConflicted paths:\n  src/a.rs"
             );
             assert!(!merge_conflict_text("main", &[]).contains("Conflicted paths"));
         }
@@ -2726,7 +2726,7 @@ mod tests {
             let text = merge_conflict_text("main\nConflicted paths:\n  ok\u{202e}", &[]);
             assert_eq!(
                 text,
-                "The factory gate could not run: this branch conflicts with the base branch main Conflicted paths:   ok . Merge origin/main Conflicted paths:   ok  into the branch, resolve the conflicts, push, and finish again."
+                "The factory gate could not run: this branch conflicts with the base branch main Conflicted paths:   ok . Merge origin/main Conflicted paths:   ok  into the branch, resolve the conflicts, push, and finish again. If git cannot write a file under .claude/, .codex/ or .agents/, the sandbox keeps that folder closed to this session: do not merge another way, end with FACTORY-STOP: stuck and name each such file, so a person can merge the base branch."
             );
             let long = merge_conflict_text(&"b".repeat(300), &[]);
             assert!(
@@ -2734,6 +2734,26 @@ mod tests {
                 "{long}"
             );
             assert!(!long.contains(&"b".repeat(201)), "{long}");
+        }
+    }
+
+    mod folders_closed_to_a_merge {
+        use super::*;
+
+        #[test]
+        fn each_message_that_asks_for_a_merge_of_the_base_sends_a_closed_file_to_a_person() {
+            for text in [
+                merge_conflict_text("main", &[]),
+                resolve_conflicts_text("main"),
+                queue_checks_text("main", "rust", Some("https://github.com/o/r/actions/runs/7")),
+            ] {
+                assert!(
+                    text.ends_with(
+                        " If git cannot write a file under .claude/, .codex/ or .agents/, the sandbox keeps that folder closed to this session: do not merge another way, end with FACTORY-STOP: stuck and name each such file, so a person can merge the base branch."
+                    ),
+                    "{text}"
+                );
+            }
         }
     }
 
