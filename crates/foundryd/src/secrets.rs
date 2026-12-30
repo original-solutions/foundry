@@ -2672,6 +2672,11 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_test_never_gets_the_login_keychain() {
+        assert!(keychain().is_none());
+    }
+
+    #[test]
     fn only_the_exact_word_file_skips_the_keychain() {
         use std::ffi::OsStr;
         assert!(skips_keychain(Some(OsStr::new("file")), true));
