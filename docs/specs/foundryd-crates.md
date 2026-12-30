@@ -1,0 +1,256 @@
+# Splitting foundryd into crates
+
+Product: Foundry. A change to how `foundryd` is built, not to what it does.
+
+Status: draft 2026-12-30. See [docs/specs/README.md](README.md) for build status.
+
+## Why
+
+`crates/foundryd/src` is one crate of 716,230 lines. About 190,000 are product code and the rest are unit tests. Rust compiles a crate as a whole, so a one-line change in `coordinator.rs` recompiles every module and all of their unit tests into one 429 MB test binary. `cargo nextest run -p foundryd` then relinks the integration-test binaries too. There are 15 of them today.
+
+The modules already form layers. `crates/foundryd/tests/module_graph.rs` fails when two product modules import each other, directly or through others. What is missing is a build boundary that cargo can see.
+
+## Goal
+
+An edit to one area recompiles that area's crate and the crates that depend on it. Nothing below it is rebuilt.
+
+Exit criterion: on the worker and by the method in [Today's cost and the target](#todays-cost-and-the-target), after a one-line change in the coordinator, the build part of rerunning the coordinator's tests takes 10 seconds or less, and the whole command takes 80 seconds or less. Today they take about 30 and 105 seconds.
+
+## Scope
+
+In:
+
+- Five new library crates, and `foundryd` as the binary on top of them.
+- Moving the unit tests that name a module above their own crate.
+- The checks, CI job lists and release script that name a path or a package the split changes.
+
+Out:
+
+- Any change to behaviour, the API, the peer protocol, the store or the release files.
+- A second binary or process. See [One binary per machine](#one-binary-per-machine).
+- Making the tests themselves faster. The coordinator's 730 tests take about 71 seconds after the build, and the split does not change that.
+- Splitting the factory. `foundry-factory` keeps 401,448 lines, so an edit to it still builds a large test binary. It is the obvious next split, but its modules need their own layering first.
+- Dropping the `macos_check` cfg of ADR 0163. The split may make it unnecessary, since `macos-check` could then leave out whole crates. Decide that from its memory use after issue I.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| C1 | How many crates | Six: five new ones and `foundryd`. Nine was tried on paper, with the bottom crate cut in three and attention apart from the API. It has no cycle either, but it does not shorten a coordinator, session, factory or API edit, and it leaves more tests to move |
+| C2 | Where the lines fall | At edges the product code already respects. No product function moves to another module, and no trait is added to break an edge |
+| C3 | Old paths | `foundryd` re-exports each moved module (`pub use foundry_core::store;`), and each new crate imports the modules below it at its root. `crate::store::…` in product code and `foundryd::store::…` in the integration tests keep working, so a move does not rewrite every `use` line |
+| C4 | A test that names a higher module | It moves up, to the crate of the highest module it names. A dev-dependency on the higher crate was rejected: cargo accepts that loop, but builds the lower crate twice, and the two copies' types do not match |
+| C5 | Test helpers other crates use | A `testing` feature on the crate that owns them, turned on only under `[dev-dependencies]`. `foundry-proto` does this today with `fixtures`. A separate helper crate was rejected: helpers such as `MemorySecrets` and `FakeVims` reach private fields |
+| C6 | Order | From the bottom up. A crate cannot leave `foundryd` while it depends on a module still in it |
+| C7 | Crate names | `foundry-core`, `foundry-sessions`, `foundry-factory`, `foundry-coordinator`, `foundry-api`, next to today's `foundry-proto` and `foundry-holder` |
+
+## The crates
+
+Module names are those `crates/foundryd/src/lib.rs` declares today. Lines are those under `src/` and include unit tests.
+
+| Crate | Modules | Lines | Depends on |
+|---|---|---|---|
+| `foundry-core` | `accounts`, `antigravity`, `base64`, `claude_auth`, `cli_install`, `cli_version`, `clock`, `codex_auth`, `file_stamp`, `gateway`, `git_auth`, `github_http`, `grok_auth`, `home`, `join`, `lessons`, `link_walk`, `lister`, `lock`, `machine`, `placement`, `plain_file`, `private_folder`, `process`, `raise`, `redraw`, `removal`, `sandbox`, `schedule`, `secrets`, `session_keys`, `skills`, `status`, `store`, `sync`, `tail`, `tailscale`, `terminals`, `update`, `usage`, `wall`, and the test helpers `test_env`, `test_holder`, `test_log` | 84,760 | none of the five |
+| `foundry-sessions` | `cli_update`, `codex_models`, `sessions`, `workspaces` | 94,494 | `foundry-core` |
+| `foundry-factory` | `factory`, `github_sign_in` | 401,448 | `foundry-core`, `foundry-sessions` |
+| `foundry-coordinator` | `coordinator` | 24,036 | `foundry-core`, `foundry-sessions`, `foundry-factory` |
+| `foundry-api` | `api`, `attention`, `digest` | 94,477 | `foundry-core`, `foundry-sessions`, `foundry-factory`, `foundry-coordinator` |
+| `foundryd` | `daemon`, `dashboard`, `service`, `storage`, `web_gate_steps`, `web_limits`, `web_types`, `main.rs` with the `workspaces/review.rs` it includes, the integration tests and the `perf_bench` example | 17,015 | all five |
+
+Any of the six may also use `foundry-proto` and `foundry-holder`, which depend on none of them.
+
+### The direction of every dependency
+
+Each row lists every crate-to-crate edge in the product code and the modules that make it. An edge only ever points to a crate higher in the table above, so there is no cycle.
+
+| From | To | Made by |
+|---|---|---|
+| `foundry-sessions` | `foundry-core` | all four modules |
+| `foundry-factory` | `foundry-core` | both modules |
+| `foundry-factory` | `foundry-sessions` | `factory` uses `cli_update`, `codex_models`, `sessions`, `workspaces` |
+| `foundry-coordinator` | `foundry-core` | `coordinator` |
+| `foundry-coordinator` | `foundry-sessions` | `coordinator` uses `workspaces` |
+| `foundry-coordinator` | `foundry-factory` | `coordinator` uses `factory` |
+| `foundry-api` | `foundry-core` | all three modules |
+| `foundry-api` | `foundry-sessions` | `api` uses `cli_update`, `sessions`, `workspaces`; `attention` uses `sessions` |
+| `foundry-api` | `foundry-factory` | `api` uses `factory`, `github_sign_in`; `attention` and `digest` use `factory` |
+| `foundry-api` | `foundry-coordinator` | all three modules use `coordinator` |
+| `foundryd` | `foundry-core` | `daemon`, `dashboard`, `service`, `storage`, `main.rs` |
+| `foundryd` | `foundry-sessions` | `daemon` uses `cli_update`, `sessions`, `workspaces`; `storage` uses `workspaces`; `main.rs` uses `sessions` and `workspaces` |
+| `foundryd` | `foundry-factory` | `daemon` uses `factory`, `github_sign_in`; `main.rs` uses `factory` |
+| `foundryd` | `foundry-coordinator` | `daemon` uses `coordinator` |
+| `foundryd` | `foundry-api` | `daemon` uses `api`, `attention`, `digest` |
+
+These edges come from a scan of every `crate::` and `super::` path outside `#[cfg(test)]` at commit 38107ae2a. After the split cargo enforces them: it refuses a loop between crates.
+
+### What an edit rebuilds
+
+| Edit in | For that crate's own tests | For the `foundryd` binary, also |
+|---|---|---|
+| `foundry-core` | `foundry-core` | every other crate, as today |
+| `foundry-sessions` | `foundry-sessions` | factory, coordinator, api, `foundryd` |
+| `foundry-factory` | `foundry-factory` | coordinator, api, `foundryd` |
+| `foundry-coordinator` | `foundry-coordinator` | api, `foundryd` |
+| `foundry-api` | `foundry-api` | `foundryd` |
+
+A crate built as a dependency is built without its unit tests. A coordinator edit therefore stops compiling the other areas' tests, which are most of the 716,230 lines.
+
+## Today's cost and the target
+
+Measured on 2026-12-30 at commit 38107ae2a on one Foundry worker: Apple M4 Pro, 12 CPUs, 24 GB, macOS, with other sessions running (load average 8 to 11). The profile is the default `test` one, with incremental builds on and a warm `target/`.
+
+The change was to the text of `const STEP` in `crates/foundryd/src/coordinator.rs`. The command was the one below with `--no-fail-fast` added, because three of the 730 tests failed: they make a folder in `/tmp`, which the measuring session's sandbox refuses. Without the flag nextest would have stopped early.
+
+```bash
+cargo nextest run -p foundryd --lib -E 'test(coordinator::)'
+```
+
+| What ran | Time |
+|---|---|
+| The command after the one-line change | 104.9 s: 30.1 s to build, 70.8 s of tests, the rest nextest's start |
+| The build part alone, two more one-line changes | 42.0 s and 31.4 s |
+| The command with nothing changed | 0.24 s to build, 71.1 s of tests |
+| The library's tests, the binary and all 15 integration-test binaries built after the change, none run | 53.8 s |
+| `cargo build -p foundryd --lib --tests` from an empty `target/` | 222 s |
+
+After the split the same tests run with:
+
+```bash
+cargo nextest run -p foundry-coordinator --lib -E 'test(coordinator::)'
+```
+
+The module keeps its name inside the crate, so the filter still matches.
+
+| Part | Today | Expected after | Where the number comes from |
+|---|---|---|---|
+| Build | 30 to 42 s | 5 to 7 s | `foundry-proto` stands in for the new crate: 24,232 lines against 24,036. Its unit tests rebuild in 4.2 s after a one-line change. Linking against all the code below adds up to 2.1 s, the time to rebuild `tests/cli.rs` against the whole library |
+| Tests | 71 s | 71 s | Nothing in the split changes them. They mostly wait on timers and child processes |
+| Whole command | about 105 s | 75 to 80 s | The sum, with nextest's start |
+
+The expected numbers are estimates until issue H measures them. The build gets about five times faster, but the whole loop only about a quarter shorter, because the tests are now the larger part. A person who runs one coordinator test instead of all 730 gets nearly the whole gain.
+
+## How it works
+
+### Moving a module
+
+A move is `git mv` of the module's files to `crates/<crate>/src/`, at the same depth, plus the edits that make it compile:
+
+- `foundryd` and the crates between re-export or import the module (C3).
+- An item marked `pub(crate)` that another crate now uses becomes `pub`. Only those change. `cli_version`, `codex_models`, `link_walk`, `private_folder` and `tail` are private modules today and become `pub mod`.
+- A `macro_rules!` macro that crosses a crate line gets `#[macro_export]`. Three do: `hub_not_reached` and `install_there` in `skills`, which the factory uses, and `forward_tracker` in `factory/github`, which the API's tests use.
+- `workspaces/review.rs` stays in `foundryd`. Only `main.rs` includes it, by `#[path]`, and it already names the library from outside.
+- `tests/daemon.rs` and `tests/fleet/main.rs` include `src/test_env.rs` by `#[path]`. That path follows the file to `foundry-core`.
+- `include_str!` and `CARGO_MANIFEST_DIR` paths are corrected where they pointed inside `crates/foundryd`. Paths to the repo root keep working, since the depth is the same. Fixtures that integration tests also read stay in `crates/foundryd/tests/fixtures/`.
+- `crates/foundryd/build.rs` and the embedded web page go with `api/assets.rs` to `foundry-api`.
+- Each new `Cargo.toml` takes the workspace's version, edition and lints, and lists only the dependencies its code uses.
+
+The default log level applies to every crate, so logs keep the same lines. Their target changes from `foundryd::store` to `foundry_core::store`. A person who sets `RUST_LOG=foundryd=debug` must name the new crate as well.
+
+### Tests that reach up
+
+The product code has no cycle, but the unit tests do. These files name a module that will be in a higher crate:
+
+| Leaves with | Files with such tests | They name |
+|---|---|---|
+| `foundry-core` | `accounts.rs`, `accounts/key_tests.rs`, `join.rs`, `lister.rs`, `machine.rs`, `placement.rs`, `schedule.rs`, `skills/deliver.rs`, `store/settings_tests.rs`, `sync/call.rs`, `sync/factory.rs`, `sync/link.rs`, `sync/mod.rs`, `terminals.rs` | `api`, `attention`, `coordinator`, `factory`, `sessions`, `workspaces` |
+| `foundry-sessions` | `sessions/factory.rs`, `sessions/tests.rs`, `workspaces/tests.rs` | `api`, `attention`, `coordinator`, `digest`, `factory` |
+| `foundry-factory` | `factory/fleet.rs`, `factory/mod.rs`, `factory/runs/gating/tests/council.rs`, `factory/runs/stop.rs`, `factory/vims/relay/manual.rs` | `api`, `coordinator` |
+| `foundry-api` | `api/tests.rs` | `daemon` |
+
+`coordinator`'s tests name nothing above it.
+
+Each such test moves by C4 before its crate is cut, while everything is still one crate and the move is easy to check. A test that needs only a constant or a small helper from above may take it as a value or have the helper moved down instead. No test is dropped, and no assertion changes.
+
+### Test helpers and TypeScript types
+
+`#[cfg(test)]` is false in a crate built as a dependency, so two kinds of test-only code need a feature when they are used from another crate:
+
+- Helpers become `#[cfg(any(test, feature = "testing"))]`. They include `test_env`, `test_holder`, `test_log`, `MemorySecrets`, the store's fault switches, and the factory's `FakeVims` and `testing` modules. Where a helper has a `#[cfg(not(test))]` twin, as in `store/factory.rs`, `lessons.rs` and `sessions/factory.rs`, both take the same condition, and the helper left unset must do what its twin does.
+- Types the web reads become `#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]`, as `foundry-proto` does with its `ts` feature.
+
+Neither feature may be named under `[dependencies]`, so a release build has neither. A test in issue A holds that rule.
+
+## Rules that read the source
+
+Each check below must still fail for the reason it fails today. The danger is a scan that finds nothing in `crates/foundryd/src` and passes. So issue A teaches the readers about several crates before any file moves, and each keeps or gains a lowest count of files it must find.
+
+### No comments, and its baseline
+
+`crates/foundryd/tests/no_comments.rs` already counts comments in every `.rs` file under `crates/`, so a new crate is covered the day it appears. `crates/foundryd/tests/comment_baseline.txt` is keyed by path. A move renames the file's row by hand in the same change, with the same count. `FOUNDRY_COMMENT_BASELINE=write` cannot do it, since it only lowers counts and would read the new path as a file that gained comments.
+
+The same file also checks the docs:
+
+- Every `pub mod` of `crates/foundryd/src/lib.rs` needs a row in `docs/code-map.md`. Issue A makes it read the `lib.rs` of each crate cut from `foundryd`, and match a row by the crate and the module.
+- Every path in an ADR's Code section and in the code map must exist. A move updates those paths, and the ones in `AGENTS.md`, in the same change.
+
+### The module graph
+
+`crates/foundryd/tests/module_graph.rs` starts at one `lib.rs` and follows `crate::` and `super::` paths. After a move, an edge written `foundry_core::store` would vanish from it. Issue A makes it:
+
+- start at the `lib.rs` of every crate cut from `foundryd`, and build one graph of all their modules;
+- read `foundry_core::x`, and `crate::x` where `x` is imported from a lower crate, as an edge to module `x`;
+- treat `#[cfg(any(test, feature = "testing"))]` as test code, as it treats `#[cfg(test)]`;
+- find the files its allowlists name (`API_IMPORTERS`, `SECRETS_REACHES`, `GITHUB_TOKEN_READERS` and the single-owner rules) in whichever crate holds them, and fail when a named file is in none;
+- fail when a member's dev-dependencies name a crate above it, which cargo would allow.
+
+Cargo takes over refusing loops between crates. This test keeps refusing loops inside a crate, and keeps the rules cargo cannot know, such as `sessions` never reaching `coordinator`.
+
+### The generated files
+
+| Test | Where it lives after | What changes |
+|---|---|---|
+| `wire_ts` | `foundry-proto`, as today | Nothing |
+| `web_limits` | `foundryd`, as today | The constants it reads from `api`, `factory`, `machine`, `secrets`, `sessions` and `sync` must be `pub` |
+| `web_types` | `foundryd`, as today | It turns on the `ts` feature of the crates below. It treats only `foundry_proto::` types as imports, so it still declares a type from any other crate |
+| `web_gate_steps` | `foundryd`, as today | The items it reads from `factory` must be `pub` |
+
+All four compare with `web/src/generated/`. The three in `foundryd` stay there because it is the only crate that sees every type. The file contents and the `FOUNDRY_BLESS=1` commands in `AGENTS.md` do not change. A move that changes a generated file is a mistake in the move.
+
+### One binary per machine
+
+The new crates are libraries with no `[[bin]]` and no `main.rs`. They are linked into `foundryd`, so a machine still runs one `foundryd` binary with no runtime to install, and `foundry-holder` ships beside it as it does today. `.github/workflows/release.yml` keeps building `-p foundryd -p foundry-holder`. Issue A adds a test that fails when a crate cut from `foundryd` declares a binary, and one line to the rule in `AGENTS.md` saying that these crates are a build boundary, not a deployment one.
+
+### CI and release
+
+`cargo clippy --workspace` and `cargo nextest run --workspace` pick up a new crate with no change. The places that name a path or a package do not, and each move updates the ones it affects:
+
+- **Path filters in `.github/workflows/check.yml`.** The `release_cfg`, `macos` and `web` patterns name files under `crates/foundryd/src/`. `foundry-core` takes `secrets`, `tailscale` and most of the macOS list. `foundry-sessions` takes `sessions` and `workspaces`.
+- **Package lists in the same file.** The `release-cfg`, `macos-check` and `lint` steps pass `-p foundryd`. They must also name the crate that now holds the tests, or those tests silently stop running there. The `binary_id(foundryd)` filter widens with them.
+- **The tests that hold `check.yml` to the source**, in `crates/foundryd/src/factory/config.rs`. Some scan only `foundryd`'s own `src` and must scan every crate cut from it. This is part of issue A.
+- **`.github/workflows/release.yml`** reads `RELEASE_KEY_HEX` out of `crates/foundryd/src/update.rs`, and `crates/foundryd/tests/release_workflow.rs` writes that path in its fixture. Both change with `foundry-core`.
+- **Two web tests**, `web/src/cards.test.ts` and `web/src/factoryReadout.test.ts`, read `raise.rs`, `attention.rs` and `factory/status.rs` by path.
+
+## Risks
+
+- **A check passes because it reads nothing.** This is the main risk of moving files under tests that scan paths. Issue A lands first, and each move's pull request states the number of files each scan read before and after.
+- **A test is lost in a move.** Each issue compares the sorted test names of `cargo nextest list --workspace` before and after, with crate and module prefixes removed. The lists must match, apart from tests the issue says it adds.
+- **Open branches conflict.** A move touches hundreds of files. Git follows a renamed file, but a new file on an old branch lands in the old folder. Merge each move when few pull requests touch that area, and rebase the rest after it.
+- **Queued issues name old paths.** After each move, open factory issues that name a moved file need their paths corrected before a run picks them up.
+- **More public items.** `pub(crate)` no longer keeps an item inside the daemon once a crate line runs through it. Nothing outside this repo uses these crates, and the module graph test still holds the ownership rules.
+- **A crate builds twice.** `-p foundry-coordinator` and `--workspace` can turn on different features in the crates below, and cargo keeps a build for each. The first run of each command costs more and `target/` grows. Measure both in issue H.
+- **The gain comes late.** The coordinator depends on three of the crates below it, so its edits get faster only at issue H. If the work stops after C or E, those crates still build alone and nothing is half-moved.
+
+## Cut
+
+Nine issues. Each one builds, passes the gate and merges on its own, and the daemon behaves the same after each. A, B, D and F can run at the same time. The moves C, E, G, H and I land in that order.
+
+| # | Issue | Files | Blocked by |
+|---|-------|-------|------------|
+| A | The source checks read several crates. The module graph, the code map check and the `check.yml` checks take a list of the crates cut from `foundryd`, which holds only `foundryd` for now. New checks: no upward dev-dependency, no second binary, no `testing` or `ts` under `[dependencies]`. Each is proved on a made-up two-crate tree | `crates/foundryd/tests/module_graph.rs`, `crates/foundryd/tests/no_comments.rs`, `crates/foundryd/src/factory/config.rs`, `AGENTS.md` | none |
+| B | The tests of the future `foundry-core` name nothing above it | The 14 files in the first row of [Tests that reach up](#tests-that-reach-up), and the test files that receive them | none |
+| C | Cut `foundry-core`, with its `testing` and `ts` features | Its modules, `Cargo.toml`, `Cargo.lock`, `crates/foundryd/Cargo.toml`, `crates/foundryd/src/lib.rs`, `check.yml`, `release.yml`, `release_workflow.rs`, `web/src/cards.test.ts`, the comment baseline, the code map, ADR paths | A, B |
+| D | The tests of `sessions` and `workspaces` name nothing above them | `sessions/factory.rs`, `sessions/tests.rs`, `workspaces/tests.rs`, and the test files that receive them | none |
+| E | Cut `foundry-sessions` | Its modules, the Cargo files, `check.yml`, the baseline, the code map, ADR paths | C, D |
+| F | The tests of `factory` name nothing above it | The five factory files in the third row, and the test files that receive them | none |
+| G | Cut `foundry-factory` | Its modules, the Cargo files, `check.yml`, `web/src/factoryReadout.test.ts`, the baseline, the code map, ADR paths | E, F |
+| H | Cut `foundry-coordinator`, measure it against the exit criterion, and write the result in this spec | `coordinator.rs`, `coordinator/`, the Cargo files, the baseline, the code map, ADR paths, `docs/specs/foundryd-crates.md` | G |
+| I | Cut `foundry-api`. The tests in `api/tests.rs` that name `daemon` move to `foundryd` first, in the same issue | `api/`, `attention.rs`, `digest`, `build.rs`, the Cargo files, `check.yml`, `web/src/cards.test.ts`, the baseline, the code map, ADR paths | H |
+
+B, D and F change only test code. If one of them is too large for a review, it can be cut again by file, since each test moves on its own.
+
+## Tests
+
+- **The source checks (A).** On a made-up tree of two crates, each check fails for a loop, a forbidden edge written `foundry_core::x`, a missing code map row, a file in no crate, an upward dev-dependency, a second binary, and a `testing` feature under `[dependencies]`. On the real tree they pass with the same file counts as before.
+- **Each test move (B, D, F).** The set of test names is the same, and `cargo nextest run --workspace` passes.
+- **Each crate (C, E, G, H, I).** `cargo nextest run -p <crate>` passes by itself, which shows that the crate declares every dependency it needs. The gate passes on the workspace. No file in `web/src/generated/` changes. The `release-cfg` and `macos-check` jobs run the same tests as before.
+- **The target (H).** The two commands in [Today's cost and the target](#todays-cost-and-the-target) on the same worker, three one-line changes, with all three times written down.
