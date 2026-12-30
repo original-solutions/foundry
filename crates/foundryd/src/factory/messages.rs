@@ -2761,6 +2761,36 @@ mod tests {
                 );
             }
         }
+
+        const LAUNCH_WORDS: &str = "If you cannot write a file under .claude/, .codex/ or .agents/, by an edit or by a git merge, the sandbox keeps that folder closed to this session: do not try another way, end with FACTORY-STOP: stuck and name each such file, so a person can make the edit or merge the base branch.";
+
+        #[test]
+        fn each_first_message_of_a_build_sends_an_edit_or_a_merge_of_a_closed_file_to_a_person() {
+            let from = ResumeFrom::Interrupted {
+                run: RunId::new("acme/w", 7, 1).unwrap(),
+                branch: "fac/7-1".into(),
+            };
+            let conflict = GateFailure::Conflict {
+                base: "main".into(),
+                paths: vec![],
+            };
+            let url = "https://x/pull/3";
+            for first in [
+                launch("acme/w", 7, "bot", None, "p"),
+                launch("acme/w", 7, "bot", Some("dev"), "p"),
+                resumed("acme/w", 7, "bot", &from, None, "p"),
+                directed_launch("acme/w", 7, "bot", None, Some("An answer."), None, "p"),
+                feedback("acme/w", 7, "bot", "fac/7-1", url, &[], "p"),
+                regate("acme/w", 7, "bot", "fac/7-1", url, &conflict, "p"),
+            ] {
+                for review_gate in [true, false] {
+                    let body = reviewed(first.clone(), review_gate).body.unwrap();
+                    let opening = body.split("\n\n").next().unwrap();
+                    assert!(opening.ends_with(&format!(" {LAUNCH_WORDS}")), "{body}");
+                    assert_eq!(body.matches(LAUNCH_WORDS).count(), 1, "{body}");
+                }
+            }
+        }
     }
 
     mod checks_failure_message {
