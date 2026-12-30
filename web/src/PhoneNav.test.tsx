@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { AnyRecord } from "./api";
-import { fleet } from "./fleet";
+import type { AnyRecord, MachineHeld } from "./api";
+import { emptyState, fleet } from "./fleet";
 import { needsMark, useFlowNeeds } from "./flow/FlowTopBar";
 import { useFlowBoard } from "./flow/useFlowBoard";
 import { PhoneNav } from "./PhoneNav";
@@ -22,9 +22,9 @@ function Nav() {
   return <PhoneNav needs={useFlowNeeds(useFlowBoard())} />;
 }
 
-async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; path?: string; attention?: () => Response } = {}) {
+async function show(records: AnyRecord[], over: { held?: Record<string, MachineHeld>; stale?: boolean; online?: string[]; path?: string; attention?: () => Response } = {}) {
   fakeDaemon({ "/api/attention": over.attention ?? (() => json(200, { items: [] })) });
-  await renderApp(withFleet(<Nav />, { machines: fleet(records, two, {}, over.online), stale: over.stale ?? false }), over.path);
+  await renderApp(withFleet(<Nav />, { machines: fleet(records, two, {}, over.online), stale: over.stale ?? false, state: { ...emptyState, synced: true, held: over.held ?? {} } }), over.path);
   return { bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
 }
 
@@ -112,6 +112,17 @@ describe("PhoneNav", () => {
     const link = bar().getByRole("link", { name: "Settings, release waiting" });
     expect(link.getAttribute("href")).toBe("/settings/machines");
     expect(link.querySelector("[aria-hidden='true'].rounded-full")).not.toBeNull();
+  });
+
+  it("marks Settings while only an agent CLI update waits, and not for an offline machine's", async () => {
+    const held: Record<string, MachineHeld> = { [ME]: { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] } };
+    const { bar } = await show(calm, { online: [ME, OTHER], held });
+    const link = bar().getByRole("link", { name: "Settings, CLI update waiting" });
+    expect(link.getAttribute("href")).toBe("/settings/machines");
+    expect(link.querySelector("[aria-hidden='true'].rounded-full")).not.toBeNull();
+    cleanup();
+    const offline = await show(calm, { online: [OTHER], held });
+    expect(offline.bar().getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
   });
 
   it("shows no Settings mark while no release waits", async () => {

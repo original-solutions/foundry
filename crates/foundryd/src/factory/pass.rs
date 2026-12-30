@@ -2965,7 +2965,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         kind,
                         reason,
                         code: held_code(kind, &k.seen),
-                        workspaces: workspaces_of(&k.seen),
+                        workspaces: workspaces_of(&run, &k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         session: session_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
@@ -3018,7 +3018,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         super::runs::progress::next_gate_attempt(&k.seen),
                     );
                     let gate_work = gating::gate_work(&k.events);
-                    let mut workspaces = workspaces_of(&k.seen);
+                    let mut workspaces = workspaces_of(&run, &k.seen);
                     for id in gate_work.workspaces {
                         if !workspaces.contains(&id) {
                             workspaces.push(id);
@@ -3324,7 +3324,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .as_deref()
                             .and_then(super::runs::activity::decision_now),
                         code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
-                        workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
+                        workspaces: progress
+                            .as_ref()
+                            .map(|seen| workspaces_of(&done.run.run, seen))
+                            .unwrap_or_default(),
                         pr_url: progress
                             .as_ref()
                             .and_then(|seen| seen.last_pr.as_ref())

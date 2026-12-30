@@ -1,7 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
-import { refusedField } from "./api";
+import { refusedField, type MachineHeld } from "./api";
+import { MachineCliUpdates, useCliRows } from "./CliUpdates";
 import type { MachineView } from "./fleet";
 import { readSpot, useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
@@ -34,7 +35,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
     <Page title={machine.name} intro={`${machine.name}'s name and limits are fleet settings. Its logins and keys are kept on ${machine.name} itself.`}>
       <div key={machine.id} ref={root} className="flex flex-col gap-8">
         <Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />
-        <Update machine={machine} machines={machines} here={here} />
+        <Update machine={machine} machines={machines} held={state.held} here={here} />
         <Shared machine={machine} />
         <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
         <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} />
@@ -91,19 +92,29 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
   );
 }
 
-function Update({ machine, machines, here }: { machine: MachineView; machines: MachineView[]; here: string | undefined }) {
+function Update({ machine, machines, held, here }: { machine: MachineView; machines: MachineView[]; held: Record<string, MachineHeld>; here: string | undefined }) {
   const id = useId();
-  const { calls, held } = useInstalls(machines, here);
+  const installs = useInstalls(machines, here);
+  const clis = useCliRows([machine], held);
   const tag = machine.sample?.update_ready ?? undefined;
-  if (!tag) return null;
+  if (!tag && clis.length === 0) return null;
 
+  return (
+    <Section id={id} title="Update" land="update">
+      {tag && <Release machine={machine} here={here} tag={tag} installs={installs} />}
+      {clis.length > 0 && <MachineCliUpdates machine={machine} held={held} />}
+    </Section>
+  );
+}
+
+function Release({ machine, here, tag, installs: { calls, held } }: { machine: MachineView; here: string | undefined; tag: string; installs: ReturnType<typeof useInstalls> }) {
   const sent = calls[machine.id];
   const call = sent?.call;
   const going = sent?.tag === tag && (call?.kind === "queued" || call?.kind === "out" || (call?.kind === "answered" && call.status === 202));
   const says = sent?.tag === tag && rowSays(sent, machine);
 
   return (
-    <Section id={id} title="Update" land="update">
+    <>
       <p className="mt-1 text-sm text-neutral-200">{tag} is ready</p>
       {machine.id === here && (
         <p className="mt-1 text-xs text-amber-300">This machine serves this page: it restarts to install the release, and the page reconnects once it is back. Its terminals keep running.</p>
@@ -115,7 +126,7 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
           Install
         </button>
       )}
-    </Section>
+    </>
   );
 }
 

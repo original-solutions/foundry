@@ -42,6 +42,8 @@ export type Capabilities = { machine_settings: boolean, hosts: boolean, start_ch
 
 export type ClaudeCode = { version?: string, };
 
+export type CliUpdate = { provider: Provider, installed: string, latest: string, running?: boolean, failed?: string, };
+
 export type CompactAt = number;
 
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
@@ -152,7 +154,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, };
 
 export type MachineId = string;
 

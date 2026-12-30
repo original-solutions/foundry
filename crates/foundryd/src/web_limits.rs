@@ -487,7 +487,7 @@ fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
     let written = build();
     for line in [
         format!("export const AGENT_PROVIDERS_SINCE = {AGENT_PROVIDERS_SINCE};\n"),
-        "export const CODEX_OPEN = {\"builds\":false,\"seats\":false,\"sessions\":true};\n"
+        "export const CODEX_OPEN = {\"builds\":false,\"seats\":true,\"sessions\":true};\n"
             .to_owned(),
     ] {
         assert!(written.contains(&line), "{line} in {written}");
@@ -553,7 +553,7 @@ mod multi_provider_seats {
     fn the_web_reads_which_seats_are_open_and_the_protocol_they_need() {
         let written = build();
         for line in [
-            "export const GROK_SEATS_OPEN = false;\n".to_owned(),
+            "export const GROK_SEATS_OPEN = true;\n".to_owned(),
             "export const ANTIGRAVITY_SEATS_OPEN = false;\n".to_owned(),
             format!("export const MULTI_PROVIDER_SEATS_SINCE = {MULTI_PROVIDER_SEATS_SINCE};\n"),
         ] {

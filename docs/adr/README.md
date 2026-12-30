@@ -174,4 +174,7 @@
 - [172. Signing in to Grok installs a missing grok](0172-signing-in-to-grok-installs-a-missing-grok.md)
 - [173. An Antigravity council seat is held by its hook, its settings and its start](0173-an-antigravity-council-seat-is-held-by-its-hook-its-settings-and-its-start.md)
 - [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
-- [175. A project can set its own model and effort](0175-a-project-can-set-its-own-model-and-effort.md)
+- [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)
+- [176. Each agent CLI updates itself when a person asks](0176-each-agent-cli-updates-itself-when-a-person-asks.md)
+- [179. A machine's setup does not install sccache](0179-a-machine-setup-does-not-install-sccache.md)
+- [180. A project can set its own model and effort](0180-a-project-can-set-its-own-model-and-effort.md)

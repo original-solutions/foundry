@@ -548,7 +548,7 @@ impl GrokSeat {
             first: begun,
         }
         .keep(&home, self.id)?;
-        let refusals = grok::seat_refusals(&home, self.id);
+        let refusals = grok::seat_refusals(&messages);
         claude::write_new_private(
             &own.join(SEAT_REFUSALS_OF_CHECK),
             refusals.as_os_str().as_bytes(),
