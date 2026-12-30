@@ -1,24 +1,23 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { agentLabel } from "./accounts";
-import { refused, updateCli, type CliUpdate, type MachineHeld } from "./api";
+import { updateCli, type CliUpdate, type MachineHeld } from "./api";
+import { mayHaveRunBetween } from "./cliRuns";
 import { waitingCliUpdates, type MachineView } from "./fleet";
 import { createListeners } from "./listeners";
 import { button, primaryButton } from "./Modal";
+import { callSays, outcomeOf, type SentCall } from "./sentCall";
 import { Section } from "./SettingsRow";
 
 type Held = Record<string, MachineHeld>;
-
-type Call = { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
 
 interface Sent {
   turn: number;
   machine: string;
   before: CliUpdate;
-  call: Call;
-  seen: MachineHeld | undefined;
+  call: SentCall;
+  sentOn: MachineHeld;
   moved: boolean;
   gone: boolean;
-  away: boolean;
 }
 
 interface CliRow {
@@ -47,16 +46,19 @@ const keyOf = (machine: string, provider: string) => `${machine} ${provider}`;
 
 const entryOf = (record: MachineHeld | undefined, provider: string) => record?.cli_updates?.find((u) => u.provider === provider);
 
-const same = (a: CliUpdate, b: CliUpdate) => a.installed === b.installed && a.latest === b.latest && !!a.running === !!b.running && a.failed === b.failed;
+const sameVersions = (a: CliUpdate, b: CliUpdate) => a.installed === b.installed && a.latest === b.latest;
+
+const same = (a: CliUpdate, b: CliUpdate) => sameVersions(a, b) && !!a.running === !!b.running && a.failed === b.failed;
+
+const started = ({ call }: Sent) => call.kind === "answered" && call.status === 202;
 
 function observe(sent: Sent, record: MachineHeld | undefined): Sent {
-  if (!record) return sent.away ? { ...sent, away: false } : sent;
+  if (!record) return sent;
   const entry = entryOf(record, sent.before.provider);
   const gone = !entry;
-  const failedAway = sent.away && record !== sent.seen && entry?.failed !== undefined;
-  const moved = sent.moved || !entry || !same(entry, sent.before) || failedAway;
-  if (record === sent.seen && gone === sent.gone && moved === sent.moved && !sent.away) return sent;
-  return { ...sent, seen: record, gone, moved, away: false };
+  const failedUnseen = started(sent) && entry?.failed !== undefined && mayHaveRunBetween(sent.sentOn, record, entry.provider);
+  const moved = sent.moved || !entry || !same(entry, sent.before) || failedUnseen;
+  return gone === sent.gone && moved === sent.moved ? sent : { ...sent, gone, moved };
 }
 
 function rowsOf(machines: readonly MachineView[], held: Held, all: Record<string, Sent>): CliRow[] {
@@ -81,30 +83,21 @@ export function useCliRows(machines: readonly MachineView[], held: Held): CliRow
 }
 
 function useWatchedRows(machines: readonly MachineView[], held: Held): CliRow[] {
-  const shown = useRef<string[]>([]);
   useEffect(() => {
-    shown.current = machines.map((m) => m.id);
-    const next = Object.fromEntries(Object.entries(sents).map(([key, s]) => [key, shown.current.includes(s.machine) ? observe(s, held[s.machine]) : s]));
+    const shown = machines.map((m) => m.id);
+    const next = Object.fromEntries(Object.entries(sents).map(([key, s]) => [key, shown.includes(s.machine) ? observe(s, held[s.machine]) : s]));
     if (Object.keys(next).some((key) => next[key] !== sents[key])) change(next);
   }, [machines, held]);
-  useEffect(
-    () => () => {
-      const here = (s: Sent) => shown.current.includes(s.machine);
-      change(Object.fromEntries(Object.entries(sents).flatMap(([key, s]) => (here(s) ? (s.gone ? [] : [[key, { ...s, away: true }]]) : [[key, s]]))));
-    },
-    [],
-  );
+  useEffect(() => () => change(Object.fromEntries(Object.entries(sents).filter(([, s]) => !s.gone))), []);
   return useCliRows(machines, held);
 }
 
 const freshFailure = ({ update, sent }: CliRow) => (!sent || sent.moved ? update.failed : undefined);
 
-const startedUnseen = (sent: Sent | undefined) => sent?.call.kind === "answered" && sent.call.status === 202 && !sent.moved;
-
 function busy(row: CliRow): boolean {
   if (row.update.running) return true;
   if (freshFailure(row) !== undefined) return false;
-  return row.sent?.call.kind === "out" || startedUnseen(row.sent);
+  return !!row.sent && (row.sent.call.kind === "out" || (started(row.sent) && !row.sent.moved));
 }
 
 const sendable = (row: CliRow) => !row.gone && !row.offline && !busy(row);
@@ -117,29 +110,21 @@ function says(row: CliRow): { text: string; tone: string } | undefined {
   const failure = freshFailure(row);
   if (failure !== undefined) return { text: failure, tone: "text-red-300" };
   if (!sent) return undefined;
-  const { call } = sent;
-  if (call.kind === "out") return { text: "Sending…", tone: "text-neutral-400" };
-  if (call.kind === "dropped" || call.status === 504) return { text: "Sent, outcome unknown", tone: "text-amber-300" };
-  if (call.status === 202) return sent.moved ? undefined : { text: "Updating…", tone: "text-sky-300" };
-  const error = refused(call.status, call.json).message;
-  if (call.status === 503) return { text: `Not sent: ${error}`, tone: "text-amber-300" };
-  return { text: `Failed: ${error}`, tone: "text-red-300" };
+  if (started(sent)) return sent.moved ? undefined : { text: "Updating…", tone: "text-sky-300" };
+  if (sent.call.kind !== "out" && !sameVersions(row.update, sent.before)) return undefined;
+  return callSays(sent.call);
 }
 
 function send(rows: CliRow[], held: Held) {
   const out = rows.map(({ key, machine, update }) => ({
     key,
-    sent: { turn: ++turns, machine: machine.id, before: update, call: { kind: "out" }, seen: held[machine.id], moved: false, gone: false, away: false } satisfies Sent,
+    sent: { turn: ++turns, machine: machine.id, before: update, call: { kind: "out" }, sentOn: held[machine.id], moved: false, gone: false } satisfies Sent,
   }));
   change({ ...sents, ...Object.fromEntries(out.map(({ key, sent }) => [key, sent])) });
   for (const { key, sent } of out) {
-    const settle = (call: Call) => {
+    void outcomeOf(updateCli(sent.machine, sent.before.provider)).then((call) => {
       if (sents[key]?.turn === sent.turn) change({ ...sents, [key]: { ...sents[key], call } });
-    };
-    void updateCli(sent.machine, sent.before.provider).then(
-      ({ status, json }) => settle({ kind: "answered", status, json }),
-      () => settle({ kind: "dropped" }),
-    );
+    });
   }
 }
 

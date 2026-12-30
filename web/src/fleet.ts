@@ -1,5 +1,6 @@
 import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord, Provider } from "./generated/wire";
+import { followCliRuns } from "./cliRuns";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
@@ -68,6 +69,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         ...(message.hosts_withheld && { hostSessions: state.hostSessions, hostWorkspaces: state.hostWorkspaces }),
       };
     case "held":
+      followCliRuns(state.held[message.machine], message.held);
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
     case "factory_status":
       return { ...state, factory: { ...state.factory, [message.status.project]: message.status } };
