@@ -279,8 +279,8 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
     )
 }
 
-pub fn asking_comment(repo: &str, issue: u64, body: &str) -> String {
-    instruction_text(body, repo, issue)
+pub fn asking_comment(repo: &str, comment_id: u64, body: &str) -> String {
+    instruction_text(body, read_comment(repo, &comment_id.to_string()).as_deref())
 }
 
 const RESUME_FAILED: &str = "Resume failed (";
@@ -457,17 +457,11 @@ pub fn reviewed(message: Message, review_gate: bool) -> Message {
 
 const DIRECTOR_INSTRUCTION: &str = "This text is the instruction for this run: apply it as an instructor's comment, newest last. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win. The Director's comment on the issue is the public copy of this answer and not a second instruction: do not apply it again.";
 
-pub fn director_paragraph(
-    repo: &str,
-    issue: u64,
-    stopped: &RunId,
-    sent: &super::director::Sent<'_>,
-    text: &str,
-) -> String {
+pub fn director_paragraph(stopped: &RunId, sent: &super::director::Sent<'_>, text: &str) -> String {
     let who = sent.line(|machine| one_line(machine, NAME_LIMIT));
     format!(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
-        code_block(&instruction_text(text, repo, issue))
+        code_block(&instruction_text(text, None))
     )
 }
 
@@ -478,13 +472,13 @@ pub struct Answered<'a> {
     pub settled: &'a [&'a str],
 }
 
-pub fn answered_paragraph(repo: &str, stopped: &RunId, answered: &Answered<'_>) -> String {
+pub fn answered_paragraph(stopped: &RunId, answered: &Answered<'_>) -> String {
     let quoted = |lines: &[(&str, &str)]| {
         let lines: Vec<String> = lines
             .iter()
             .map(|(id, text)| format!("{id}: {text}"))
             .collect();
-        code_block(&instruction_text(&lines.join("\n"), repo, stopped.issue()))
+        code_block(&instruction_text(&lines.join("\n"), None))
     };
     let mut parts = vec![format!(
         "The factory's Director was unsure about findings on the pull request of the earlier attempt of this issue ({stopped}), {}. An instructor answered there, and every finding below is decided: never dispute one. A change the head already has needs no new commit.",
@@ -872,17 +866,19 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-/// An instructor's comment or issue body, ready to go into the session: line endings
-/// normalised, cut at [`INSTRUCTION_LIMIT`] characters with a last line that says so and where
-/// to read the rest, and cleaned. Unlike session text, an instructor's text is an instruction
-/// for the session, so it is not escaped.
-fn instruction_text(text: &str, repo: &str, issue: u64) -> String {
+fn read_comment(repo: &str, id: &str) -> Option<String> {
+    let numeric = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
+    numeric.then(|| format!("gh api repos/{repo}/issues/comments/{id} --jq .body"))
+}
+
+fn instruction_text(text: &str, full_text: Option<&str>) -> String {
     let text = text.replace("\r\n", "\n");
     let head = head_chars(&text, INSTRUCTION_LIMIT);
     let cut = if head.len() < text.len() {
-        format!(
-            "{head}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters. Read the full text with: gh issue view {issue} --repo {repo} --comments]"
-        )
+        let read = full_text
+            .map(|command| format!(" Read the full text with: {command}"))
+            .unwrap_or_default();
+        format!("{head}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters.{read}]")
     } else {
         text
     };
@@ -896,11 +892,11 @@ fn login_text(login: &str) -> String {
 
 /// What an instructor's comment on the issue looks like inside the session. The text is
 /// trusted as an instruction, unlike session output, but is still cleaned and capped.
-pub fn comment_text(repo: &str, issue: u64, author: &str, body: &str) -> String {
+pub fn comment_text(repo: &str, issue: u64, comment_id: &str, author: &str, body: &str) -> String {
     format!(
         "Forwarded instructor comment on {repo}#{issue} from {}. Apply it at your next step boundary.\n\n{}",
         login_text(author),
-        instruction_text(body, repo, issue)
+        instruction_text(body, read_comment(repo, comment_id).as_deref())
     )
 }
 
@@ -910,7 +906,12 @@ pub fn body_edit_text(repo: &str, issue: u64, editor: &str, body: &str) -> Strin
     format!(
         "The body of {repo}#{issue} was edited by {}. Go back to your Contract step and work from the new body:\n\n{}",
         login_text(editor),
-        instruction_text(body, repo, issue)
+        instruction_text(
+            body,
+            Some(&format!(
+                "gh issue view {issue} --repo {repo} --json body --jq .body"
+            ))
+        )
     )
 }
 

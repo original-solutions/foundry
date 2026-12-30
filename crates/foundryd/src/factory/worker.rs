@@ -524,6 +524,7 @@ pub struct DirectorRequest {
     pub title: String,
     pub issue_body: String,
     pub instructor_comments: Vec<DirectorComment>,
+    #[serde(default)]
     pub other_comments: Vec<DirectorComment>,
     pub pull_request: Option<DirectorPullRequest>,
     pub question: String,

@@ -776,6 +776,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                             messages::comment_text(
                                 ctx.repo(),
                                 issue,
+                                &comment.id,
                                 &comment.author,
                                 &comment.body,
                             ),

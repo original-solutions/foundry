@@ -404,7 +404,7 @@ pub fn first_message(
         .issue_comments(repo, issue)?
         .into_iter()
         .find(|comment| comment.id == id)
-        .map(|comment| messages::asking_comment(repo, issue, &comment.body));
+        .map(|comment| messages::asking_comment(repo, id, &comment.body));
     Ok(messages::resume_first(said.as_deref()))
 }
 
