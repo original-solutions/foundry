@@ -2056,6 +2056,116 @@ mod tests {
         }
     }
 
+    mod job_replies {
+        use std::fmt::Debug;
+
+        use super::*;
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        fn failed<T>(said: &str) -> Result<T, WorkerError> {
+            Err(WorkerError::Failed(said.to_owned()))
+        }
+
+        fn reads_only_a_2xx<T: Debug + PartialEq>(
+            read: fn(&Answer) -> Result<T, WorkerError>,
+            what: &str,
+            body: &str,
+        ) {
+            for status in [200, 299] {
+                assert!(read(&answer(status, body)).is_ok(), "{what}: {status}");
+            }
+            for status in [199, 300] {
+                assert_eq!(
+                    read(&answer(status, body)),
+                    failed(body),
+                    "{what}: {status}"
+                );
+            }
+            assert_eq!(
+                read(&answer(200, "not json")),
+                failed(&format!(
+                    "the machine's answer is not {what}: expected ident at line 1 column 2"
+                )),
+            );
+        }
+
+        #[test]
+        fn every_reader_decodes_a_2xx_alone_and_names_what_it_could_not_read() {
+            reads_only_a_2xx(arbiter_stop_read, "a ruling stop", r#"{"stop":"stopped"}"#);
+            reads_only_a_2xx(arbiter_state_read, "a ruling state", r#"{"state":"done"}"#);
+            reads_only_a_2xx(
+                council_state_read,
+                "a council review state",
+                r#"{"state":"running"}"#,
+            );
+            reads_only_a_2xx(
+                director_state_read,
+                "a director state",
+                r#"{"state":"running"}"#,
+            );
+            reads_only_a_2xx(
+                release_manager_state_read,
+                "a release manager state",
+                r#"{"state":"lost"}"#,
+            );
+            reads_only_a_2xx(review_state_read, "a review state", r#"{"state":"done"}"#);
+            reads_only_a_2xx(
+                file_read,
+                "a file read",
+                &format!(r#"{{"text":null,"head":"{HEAD}","status":[],"blobs":[],"texts":{{}}}}"#),
+            );
+        }
+
+        #[test]
+        fn an_acknowledgement_is_a_2xx_and_any_other_answer_says_why() {
+            for status in [200, 299] {
+                assert_eq!(accepted(&answer(status, "")), Ok(()), "{status}");
+            }
+            for status in [199, 300] {
+                assert_eq!(
+                    accepted(&answer(status, "")),
+                    failed(&format!("the machine answered {status}"))
+                );
+                assert_eq!(
+                    accepted(&answer(status, r#"{"error":"a session runs"}"#)),
+                    failed("a session runs"),
+                    "{status}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_refusal_is_never_decoded_even_when_its_body_would_read() {
+            let read = |status, body: &str| decoded::<u64>(&answer(status, body), "a count");
+            for status in [200, 299] {
+                assert_eq!(read(status, "7"), Ok(7), "{status}");
+            }
+            for status in [199, 300] {
+                assert_eq!(read(status, "7"), failed("7"), "{status}");
+                assert_eq!(
+                    read(status, ""),
+                    failed(&format!("the machine answered {status}"))
+                );
+            }
+        }
+
+        #[test]
+        fn a_success_that_does_not_read_names_what_was_asked_for() {
+            let read = |body: &str| decoded::<u64>(&answer(200, body), "a count");
+            assert_eq!(
+                read("not json"),
+                failed("the machine's answer is not a count: expected ident at line 1 column 2")
+            );
+            assert_eq!(
+                read(""),
+                failed(
+                    "the machine's answer is not a count: EOF while parsing a value at line 1 column 0"
+                )
+            );
+        }
+    }
+
     mod review_session {
         use super::*;
         use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
