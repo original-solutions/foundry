@@ -134,7 +134,10 @@ A pull request that adds a job and its name to `required_checks` also strands wo
 So the person who merges it does the second of these, and the first leaves less of it to do:
 
 - before the merge, let the factory runs in flight finish and the merge queue empty;
-- right after the merge, update the branch of every pull request that is still open from the default branch, or push to it. The new head runs the new workflow and gets the check.
+- right after the merge, see that every pull request that is still open gets a new head, which runs the new workflow and gets the check:
+  - with no factory run, or with a run waiting on its gate or CI: update its branch from the default branch, or push to it. The run gates the new head (`gate-session.md`, "Send-back", says what the move spends);
+  - with a run still building: nothing. The session's next push gets the check;
+  - with a run at `pr-open`: an instructor comments on the pull request and asks the session to merge the default branch. That starts a feedback round, which gates and reviews the new head. Updating the branch by hand is not enough: nothing gates a moved head at `pr-open` again, and the merge queue refuses a head that is not the one the gate passed.
 
 ### Foundry's own config
 
