@@ -2488,6 +2488,7 @@ mod tests {
         async_hidings: Arc<AtomicUsize>,
         grants: Mutex<Vec<Duration>>,
         drops: AtomicUsize,
+        peers: Mutex<BTreeSet<MachineId>>,
     }
 
     impl FakeHost {
@@ -2599,7 +2600,9 @@ mod tests {
             self.drops.fetch_add(1, Ordering::SeqCst);
         }
         fn online(&self) -> BTreeSet<MachineId> {
-            [me()].into_iter().collect()
+            let mut online = self.peers.lock().unwrap().clone();
+            online.insert(me());
+            online
         }
         fn bot(&self, owner: &str) -> Option<String> {
             self.bots.lock().unwrap().get(owner).cloned()
@@ -3182,6 +3185,7 @@ mod tests {
             async_hidings: Arc::default(),
             grants: Mutex::new(Vec::new()),
             drops: AtomicUsize::new(0),
+            peers: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -6894,6 +6898,50 @@ mod tests {
         leases.clear(project(1), &second.lease);
         assert!(leases.of(project(1)).is_none());
         assert!(leases.projects().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_handle_shows_how_long_each_listed_machine_has_been_offline() {
+        let (_dir, store) = open_store();
+        let gone = MachineId(uuid::Uuid::from_u128(0x90e));
+        let settings = SharedSettings {
+            machines: listed(&[me(), gone]).machines,
+            ..settings_with(&[(1, LOGIN)])
+        };
+        store.lock().unwrap().apply_settings(settings).unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let leases = Arc::new(Leases::default());
+        let service = Factory::new(store, me(), host.clone(), freshness, clock.clone())
+            .with_leases(leases.clone());
+        let running = tokio::spawn(service.serve());
+        let shows = |what: &'static str, spans: BTreeMap<MachineId, Duration>| {
+            let leases = leases.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    wait_for(what, || leases.unreachable() == spans);
+                })
+                .await
+                .unwrap();
+            }
+        };
+        shows(
+            "the first look counts from itself",
+            BTreeMap::from([(gone, Duration::ZERO)]),
+        )
+        .await;
+        let span = gate::MACHINE_GONE_AFTER;
+        clock.advance(span);
+        shows("the span grows", BTreeMap::from([(gone, span)])).await;
+        host.peers.lock().unwrap().insert(gone);
+        clock.advance(span);
+        shows("a machine back online leaves the handle", BTreeMap::new()).await;
+        running.abort();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

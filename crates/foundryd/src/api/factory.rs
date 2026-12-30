@@ -15363,20 +15363,31 @@ mod view_tests {
         }
 
         fn reviews(machine: &Served) {
+            reviews_as(machine, machine.me);
+        }
+
+        fn reviews_as(machine: &Served, owner: MachineId) {
             use foundry_proto::factory::MachineHeld;
             use foundry_proto::record::{AnyRecord, MachineSample, Record};
             let mut store = machine.store.lock().unwrap();
-            let version = store.own_next_version().unwrap();
+            let (version, held_version) = if owner == machine.me {
+                (
+                    store.own_next_version().unwrap(),
+                    store.own_next_factory_version().unwrap(),
+                )
+            } else {
+                (1, 1)
+            };
             let sample = AnyRecord::MachineSample(Record {
-                owner: machine.me,
+                owner,
                 version,
                 deleted: false,
                 body: MachineSample::fixture(),
             });
-            store.apply(&sample, machine.me).unwrap();
+            store.apply(&sample, owner).unwrap();
             let held = FactoryRecord {
-                owner: machine.me,
-                version: store.own_next_factory_version().unwrap(),
+                owner,
+                version: held_version,
                 body: FactoryBody::Held(MachineHeld {
                     logins: vec!["softfac-bot".into()],
                     skill: true,
@@ -15385,7 +15396,7 @@ mod view_tests {
                     ..Default::default()
                 }),
             };
-            store.apply_factory(&held, machine.me).unwrap();
+            store.apply_factory(&held, owner).unwrap();
         }
 
         async fn waiting() -> Vec<Served> {
@@ -15830,6 +15841,40 @@ mod view_tests {
                 "{posted:?}"
             );
             assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_blank_director_board_can_not_post_once_its_only_reader_has_been_gone_too_long() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed("")).await;
+            let served = &fleet[0];
+            unsure(served);
+            served.hub.set_director(Some(DIRECTOR));
+            let reader = MachineId::random();
+            reviews_as(served, reader);
+            {
+                let mut store = served.store.lock().unwrap();
+                store
+                    .note_factory_link(reader, foundry_proto::messages::REVIEW_SETTLES_SINCE)
+                    .unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: reader,
+                    name: "reader".into(),
+                    address: String::new(),
+                    key: Hex::default(),
+                });
+                store.apply_settings(settings).unwrap();
+            }
+            let gone = crate::factory::gate::MACHINE_GONE_AFTER;
+            let offline_for = |span| served.leases.found_unreachable([(reader, span)].into());
+            offline_for(gone - Duration::from_secs(1));
+            let (_, shown) = show(served).await;
+            assert!(shown["cannot_post"].is_null(), "{shown}");
+            offline_for(gone);
+            let (_, shown) = show(served).await;
+            let why = shown["cannot_post"].as_str().unwrap_or_default();
+            assert!(why.contains("REVIEW_SETTLES_SINCE"), "{shown}");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
