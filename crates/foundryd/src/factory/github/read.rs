@@ -3605,8 +3605,6 @@ fn comment_time(comment: &FeedbackPrComment) -> Option<&str> {
 /// The review states whose inline comments are read: every submitted one.
 const FEEDBACK_STATES: [&str; 4] = ["CHANGES_REQUESTED", "COMMENTED", "APPROVED", "DISMISSED"];
 
-/// The id of a review or comment as the decimal digits GitHub gave, or `None` when it is not a
-/// number.
 fn database_id(id: Option<&DatabaseId>) -> Option<u64> {
     match id? {
         // A JSON number is read only as a whole number JavaScript also holds exactly.

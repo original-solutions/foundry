@@ -3678,6 +3678,7 @@ mod a_run_relaunching {
                 n: 1,
                 branch: "fac/5-1".into(),
                 items: vec!["a".into()],
+                left: vec![],
                 message: "fix it".into(),
             },
         );
@@ -3786,6 +3787,7 @@ mod a_run_relaunching {
                 n: 1,
                 branch: "fac/5-1".into(),
                 items: vec!["a".into()],
+                left: vec![],
                 message: "fix it".into(),
             },
         );
@@ -22357,6 +22359,7 @@ mod which_step_acts {
                 n: 1,
                 branch: "fac/5-1".into(),
                 items: vec!["a".into()],
+                left: vec![],
                 message: "fix it".into(),
             },
         );
@@ -25591,6 +25594,7 @@ mod pass_routing_recovery {
                 n: 1,
                 branch: "fac/5-1".into(),
                 items: vec!["a".into()],
+                left: vec![],
                 message: "fix it".into(),
             },
         );
@@ -27280,6 +27284,7 @@ mod pr_open_cleanup_routing {
                 n: 1,
                 branch: format!("fac/{ISSUE}-1"),
                 items: vec!["a".into()],
+                left: vec![],
                 message: "fix it".into(),
             },
         );
@@ -28049,6 +28054,7 @@ mod feedback_relaunch_after_gate_send_back {
             n: 1,
             branch: "fac/5-1".into(),
             items: vec!["review:11".into()],
+            left: vec![],
             message: "Fix it".into(),
         });
         write(&Event::StateChanged {
@@ -28059,6 +28065,7 @@ mod feedback_relaunch_after_gate_send_back {
             n: 1,
             branch: "fac/5-1".into(),
             items: vec!["review:11".into()],
+            left: vec![],
             message: "Fix it".into(),
         });
         write(&Event::StepChanged {

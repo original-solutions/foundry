@@ -1188,6 +1188,7 @@ pub(super) struct Round {
     n: u32,
     branch: String,
     items: Vec<String>,
+    left: Vec<String>,
     /// The body of the first message.
     message: String,
     target: Option<Target>,
@@ -1225,7 +1226,7 @@ impl Round {
         else {
             return None;
         };
-        let (at, n, branch, items, message) = events
+        let (at, n, branch, items, left, message) = events
             .iter()
             .enumerate()
             .filter(|(_, event)| event.event == names::FEEDBACK_RELAUNCHING)
@@ -1235,8 +1236,9 @@ impl Round {
                         n,
                         branch,
                         items,
+                        left,
                         message,
-                    }) => Some((at, n, branch, items, message)),
+                    }) => Some((at, n, branch, items, left, message)),
                     _ => None,
                 },
             )
@@ -1245,6 +1247,7 @@ impl Round {
             n,
             branch,
             items,
+            left,
             message,
             ..Round::default()
         };
@@ -1419,8 +1422,9 @@ fn read_and_decide(
     }
     let since = second_before(since_ms);
     let pr_since = second_before(reached_ms);
+    let left_since = seen.feedback_left_since.unwrap_or(u64::MAX);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(reached_ms.max(clean_floor));
+    let floor = second_before(reached_ms.min(left_since).max(clean_floor));
     let read = due || log.found;
     let items = if read {
         match new_feedback(
@@ -1432,6 +1436,7 @@ fn read_and_decide(
             ReadWindow {
                 since: &since,
                 pr_since: &pr_since,
+                left_since: seen.feedback_left_since.map(second_before),
                 floor: &floor,
             },
         ) {
@@ -1541,7 +1546,7 @@ fn read_and_decide(
             .map(|item| to_message(ctx.repo(), issue, last.pr, item)),
     );
     ids.extend(items.iter().map(|item| item.id.clone()));
-    let first = messages::reviewed_feedback(
+    let (first, shown) = messages::reviewed_feedback(
         ctx.repo(),
         issue,
         ctx.acting_login(seen),
@@ -1551,10 +1556,15 @@ fn read_and_decide(
         BODY_PATH,
         ctx.config.review_gate,
     );
+    let mut left = ids.split_off(shown);
+    if !read {
+        left.extend(seen.feedback_left.iter().cloned());
+    }
     let round = Round {
         n,
         branch: pull.head_ref.clone(),
         items: ids,
+        left,
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };
@@ -1670,7 +1680,16 @@ const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
 struct ReadWindow<'a> {
     since: &'a str,
     pr_since: &'a str,
+    left_since: Option<String>,
     floor: &'a str,
+}
+
+impl<'a> ReadWindow<'a> {
+    fn from(&'a self, start: &'a str) -> &'a str {
+        self.left_since
+            .as_deref()
+            .map_or(start, |left_since| left_since.min(start))
+    }
 }
 
 pub(in crate::factory) fn waiting(events: &[RunEvent]) -> bool {
@@ -1721,16 +1740,29 @@ fn new_feedback(
     window: ReadWindow<'_>,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
-    let reviewed =
-        ctx.tracker()?
-            .pr_feedback(ctx.repo(), pr, window.pr_since, window.floor, instructors)?;
-    let activity =
-        ctx.tracker()?
-            .activity_since(ctx.repo(), run.issue(), window.since, instructors)?;
+    let reviewed = ctx.tracker()?.pr_feedback(
+        ctx.repo(),
+        pr,
+        window.from(window.pr_since),
+        window.floor,
+        instructors,
+    )?;
+    let activity = ctx.tracker()?.activity_since(
+        ctx.repo(),
+        run.issue(),
+        window.from(window.since),
+        instructors,
+    )?;
+    let wanted = |item: &Item, start: &str| {
+        window.left_since.is_none()
+            || item.created_at.as_str() > start
+            || seen.feedback_left.contains(&item.id)
+    };
     let review_gate_ids = review_gate_comment_ids(events);
     let from_pr = reviewed
         .into_iter()
-        .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id));
+        .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id))
+        .filter(|item| wanted(item, window.pr_since));
     let from_issue = activity
         .comments
         .into_iter()
@@ -1765,7 +1797,10 @@ fn new_feedback(
             inline_unread: 0,
         });
     let mut items: Vec<Item> = Vec::new();
-    for item in from_pr.chain(from_issue).chain(from_body) {
+    let from_issue = from_issue
+        .chain(from_body)
+        .filter(|item| wanted(item, window.since));
+    for item in from_pr.chain(from_issue) {
         if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
@@ -1824,6 +1859,7 @@ fn record_decision(ctx: &RunContext<'_>, run: &RunId, round: &Round) -> Result<(
             n: round.n,
             branch: round.branch.clone(),
             items: round.items.clone(),
+            left: round.left.clone(),
             message: round.message.clone(),
         },
         &Cause::new(CauseStep::Forward, "instructor-feedback"),
@@ -4759,6 +4795,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["resolve-conflicts".into()],
+                    left: vec![],
                     message: "earlier".into(),
                 },
             );
@@ -5121,6 +5158,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["review:11".into()],
+                    left: vec![],
                     message: "Please rename it.".into(),
                 },
             );
@@ -8161,6 +8199,7 @@ mod tests {
                         n: 1,
                         branch: BRANCH.into(),
                         items: vec!["review:11".into()],
+                        left: vec![],
                         message: "m".into(),
                     },
                 );
@@ -8648,6 +8687,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["issue-comment:42".into()],
+                    left: vec![],
                     message: "Feedback 1 of 1".into(),
                 },
             );
@@ -8966,6 +9006,7 @@ mod tests {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec!["review:11".into()],
+                left: vec![],
                 message: "m".into(),
             },
         );

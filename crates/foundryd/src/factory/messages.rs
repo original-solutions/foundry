@@ -601,10 +601,49 @@ pub fn directed_launch(
 
 const FEEDBACK_CUT_STEP: usize = 500;
 
-fn feedback_cut_note(first_missing: usize, total: usize) -> String {
-    format!(
-        "\n\n[The factory cut this feedback to fit its message. Everything from item {first_missing} of {total} on is missing. Say so in your reply.]"
-    )
+const FEEDBACK_CUT: &str = "The factory cut this feedback to fit its message.";
+
+fn feedback_that_follows(shown: usize, total: usize) -> Option<String> {
+    match total - shown {
+        0 => None,
+        1 => Some(format!("Item {total} follows in a later message.")),
+        _ => Some(format!(
+            "Items {} to {total} follow in a later message.",
+            shown + 1
+        )),
+    }
+}
+
+fn whole_items_that_fit(blocks: &[String], total: usize, room: usize) -> (String, usize) {
+    let longest_note =
+        format!("\n\n[{FEEDBACK_CUT} Items {total} to {total} follow in a later message.]");
+    let space = room.saturating_sub(longest_note.len());
+    let mut text = blocks[0].clone();
+    let mut shown = 0;
+    for block in &blocks[1..=total] {
+        if text.len() + 2 + block.len() > space {
+            break;
+        }
+        text.push_str("\n\n");
+        text.push_str(block);
+        shown += 1;
+    }
+    if shown > 0 {
+        if let Some(rest) = feedback_that_follows(shown, total) {
+            text.push_str(&format!("\n\n[{FEEDBACK_CUT} {rest}]"));
+        }
+        return (text, shown);
+    }
+    let mut note =
+        format!("\n\n[{FEEDBACK_CUT} The rest of item 1 is missing. Say so in your reply.");
+    if let Some(rest) = feedback_that_follows(1, total) {
+        note.push_str(&format!(" {rest}"));
+    }
+    note.push(']');
+    let first = blocks[..2].join("\n\n");
+    let kept = head_bytes(&first, room.saturating_sub(note.len()));
+    let lines = kept.rfind('\n').map_or(kept, |end| &kept[..end]);
+    (format!("{lines}{note}"), 1)
 }
 
 /// The first message of a feedback round on the pull request at `pr_url`, whose branch is
@@ -623,6 +662,7 @@ pub fn feedback(
     feedback_within(
         BODY_LIMIT, repo, issue, login, branch, pr_url, items, body_path,
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -635,13 +675,13 @@ pub fn reviewed_feedback(
     items: &[Feedback],
     body_path: &str,
     review_gate: bool,
-) -> Message {
+) -> (Message, usize) {
     let line = if review_gate {
         REVIEW_LINE.len() + 1
     } else {
         0
     };
-    let first = feedback_within(
+    let (first, shown) = feedback_within(
         BODY_LIMIT - line,
         repo,
         issue,
@@ -651,7 +691,7 @@ pub fn reviewed_feedback(
         items,
         body_path,
     );
-    reviewed(first, review_gate)
+    (reviewed(first, review_gate), shown)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -664,7 +704,7 @@ fn feedback_within(
     pr_url: &str,
     items: &[Feedback],
     body_path: &str,
-) -> Message {
+) -> (Message, usize) {
     let pr_url = &one_line(pr_url, NAME_LIMIT);
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
@@ -690,17 +730,12 @@ fn feedback_within(
         }
         text = feedback_text_at(pr_url, items, fits);
     }
+    let mut shown = items.len();
     if text.len() > room {
-        let total = items.len();
-        let longest_note = feedback_cut_note(total, total);
-        let kept = head_bytes(&text, room.saturating_sub(longest_note.len()));
-        let whole_items = kept
-            .rfind(FEEDBACK_ITEM_START)
-            .map_or(kept, |end| &kept[..end]);
-        let shown = whole_items.matches(FEEDBACK_ITEM_START).count();
-        text = format!("{whole_items}{}", feedback_cut_note(shown + 1, total));
+        (text, shown) = whole_items_that_fit(&feedback_blocks(pr_url, items, 0), shown, room);
     }
-    Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
+    let first = Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"));
+    (first, shown)
 }
 
 /// The first message of a session relaunched on the pull request at `pr_url`, whose branch is
@@ -1253,8 +1288,6 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
     }
 }
 
-const FEEDBACK_ITEM_START: &str = "\n\nFeedback ";
-
 /// The block of new feedback from instructors: fixed words, then each item numbered with
 /// author, kind, text and, for a review, each inline comment's path and line. GitHub text is
 /// cleaned and fenced so none of it can leave its place. Texts are cut together at
@@ -1267,6 +1300,10 @@ pub fn feedback_text(pr_url: &str, items: &[Feedback]) -> String {
 /// [`feedback_text`] with the texts cut together at `limit` characters.
 /// `pr_url` is already one line.
 fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
+    feedback_blocks(pr_url, items, limit).join("\n\n")
+}
+
+fn feedback_blocks(pr_url: &str, items: &[Feedback], limit: usize) -> Vec<String> {
     let mut left = limit;
     let mut cut = false;
     let mut budgeted = |raw: &str, read_with: Option<&String>| -> String {
@@ -1329,7 +1366,7 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
             "[The factory cut this feedback at {limit} characters.]"
         ));
     }
-    blocks.join("\n\n")
+    blocks
 }
 
 /// The comment the factory posts when the send of an edit of the issue body was refused.
@@ -3841,6 +3878,80 @@ mod tests {
             assert!(text.contains(&format!("\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n")));
             assert!(text.contains("\n\nFeedback 1 of 1000\n"));
             assert_eq!(follows_from(text, 1000), items_shown(text) + 1);
+        }
+
+        fn round_of(items: &[Feedback], review_gate: bool) -> (String, usize) {
+            let (message, shown) =
+                reviewed_feedback("o/r", 1, "rawphp", "b", URL, items, PATH, review_gate);
+            (body(&message).to_string(), shown)
+        }
+
+        #[test]
+        fn a_round_counts_the_items_its_message_shows() {
+            for review_gate in [false, true] {
+                let (mut all, mut cut) = (0, 0);
+                for made in [1, 2, 40, 200, 390, 900] {
+                    let items = vec![issue_comment(&"l".repeat(100), "x"); made];
+                    let (text, shown) = round_of(&items, review_gate);
+                    assert!(text.len() <= BODY_LIMIT, "{made}: {}", text.len());
+                    assert_eq!(shown, items_shown(&text), "{made}");
+                    if shown == made {
+                        all += 1;
+                        assert!(!text.contains("in a later message"), "{made}");
+                    } else {
+                        cut += 1;
+                    }
+                }
+                assert!(all > 0 && cut > 0, "{all} {cut}");
+            }
+        }
+
+        #[test]
+        fn the_last_item_alone_follows_in_words_for_one() {
+            let short = issue_comment(&"l".repeat(100), "x");
+            let (_, fitting) = round_of(&vec![short.clone(); 900], false);
+            let place = inline_comment(&"p".repeat(200), Some(1), "y");
+            let last = changes_requested("x", vec![place; 2]);
+            let mut seen = 0;
+            for others in fitting - 3..=fitting {
+                let mut items = vec![short.clone(); others];
+                items.push(last.clone());
+                let (text, shown) = round_of(&items, false);
+                if shown == others {
+                    seen += 1;
+                    assert!(
+                        text.ends_with(&format!(
+                            "\n\n[The factory cut this feedback to fit its message. Item {} follows in a later message.]",
+                            others + 1
+                        )),
+                        "{others}"
+                    );
+                }
+            }
+            assert!(seen > 0);
+        }
+
+        #[test]
+        fn an_item_too_long_for_any_message_is_sent_in_part_and_says_so() {
+            let place = inline_comment(&"p".repeat(200), Some(1), "y");
+            let huge = changes_requested("x", vec![place; 600]);
+            for (others, follows) in [
+                (0, ""),
+                (1, " Item 2 follows in a later message."),
+                (2, " Items 2 to 3 follow in a later message."),
+            ] {
+                let mut items = vec![huge.clone()];
+                items.extend(vec![issue_comment("tom", "short"); others]);
+                let (text, shown) = round_of(&items, false);
+                assert_eq!(shown, 1);
+                assert!(text.len() <= BODY_LIMIT, "{}", text.len());
+                assert!(text.len() > BODY_LIMIT - 1_000, "{}", text.len());
+                assert!(
+                    text.ends_with(&format!("\n\n[The factory cut this feedback to fit its message. The rest of item 1 is missing. Say so in your reply.{follows}]")),
+                    "{}",
+                    &text[text.len() - 300..]
+                );
+            }
         }
 
         #[test]

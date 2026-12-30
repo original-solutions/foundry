@@ -213,6 +213,8 @@ pub enum Event {
         n: u32,
         branch: String,
         items: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<String>,
         message: String,
     },
     FeedbackForwarding {
@@ -445,7 +447,7 @@ pub const FIELDS: [(&str, &[&str]); 34] = [
     (names::REGATE_RELAUNCHING, &["attempt", "branch", "message"]),
     (
         names::FEEDBACK_RELAUNCHING,
-        &["n", "branch", "items", "message"],
+        &["n", "branch", "items", "left", "message"],
     ),
     (
         names::FEEDBACK_FORWARDING,
@@ -975,6 +977,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_feedback_round_names_the_items_it_left_only_when_there_are_some() {
+        let older = json!({"n": 1, "branch": "b", "items": ["review:1"], "message": "m"});
+        let decided = |left: Vec<String>| Event::FeedbackRelaunching {
+            n: 1,
+            branch: "b".into(),
+            items: vec!["review:1".into()],
+            left,
+            message: "m".into(),
+        };
+        let read = Event::from_parts(names::FEEDBACK_RELAUNCHING, &older).unwrap();
+        assert_eq!(read, decided(vec![]));
+        assert_eq!(decided(vec![]).parts().1, older);
+        let left = decided(vec!["review:2".into()]);
+        assert_eq!(left.parts().1["left"], json!(["review:2"]));
+        assert_eq!(
+            Event::from_parts(names::FEEDBACK_RELAUNCHING, &left.parts().1).unwrap(),
+            left
+        );
+    }
+
     /// The names the round's reset and the workspace names are read by are the ones the
     /// ledger writes: a rename of either event fails here, not in a silent miscount.
     #[test]
@@ -983,6 +1006,7 @@ mod tests {
             n: 1,
             branch: "feat/pr-12".into(),
             items: vec![],
+            left: vec![],
             message: String::new(),
         };
         assert_eq!(relaunching.name(), names::FEEDBACK_RELAUNCHING);

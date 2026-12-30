@@ -415,6 +415,8 @@ pub struct Seen {
     pub resumed_from: Option<String>,
     /// The ids named by any `feedback_relaunching` or `feedback_forwarding` line: each is acted on at most once.
     pub feedback_sent: BTreeSet<String>,
+    pub feedback_left: Vec<String>,
+    pub feedback_left_since: Option<u64>,
     /// The number on the newest `feedback_relaunching` line, 0 before any: how many feedback relaunches the run has had.
     pub feedback_relaunches: u32,
     /// How many items the newest `feedback_relaunching` line names.
@@ -1662,6 +1664,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     n,
                     branch,
                     items,
+                    left,
                     message,
                 }) = decoded()
                 else {
@@ -1673,6 +1676,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     branch,
                     message,
                 });
+                let read_from = [seen.feedback_left_since, seen.pr_open_since];
+                seen.feedback_left_since = read_from
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .filter(|_| !left.is_empty());
+                seen.feedback_left = left;
                 seen.pr_open_since = None;
                 seen.pr_open_reached_ms = None;
                 seen.feedback_last_items = items.len();
@@ -6206,6 +6216,71 @@ mod tests {
                     "feedback_relaunching",
                     json!({"n": n, "branch": "t3code/abc", "items": items, "message": "Feedback 1 of 1"}),
                 )
+            }
+
+            mod that_leaves_items_out {
+                use super::*;
+
+                fn leaving(ms: u64, n: u32, left: &[&str]) -> Line {
+                    line(
+                        ms,
+                        "feedback_relaunching",
+                        json!({"n": n, "branch": "t3code/abc", "items": ["review:11"], "left": left, "message": "m"}),
+                    )
+                }
+
+                fn open_again(ms: u64) -> Vec<Line> {
+                    vec![
+                        moved(ms, "pr-open", "building"),
+                        line(
+                            ms + 1,
+                            "pr_opened",
+                            json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+                        ),
+                        passed(ms + 5),
+                        moved(ms + 6, "building", "pr-open"),
+                    ]
+                }
+
+                #[test]
+                fn keeps_their_ids_and_the_report_they_were_read_from() {
+                    let before = seen_of(&pass()).pr_open_since;
+                    assert!(before.is_some());
+                    let seen = seen_of(&plus(
+                        &pass(),
+                        vec![
+                            leaving(8, 1, &["review:9", "issue-comment:4"]),
+                            leaving(9, 1, &["review:9", "issue-comment:4"]),
+                        ],
+                    ));
+                    assert_eq!(seen.feedback_left, ["review:9", "issue-comment:4"]);
+                    assert_eq!(seen.feedback_left_since, before);
+                    assert!(!seen.feedback_sent.contains("review:9"));
+                }
+
+                #[test]
+                fn keeps_the_first_report_when_the_next_round_leaves_some_too() {
+                    let first = plus(&pass(), vec![leaving(8, 1, &["review:9", "review:10"])]);
+                    let second = plus(
+                        &plus(&first, open_again(20)),
+                        vec![leaving(40, 2, &["review:10"])],
+                    );
+                    let seen = seen_of(&second);
+                    assert_eq!(seen.feedback_left, ["review:10"]);
+                    assert_eq!(seen.feedback_left_since, seen_of(&pass()).pr_open_since);
+                }
+
+                #[test]
+                fn is_forgotten_once_a_round_leaves_none() {
+                    let first = plus(&pass(), vec![leaving(8, 1, &["review:9"])]);
+                    let second = plus(
+                        &plus(&first, open_again(20)),
+                        vec![deciding(40, 2, &["review:9"])],
+                    );
+                    let seen = seen_of(&second);
+                    assert!(seen.feedback_left.is_empty());
+                    assert_eq!(seen.feedback_left_since, None);
+                }
             }
 
             #[test]
