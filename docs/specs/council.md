@@ -159,6 +159,7 @@ STILL-OPEN: none | <id>, <id>, ...
 ```
 
 - `FINDING` lines are zero to 20. `new` asks for a new finding; `-` marks a finding with no single site. An id repeats a finding the seat still holds.
+- A site that is neither `-` nor `<path>:<positive whole number>` does not make the block malformed. The finding has no site, and its text becomes `<site as written, trimmed>: <text>`, cut as below. An empty site adds nothing to the text. The finding counts as any other does.
 - `STILL-OPEN` is required when the pull request has open findings from an earlier review, listing those the seat finds not fixed, or `none`.
 - Only an id that is open or closed on the pull request, or was given in turn 1 of this review, may appear. A closed id is read as an open one is: it stays in the verdict, the verdict is not ready, and the finding is open again once the review is saved, with what a `FINDING` line newly says of it kept as a finding of its own (CN5). Seats are shown open and settled findings only, so a seat meets a closed id in another finding's text.
 - A settled id on a `STILL-OPEN` line is left out and the rest of the line is read: a person closed that finding, and no seat opens it again. A `yes` whose `STILL-OPEN` names only settled ids is ready. A `no` that names nothing else has no finding, so it is no verdict.

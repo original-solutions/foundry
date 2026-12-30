@@ -185,34 +185,28 @@ fn finding(rest: &str) -> Result<Finding, NoVerdict> {
     } else {
         FindingId::Known(known_id(id).ok_or_else(|| malformed("a FINDING id is not new or c<n>"))?)
     };
-    let site = match site.trim() {
-        "-" => Site::None,
-        site => {
-            let (path, line) = site
-                .rsplit_once(':')
-                .ok_or_else(|| malformed("a FINDING site is not <path>:<line> or -"))?;
-            let line = Some(line)
-                .filter(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|line| line.parse::<u32>().ok())
-                .filter(|line| *line > 0)
-                .ok_or_else(|| malformed("a FINDING line is not a positive whole number"))?;
-            if path.is_empty() {
-                return Err(malformed("a FINDING site has no path"));
-            }
-            Site::At {
-                path: path.to_owned(),
-                line,
-            }
-        }
-    };
+    let site = site.trim();
     let text = text.trim();
     if text.is_empty() {
         return Err(malformed("a FINDING line has an empty text"));
     }
-    Ok(Finding {
-        id,
-        site,
-        text: cut(text),
+    let (site, text) = match (site, site_at(site)) {
+        ("-" | "", _) => (Site::None, cut(text)),
+        (_, Some(at)) => (at, cut(text)),
+        (unreadable, None) => (Site::None, cut(&format!("{unreadable}: {text}"))),
+    };
+    Ok(Finding { id, site, text })
+}
+
+fn site_at(site: &str) -> Option<Site> {
+    let (path, line) = site.rsplit_once(':')?;
+    if path.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line = line.parse().ok().filter(|line| *line > 0)?;
+    Some(Site::At {
+        path: path.to_owned(),
+        line,
     })
 }
 
@@ -325,7 +319,7 @@ pub fn parse(message: &str, ids: &Ids) -> Result<Verdict, NoVerdict> {
                     }
                     if !ids.allows(id) {
                         return Err(malformed(format!(
-                            "{id} is not an open or closed finding of this pull request, nor one turn 1 gave"
+                            "{id} is not an open id of this pull request, nor a closed one, nor one turn 1 gave"
                         )));
                     }
                 }
@@ -2661,16 +2655,6 @@ mod tests {
                 "FINDING:  | a.rs:3 | t",
                 "FINDING: next | a.rs:3 | t",
                 "FINDING: f1 | a.rs:3 | t",
-                "FINDING: new | a.rs | t",
-                "FINDING: new | a.rs:0 | t",
-                "FINDING: new | a.rs:-3 | t",
-                "FINDING: new | a.rs:+3 | t",
-                "FINDING: new | a.rs:x | t",
-                "FINDING: new | a.rs:1.5 | t",
-                "FINDING: new | a.rs: | t",
-                "FINDING: new | :3 | t",
-                "FINDING: new | a.rs:99999999999 | t",
-                "FINDING: new |  | t",
             ] {
                 let message = block(&["COUNCIL-READY: no", "WIN: high", "RISK: low", finding]);
                 malformed(&message, &ids);
@@ -2877,6 +2861,127 @@ mod tests {
             let message = block(&["COUNCIL-READY: no", "WIN: high", "RISK: low", &long]);
             let reason = malformed(&message, &no_earlier());
             assert!(reason.chars().count() <= 200, "{reason:?}");
+        }
+    }
+
+    mod unreadable_sites {
+        use super::*;
+
+        fn no_with(finding: &str) -> String {
+            block(&["COUNCIL-READY: no", "WIN: high", "RISK: low", finding])
+        }
+
+        fn only(message: &str, ids: &Ids) -> Finding {
+            let mut findings = parse(message, ids)
+                .unwrap_or_else(|why| panic!("{message:?} gave {why:?}"))
+                .findings;
+            assert_eq!(findings.len(), 1, "{message:?}");
+            findings.remove(0)
+        }
+
+        #[test]
+        fn a_site_that_cannot_be_read_goes_into_the_text_and_leaves_no_site() {
+            for site in [
+                "docs/feature-map/settings-director.md",
+                "docs/guide/settings.md:<line>",
+                "crates/foundryd/src/api/factory.rs:-",
+                "crates/foundryd/src/factory/messages.rs:~735",
+                "a.rs:10-20",
+                "a.rs:0",
+                ":3",
+                "a.rs:4294967296",
+                "a.rs:99999999999",
+                "a.rs",
+                "a.rs:-3",
+                "a.rs:+3",
+                "a.rs:x",
+                "a.rs:1.5",
+                "a.rs:",
+            ] {
+                let message = no_with(&format!("FINDING: new | {site} | the step is stale"));
+                assert_eq!(
+                    only(&message, &no_earlier()),
+                    found("new", &format!("{site}: the step is stale")),
+                );
+            }
+        }
+
+        #[test]
+        fn an_unreadable_site_is_trimmed_before_it_goes_into_the_text() {
+            let message = no_with("FINDING: new |   a.rs:~7   |   t  ");
+            assert_eq!(only(&message, &no_earlier()), found("new", "a.rs:~7: t"));
+        }
+
+        #[test]
+        fn an_empty_site_adds_nothing_to_the_text() {
+            for finding in ["FINDING: new |  | t", "FINDING: new |     | t"] {
+                assert_eq!(
+                    only(&no_with(finding), &no_earlier()),
+                    found("new", "t"),
+                    "{finding:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_site_that_can_be_read_leaves_the_text_as_it_was() {
+            assert_eq!(
+                only(&no_with("FINDING: new | - | t"), &no_earlier()),
+                found("new", "t")
+            );
+            for (written, path, line) in [
+                ("src/a b.rs:12", "src/a b.rs", 12),
+                ("a.rs:4294967295", "a.rs", u32::MAX),
+            ] {
+                let message = no_with(&format!("FINDING: new | {written} | t"));
+                assert_eq!(
+                    only(&message, &no_earlier()),
+                    Finding {
+                        site: Site::At {
+                            path: path.to_owned(),
+                            line,
+                        },
+                        ..found("new", "t")
+                    }
+                );
+            }
+        }
+
+        #[test]
+        fn the_site_and_the_text_together_are_cut_at_five_hundred_chars() {
+            let message = no_with(&format!("FINDING: new | é.rs | {}", "é".repeat(700)));
+            let text = only(&message, &no_earlier()).text;
+            assert_eq!(text, format!("é.rs: {}", "é".repeat(494)));
+            assert_eq!(text.chars().count(), TEXT_LIMIT);
+        }
+
+        #[test]
+        fn an_empty_text_or_a_bad_id_beside_an_unreadable_site_is_malformed() {
+            for (finding, why) in [
+                ("FINDING: new | a.rs |  ", "empty text"),
+                ("FINDING: new | a.rs:~7 | ", "empty text"),
+                ("FINDING: new |  |  ", "empty text"),
+                ("FINDING: new | a.rs", "three fields"),
+                ("FINDING: next | a.rs | t", "id is not new"),
+                ("FINDING: c9 | a.rs | t", "c9 is not an open id"),
+            ] {
+                let then_another = format!("{finding}\nFINDING: new | - | t");
+                let reason = malformed(&no_with(&then_another), &no_earlier());
+                assert!(reason.contains(why), "{finding:?} gave {reason:?}");
+            }
+        }
+
+        #[test]
+        fn a_yes_beside_a_finding_with_an_unreadable_site_is_not_ready() {
+            let message = block(&[
+                "COUNCIL-READY: yes",
+                "WIN: high",
+                "RISK: low",
+                "FINDING: new | a.rs | t",
+            ]);
+            let got = parse(&message, &no_earlier()).unwrap();
+            assert!(!got.ready);
+            assert_eq!(got.findings, vec![found("new", "a.rs: t")]);
         }
     }
 
@@ -3941,7 +4046,7 @@ mod tests {
             );
             assert_eq!(
                 why,
-                "c9 is not an open or closed finding of this pull request, nor one turn 1 gave"
+                "c9 is not an open id of this pull request, nor a closed one, nor one turn 1 gave"
             );
         }
     }
