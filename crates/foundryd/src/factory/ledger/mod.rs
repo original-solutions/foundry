@@ -876,6 +876,13 @@ pub(crate) mod testing {
                 },
                 r#"{"at":"2026-12-21T09:59:59Z"}"#.into(),
             ),
+            (
+                Event::FeedbackLeft {
+                    items: vec!["review:9".into()],
+                    since_ms: 1_791_108_796_123,
+                },
+                r#"{"items":["review:9"],"since_ms":1791108796123}"#.into(),
+            ),
             (step("review"), r#"{"step":"review"}"#.into()),
             (
                 Event::PrOpened {
@@ -1319,10 +1326,9 @@ mod tests {
             assert_eq!(read::runner_line(&held(&store, &id)[0]), line, "{name}");
             seen.insert(name);
         }
-        // Every one of the 34 event types has at least one exact line.
         let all: BTreeSet<String> = FIELDS.iter().map(|(name, _)| (*name).to_owned()).collect();
         assert_eq!(seen, all);
-        assert_eq!(seen.len(), 34);
+        assert_eq!(seen.len(), 35);
     }
 
     #[test]

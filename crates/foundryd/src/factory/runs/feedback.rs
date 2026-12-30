@@ -26,10 +26,7 @@
 //!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
 //!    when `feedback_seconds` have passed since it. A pass with no read due and no request pending
-//!    writes and reads nothing. A read that fails writes its step too. GitHub is asked
-//!    from one second before each start: the issue's comments from `pr_open_since`, the pull
-//!    request's from the gate's pass (review-gate posts its round between the two). Reviews are
-//!    paged back only to the newest clean read's event time less a minute. What the ledger names
+//!    writes and reads nothing. A read that fails writes its step too. What the ledger names
 //!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
 //!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
@@ -1093,14 +1090,17 @@ fn second_before(ms: u64) -> String {
     format!("{}Z", &text[..19])
 }
 
+const ISSUE_COMMENT_ID: &str = "issue-comment:";
+const ISSUE_BODY_ID: &str = "issue-body:";
+
 /// The id feedback on the issue carries, so that it cannot collide with a review's or a pull
 /// request comment's.
 fn issue_comment_feedback_id(id: &str) -> String {
-    format!("issue-comment:{id}")
+    format!("{ISSUE_COMMENT_ID}{id}")
 }
 
 fn issue_body_feedback_id(edited_at: &str) -> String {
-    format!("issue-body:{edited_at}")
+    format!("{ISSUE_BODY_ID}{edited_at}")
 }
 
 // ----- what the ledger says of the reads -----
@@ -1730,7 +1730,6 @@ fn is_review_gate_item(item: &Item) -> bool {
     }
 }
 
-/// New feedback (module doc, point 3), oldest first: issue from `since`, PR from `pr_since`.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1763,45 +1762,30 @@ fn new_feedback(
         .into_iter()
         .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id))
         .filter(|item| wanted(item, window.pr_since));
-    let from_issue = activity
-        .comments
-        .into_iter()
-        .filter(|comment| {
-            !seen.forwarded.contains(&comment.id)
-                && !seen.dropped.contains(&comment.id)
-                && !forward_may_have_typed(seen, &Outgoing::Comment(comment))
-        })
-        .map(|comment| Item {
-            id: issue_comment_feedback_id(&comment.id),
-            author: comment.author,
-            kind: ItemKind::IssueComment,
-            created_at: comment.created_at,
-            body: comment.body,
-            inline: vec![],
-            inline_unread: 0,
-        });
-    let from_body = activity
-        .body_edit
-        .into_iter()
-        .filter(|edit| {
-            !seen.body_edits.contains(&edit.edited_at)
-                && !forward_may_have_typed(seen, &Outgoing::Edit(edit))
-        })
-        .map(|edit| Item {
-            id: issue_body_feedback_id(&edit.edited_at),
-            author: edit.editor,
-            kind: ItemKind::IssueBody,
-            created_at: edit.edited_at,
-            body: edit.body,
-            inline: vec![],
-            inline_unread: 0,
-        });
+    let from_issue = activity.comments.into_iter().map(|comment| Item {
+        id: issue_comment_feedback_id(&comment.id),
+        author: comment.author,
+        kind: ItemKind::IssueComment,
+        created_at: comment.created_at,
+        body: comment.body,
+        inline: vec![],
+        inline_unread: 0,
+    });
+    let from_body = activity.body_edit.into_iter().map(|edit| Item {
+        id: issue_body_feedback_id(&edit.edited_at),
+        author: edit.editor,
+        kind: ItemKind::IssueBody,
+        created_at: edit.edited_at,
+        body: edit.body,
+        inline: vec![],
+        inline_unread: 0,
+    });
     let mut items: Vec<Item> = Vec::new();
     let from_issue = from_issue
         .chain(from_body)
         .filter(|item| wanted(item, window.since));
     for item in from_pr.chain(from_issue) {
-        if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
+        if !is_settled(seen, &item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
     }
@@ -1810,9 +1794,30 @@ fn new_feedback(
     Ok(items)
 }
 
-fn forward_may_have_typed(seen: &Seen, outgoing: &Outgoing<'_>) -> bool {
+pub(super) fn still_left(seen: &Seen) -> Vec<String> {
+    let mut left = seen.feedback_left.clone();
+    left.retain(|id| !is_settled(seen, id));
+    left
+}
+
+fn is_settled(seen: &Seen, id: &str) -> bool {
+    if seen.feedback_sent.contains(id) {
+        return true;
+    }
+    if let Some(comment) = id.strip_prefix(ISSUE_COMMENT_ID) {
+        return seen.forwarded.contains(comment)
+            || seen.dropped.contains(comment)
+            || forward_may_have_typed(seen, &Forward::Comment(comment.into()));
+    }
+    id.strip_prefix(ISSUE_BODY_ID).is_some_and(|edited_at| {
+        seen.body_edits.contains(edited_at)
+            || forward_may_have_typed(seen, &Forward::BodyEdit(edited_at.into()))
+    })
+}
+
+fn forward_may_have_typed(seen: &Seen, forward: &Forward) -> bool {
     seen.sends
-        .get(&outgoing.key())
+        .get(&forward.key())
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
@@ -3320,6 +3325,82 @@ mod tests {
                 let last = world.decisions().pop().unwrap();
                 assert_eq!(named(&last, "items"), ["resolve-conflicts"]);
                 assert_eq!(named(&last, "left"), left);
+            }
+
+            fn left_before_the_next_report() -> (World, Vec<String>) {
+                let mut world = World::reviewed();
+                let gated = world.seen().pass.unwrap().at_ms;
+                let made = |seconds: u64| at_ms(gated + seconds * 1_000);
+                world.set_feedback(
+                    (1..=u64::from(MADE))
+                        .map(|id| pr_comment(id, &made(5), "Rename this one, please."))
+                        .collect(),
+                );
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", &made(6), "and this"),
+                        issue_comment("42", &made(6), "and that"),
+                    ],
+                    body_edit: Some(edit(&made(7), "tom", "the new brief")),
+                    dropped: vec![],
+                });
+                world.round();
+                back_to_pr_open(&mut world);
+                world.wait(TEN_MINUTES);
+                let seen = world.seen();
+                for start in [seen.pr_open_since, seen.pr_open_reached_ms] {
+                    assert!(gated + 7_000 < start.unwrap() - 1_000);
+                }
+                let left = named(&world.decisions()[0], "left");
+                let edited = format!("issue-body:{}", made(7));
+                let last = ["issue-comment:41", "issue-comment:42", edited.as_str()];
+                assert!(left.len() > last.len());
+                assert_eq!(left[left.len() - last.len()..], last);
+                (world, left)
+            }
+
+            #[test]
+            fn is_followed_by_one_that_sends_what_was_left_from_before_the_new_report() {
+                let (world, left) = left_before_the_next_report();
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                let sent = named(&last, "items");
+                assert_eq!(sent.len(), shown(&last));
+                assert_eq!([sent, named(&last, "left")].concat(), left);
+            }
+
+            #[test]
+            fn has_what_it_left_sent_once_by_the_run_that_resumes_it() {
+                let world = World::reviewed();
+                let gated = world.seen().pass.unwrap().at_ms;
+                let old = at_ms(gated - 60_000);
+                let edited = format!("issue-body:{old}");
+                let left = ["pr-comment:2", "issue-comment:42", edited.as_str()];
+                world.rig.write(
+                    &world.run,
+                    Event::FeedbackLeft {
+                        items: left.map(str::to_owned).to_vec(),
+                        since_ms: gated - 120_000,
+                    },
+                );
+                world.set_feedback(vec![
+                    pr_comment(1, &old, "sent by the stuck run"),
+                    pr_comment(2, &old, "left by it"),
+                ]);
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", &old, "sent by the stuck run"),
+                        issue_comment("42", &old, "left by it"),
+                    ],
+                    body_edit: Some(edit(&old, "tom", "the new brief")),
+                    dropped: vec![],
+                });
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 1, .. }));
+                let from = second_before(gated - 120_000);
+                assert_eq!(world.reads(), reads(&from, &from));
+                let decision = &world.decisions()[0];
+                assert_eq!(named(decision, "items"), left);
+                assert_eq!(decision.get("left"), None);
             }
 
             #[test]

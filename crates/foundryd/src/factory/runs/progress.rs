@@ -1689,6 +1689,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.feedback_sent.extend(items);
                 seen.feedback_relaunches = seen.feedback_relaunches.max(n);
             }
+            names::FEEDBACK_LEFT => {
+                if let Some(Event::FeedbackLeft { items, since_ms }) = decoded() {
+                    seen.feedback_left = items;
+                    seen.feedback_left_since = Some(since_ms);
+                }
+            }
             names::FEEDBACK_FORWARDING => {
                 if let Some(Event::FeedbackForwarding { items, .. }) = decoded() {
                     seen.feedback_sent.extend(items);
@@ -6280,6 +6286,27 @@ mod tests {
                     let seen = seen_of(&second);
                     assert!(seen.feedback_left.is_empty());
                     assert_eq!(seen.feedback_left_since, None);
+                }
+
+                #[test]
+                fn is_restored_in_the_run_that_resumes_it_until_a_round_leaves_none() {
+                    let carried = line(
+                        1,
+                        "feedback_left",
+                        json!({"items": ["review:9", "issue-comment:4"], "since_ms": 1}),
+                    );
+                    let resumed = plus(&[carried], pass());
+                    let seen = seen_of(&resumed);
+                    assert_eq!(seen.feedback_left, ["review:9", "issue-comment:4"]);
+                    assert_eq!(seen.feedback_left_since, Some(1));
+
+                    let some = seen_of(&plus(&resumed, vec![leaving(8, 1, &["review:9"])]));
+                    assert_eq!(some.feedback_left, ["review:9"]);
+                    assert_eq!(some.feedback_left_since, Some(1));
+
+                    let none = seen_of(&plus(&resumed, vec![deciding(8, 1, &["review:9"])]));
+                    assert!(none.feedback_left.is_empty());
+                    assert_eq!(none.feedback_left_since, None);
                 }
             }
 

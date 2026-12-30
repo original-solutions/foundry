@@ -28441,6 +28441,119 @@ mod a_starting_ask {
         );
     }
 
+    mod feedback_a_stuck_run_left {
+        use super::*;
+        use crate::factory::runs::progress::read_progress;
+
+        const EDITED: &str = "2026-10-04T10:16:00Z";
+        const EDITED_LATER: &str = "2026-10-04T10:17:00Z";
+
+        fn stuck_with_left(rig: &Rig, left: &[&str], since: Vec<Event>) -> RunId {
+            let round = [
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+                Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: "fac/7-1".into(),
+                    items: vec!["pr-comment:1".into()],
+                    left: left.iter().map(|id| (*id).to_owned()).collect(),
+                    message: "Feedback 1 of 1".into(),
+                },
+                Event::StateChanged {
+                    from: State::PrOpen,
+                    to: State::Building,
+                },
+            ];
+            stuck_after_a_pull_request_with(rig, 7, round.into_iter().chain(since).collect())
+        }
+
+        fn resume(rig: &mut Rig, run: &RunId) -> Vec<RunEvent> {
+            ask_with(rig, run, None);
+            replacement_runs(rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(resumed());
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            rig.ledger.read(&next_run(run)).unwrap()
+        }
+
+        fn carried(events: &[RunEvent]) -> usize {
+            events
+                .iter()
+                .filter(|event| event.event == "feedback_left")
+                .count()
+        }
+
+        #[test]
+        fn is_carried_into_the_run_that_resumes_it_with_the_report_it_was_read_from() {
+            let mut rig = Rig::new();
+            let left = ["pr-comment:2", "review:3", "issue-comment:41"];
+            let run = stuck_with_left(&rig, &left, vec![]);
+            let before = read_progress(&rig.ledger.read(&run).unwrap());
+            assert!(before.feedback_left_since.is_some());
+            let events = resume(&mut rig, &run);
+            assert_eq!(carried(&events), 1);
+            let after = read_progress(&events);
+            assert_eq!(after.feedback_left, left);
+            assert_eq!(after.feedback_left_since, before.feedback_left_since);
+        }
+
+        #[test]
+        fn is_carried_without_what_reached_the_session_after_the_round() {
+            let mut rig = Rig::new();
+            let edited = format!("issue-body:{EDITED}");
+            let edited_later = format!("issue-body:{EDITED_LATER}");
+            let run = stuck_with_left(
+                &rig,
+                &[
+                    "pr-comment:2",
+                    "pr-comment:41",
+                    "issue-comment:41",
+                    "issue-comment:42",
+                    "issue-comment:43",
+                    &edited,
+                    &edited_later,
+                ],
+                vec![
+                    Event::CommentForwarded {
+                        comment_id: "41".into(),
+                    },
+                    Event::StepChanged {
+                        step: "comment-dropped 42".into(),
+                    },
+                    Event::StepChanged {
+                        step: format!("body-edit-forwarded {EDITED}"),
+                    },
+                    Event::FeedbackForwarding {
+                        n: 1,
+                        run_ordinal: Some(1),
+                        items: vec!["pr-comment:2".into()],
+                        message: "the block".into(),
+                    },
+                ],
+            );
+            let events = resume(&mut rig, &run);
+            assert_eq!(
+                read_progress(&events).feedback_left,
+                ["pr-comment:41", "issue-comment:43", edited_later.as_str()]
+            );
+        }
+
+        #[test]
+        fn writes_nothing_when_all_of_it_reached_the_session() {
+            let mut rig = Rig::new();
+            let run = stuck_with_left(
+                &rig,
+                &["issue-comment:41"],
+                vec![Event::CommentForwarded {
+                    comment_id: "41".into(),
+                }],
+            );
+            assert_eq!(carried(&resume(&mut rig, &run)), 0);
+        }
+    }
+
     mod codex_builds;
 
     mod whole_suite_elsewhere {
