@@ -5944,9 +5944,21 @@ mod raise_own_versions {
                 assert_eq!(store.apply(&record, owner).unwrap(), Applied::Stored);
             }
         }
+        let event = FactoryBody::RunEvent(RunEvent {
+            run: RunId::new("original-solutions/foundry", 2667, 1).unwrap(),
+            generation: 1,
+            ts: "2026-12-31T10:40:00.000Z".into(),
+            ms: 1_798_713_600_000,
+            event: "gate_failed".into(),
+            data: serde_json::json!({}),
+            cause: None,
+        });
+        store.write_own_factory(me, event).unwrap();
         store.raise_own_versions(2, 3).unwrap();
 
-        assert_eq!(store.own_left_below(me, 3, 4).unwrap(), (2, 0));
+        assert_eq!(store.own_left_below(me, 3, 4).unwrap(), (2, 1));
+        assert_eq!(store.own_left_below(me, 3, 3).unwrap(), (2, 0));
+        assert_eq!(store.own_left_below(me, 2, 4).unwrap(), (0, 1));
         assert_eq!(store.own_left_below(me, 2, 3).unwrap(), (0, 0));
         assert_eq!(
             store.own_left_below(MachineId::random(), 500, 700).unwrap(),
