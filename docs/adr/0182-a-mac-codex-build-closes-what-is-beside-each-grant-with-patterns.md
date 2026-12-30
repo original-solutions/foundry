@@ -21,12 +21,12 @@ Listing what is there at the start, as Linux does, was not settled.
 - When one granted name is the start of another, the class after it also holds `/`. Codex 0.180.0 turns `[!x]` into `[^x]`, which matches a `/`, and the pattern would close what is inside the shorter granted folder. This case was read in Codex's source and has not been run on a Mac.
 - A granted name with a letter that a pattern cannot carry stops the start with a reason. Leaving the pattern out would open what is beside the grant, and there is no way to write such a letter as itself.
 - The rule is applied where the profile's paths are made, so the machine's own check (AP6) runs the profile a build gets.
-- `NO_BUILD_ON_A_MAC` stays until the macOS lines of C10 say `passed`.
+- `NO_BUILD_ON_A_MAC` stays until the macOS lines of C10 say `passed` with this profile. The results from the profile before it do not count, so those lines were set back to `not run yet`.
 
 ## Consequences
 
 - A build on a Mac can list the names in `<foundry>`, `worktrees/`, `clones/` and `sessions/`, and not what is in them.
-- A UUID adds about four rules for each of its letters, 144 in all. How long a command takes to start with them is not measured.
+- A UUID adds about four rules for each of its letters, 144 in all. `build_works_in_folders_named_by_uuids` fails when a commit between such names takes 10 seconds or more. Nobody has run it yet.
 - The patterns rest on how Codex reads a class. A version that reads it in another way fails the contract tests of C10.
 - The Linux profile does not change.
 
