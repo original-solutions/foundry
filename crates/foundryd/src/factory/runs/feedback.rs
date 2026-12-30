@@ -4552,6 +4552,79 @@ mod tests {
         }
     }
 
+    mod the_round_a_review_is_carried_through {
+        use super::*;
+
+        const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn asked(world: World, why: Option<&str>) -> World {
+            world.rig.fake.set_tip(REPO, "main", TIP);
+            if let Some(why) = why {
+                world
+                    .rig
+                    .step(&world.run, &format!("queue-sent-back {SHA} {why}"));
+            }
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            world
+        }
+
+        fn records(world: &World) -> Vec<String> {
+            world.steps_of("resolve-conflicts-from")
+        }
+
+        #[test]
+        fn is_recorded_with_the_head_it_started_on_and_the_commit_it_merges_in() {
+            for why in [None, Some("conflict")] {
+                let world = asked(World::new(), why);
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(
+                    records(&world),
+                    [format!("resolve-conflicts-from 1 {SHA} {TIP}")],
+                    "{why:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn is_not_recorded_when_it_also_carries_feedback_or_failed_checks() {
+            let feedback = asked(World::reviewed(), None);
+            assert!(matches!(
+                feedback.go(),
+                FeedbackStep::Decided { items: 2, .. }
+            ));
+            let checks = asked(World::new(), Some("checks rust"));
+            assert!(matches!(
+                checks.go(),
+                FeedbackStep::Decided { items: 1, .. }
+            ));
+            let plain = World::reviewed();
+            plain.rig.fake.set_tip(REPO, "main", TIP);
+            assert!(matches!(plain.go(), FeedbackStep::Decided { items: 1, .. }));
+            for world in [feedback, checks, plain] {
+                assert_eq!(records(&world), Vec::<String>::new());
+            }
+        }
+
+        #[test]
+        fn waits_for_the_tip_to_be_read_and_is_decided_once() {
+            let world = asked(World::new(), None);
+            world.rig.fake.fail(Op::BranchTip, 1);
+            assert!(world.try_go().is_err());
+            assert!(world.decisions().is_empty());
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.decisions().len(), 1);
+            assert_eq!(records(&world).len(), 1);
+        }
+
+        #[test]
+        fn starts_without_the_record_when_the_base_branch_has_no_tip() {
+            let world = World::new();
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(records(&world), Vec::<String>::new());
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;

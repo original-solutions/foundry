@@ -4999,6 +4999,44 @@ mod tests {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+mod carried_reviews {
+    use super::*;
+
+    const REVIEWED: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+    const RESOLVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_round_and_the_carried_review_are_read_and_print_back() {
+        for text in [
+            format!("resolve-conflicts-from 1 {REVIEWED} {RESOLVED}"),
+            format!("review-carried 2 {REVIEWED} {RESOLVED}"),
+        ] {
+            let step = Step::parse(&text);
+            assert!(!matches!(step, Step::Unknown(_)), "{text}");
+            assert_eq!(step.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn one_that_is_cut_or_names_no_whole_commit_is_not_read() {
+        for name in ["resolve-conflicts-from", "review-carried"] {
+            for rest in [
+                String::new(),
+                format!(" 1 {REVIEWED}"),
+                format!(" 01 {REVIEWED} {RESOLVED}"),
+                format!(" 1 {REVIEWED} {}", &RESOLVED[..7]),
+                format!(" 1 {} {RESOLVED}", &REVIEWED[..7]),
+                format!(" 1 {REVIEWED} {RESOLVED} more"),
+            ] {
+                let text = format!("{name}{rest}");
+                assert_eq!(Step::parse(&text), Step::Unknown(text.clone()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_facts {
     use super::*;
     use crate::factory::ledger::OUTPUT_LIMIT;
