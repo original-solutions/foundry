@@ -127,6 +127,15 @@ Feedback rounds after `pr-open` gate their new head the same way.
 
 A pull request that renames or removes a required check changes `.github/`, so it is gated locally. After the local gate it still waits for the names in the default branch's `required_checks`, which it no longer produces, so it ends `checks-timed-out`. A change like that is merged by hand, with the workflow and the config change together, or keeps the old name until the config has moved. While `review_gate` is on, a local attempt does not wait for `required_checks`, so renaming a required check does not end `checks-timed-out`.
 
+### Adding a required check
+
+A pull request that adds a job and its name to `required_checks` also strands work, once it merges: the pull requests already open. Their heads were checked by the old workflow, so they never get the new check, and a re-run uses the old workflow again. Their runs read the new `required_checks` from the default branch. A run that waits on CI ends `checks-timed-out`, and the merge queue does not merge a pull request whose head lacks the check.
+
+So the person who merges it does the second of these, and the first leaves less of it to do:
+
+- before the merge, let the factory runs in flight finish and the merge queue empty;
+- right after the merge, update the branch of every pull request that is still open from the default branch, or push to it. The new head runs the new workflow and gets the check.
+
 ### Foundry's own config
 
 Before foundry sets the key, `check.yml` gains a job named `macos-check` on `macos-15`. It runs the factory gate's Rust commands on macOS: `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --workspace --locked` and `cargo test --workspace --doc --locked`. It ran on two runners, `macos-check (1)` and `macos-check (2)`, each taking half the tests. It now runs on one, because the free plan's five macOS runners are shared by every pull request: it runs clippy on the selected `foundryd` and `foundry-holder` targets and only the tests of code that behaves differently on macOS (the `macos-check` entry in `check.yml`'s header names them), and leaves the platform-neutral tests and the doc tests to Linux. It must not be named `macos`, because `release.yml` then had a job of that name (C6). That change touches `.github/`, so it is gated locally, and it lands before the config change below.
