@@ -6607,6 +6607,7 @@ mod council_seat {
                     provider: foundry_proto::factory::Provider::Claude,
                     project: ProjectId::random(),
                     lens: CouncilLens::Correctness,
+                    label: "correctness".into(),
                     model: model(),
                     effort: EFFORT.into(),
                 },
@@ -7202,10 +7203,11 @@ mod council_review_seats {
                         provider: foundry_proto::factory::Provider::Claude,
                         project,
                         lens,
+                        label: lens.as_str().into(),
                         model: model(),
                         effort: EFFORT.into(),
                     },
-                    Message::new(SEAT_LINE.into(), council::brief(lens)),
+                    Message::new(SEAT_LINE.into(), council::brief(lens, 3)),
                 )
                 .await
                 .unwrap_or_else(|error| panic!("the {lens:?} seat did not start: {error}"));
