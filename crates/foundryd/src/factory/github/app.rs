@@ -869,6 +869,56 @@ mod tests {
     }
 
     #[test]
+    fn a_ruling_with_no_director_posts_as_the_app_and_not_as_the_login() {
+        let wall = Wall::at(NOW);
+        let secrets = holding(&["original-solutions"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let minter = Arc::new(minter(secrets.clone(), Arc::new(github(&wall)), &wall));
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets,
+            Arc::new(crate::clock::FakeClock::new()),
+            minter,
+        );
+        let logins = ["softfac-bot".to_owned()];
+        let poster = trackers.arbiter_posting("", "original-solutions/foundry", &logins)().unwrap();
+        assert_eq!(poster.login, "original-solutions-foundry[bot]");
+        assert!(poster.token.starts_with("ghs_11_"));
+        let poster = trackers.arbiter_posting("", "acme/thing", &logins)().unwrap();
+        assert_eq!(poster.login, "softfac-bot");
+        assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+    }
+
+    #[test]
+    fn a_ruling_with_no_director_waits_for_the_app_and_never_posts_as_the_login() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+            "GET /app" => ok(200, SLUG),
+            PAGE_ONE => ok(200, INSTALLATIONS),
+            MINT_11 => ok(502, "{}"),
+            other => panic!("unexpected call {other}"),
+        }));
+        let secrets = holding(&["original-solutions"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            Arc::new(minter(secrets, github, &wall)),
+        );
+        let posting =
+            trackers.arbiter_posting("", "original-solutions/foundry", &["softfac-bot".into()]);
+        for _ in 0..2 {
+            assert!(matches!(
+                posting(),
+                Err(crate::factory::github::NoPoster::Later(_))
+            ));
+        }
+    }
+
+    #[test]
     fn while_the_apps_mints_back_off_a_repo_it_does_not_reach_posts_as_the_login() {
         let wall = Wall::at(NOW);
         let wall_now = wall.clone();

@@ -123,6 +123,8 @@ A project can [merge through a queue](factory.md#merge-through-a-queue). In **Re
 - `Waits for you: ` and what a person must decide, such as `The queue sent it back twice, the last time because it conflicted with main.` **Add to queue** asks the same, and lists what your press lets through.
 - `Not in the queue: ` and what it waits for. Some reasons clear by themselves, such as `the required check lint has not finished`. Others need you to act on GitHub, such as `a review requests changes`: Foundry never dismisses a review.
 
+When the pull request conflicts with its base, a card that reads `Ready. Add it to the queue to merge it.`, `Waits for you` or `Not in the queue` also has **Resolve conflicts**, which asks the run's session to resolve them, as it does on a card with no queue.
+
 The cards of a queue stand in its order: the ones being tested, the ones that wait, the ones that wait for you, then the rest.
 
 The peek shows the same line and buttons. For a pull request in the queue it also has **Take out of the queue**, which puts the label `queue:out` on the pull request. It stays out, whichever machine coordinates, until a person presses **Add to queue**.

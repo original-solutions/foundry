@@ -284,7 +284,7 @@ Two seats noted that with three places the Release Manager is asked only when fi
 The plan for why runs get stuck was settled with the council on the same day. Its spec, `stuck-runs.md`, is #2228. What each takes from the other:
 
 - Its Director rules `wrong` more often, when all that is left of a finding is not owed. Since #2577 the queue does not hold a ruling for a person.
-- Its **Continue** posts a person's decision under the Director login, with a mark. The queue does not read it.
+- Its **Continue** posts a person's decision under the Director login or, when that is blank, through the project's own GitHub connection ([arbiter.md](arbiter.md), A12), with a mark. The queue does not read it.
 - It lets an issue back in only by an instructor's edit of the body, and since #2577 such an edit does not hold the pull request.
 - Its automatic retry is a new run on the same pull request. Q11 counts across them.
 - Its shadow trial decides the reviewer, not automatic merging.
