@@ -3039,7 +3039,7 @@ pub(crate) fn kept_from(provider: Provider) -> Vec<String> {
             .chain(claude::KEY_RIVALS)
             .chain(claude::AGENTS)
             .collect(),
-        Provider::Codex => codex::REMOVED.to_vec(),
+        Provider::Codex => codex::kept_from_a_build(),
         Provider::Antigravity => antigravity::kept_from_a_seat(),
         Provider::Grok => return grok::kept(true).into_iter().collect(),
         Provider::Unknown => Vec::new(),
@@ -3887,8 +3887,9 @@ mod names_an_update_drops {
     }
 
     #[test]
-    fn are_the_names_a_codex_session_drops() {
-        let launch = codex::Launch {
+    fn are_the_names_a_codex_build_drops_and_hold_every_one_a_session_does() {
+        let update = dropped_by_an_update(Provider::Codex);
+        let mut launch = codex::Launch {
             id: SessionId::random(),
             model: "gpt".into(),
             conversation: None,
@@ -3901,12 +3902,11 @@ mod names_an_update_drops {
                 key: None,
             },
             start_in: None,
-            build: false,
+            build: true,
         };
-        assert_eq!(
-            dropped_by(&launch.argv(&cli())),
-            dropped_by_an_update(Provider::Codex)
-        );
+        assert_eq!(dropped_by(&launch.argv(&cli())), update);
+        launch.build = false;
+        assert!(dropped_by(&launch.argv(&cli())).is_subset(&update));
     }
 
     #[test]

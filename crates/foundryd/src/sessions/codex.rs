@@ -72,6 +72,10 @@ pub struct Account {
     pub key: Option<Key>,
 }
 
+pub(super) fn kept_from_a_build() -> Vec<&'static str> {
+    REMOVED.into_iter().chain(claude::AGENTS).collect()
+}
+
 pub(super) struct Launch {
     pub(super) id: SessionId,
     pub(super) model: String,
@@ -100,10 +104,11 @@ impl Launch {
         if let Some(first) = &self.first {
             argv.extend(["--".into(), first.clone()]);
         }
-        let mut removed = REMOVED.to_vec();
-        if self.build {
-            removed.extend(claude::AGENTS);
-        }
+        let removed = if self.build {
+            kept_from_a_build()
+        } else {
+            REMOVED.to_vec()
+        };
         claude::without(&removed, argv)
     }
 
