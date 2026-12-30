@@ -191,6 +191,14 @@ impl Worker for Watched {
             .pop_front()
             .unwrap_or(made)
     }
+    fn merge_base(
+        &self,
+        w: WorkspaceId,
+        base: &str,
+    ) -> Result<crate::workspaces::BaseMerge, WorkerError> {
+        self.note("merge_base");
+        self.inner.merge_base(w, base)
+    }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");
         self.inner.send(s, m, o)
@@ -29859,6 +29867,66 @@ mod a_starting_ask {
             ended_turn(&mut rig, SessionState::Idle, 1);
             assert_the_conflict(&sends_to(&rig, replacement()), &[1, 1]);
             assert!(!gated(&rig, &next_run(&run)));
+        }
+
+        mod base_merge {
+            use super::*;
+            use crate::workspaces::BaseMerge;
+
+            #[test]
+            fn a_carried_conflict_is_sent_after_the_merge_in_the_new_runs_worktree() {
+                let mut rig = Rig::new();
+                let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+                passes(&mut rig);
+                assert_eq!(rig.worker.inner.base_merges(), vec![]);
+                rig.worker.inner.on_merge_base(Ok(BaseMerge::InProgress {
+                    paths: vec!["src/lib.rs".into()],
+                }));
+                rig.worker.inner.on_send(Ok(2));
+                ended_turn(&mut rig, SessionState::Idle, 1);
+                let merges = rig.worker.inner.base_merges();
+                assert_eq!(merges.len(), 1, "{merges:?}");
+                let worktree = crate::factory::runs::progress::read_progress(
+                    &rig.ledger.read(&next_run(&run)).unwrap(),
+                )
+                .worktree
+                .unwrap();
+                assert_eq!(
+                    (merges[0].1.to_string(), merges[0].2.as_str()),
+                    (worktree, "main")
+                );
+                let sent = sends_to(&rig, replacement());
+                assert_the_conflict(&sent, &[1]);
+                let body = sent[0].0.body.clone().unwrap();
+                assert!(
+                    body.contains("The factory has already started merging origin/main"),
+                    "{body}"
+                );
+                assert!(body.ends_with("\n  src/lib.rs"), "{body}");
+            }
+
+            #[test]
+            fn a_carried_conflict_in_a_closed_folder_ends_the_new_run_stuck_naming_the_file() {
+                let mut rig = Rig::new();
+                let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+                passes(&mut rig);
+                rig.worker.inner.on_merge_base(Ok(BaseMerge::Closed {
+                    paths: vec![".agents/skills/release/SKILL.md".into()],
+                }));
+                ended_turn(&mut rig, SessionState::Idle, 1);
+                assert_eq!(sends_to(&rig, replacement()), []);
+                let seen = crate::factory::runs::progress::read_progress(
+                    &rig.ledger.read(&next_run(&run)).unwrap(),
+                );
+                assert_eq!(
+                    crate::factory::runs::recorded_code(&seen),
+                    Some(StuckCode::SessionStuck)
+                );
+                assert!(
+                    format!("{:?}", rig.ledger.read(&next_run(&run)).unwrap())
+                        .contains("skills/release/SKILL.md")
+                );
+            }
         }
 
         #[test]

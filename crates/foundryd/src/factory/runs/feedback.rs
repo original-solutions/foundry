@@ -5168,6 +5168,94 @@ mod tests {
         }
     }
 
+    mod base_merge {
+        use super::*;
+        use crate::workspaces::BaseMerge;
+
+        const CLOSED: &str = ".agents/skills/release/SKILL.md";
+
+        fn decided_on(base: &str) -> World {
+            let mut world = World::new();
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, BRANCH, base));
+            assert_eq!(
+                ask_to_resolve_conflicts(
+                    &world.rig.ledger,
+                    world.rig.guard.as_ref(),
+                    &world.run,
+                    CauseStep::Operator,
+                )
+                .unwrap(),
+                ConflictsAsk::Recorded
+            );
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            assert_eq!(world.rig.worker.base_merges(), vec![]);
+            world.rig.view = round_view();
+            world
+        }
+
+        #[test]
+        fn a_round_asked_to_merge_the_base_starts_after_the_merge_in_its_worktree() {
+            let mut world = decided_on("release-7");
+            world.rig.worker.on_merge_base(Ok(BaseMerge::InProgress {
+                paths: vec!["src/lib.rs".into()],
+            }));
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Started {
+                    round: 1,
+                    session: round_session()
+                }
+            );
+            let merges = world.rig.worker.base_merges();
+            assert_eq!(merges.len(), 1, "{merges:?}");
+            assert_eq!((merges[0].1, merges[0].2.as_str()), (fresh(), "release-7"));
+            let started = world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .position(|call| matches!(call, Call::StartSession { .. }))
+                .unwrap();
+            assert!(merges[0].0 <= started, "{merges:?} {started}");
+            let Call::StartSession { first, .. } = world.starts().remove(0) else {
+                unreachable!()
+            };
+            let first = first.body.unwrap();
+            assert!(
+                first.contains("The factory has already started merging origin/release-7"),
+                "{first}"
+            );
+            assert!(first.ends_with("\n  src/lib.rs"), "{first}");
+        }
+
+        #[test]
+        fn a_round_whose_merge_conflicts_in_a_closed_folder_is_stuck_naming_the_file() {
+            let mut world = decided_on("release-7");
+            world.rig.worker.on_merge_base(Ok(BaseMerge::Closed {
+                paths: vec![CLOSED.into()],
+            }));
+            let FeedbackStep::Stuck { reason } = world.go() else {
+                panic!("the round is stuck")
+            };
+            assert!(reason.contains(CLOSED), "{reason}");
+            assert!(reason.contains("release-7"), "{reason}");
+            assert_eq!(world.starts().len(), 0);
+        }
+
+        #[test]
+        fn a_round_that_answers_a_review_merges_nothing() {
+            let mut world = World::reviewed();
+            world.round();
+            assert_eq!(world.rig.worker.base_merges(), vec![]);
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;
