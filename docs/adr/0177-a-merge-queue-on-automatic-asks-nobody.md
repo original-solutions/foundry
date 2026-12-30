@@ -24,7 +24,9 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 ## Consequences
 
 - A pull request that changes `.github/`, `.dw/` or an agent's rules can merge before a person has looked at it. What is left is the review that scored the diff and the required checks. A project that wants a person before each merge uses `press`.
-- A comment written in the seconds before the send, or one the coordinator cannot read, does not stop that merge.
+- An instructor's comment stops a merge only once it has been read. Comments are read once every `feedback_seconds`, 10 minutes by default, and the queue does not read them for the send. One written since the last read, or one the coordinator cannot read, does not stop that merge. Reading them for the send was refused, because the queue would again read what instructors wrote. Taking the pull request out of the queue, or a review that requests changes, is the sure way to stop it.
+- A comment that was read is not lost when a later read fails. It keeps the pull request out until its round is decided or a read finds nothing.
+- A comment on the pull request, or a review that only comments, written before the gate and the review passed starts no round. The feedback step reads the pull request from that pass on, and the issue from the report. This is intended: what was written before the head was gated does not hold it.
 - A Director's `wrong` ruling can merge with nobody having read it.
 - The queue makes fewer calls to GitHub on each pass: no timeline, no comments with their edits, and no comparison for the protected paths.
 
@@ -32,5 +34,6 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 
 - `crates/foundryd/src/factory/queue/entry.rs`: `judge`, `may_join`, `Facts`, `Hold`, `Press`
 - `crates/foundryd/src/factory/queue/drive.rs`: `judge`
+- `crates/foundryd/src/factory/runs/feedback.rs`: `waiting`, `feedback_window`
 - `crates/foundryd/src/factory/council.rs`: `changes_condition`
 - `web/src/flow/QueueActions.tsx`: `personLine`, `besidePress`
