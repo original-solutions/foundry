@@ -978,6 +978,13 @@ impl StoreView {
 
     #[cfg(test)]
     #[cfg(not(macos_check))]
+    pub fn holding(mut self, machine: MachineId, held: MachineHeld) -> Self {
+        self.held.insert(machine, held);
+        self
+    }
+
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub fn not_heard_speaking(mut self, machine: MachineId) -> Self {
         self.protocols.remove(&machine);
         self
@@ -1047,28 +1054,25 @@ impl StoreView {
                 builder.view.turns.insert(session.body.id, turn);
             }
         }
-        let mut helds = store.helds().inspect_err(|error| {
-            tracing::warn!("factory: reading what the machines hold failed: {error}");
-        })?;
-        for machine in machines {
-            if let Some(held) = helds.remove(&machine) {
-                builder.view.held.insert(machine, held);
-            }
-        }
-        builder.view.accounts = store.accounts().inspect_err(|error| {
-            tracing::warn!("factory: reading the AI accounts of the machines failed: {error}");
-        })?;
-        let links = store.last_links();
-        let whole = links.is_ok();
-        builder.view.protocols = links.unwrap_or_else(|error| {
-            tracing::warn!(
-                "factory: reading the protocols of the links failed, so no machine is known to \
-                 speak a protocol a review needs: {error}"
-            );
-            BTreeMap::new()
-        });
-        builder.view.protocols.insert(me, PROTOCOL);
+        let whole = builder.read_holdings(store, me, machines)?;
         Ok((builder.build(), whole))
+    }
+
+    pub fn read_placing(
+        store: &Store,
+        me: MachineId,
+        online: BTreeSet<MachineId>,
+        unreachable: BTreeMap<MachineId, Duration>,
+    ) -> Result<StoreView, StoreError> {
+        let mut builder = StoreView::builder();
+        builder.view.online = online;
+        builder.view.unreachable = unreachable;
+        let machines: BTreeSet<MachineId> = store.versions()?.into_keys().collect();
+        for &machine in &machines {
+            builder.view.samples.extend(store.machine_sample(machine)?);
+        }
+        builder.read_holdings(store, me, machines)?;
+        Ok(builder.build())
     }
 
     pub fn read_kept(
@@ -1333,6 +1337,36 @@ pub struct FleetViewBuilder {
 }
 
 impl FleetViewBuilder {
+    fn read_holdings(
+        &mut self,
+        store: &Store,
+        me: MachineId,
+        machines: BTreeSet<MachineId>,
+    ) -> Result<bool, StoreError> {
+        let mut helds = store.helds().inspect_err(|error| {
+            tracing::warn!("factory: reading what the machines hold failed: {error}");
+        })?;
+        for machine in machines {
+            if let Some(held) = helds.remove(&machine) {
+                self.view.held.insert(machine, held);
+            }
+        }
+        self.view.accounts = store.accounts().inspect_err(|error| {
+            tracing::warn!("factory: reading the AI accounts of the machines failed: {error}");
+        })?;
+        let links = store.last_links();
+        let whole = links.is_ok();
+        self.view.protocols = links.unwrap_or_else(|error| {
+            tracing::warn!(
+                "factory: reading the protocols of the links failed, so no machine is known to \
+                 speak a protocol a review needs: {error}"
+            );
+            BTreeMap::new()
+        });
+        self.view.protocols.insert(me, PROTOCOL);
+        Ok(whole)
+    }
+
     /// Adds a workspace record, archived or not.
     pub fn workspace(mut self, record: Record<Workspace>) -> Self {
         self.view.workspaces.push(record);
@@ -3363,6 +3397,52 @@ mod tests {
             view.workspace_named(project(1), "run").unwrap().body.id,
             made
         );
+    }
+
+    #[test]
+    fn a_view_read_for_placing_knows_the_machines_as_a_whole_read_does_and_no_session() {
+        use foundry_proto::record::MachineSample;
+        let (_dir, mut store) = open();
+        let (a, b) = (machine(1), machine(2));
+        let work = workspace_record(a, WorkspaceId(id(10)), "run");
+        store.apply(&AnyRecord::Workspace(work), a).unwrap();
+        for owner in [a, b] {
+            let sample = Record {
+                owner,
+                version: 7,
+                deleted: false,
+                body: MachineSample::fixture(),
+            };
+            store
+                .apply(&AnyRecord::MachineSample(sample), owner)
+                .unwrap();
+            let held = FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::Held(MachineHeld::default()),
+            };
+            store.apply_factory(&held, owner).unwrap();
+        }
+        store.note_factory_link(a, PROTOCOL).unwrap();
+        let away = BTreeMap::from([(b, Duration::from_secs(9))]);
+        let whole = StoreView::read(&store, machine(0), BTreeSet::from([a]), away.clone()).unwrap();
+        let placing =
+            StoreView::read_placing(&store, machine(0), BTreeSet::from([a]), away).unwrap();
+        assert_eq!(whole.workspaces.len(), 1);
+        assert!(placing.workspaces.is_empty());
+        let owners = |view: &StoreView| {
+            view.samples
+                .iter()
+                .map(|sample| sample.owner)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(owners(&placing), BTreeSet::from([a, b]));
+        assert_eq!(owners(&placing), owners(&whole));
+        assert_eq!(placing.held.len(), 2);
+        assert_eq!(placing.held, whole.held);
+        assert_eq!(placing.protocols, whole.protocols);
+        assert_eq!(placing.online, whole.online);
+        assert_eq!(placing.unreachable, whole.unreachable);
     }
 
     #[test]

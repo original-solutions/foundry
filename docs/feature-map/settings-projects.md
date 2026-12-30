@@ -19,7 +19,7 @@ Source: web/src/SettingsProjects.tsx, web/src/Projects.tsx, web/src/projectApi.t
 - **Stale edit**: a value saved elsewhere while you edit it is marked `(changed elsewhere since you edited it)` and the save button reads `Look again`.
 - **More**: button `More for <project>` opens a dialog with `Rename <project>` and `Remove <project>`. Rename shows textbox `Name for <project>` with `Save` and `Cancel`; a name in use reads `a project named "<name>" already exists`. Remove is replaced by `Cancel` and `Remove from every machine`. Both are sent at once. Remove is refused while a live workspace of the project exists.
 - **Runs**: under the table, the project's runs; `No status yet.` before the factory reports.
-- **Director login**: textbox `Director login for <project>`. A save reads the instructors in `.dw/config.yml` from GitHub.
+- **Director login**: textbox `Director login for <project>`. Blank, the Director's rulings post through the project's own GitHub connection. A save reads the instructors in `.dw/config.yml` from GitHub.
 - **Allowed machines**: line `Any machine` or the chosen names, and group `Allowed machines for <project>` with a checkbox per machine (see [flow](flow.md) for an issue no allowed machine can take).
 - **Vims**: only for a GitHub repo. Switch `Overflow to Vims for <project>`, textboxes `Vims template for <project>` and `Vims gate template for <project>`, and a read-only `Vims login`.
 - **Merge queue**: heading `Merge queue`, combobox `Merge queue for <project>` (`Off`, `When I press`, `Automatic`) and switch `Release Manager orders the queue for <project>`. The last two options are disabled beside `Waits for <machines> to update.` or `The queue cannot run: <reason>.` `Automatic` adds `Still waits for a person: …`.

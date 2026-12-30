@@ -122,8 +122,9 @@ pub const REVIEW_SETTLES_SINCE: u16 = 73;
 pub const CODEX_SEATS_OPEN_SINCE: u16 = 74;
 pub const CLI_UPDATE_SINCE: u16 = 75;
 pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
-pub const PROJECT_MODEL_SINCE: u16 = 77;
-pub const PROJECT_DEFAULTS_SINCE: u16 = 78;
+pub const RULING_UNNAMED_SINCE: u16 = 77;
+pub const PROJECT_MODEL_SINCE: u16 = 78;
+pub const PROJECT_DEFAULTS_SINCE: u16 = 79;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2377,12 +2378,23 @@ mod grok_seats_open {
 }
 
 #[cfg(test)]
+mod ruling_unnamed {
+    use super::*;
+
+    #[test]
+    fn a_ruling_start_that_names_no_login_is_newer_than_a_seat_set_to_grok() {
+        assert_eq!(RULING_UNNAMED_SINCE, GROK_SEATS_OPEN_SINCE + 1);
+        const { assert!(PROTOCOL >= RULING_UNNAMED_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod project_model {
     use super::*;
 
     #[test]
-    fn a_projects_own_model_and_effort_are_newer_than_a_seat_set_to_grok() {
-        assert_eq!(PROJECT_MODEL_SINCE, GROK_SEATS_OPEN_SINCE + 1);
+    fn a_projects_own_model_and_effort_are_newer_than_a_ruling_that_names_no_login() {
+        assert_eq!(PROJECT_MODEL_SINCE, RULING_UNNAMED_SINCE + 1);
         const { assert!(PROTOCOL >= PROJECT_MODEL_SINCE) };
     }
 }

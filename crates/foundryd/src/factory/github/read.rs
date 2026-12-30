@@ -2670,10 +2670,11 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 6] = [
+const MARKER_PREFIXES: [&str; 7] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
+    "<!-- foundry-arbiter ",
     "<!-- foundry-council",
     "<!-- foundry-merged",
     crate::factory::decision::MARKER_PREFIX,
@@ -10455,6 +10456,59 @@ mod tests {
                 activity_body_reply("b", None),
             ]);
             assert_eq!(activity_of(&fake, &["tom"]).comments, vec![], "{body}");
+        }
+    }
+
+    mod a_ruling_comment {
+        use super::*;
+        use crate::factory::arbiter::{Ruling, Verdict, comment};
+
+        fn posted() -> String {
+            let run = foundry_proto::factory::RunId::new("owner/repo", 6, 1).unwrap();
+            comment(
+                &run,
+                1,
+                &"a".repeat(40),
+                &[Ruling {
+                    id: "F1".into(),
+                    verdict: Verdict::Wrong,
+                    reason: "the case is covered".into(),
+                }],
+            )
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_issue_s_feedback() {
+            let fake = answering(&[
+                rest_reply(&[
+                    rest_node(7, Some("tom"), "2026-10-04T10:01:00Z", &posted()),
+                    rest_node(
+                        8,
+                        Some("tom"),
+                        "2026-10-04T10:02:00Z",
+                        "settle F1: the foundry-arbiter ruling is right",
+                    ),
+                ]),
+                activity_body_reply("b", None),
+            ]);
+            assert_eq!(ids_of(&activity_of(&fake, &["tom"])), vec!["8"]);
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_pull_request_s_feedback() {
+            let body = posted();
+            let got = read_feedback(&feedback_reply(
+                &[review_node(
+                    11,
+                    "COMMENTED",
+                    &body,
+                    Some("2026-10-04T11:00:00Z"),
+                    "rawphp",
+                    &[],
+                )],
+                &[pr_comment_node(21, &body, "2026-10-04T11:00:00Z", "rawphp")],
+            ));
+            assert_eq!(got, vec![]);
         }
     }
 

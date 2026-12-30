@@ -2738,7 +2738,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             };
             let ctx = self.ctx(self.config);
-            let outcome = match start::claim(&ctx, n, target) {
+            let outcome = match start::claim(&ctx, self.world.shared, n, target) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     give_back(book);
