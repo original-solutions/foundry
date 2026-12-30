@@ -338,6 +338,7 @@ fn foundry_machinery() -> Vec<String> {
     ];
     [
         "/sessions/*.json",
+        "/sessions/*/notes/**",
         "/clones/*/config*",
         "/clones/*/commondir",
         "/clones/*/hooks/**",
@@ -4972,6 +4973,7 @@ mod tests {
                 "sessions/*/council",
                 "sessions/*/council-refused",
                 "sessions/*/council-refused-by-check",
+                "sessions/*/notes/**",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
                 "sessions/*/transcript",

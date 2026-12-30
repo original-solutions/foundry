@@ -26,10 +26,7 @@
 //!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
 //!    when `feedback_seconds` have passed since it. A pass with no read due and no request pending
-//!    writes and reads nothing. A read that fails writes its step too. GitHub is asked
-//!    from one second before each start: the issue's comments from `pr_open_since`, the pull
-//!    request's from the gate's pass (review-gate posts its round between the two). Reviews are
-//!    paged back only to the newest clean read's event time less a minute. What the ledger names
+//!    writes and reads nothing. A read that fails writes its step too. What the ledger names
 //!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
 //!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
@@ -775,6 +772,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                             messages::comment_text(
                                 ctx.repo(),
                                 issue,
+                                &comment.id,
                                 &comment.author,
                                 &comment.body,
                             ),
@@ -1091,14 +1089,17 @@ fn second_before(ms: u64) -> String {
     format!("{}Z", &text[..19])
 }
 
+const ISSUE_COMMENT_ID: &str = "issue-comment:";
+const ISSUE_BODY_ID: &str = "issue-body:";
+
 /// The id feedback on the issue carries, so that it cannot collide with a review's or a pull
 /// request comment's.
 fn issue_comment_feedback_id(id: &str) -> String {
-    format!("issue-comment:{id}")
+    format!("{ISSUE_COMMENT_ID}{id}")
 }
 
 fn issue_body_feedback_id(edited_at: &str) -> String {
-    format!("issue-body:{edited_at}")
+    format!("{ISSUE_BODY_ID}{edited_at}")
 }
 
 // ----- what the ledger says of the reads -----
@@ -1186,6 +1187,7 @@ pub(super) struct Round {
     n: u32,
     branch: String,
     items: Vec<String>,
+    left: Vec<String>,
     /// The body of the first message.
     message: String,
     target: Option<Target>,
@@ -1223,7 +1225,7 @@ impl Round {
         else {
             return None;
         };
-        let (at, n, branch, items, message) = events
+        let (at, n, branch, items, left, message) = events
             .iter()
             .enumerate()
             .filter(|(_, event)| event.event == names::FEEDBACK_RELAUNCHING)
@@ -1233,8 +1235,9 @@ impl Round {
                         n,
                         branch,
                         items,
+                        left,
                         message,
-                    }) => Some((at, n, branch, items, message)),
+                    }) => Some((at, n, branch, items, left, message)),
                     _ => None,
                 },
             )
@@ -1243,6 +1246,7 @@ impl Round {
             n,
             branch,
             items,
+            left,
             message,
             ..Round::default()
         };
@@ -1417,8 +1421,9 @@ fn read_and_decide(
     }
     let since = second_before(since_ms);
     let pr_since = second_before(reached_ms);
+    let left_since = seen.feedback_left_since.unwrap_or(u64::MAX);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(reached_ms.max(clean_floor));
+    let floor = second_before(reached_ms.min(left_since).max(clean_floor));
     let read = due || log.found;
     let items = if read {
         match new_feedback(
@@ -1430,6 +1435,7 @@ fn read_and_decide(
             ReadWindow {
                 since: &since,
                 pr_since: &pr_since,
+                left_since: seen.feedback_left_since.map(second_before),
                 floor: &floor,
             },
         ) {
@@ -1529,12 +1535,17 @@ fn read_and_decide(
             body,
             inline: vec![],
             inline_unread: 0,
+            read_with: None,
         });
         ids.push(CONFLICTS_ITEM.into());
     }
-    converted.extend(items.iter().map(to_message));
+    converted.extend(
+        items
+            .iter()
+            .map(|item| to_message(ctx.repo(), issue, last.pr, item)),
+    );
     ids.extend(items.iter().map(|item| item.id.clone()));
-    let first = messages::reviewed_feedback(
+    let (first, shown) = messages::reviewed_feedback(
         ctx.repo(),
         issue,
         ctx.acting_login(seen),
@@ -1544,10 +1555,15 @@ fn read_and_decide(
         BODY_PATH,
         ctx.config.review_gate,
     );
+    let mut left = ids.split_off(shown);
+    if !read {
+        left.extend(seen.feedback_left.iter().cloned());
+    }
     let round = Round {
         n,
         branch: pull.head_ref.clone(),
         items: ids,
+        left,
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };
@@ -1663,7 +1679,16 @@ const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
 struct ReadWindow<'a> {
     since: &'a str,
     pr_since: &'a str,
+    left_since: Option<String>,
     floor: &'a str,
+}
+
+impl<'a> ReadWindow<'a> {
+    fn from(&'a self, start: &'a str) -> &'a str {
+        self.left_since
+            .as_deref()
+            .map_or(start, |left_since| left_since.min(start))
+    }
 }
 
 pub(in crate::factory) fn waiting(events: &[RunEvent]) -> bool {
@@ -1704,7 +1729,6 @@ fn is_review_gate_item(item: &Item) -> bool {
     }
 }
 
-/// New feedback (module doc, point 3), oldest first: issue from `since`, PR from `pr_since`.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1714,52 +1738,53 @@ fn new_feedback(
     window: ReadWindow<'_>,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
-    let reviewed =
-        ctx.tracker()?
-            .pr_feedback(ctx.repo(), pr, window.pr_since, window.floor, instructors)?;
-    let activity =
-        ctx.tracker()?
-            .activity_since(ctx.repo(), run.issue(), window.since, instructors)?;
+    let reviewed = ctx.tracker()?.pr_feedback(
+        ctx.repo(),
+        pr,
+        window.from(window.pr_since),
+        window.floor,
+        instructors,
+    )?;
+    let activity = ctx.tracker()?.activity_since(
+        ctx.repo(),
+        run.issue(),
+        window.from(window.since),
+        instructors,
+    )?;
+    let wanted = |item: &Item, start: &str| {
+        window.left_since.is_none()
+            || item.created_at.as_str() > start
+            || seen.feedback_left.contains(&item.id)
+    };
     let review_gate_ids = review_gate_comment_ids(events);
     let from_pr = reviewed
         .into_iter()
-        .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id));
-    let from_issue = activity
-        .comments
-        .into_iter()
-        .filter(|comment| {
-            !seen.forwarded.contains(&comment.id)
-                && !seen.dropped.contains(&comment.id)
-                && !forward_may_have_typed(seen, &Outgoing::Comment(comment))
-        })
-        .map(|comment| Item {
-            id: issue_comment_feedback_id(&comment.id),
-            author: comment.author,
-            kind: ItemKind::IssueComment,
-            created_at: comment.created_at,
-            body: comment.body,
-            inline: vec![],
-            inline_unread: 0,
-        });
-    let from_body = activity
-        .body_edit
-        .into_iter()
-        .filter(|edit| {
-            !seen.body_edits.contains(&edit.edited_at)
-                && !forward_may_have_typed(seen, &Outgoing::Edit(edit))
-        })
-        .map(|edit| Item {
-            id: issue_body_feedback_id(&edit.edited_at),
-            author: edit.editor,
-            kind: ItemKind::IssueBody,
-            created_at: edit.edited_at,
-            body: edit.body,
-            inline: vec![],
-            inline_unread: 0,
-        });
+        .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id))
+        .filter(|item| wanted(item, window.pr_since));
+    let from_issue = activity.comments.into_iter().map(|comment| Item {
+        id: issue_comment_feedback_id(&comment.id),
+        author: comment.author,
+        kind: ItemKind::IssueComment,
+        created_at: comment.created_at,
+        body: comment.body,
+        inline: vec![],
+        inline_unread: 0,
+    });
+    let from_body = activity.body_edit.into_iter().map(|edit| Item {
+        id: issue_body_feedback_id(&edit.edited_at),
+        author: edit.editor,
+        kind: ItemKind::IssueBody,
+        created_at: edit.edited_at,
+        body: edit.body,
+        inline: vec![],
+        inline_unread: 0,
+    });
     let mut items: Vec<Item> = Vec::new();
-    for item in from_pr.chain(from_issue).chain(from_body) {
-        if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
+    let from_issue = from_issue
+        .chain(from_body)
+        .filter(|item| wanted(item, window.since));
+    for item in from_pr.chain(from_issue) {
+        if !is_settled(seen, &item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
     }
@@ -1768,32 +1793,71 @@ fn new_feedback(
     Ok(items)
 }
 
-fn forward_may_have_typed(seen: &Seen, outgoing: &Outgoing<'_>) -> bool {
+pub(super) fn left_for_the_next_run(seen: &Seen) -> Option<Event> {
+    let undelivered = seen.feedback_undelivered.as_ref();
+    let since_ms = undelivered
+        .map(|round| round.since_ms)
+        .or(seen.feedback_left_since)?;
+    let decided = undelivered
+        .into_iter()
+        .flat_map(|round| &round.items)
+        .filter(|id| *id != CONFLICTS_ITEM);
+    let left = seen.feedback_left.iter().filter(|id| !is_settled(seen, id));
+    let items: Vec<String> = decided.chain(left).cloned().collect();
+    (!items.is_empty()).then_some(Event::FeedbackLeft { items, since_ms })
+}
+
+fn is_settled(seen: &Seen, id: &str) -> bool {
+    if seen.feedback_sent.contains(id) {
+        return true;
+    }
+    if let Some(comment) = id.strip_prefix(ISSUE_COMMENT_ID) {
+        return seen.forwarded.contains(comment)
+            || seen.dropped.contains(comment)
+            || forward_may_have_typed(seen, &Forward::Comment(comment.into()));
+    }
+    id.strip_prefix(ISSUE_BODY_ID).is_some_and(|edited_at| {
+        seen.body_edits.contains(edited_at)
+            || forward_may_have_typed(seen, &Forward::BodyEdit(edited_at.into()))
+    })
+}
+
+fn forward_may_have_typed(seen: &Seen, forward: &Forward) -> bool {
     seen.sends
-        .get(&outgoing.key())
+        .get(&forward.key())
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
-fn to_message(item: &Item) -> messages::Feedback {
+fn to_message(repo: &str, issue: u64, pr: u64, item: &Item) -> messages::Feedback {
+    let kind = match &item.kind {
+        ItemKind::Review { state } => messages::FeedbackKind::Review {
+            state: state.clone(),
+        },
+        ItemKind::PrComment => messages::FeedbackKind::PrComment,
+        ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
+        ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
+    };
     messages::Feedback {
         author: item.author.clone(),
-        kind: match &item.kind {
-            ItemKind::Review { state } => messages::FeedbackKind::Review {
-                state: state.clone(),
-            },
-            ItemKind::PrComment => messages::FeedbackKind::PrComment,
-            ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
-            ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
-        },
+        read_with: messages::feedback_command(repo, issue, pr, &kind, &item.id),
+        kind,
         body: item.body.clone(),
         inline: item
             .inline
             .iter()
-            .map(|ItemInline { path, line, body }| messages::InlineComment {
-                path: path.clone(),
-                line: *line,
-                body: body.clone(),
-            })
+            .map(
+                |ItemInline {
+                     id,
+                     path,
+                     line,
+                     body,
+                 }| messages::InlineComment {
+                    path: path.clone(),
+                    line: *line,
+                    body: body.clone(),
+                    read_with: id.map(|id| messages::read_inline_comment(repo, id)),
+                },
+            )
             .collect(),
         inline_unread: usize::try_from(item.inline_unread).unwrap_or(usize::MAX),
     }
@@ -1807,6 +1871,7 @@ fn record_decision(ctx: &RunContext<'_>, run: &RunId, round: &Round) -> Result<(
             n: round.n,
             branch: round.branch.clone(),
             items: round.items.clone(),
+            left: round.left.clone(),
             message: round.message.clone(),
         },
         &Cause::new(CauseStep::Forward, "instructor-feedback"),
@@ -2698,6 +2763,7 @@ mod tests {
     fn review(id: u64, created_at: &str) -> Item {
         Item {
             inline: vec![ItemInline {
+                id: Some(21),
                 path: "src/a.rs".into(),
                 line: Some(7),
                 body: "use a better name".into(),
@@ -2761,9 +2827,14 @@ mod tests {
                         path: inline.path.clone(),
                         line: inline.line,
                         body: inline.body.clone(),
+                        read_with: None,
                     })
                     .collect(),
                 inline_unread: 0,
+                read_with: Some(format!(
+                    "gh api repos/{REPO}/issues/comments/{} --jq .body",
+                    item.id.rsplit(':').next().unwrap()
+                )),
             })
             .collect();
         messages::feedback(REPO, ISSUE, LOGIN, BRANCH, URL12, &items, BODY_PATH)
@@ -3067,6 +3138,299 @@ mod tests {
                     format!("activity {ISSUE} {report} tom"),
                 ]
             );
+        }
+
+        mod a_round_whose_text_was_cut {
+            use super::*;
+
+            fn message(world: &World) -> String {
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                world.decisions()[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+
+            #[test]
+            fn names_the_review_on_the_pull_request_and_its_inline_comment() {
+                let world = World::new();
+                world.set_feedback(vec![Item {
+                    body: "a".repeat(20_001),
+                    ..review(11, "2026-10-04T11:00:00Z")
+                }]);
+                let message = message(&world);
+                for command in [
+                    format!("gh api repos/{REPO}/pulls/12/reviews/11 --jq .body"),
+                    format!("gh api repos/{REPO}/pulls/comments/21 --jq .body"),
+                ] {
+                    assert!(
+                        message.contains(&format!("\n[Read all of this text with: {command}]\n")),
+                        "{command}"
+                    );
+                }
+            }
+
+            #[test]
+            fn names_the_issues_own_body() {
+                let world = World::new();
+                world.set_activity(Activity {
+                    comments: vec![],
+                    body_edit: Some(edit("2026-10-04T11:00:00Z", "tom", &"a".repeat(20_001))),
+                    dropped: vec![],
+                });
+                let command = format!("gh issue view {ISSUE} --repo {REPO} --json body --jq .body");
+                assert!(
+                    message(&world)
+                        .contains(&format!("\n[Read all of this text with: {command}]\n"))
+                );
+            }
+        }
+
+        mod a_round_that_leaves_items_out {
+            use std::collections::BTreeSet;
+
+            use super::*;
+
+            const MADE: u32 = 1_000;
+
+            fn comments() -> Vec<Item> {
+                (1..=u64::from(MADE))
+                    .map(|id| pr_comment(id, "2026-10-04T11:00:00Z", "Rename this one, please."))
+                    .collect()
+            }
+
+            fn named(decision: &Value, field: &str) -> Vec<String> {
+                decision[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|id| id.as_str().unwrap().to_string())
+                    .collect()
+            }
+
+            fn shown(decision: &Value) -> usize {
+                let message = decision["message"].as_str().unwrap();
+                message.matches("\n\nFeedback ").count()
+            }
+
+            fn back_to_pr_open(world: &mut World) {
+                world.pad(100);
+                passed_gate(&world.rig, &world.run);
+                world.rig.moved(&world.run, State::Building, State::PrOpen);
+                world.rig.view = fleet().build();
+                world.forget_reads();
+            }
+
+            fn world_with_items_left() -> World {
+                let mut world = World::reviewed();
+                world.set_feedback(comments());
+                world.round();
+                back_to_pr_open(&mut world);
+                world
+            }
+
+            #[test]
+            fn records_as_sent_only_the_items_its_message_shows() {
+                let world = World::new();
+                world.set_feedback(comments());
+                let step = world.go();
+                let decision = &world.decisions()[0];
+                let sent = named(decision, "items");
+                assert!(
+                    sent.len() > 1 && sent.len() < MADE as usize,
+                    "{}",
+                    sent.len()
+                );
+                assert_eq!(sent.len(), shown(decision));
+                assert!(matches!(step, FeedbackStep::Decided { items, .. } if items == sent.len()));
+                let left = named(decision, "left");
+                assert_eq!(
+                    [sent, left].concat(),
+                    comments()
+                        .into_iter()
+                        .map(|item| item.id)
+                        .collect::<Vec<_>>()
+                );
+            }
+
+            #[test]
+            fn is_followed_by_rounds_that_send_the_rest_once_each() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let first = named(&world.decisions()[0], "items");
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                assert_eq!(last["n"], 2);
+                let second = named(&last, "items");
+                assert_eq!(second.len(), shown(&last));
+                let mut sent = BTreeSet::new();
+                for id in first.iter().chain(&second) {
+                    assert!(sent.insert(id.clone()), "{id} was sent twice");
+                }
+                let rest = named(&last, "left");
+                assert_eq!(sent.len() + rest.len(), MADE as usize);
+            }
+
+            #[test]
+            fn makes_the_next_one_read_from_the_report_before_it() {
+                let mut world = World::reviewed();
+                let reported = second_before(world.seen().pr_open_since.unwrap());
+                world.set_feedback(comments());
+                world.round();
+                back_to_pr_open(&mut world);
+                world.wait(TEN_MINUTES);
+                assert!(reported < second_before(world.seen().pr_open_since.unwrap()));
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                assert_eq!(world.reads(), reads(&reported, &reported));
+            }
+
+            #[test]
+            fn does_not_make_the_next_one_send_what_is_never_read_as_feedback() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let gated = world.seen().pass.unwrap().at_ms;
+                let mut items = comments();
+                items.push(pr_comment(
+                    5_000,
+                    &at_ms(gated - 5_000),
+                    "review-gate round",
+                ));
+                items.push(pr_comment(5_001, &at_ms(gated + 5_000), "and this"));
+                world.set_feedback(items);
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("51", &at_ms(gated - 5_000), "before the pass"),
+                        issue_comment("52", &at_ms(gated + 5_000), "after the pass"),
+                    ],
+                    body_edit: None,
+                    dropped: vec![],
+                });
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                let named = [named(&last, "items"), named(&last, "left")].concat();
+                assert!(!named.contains(&"pr-comment:5000".to_string()));
+                assert!(named.contains(&"pr-comment:5001".to_string()));
+                assert!(!named.contains(&"issue-comment:51".to_string()));
+                assert!(named.contains(&"issue-comment:52".to_string()));
+            }
+
+            #[test]
+            fn is_kept_in_mind_by_a_round_that_only_resolves_conflicts() {
+                let world = world_with_items_left();
+                let left = named(&world.decisions()[0], "left");
+                assert!(!left.is_empty());
+                world.rig.step(&world.run, "resolve-conflicts-asked");
+                assert!(matches!(
+                    world.go(),
+                    FeedbackStep::Decided {
+                        round: 2,
+                        items: 1,
+                        ..
+                    }
+                ));
+                assert!(world.reads().is_empty());
+                let last = world.decisions().pop().unwrap();
+                assert_eq!(named(&last, "items"), ["resolve-conflicts"]);
+                assert_eq!(named(&last, "left"), left);
+            }
+
+            fn left_before_the_next_report() -> (World, Vec<String>) {
+                let mut world = World::reviewed();
+                let gated = world.seen().pass.unwrap().at_ms;
+                let made = |seconds: u64| at_ms(gated + seconds * 1_000);
+                world.set_feedback(
+                    (1..=u64::from(MADE))
+                        .map(|id| pr_comment(id, &made(5), "Rename this one, please."))
+                        .collect(),
+                );
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", &made(6), "and this"),
+                        issue_comment("42", &made(6), "and that"),
+                    ],
+                    body_edit: Some(edit(&made(7), "tom", "the new brief")),
+                    dropped: vec![],
+                });
+                world.round();
+                back_to_pr_open(&mut world);
+                world.wait(TEN_MINUTES);
+                let seen = world.seen();
+                for start in [seen.pr_open_since, seen.pr_open_reached_ms] {
+                    assert!(gated + 7_000 < start.unwrap() - 1_000);
+                }
+                let left = named(&world.decisions()[0], "left");
+                let edited = format!("issue-body:{}", made(7));
+                let last = ["issue-comment:41", "issue-comment:42", edited.as_str()];
+                assert!(left.len() > last.len());
+                assert_eq!(left[left.len() - last.len()..], last);
+                (world, left)
+            }
+
+            #[test]
+            fn is_followed_by_one_that_sends_what_was_left_from_before_the_new_report() {
+                let (world, left) = left_before_the_next_report();
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                let sent = named(&last, "items");
+                assert_eq!(sent.len(), shown(&last));
+                assert_eq!([sent, named(&last, "left")].concat(), left);
+            }
+
+            #[test]
+            fn has_what_it_left_sent_once_by_the_run_that_resumes_it() {
+                let world = World::reviewed();
+                let gated = world.seen().pass.unwrap().at_ms;
+                let old = at_ms(gated - 60_000);
+                let edited = format!("issue-body:{old}");
+                let left = ["pr-comment:2", "issue-comment:42", edited.as_str()];
+                world.rig.write(
+                    &world.run,
+                    Event::FeedbackLeft {
+                        items: left.map(str::to_owned).to_vec(),
+                        since_ms: gated - 120_000,
+                    },
+                );
+                world.set_feedback(vec![
+                    pr_comment(1, &old, "sent by the stuck run"),
+                    pr_comment(2, &old, "left by it"),
+                ]);
+                world.set_activity(Activity {
+                    comments: vec![
+                        issue_comment("41", &old, "sent by the stuck run"),
+                        issue_comment("42", &old, "left by it"),
+                    ],
+                    body_edit: Some(edit(&old, "tom", "the new brief")),
+                    dropped: vec![],
+                });
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 1, .. }));
+                let from = second_before(gated - 120_000);
+                assert_eq!(world.reads(), reads(&from, &from));
+                let decision = &world.decisions()[0];
+                assert_eq!(named(decision, "items"), left);
+                assert_eq!(decision.get("left"), None);
+            }
+
+            #[test]
+            fn is_over_once_a_round_shows_all_that_was_left() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let left = named(&world.decisions()[0], "left");
+                world.set_feedback(
+                    comments()
+                        .into_iter()
+                        .filter(|item| left.last() == Some(&item.id))
+                        .collect(),
+                );
+                assert!(matches!(
+                    world.go(),
+                    FeedbackStep::Decided {
+                        round: 2,
+                        items: 1,
+                        ..
+                    }
+                ));
+                assert_eq!(world.decisions().pop().unwrap().get("left"), None);
+            }
         }
 
         mod a_body_edit_not_sent {
@@ -3573,7 +3937,7 @@ mod tests {
                 let kept = body.matches('\u{1F600}').count();
                 assert!(kept > 14_000, "{kept} kept");
                 assert!(body.ends_with(&format!(
-                    "\n\n[The factory cut this feedback at {kept} characters. Read all of it on the pull request {URL12} and on its issue.]"
+                    "\n[Read all of this text with: gh api repos/{REPO}/issues/comments/3 --jq .body]\n\n[The factory cut this feedback at {kept} characters.]"
                 )));
             }
         }
@@ -4542,6 +4906,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["resolve-conflicts".into()],
+                    left: vec![],
                     message: "earlier".into(),
                 },
             );
@@ -4904,6 +5269,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["review:11".into()],
+                    left: vec![],
                     message: "Please rename it.".into(),
                 },
             );
@@ -6795,7 +7161,7 @@ mod tests {
             session: the_session(),
             message: messages::Message::new(
                 FORWARD_COMMENT_LINE.into(),
-                messages::comment_text(REPO, ISSUE, author, body),
+                messages::comment_text(REPO, ISSUE, "1", author, body),
             ),
             only_if_prompts: Some(1),
         }
@@ -7447,6 +7813,34 @@ mod tests {
             assert_eq!(forwarded_ids(&world), ["101", "102"]);
         }
 
+        mod a_cut_comment {
+            use super::*;
+
+            #[test]
+            fn names_its_own_id_to_read_the_rest() {
+                let world = forwarding();
+                script(
+                    &world,
+                    vec![bare_comment("101", "tom", &"x".repeat(20_001))],
+                    None,
+                );
+                allow(&world, 1);
+                assert_eq!(forward_in(&world), outcome(1, false));
+                let sends = world.sends();
+                let [Call::Send { message, .. }] = sends.as_slice() else {
+                    panic!("{sends:?}");
+                };
+                let body = message.body.as_deref().unwrap();
+                assert!(
+                    body.ends_with(&format!(
+                        "Read the full text with: gh api repos/{REPO}/issues/comments/101 --jq .body]"
+                    )),
+                    "{}",
+                    &body[body.len() - 200..]
+                );
+            }
+        }
+
         #[test]
         fn a_comment_forwarded_out_of_order_is_still_skipped_by_its_id() {
             // The ledger knows 102 but not 101: 101 is sent, 102 is not.
@@ -7916,6 +8310,7 @@ mod tests {
                         n: 1,
                         branch: BRANCH.into(),
                         items: vec!["review:11".into()],
+                        left: vec![],
                         message: "m".into(),
                     },
                 );
@@ -8403,6 +8798,7 @@ mod tests {
                     n: 1,
                     branch: BRANCH.into(),
                     items: vec!["issue-comment:42".into()],
+                    left: vec![],
                     message: "Feedback 1 of 1".into(),
                 },
             );
@@ -8721,6 +9117,7 @@ mod tests {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec!["review:11".into()],
+                left: vec![],
                 message: "m".into(),
             },
         );
@@ -9334,6 +9731,29 @@ mod tests {
                     .calls()
                     .contains(&Call::EndSessions { workspace: fresh() })
             );
+        }
+
+        #[test]
+        fn a_round_that_failed_in_setup_leaves_its_feedback_for_the_next_run() {
+            let world = round_in_setup();
+            let decided = world.seen().feedback_sent;
+            assert!(!decided.is_empty());
+            world.rig.step(
+                &world.run,
+                &format!(
+                    "stuck-stop {{\"code\":\"{}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}",
+                    StuckCode::FeedbackSetupFailed
+                ),
+            );
+            assert!(matches!(
+                world.try_go().unwrap(),
+                FeedbackStep::Stuck { .. }
+            ));
+            let Some(Event::FeedbackLeft { items, .. }) = left_for_the_next_run(&world.seen())
+            else {
+                panic!("nothing is left for the next run");
+            };
+            assert_eq!(std::collections::BTreeSet::from_iter(items), decided);
         }
 
         #[test]
@@ -10116,6 +10536,7 @@ mod tests {
         fn review_gate_inline(id: u64, at: &str, body: &str) -> Item {
             Item {
                 inline: vec![ItemInline {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: body.into(),
@@ -10261,6 +10682,7 @@ mod tests {
             let (world, _, _, t3) = reviewed_pr_open_world(501);
             world.set_feedback(vec![Item {
                 inline: vec![ItemInline {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: review_gate_finding_body("f1"),

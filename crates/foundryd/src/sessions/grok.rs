@@ -46,6 +46,7 @@ const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
 const VENDOR: &str = "vendor";
+const NOTES: &str = "notes";
 const GITHUB_TOKENS: [&str; 2] = [
     crate::git_auth::GH_TOKEN_VAR,
     crate::workspaces::REVIEW_TOKEN_VAR,
@@ -205,13 +206,17 @@ pub fn write_seat_profile(
             )));
         }
     }
-    claude::write_new_private(&seat_refusals(home, id), b"")?;
+    let notes = claude::private_dir(&session.join(NOTES))?;
+    claude::write_new_private(&seat_refusals(messages), b"")?;
     let profile = Table::from_iter([
         ("extends".to_owned(), "strict".into()),
         ("restrict_network".to_owned(), false.into()),
         ("workspace_write".to_owned(), false.into()),
         ("read_only".to_owned(), read.into()),
-        ("read_write".to_owned(), vec![granted(&vendor)?].into()),
+        (
+            "read_write".to_owned(),
+            vec![granted(&vendor)?, granted(&notes)?].into(),
+        ),
     ]);
     let profiles = Table::from_iter([(SANDBOX.to_owned(), profile.into())]);
     let text = as_toml(&Table::from_iter([(
@@ -303,8 +308,10 @@ fn seat_folder(home: &Path, id: SessionId) -> PathBuf {
     home.join(VENDOR).join(SEATS).join(id.to_string())
 }
 
-pub fn seat_refusals(home: &Path, id: SessionId) -> PathBuf {
-    seat_folder(home, id).join(super::factory::SEAT_REFUSALS)
+pub fn seat_refusals(messages: &Path) -> PathBuf {
+    messages
+        .with_file_name(NOTES)
+        .join(super::factory::SEAT_REFUSALS)
 }
 
 pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
@@ -1224,7 +1231,11 @@ mod tests {
                     ),
                     (
                         "read_write".to_owned(),
-                        vec![text(&place.home.join("vendor"))].into(),
+                        vec![
+                            text(&place.home.join("vendor")),
+                            text(&place.messages.with_file_name("notes")),
+                        ]
+                        .into(),
                     ),
                 ]);
                 let profiles = Table::from_iter([("foundry-seat".to_owned(), profile.into())]);
@@ -1237,8 +1248,8 @@ mod tests {
             fn the_seat_has_an_empty_private_file_for_its_refusals_in_a_folder_of_its_own() {
                 let place = place();
                 place.write(None).unwrap();
-                let notes = seat_refusals(&place.home, SEAT_ID);
-                let folder = place.home.join(format!("vendor/foundry-seats/{SEAT_ID}"));
+                let notes = seat_refusals(&place.messages);
+                let folder = place.messages.with_file_name("notes");
                 assert_eq!(notes.parent(), Some(folder.as_path()));
                 assert_eq!(std::fs::read(&notes).unwrap(), b"");
                 assert_eq!([mode(&folder), mode(&notes)], [0o700, 0o600]);
@@ -1420,14 +1431,13 @@ mod tests {
                     }
                     for id in [stays, goes, half] {
                         std::fs::create_dir_all(seat_folder(home, id)).unwrap();
-                        std::fs::write(seat_refusals(home, id), "refused\n").unwrap();
                     }
                     std::fs::write(home.join("foundry-seats/mine.toml"), "a person's").unwrap();
                 }
                 sweep_seats(&accounts, &HashSet::from([stays]));
                 for home in &homes {
                     assert_eq!(Seat::kept(home, stays), Some(a_seat(stays)));
-                    assert!(seat_refusals(home, stays).exists());
+                    assert!(seat_folder(home, stays).exists());
                     assert!(!is_a_seats(home, goes));
                     assert!(!is_a_seats(home, half));
                     assert!(home.join("foundry-seats/mine.toml").exists());

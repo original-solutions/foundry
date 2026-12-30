@@ -16891,19 +16891,15 @@ mod council_review_routes {
         }
 
         #[tokio::test]
-        async fn this_build_begins_no_council_that_has_a_grok_seat() {
+        async fn this_build_begins_a_council_that_has_a_grok_seat() {
             let dir = tempfile::tempdir().unwrap();
-            let (api, id) = owned(dir.path());
+            let (api, id) = parked(dir.path());
 
             let on_grok = council(|body| body["seats"][1]["provider"] = "grok".into());
             let (status, said) = answer(&api, Worker::Council(id), on_grok).await;
 
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert!(
-                said.contains("This build cannot run Grok seats yet."),
-                "{said}"
-            );
-            assert!(!api.councils.has(id, "9-1-a1", HEAD));
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            assert!(api.councils.has(id, "9-1-a1", HEAD));
         }
     }
 
