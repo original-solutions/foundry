@@ -2733,6 +2733,7 @@ factory:
         const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
         const LEFT_OUT: &str = concat!("not(macos_", "check)");
         const SETS_IT: &str = "--cfg macos_check";
+        const LINT_BUILDS: &str = "cargo check -p foundryd --lib --profile test --locked";
 
         fn leaves_out(text: &str) -> bool {
             text.contains(LEFT_OUT)
@@ -2778,6 +2779,28 @@ factory:
             }
         }
 
+        fn lint_steps_that_run(command: &str) -> Vec<Value> {
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            tree["jobs"]["lint"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter(|step| step["run"].as_str() == Some(command))
+                .cloned()
+                .collect()
+        }
+
+        #[test]
+        fn lint_builds_the_library_tests_without_them_when_a_rust_file_changed() {
+            let steps = lint_steps_that_run(LINT_BUILDS);
+            assert_eq!(steps.len(), 1, "lint steps that run {LINT_BUILDS}");
+            assert_eq!(
+                steps[0]["if"].as_str(),
+                Some("needs.changes.outputs.rust == 'true'")
+            );
+            assert_eq!(steps[0]["env"]["RUSTFLAGS"].as_str(), Some(SETS_IT));
+        }
+
         #[test]
         fn only_the_macos_check_job_leaves_them_out() {
             let workflows =
@@ -2789,12 +2812,17 @@ factory:
                 let name = path.file_name().unwrap().to_str().unwrap().to_string();
                 setters.extend(text.matches(SETS_IT).map(|_| name.clone()));
             }
-            assert_eq!(setters, ["check.yml"]);
+            assert_eq!(setters, ["check.yml", "check.yml"]);
             let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
             assert_eq!(
                 tree["jobs"]["macos-check"]["env"]["RUSTFLAGS"].as_str(),
                 Some(SETS_IT)
             );
+            let lint_sets_it: Vec<Value> = lint_steps_that_run(LINT_BUILDS)
+                .into_iter()
+                .filter(|step| step["env"]["RUSTFLAGS"].as_str() == Some(SETS_IT))
+                .collect();
+            assert_eq!(lint_sets_it.len(), 1, "{lint_sets_it:?}");
         }
     }
 
