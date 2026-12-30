@@ -9,9 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{
-    ANTIGRAVITY_OPEN, CODEX_OPEN, CODEX_SHUT, GROK_OPEN, IdentityKey, Provider,
-};
+use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
@@ -71,11 +69,9 @@ fn known(provider: Provider) -> Result<Provider, ApiError> {
     }
 }
 
-pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiError> {
+pub(super) fn can_run(provider: Provider) -> Result<(), ApiError> {
     match provider {
-        Provider::Claude => Ok(()),
-        Provider::Codex if codex_open => Ok(()),
-        Provider::Codex => Err(unprocessable(CODEX_SHUT.to_owned())),
+        Provider::Claude | Provider::Codex => Ok(()),
         Provider::Antigravity => Err(antigravity_shut()),
         Provider::Grok => Err(grok_shut()),
         Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
@@ -90,18 +86,11 @@ pub(super) fn grok_shut() -> ApiError {
     unprocessable("This build cannot run Grok yet.".to_owned())
 }
 
-pub(super) fn can_start(
-    provider: Provider,
-    codex_open: bool,
-    antigravity_open: bool,
-    grok_open: bool,
-) -> Result<(), ApiError> {
-    if (provider == Provider::Antigravity && antigravity_open)
-        || (provider == Provider::Grok && grok_open)
-    {
-        return Ok(());
+pub(super) fn can_start(provider: Provider) -> Result<(), ApiError> {
+    match provider {
+        Provider::Antigravity | Provider::Grok => Ok(()),
+        _ => can_run(provider),
     }
-    can_run(provider, codex_open)
 }
 
 fn done() -> Response {
@@ -208,15 +197,12 @@ async fn defaults(
 }
 
 pub fn sign_in_router(api: Api, sign_ins: SignIns) -> Router {
-    sign_in_bare(sign_ins, GROK_OPEN).layer(middleware::from_fn_with_state(api, carry::carry))
+    sign_in_bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
-pub(crate) fn sign_in_bare(sign_ins: SignIns, grok_open: bool) -> Router {
-    let routes = Router::new()
-        .route(
-            "/api/machines/{id}/accounts/sign-in",
-            post(move |sign_ins, id, body| start(sign_ins, id, body, grok_open)),
-        )
+pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
+    Router::new()
+        .route("/api/machines/{id}/accounts/sign-in", post(start))
         .route(
             "/api/machines/{id}/accounts/sign-in/{sign_in}",
             post(outcome),
@@ -224,16 +210,12 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns, grok_open: bool) -> Router {
         .route(
             "/api/machines/{id}/accounts/sign-in/{sign_in}/cancel",
             post(cancel),
-        );
-    let routes = if grok_open {
-        routes.route(
+        )
+        .route(
             "/api/machines/{id}/accounts/{account}/remove",
             post(remove_grok),
         )
-    } else {
-        routes
-    };
-    routes.with_state(Arc::new(sign_ins))
+        .with_state(Arc::new(sign_ins))
 }
 
 #[derive(Deserialize)]
@@ -266,29 +248,17 @@ fn typed_label(label: Option<&str>) -> Result<String, ApiError> {
     Ok(label.to_owned())
 }
 
-fn sign_in_asked(
-    body: &[u8],
-    codex_open: bool,
-    antigravity_open: bool,
-    grok_open: bool,
-) -> Result<Asked, ApiError> {
+fn sign_in_asked(body: &[u8]) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
             let label = typed_label(start.label.as_deref())?;
-            can_run(Provider::Codex, codex_open)?;
             Ok(Asked::Codex {
                 label,
                 device_auth: start.device_auth,
             })
         }
         Some(start) if start.provider == Provider::Antigravity.as_str() => {
-            can_start(
-                Provider::Antigravity,
-                codex_open,
-                antigravity_open,
-                grok_open,
-            )?;
             if start.label.is_some() || start.device_auth {
                 return Err(bad(
                     r#"the body must be exactly {"provider": "antigravity"}"#.to_owned(),
@@ -296,13 +266,10 @@ fn sign_in_asked(
             }
             Ok(Asked::Antigravity)
         }
-        Some(start) if start.provider == Provider::Grok.as_str() => {
-            can_start(Provider::Grok, codex_open, antigravity_open, grok_open)?;
-            Ok(Asked::Grok {
-                label: typed_label(start.label.as_deref())?,
-                device_auth: start.device_auth,
-            })
-        }
+        Some(start) if start.provider == Provider::Grok.as_str() => Ok(Asked::Grok {
+            label: typed_label(start.label.as_deref())?,
+            device_auth: start.device_auth,
+        }),
         Some(Start {
             provider,
             label: None,
@@ -329,29 +296,15 @@ async fn start(
     State(sign_ins): State<Arc<SignIns>>,
     Path(id): Path<String>,
     body: Bytes,
-    grok_open: bool,
 ) -> Response {
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    started(
-        &sign_ins,
-        &body,
-        CODEX_OPEN.sessions,
-        ANTIGRAVITY_OPEN,
-        grok_open,
-    )
-    .await
+    started(&sign_ins, &body).await
 }
 
-async fn started(
-    sign_ins: &SignIns,
-    body: &[u8],
-    codex_open: bool,
-    antigravity_open: bool,
-    grok_open: bool,
-) -> Response {
-    let asked = match sign_in_asked(body, codex_open, antigravity_open, grok_open) {
+async fn started(sign_ins: &SignIns, body: &[u8]) -> Response {
+    let asked = match sign_in_asked(body) {
         Ok(asked) => asked,
         Err(refused) => return refused.into_response(),
     };
@@ -480,14 +433,11 @@ pub fn provider_keys(
     Arc::new(Keys::new(me, home, store, secrets, codex_behind))
 }
 
-pub fn key_router(api: Api, keys: Arc<Keys>, open: bool) -> Router {
-    key_bare(keys, open).layer(middleware::from_fn_with_state(api, carry::carry))
+pub fn key_router(api: Api, keys: Arc<Keys>) -> Router {
+    key_bare(keys).layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
-pub(crate) fn key_bare(keys: Arc<Keys>, open: bool) -> Router {
-    if !open {
-        return Router::new();
-    }
+pub(crate) fn key_bare(keys: Arc<Keys>) -> Router {
     Router::new()
         .route("/api/machines/{id}/accounts/key", post(add_key))
         .with_state(keys)
@@ -1693,34 +1643,25 @@ mod agent_providers {
             long.as_str().into(),
         ] {
             let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
-            for open in [false, true] {
-                assert_eq!(
-                    said(sign_in_asked(body.as_bytes(), open, false, false)),
-                    (
-                        StatusCode::BAD_REQUEST,
-                        "Type a name for this account, up to 64 characters.".to_owned()
-                    ),
-                    "{body}"
-                );
-            }
+            assert_eq!(
+                said(sign_in_asked(body.as_bytes())),
+                (
+                    StatusCode::BAD_REQUEST,
+                    "Type a name for this account, up to 64 characters.".to_owned()
+                ),
+                "{body}"
+            );
         }
-        let missing = sign_in_asked(br#"{"provider":"codex"}"#, true, false, false);
+        let missing = sign_in_asked(br#"{"provider":"codex"}"#);
         assert_eq!(said(missing).0, StatusCode::BAD_REQUEST);
     }
 
     #[test]
-    fn a_codex_sign_in_with_a_label_is_taken_only_once_sessions_are_open() {
+    fn a_codex_sign_in_with_a_label_is_taken() {
         let label = "é".repeat(64);
         let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
         assert_eq!(
-            said(sign_in_asked(body.as_bytes(), false, false, false)),
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "This build cannot run Codex yet.".to_owned()
-            )
-        );
-        assert_eq!(
-            sign_in_asked(body.as_bytes(), true, false, false).ok(),
+            sign_in_asked(body.as_bytes()).ok(),
             Some(Asked::Codex {
                 label,
                 device_auth: false
@@ -1729,13 +1670,11 @@ mod agent_providers {
     }
 
     #[test]
-    fn a_claude_sign_in_is_taken_open_or_not() {
-        for open in [false, true] {
-            assert_eq!(
-                sign_in_asked(br#"{"provider":"claude"}"#, open, false, false).ok(),
-                Some(Asked::Claude)
-            );
-        }
+    fn a_claude_sign_in_is_taken() {
+        assert_eq!(
+            sign_in_asked(br#"{"provider":"claude"}"#).ok(),
+            Some(Asked::Claude)
+        );
     }
 
     mod antigravity_route {
@@ -1748,7 +1687,7 @@ mod agent_providers {
         use crate::test_log::Logged;
 
         async fn answered(rig: &Rig, body: &[u8]) -> (StatusCode, serde_json::Value) {
-            let response = started(&rig.sign_ins, body, false, true, false).await;
+            let response = started(&rig.sign_ins, body).await;
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -2000,8 +1939,8 @@ mod agent_providers {
 
         const WORK: &[u8] = br#"{"provider":"codex","label":"  Work ","device_auth":true}"#;
 
-        async fn answered(rig: &Rig, open: bool) -> (StatusCode, serde_json::Value) {
-            let response = started(&rig.sign_ins, WORK, open, false, false).await;
+        async fn answered(rig: &Rig) -> (StatusCode, serde_json::Value) {
+            let response = started(&rig.sign_ins, WORK).await;
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -2015,26 +1954,12 @@ mod agent_providers {
         }
 
         #[tokio::test]
-        async fn a_shut_route_starts_nothing() {
-            let rig = Rig::new();
-
-            let (status, body) = answered(&rig, false).await;
-
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(
-                body,
-                serde_json::json!({ "error": "This build cannot run Codex yet." })
-            );
-            assert!(opened(&rig).is_empty());
-        }
-
-        #[tokio::test]
-        async fn an_open_route_starts_codex_with_the_trimmed_label_and_its_device_auth() {
+        async fn the_route_starts_codex_with_the_trimmed_label_and_its_device_auth() {
             let rig = Rig::new();
             rig.finishes();
             rig.go();
 
-            let (status, body) = answered(&rig, true).await;
+            let (status, body) = answered(&rig).await;
 
             assert_eq!(status, StatusCode::OK, "{body}");
             assert!(body["terminal"].is_string(), "{body}");
@@ -2061,7 +1986,7 @@ mod agent_providers {
                 let rig = Rig::new();
                 rig.answers(answer);
 
-                let (status, body) = answered(&rig, true).await;
+                let (status, body) = answered(&rig).await;
 
                 assert_eq!((status, body["error"].as_str()), (code, Some(said)));
                 assert!(opened(&rig).is_empty());
@@ -2074,7 +1999,7 @@ mod agent_providers {
             use crate::test_log::Logged;
 
             async fn asked(rig: &Rig, body: &[u8]) -> (StatusCode, serde_json::Value) {
-                let response = started(&rig.sign_ins, body, true, false, false).await;
+                let response = started(&rig.sign_ins, body).await;
                 let status = response.status();
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
@@ -2125,7 +2050,7 @@ mod agent_providers {
             let rig = Rig::new();
             rig.answers(Answer::Hangs);
 
-            let (status, body) = answered(&rig, true).await;
+            let (status, body) = answered(&rig).await;
 
             assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
             assert_eq!(
@@ -2164,11 +2089,11 @@ mod grok_accounts {
     }
 
     impl Serving {
-        async fn new(open: bool) -> Self {
+        async fn new() -> Self {
             let rig = Rig::new();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let routes = sign_in_bare(rig.sign_ins.clone(), open);
+            let routes = sign_in_bare(rig.sign_ins.clone());
             let server = tokio::spawn(async move {
                 axum::serve(listener, routes).await.unwrap();
             });
@@ -2247,7 +2172,7 @@ mod grok_accounts {
 
     #[tokio::test]
     async fn a_machine_without_grok_installs_it_and_signs_in_or_says_why_not() {
-        let served = Serving::new(true).await;
+        let served = Serving::new().await;
         served.rig.has_no_grok();
         served.rig.installs("exit 5");
         served.rig.finishes();
@@ -2275,7 +2200,7 @@ mod grok_accounts {
 
     #[tokio::test]
     async fn an_account_lives_from_its_sign_in_to_its_remove_and_comes_back() {
-        let served = Serving::new(true).await;
+        let served = Serving::new().await;
 
         let cancelled = served.begins().await;
         assert_eq!(served.rig.folders().len(), 1);
@@ -2332,7 +2257,7 @@ mod grok_accounts {
 
     #[tokio::test]
     async fn an_account_this_machine_does_not_hold_is_not_found() {
-        let served = Serving::new(true).await;
+        let served = Serving::new().await;
         let unknown = AccountId::random();
         let (status, body) = served.removes(unknown).await;
         assert_eq!(status, 404);
@@ -2361,7 +2286,7 @@ mod grok_accounts {
     #[tokio::test]
     async fn an_account_of_another_provider_is_refused_and_stays() {
         for provider in [Provider::Claude, Provider::Codex] {
-            let served = Serving::new(true).await;
+            let served = Serving::new().await;
             served.rig.has(provider, AccountStatus::Ready);
             let before = served.only();
             let (status, body) = served.removes(before.id).await;
@@ -2372,23 +2297,6 @@ mod grok_accounts {
             );
             assert_eq!(served.only(), before, "{provider:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn the_remove_route_is_not_served_while_grok_is_shut() {
-        let served = Serving::new(false).await;
-        served.rig.has(Provider::Grok, AccountStatus::Ready);
-        let before = served.only();
-        let folders = served.rig.folders();
-        assert_eq!(served.removes(before.id).await, (404, String::new()));
-        assert_eq!(served.only(), before);
-        let me = served.rig.me;
-        let sign_in = r#"{"provider":"grok","label":"work"}"#;
-        let (status, _) = served
-            .post(&format!("{me}/accounts/sign-in"), sign_in)
-            .await;
-        assert_eq!(status, 422);
-        assert_eq!(served.rig.folders(), folders);
     }
 }
 
@@ -2409,23 +2317,7 @@ mod grok {
     }
 
     #[test]
-    fn a_shut_sign_in_is_refused_whatever_else_its_body_says() {
-        for body in [
-            WORK,
-            br#"{"provider":"grok"}"#,
-            br#"{"provider":"grok","label":"work","device_auth":true}"#,
-        ] {
-            for others_open in [false, true] {
-                assert_eq!(
-                    said(sign_in_asked(body, others_open, others_open, false)),
-                    (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn an_open_sign_in_takes_a_label_and_says_which_way_it_signs_in() {
+    fn a_sign_in_takes_a_label_and_says_which_way_it_signs_in() {
         for (body, device_auth) in [
             (WORK, false),
             (
@@ -2434,7 +2326,7 @@ mod grok {
             ),
         ] {
             assert_eq!(
-                sign_in_asked(body, false, false, true).ok(),
+                sign_in_asked(body).ok(),
                 Some(Asked::Grok {
                     label: "work".into(),
                     device_auth
@@ -2444,7 +2336,7 @@ mod grok {
     }
 
     #[test]
-    fn an_open_sign_in_with_no_label_or_one_too_long_is_refused() {
+    fn a_sign_in_with_no_label_or_one_too_long_is_refused() {
         let long = json(&"x".repeat(MOST_LABEL + 1));
         for body in [
             br#"{"provider":"grok"}"#.as_slice(),
@@ -2452,7 +2344,7 @@ mod grok {
             long.as_bytes(),
         ] {
             assert_eq!(
-                said(sign_in_asked(body, false, false, true)),
+                said(sign_in_asked(body)),
                 (
                     StatusCode::BAD_REQUEST,
                     format!("Type a name for this account, up to {MOST_LABEL} characters.")
@@ -2460,7 +2352,7 @@ mod grok {
             );
         }
         let most = json(&"x".repeat(MOST_LABEL));
-        assert!(sign_in_asked(most.as_bytes(), false, false, true).is_ok());
+        assert!(sign_in_asked(most.as_bytes()).is_ok());
     }
 
     fn json(label: &str) -> String {
@@ -2468,60 +2360,29 @@ mod grok {
     }
 
     #[test]
-    fn opening_grok_opens_no_other_sign_in() {
-        for (body, name) in [
-            (
-                br#"{"provider":"codex","label":"work"}"#.as_slice(),
-                "Codex",
-            ),
-            (br#"{"provider":"antigravity"}"#, "Antigravity"),
-        ] {
-            assert_eq!(
-                said(sign_in_asked(body, false, false, true)),
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("This build cannot run {name} yet.")
-                )
-            );
-        }
+    fn a_build_never_runs_on_grok_and_a_session_starts_on_it() {
         assert_eq!(
-            sign_in_asked(br#"{"provider":"claude"}"#, false, false, true).ok(),
-            Some(Asked::Claude)
+            said(can_run(Provider::Grok)),
+            (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
         );
-    }
-
-    #[test]
-    fn a_build_never_runs_on_grok_and_a_start_waits_for_the_switch() {
-        for others_open in [false, true] {
-            assert_eq!(
-                said(can_run(Provider::Grok, others_open)),
-                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-            );
-            assert_eq!(
-                said(can_start(Provider::Grok, others_open, others_open, false)),
-                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-            );
-            assert!(can_start(Provider::Grok, others_open, others_open, true).is_ok());
-        }
+        assert!(can_start(Provider::Grok).is_ok());
     }
 
     #[tokio::test]
-    async fn a_shut_route_starts_no_terminal() {
+    async fn a_sign_in_with_no_grok_order_set_starts_no_terminal() {
         use crate::accounts::codex_sign_in::Rig;
 
-        for grok_open in [false, true] {
-            let rig = Rig::new();
-            let response = started(&rig.sign_ins, WORK, true, true, grok_open).await;
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({ "error": SHUT })
-            );
-            assert!(rig.plain.opened.lock().unwrap().is_empty());
-        }
+        let rig = Rig::new();
+        let response = started(&rig.sign_ins, WORK).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": SHUT })
+        );
+        assert!(rig.plain.opened.lock().unwrap().is_empty());
     }
 }
 
@@ -2542,33 +2403,14 @@ mod antigravity {
     }
 
     #[test]
-    fn a_shut_sign_in_is_refused_whatever_else_its_body_says() {
-        for body in [
-            BARE,
-            br#"{"provider":"antigravity","label":"work"}"#,
-            br#"{"provider":"antigravity","device_auth":true}"#,
-        ] {
-            for codex_open in [false, true] {
-                assert_eq!(
-                    said(sign_in_asked(body, codex_open, false, false)),
-                    (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn an_open_sign_in_takes_the_provider_alone() {
-        assert_eq!(
-            sign_in_asked(BARE, false, true, false).ok(),
-            Some(Asked::Antigravity)
-        );
+    fn a_sign_in_takes_the_provider_alone() {
+        assert_eq!(sign_in_asked(BARE).ok(), Some(Asked::Antigravity));
         for body in [
             br#"{"provider":"antigravity","label":"work"}"#.as_slice(),
             br#"{"provider":"antigravity","device_auth":true}"#,
         ] {
             assert_eq!(
-                said(sign_in_asked(body, true, true, false)),
+                said(sign_in_asked(body)),
                 (
                     StatusCode::BAD_REQUEST,
                     r#"the body must be exactly {"provider": "antigravity"}"#.to_owned()
@@ -2578,56 +2420,11 @@ mod antigravity {
     }
 
     #[test]
-    fn opening_antigravity_changes_no_other_sign_in() {
-        for open in [false, true] {
-            assert_eq!(
-                sign_in_asked(br#"{"provider":"claude"}"#, false, open, false).ok(),
-                Some(Asked::Claude)
-            );
-            assert_eq!(
-                said(sign_in_asked(
-                    br#"{"provider":"codex","label":"work"}"#,
-                    false,
-                    open,
-                    false
-                )),
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This build cannot run Codex yet.".to_owned()
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn a_build_never_runs_on_antigravity_and_a_start_waits_for_the_switch() {
-        for codex_open in [false, true] {
-            assert_eq!(
-                said(can_run(Provider::Antigravity, codex_open)),
-                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-            );
-            assert_eq!(
-                said(can_start(Provider::Antigravity, codex_open, false, false)),
-                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
-            );
-            assert!(can_start(Provider::Antigravity, codex_open, true, false).is_ok());
-        }
-    }
-
-    #[tokio::test]
-    async fn a_shut_route_starts_no_terminal() {
-        use crate::accounts::codex_sign_in::Rig;
-
-        let rig = Rig::new();
-        let response = started(&rig.sign_ins, BARE, true, false, false).await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+    fn a_build_never_runs_on_antigravity_and_a_session_starts_on_it() {
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({ "error": SHUT })
+            said(can_run(Provider::Antigravity)),
+            (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
         );
-        assert!(rig.plain.opened.lock().unwrap().is_empty());
+        assert!(can_start(Provider::Antigravity).is_ok());
     }
 }

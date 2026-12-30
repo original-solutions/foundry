@@ -54,7 +54,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode, Provider};
+use foundry_proto::factory::{KeysMode, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -139,7 +139,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start(INSTALLERS, LATEST, GROK_OPEN) {
+    match start(INSTALLERS, LATEST) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -149,7 +149,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), DaemonError> {
+fn start(installers: Installers, latest: Latest) -> Result<(), DaemonError> {
     search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
@@ -178,7 +178,7 @@ fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), 
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port, installers, latest, grok_open));
+    let result = runtime.block_on(serve(home.clone(), port, installers, latest));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
@@ -353,7 +353,6 @@ pub(crate) struct Seams {
     pub grok: Option<Vec<String>>,
     pub installers: Option<Installers>,
     pub latest: Option<Latest>,
-    pub grok_open: Option<bool>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -417,7 +416,6 @@ async fn serve(
     port: u16,
     installers: Installers,
     latest: Latest,
-    grok_open: bool,
 ) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
@@ -434,7 +432,6 @@ async fn serve(
     let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     config.seams.installers = Some(installers);
     config.seams.latest = Some(latest);
-    config.seams.grok_open = Some(grok_open);
     let Node {
         me,
         store,
@@ -926,10 +923,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             })
         }))),
     });
-    let sign_in_routes =
-        api::accounts::sign_in_bare(sign_ins, seams.grok_open.unwrap_or(GROK_OPEN))
-            .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
-            .merge(api::github_sign_in::bare(github_sign_ins));
+    let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
+        .merge(api::accounts::key_bare(provider_keys))
+        .merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -2452,7 +2448,7 @@ chmod 755 "$bin/grok"
                 unsafe { std::env::set_var(name, value) };
             }
             let latest = Latest::stand_in("http://127.0.0.1:9");
-            start(Installers::stand_in(Path::new(&script)), latest, true).unwrap();
+            start(Installers::stand_in(Path::new(&script)), latest).unwrap();
         }
 
         struct Service {
