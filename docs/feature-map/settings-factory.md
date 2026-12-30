@@ -30,7 +30,7 @@ Source: web/src/SettingsFactory.tsx, web/src/FactoryDial.tsx, web/src/factoryFie
 - Link `Settings` in the top bar (the bottom bar on a phone), then link `Factory` in navigation `Settings`. `/settings` shows Factory by default.
 - URL `/settings/factory`.
 - `⌘,` / `Ctrl ,` with nothing focused.
-- In the jump palette (button `Jump to`, or `⌘K`), type a field's words: option `<row label>` reading `Factory` and the saved value opens `/settings/factory#<field>` at that row (`paused`, `pool`, `model`, `effort`, `max_runs`, `max_gates`, `poll_seconds`, `feedback_seconds`). `poll` still finds `Look for issues every`.
+- In the jump palette (button `Jump to`, or `⌘K`), type a field's words: option `<row label>` reading `Factory` and the saved value opens `/settings/factory#<field>` at that row (`paused`, `pool`, `model`, `effort`, `max_runs`, `max_gates`, `poll_seconds`, `feedback_seconds`, `agent`, and while builds are on Codex `codex_model` and `codex_effort`). `poll` still finds `Look for issues every`.
 - Per-project settings (Factory, GitHub login, priority, model, effort, allowed machines, merge queue) are in Settings → Projects.
 
 ## Driving it

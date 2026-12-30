@@ -12025,21 +12025,75 @@ mod tests {
             }
         }
 
+        fn lone_fleet(
+            n: u128,
+            stored: &ProjectFactory,
+            chosen: Option<Priority>,
+        ) -> (Project, SharedSettings) {
+            let p = on_github(n, "p");
+            let mut held = base();
+            held.projects = vec![p.clone()];
+            held.project_factory.insert(p.id, stored.clone());
+            let mut held = merge::seeded(&held, id(n));
+            if let Some(priority) = chosen {
+                let now = ProjectDefaults {
+                    priority,
+                    ..defaults_of(&held).unwrap().clone()
+                };
+                held = numbered(&held, &set_defaults(now), id(n));
+            }
+            (p, held)
+        }
+
         #[test]
-        fn two_seedings_that_meet_settle_on_the_same_defaults_from_either_side() {
-            let lone = |n: u128, on: bool| {
-                let p = on_github(n, "p");
-                let mut held = base();
-                held.projects = vec![p.clone()];
-                held.project_factory.insert(
-                    p.id,
-                    factory(&["bot"], on, Priority::Normal, Follows::default()),
-                );
-                merge::seeded(&held, id(n))
+        fn fleets_that_seeded_apart_and_then_join_change_no_projects_values() {
+            let none = Follows::default();
+            let stored = [
+                factory(&["bot"], true, Priority::Normal, none),
+                factory(&["tom"], true, Priority::Normal, none),
+                factory(&[], false, Priority::Normal, none),
+                factory(&["tom"], false, Priority::High, none),
+            ];
+            let chosen = [None, Some(Priority::Low), Some(Priority::High)];
+            let meet = |mine: &SharedSettings, theirs: &SharedSettings| {
+                let met = with_copy(mine, PROJECT_DEFAULTS_SINCE, theirs.clone());
+                normalized(&met, id(A)).unwrap_or(met)
             };
-            let (a, b) = (lone(1, true), lone(2, false));
-            assert_ne!(defaults_of(&a), defaults_of(&b));
-            assert_eq!(defaults_of(&merge(&a, &b)), defaults_of(&merge(&b, &a)));
+            for (ours, theirs) in stored
+                .iter()
+                .flat_map(|a| stored.iter().map(move |b| (a, b)))
+            {
+                for (we, they) in chosen
+                    .iter()
+                    .flat_map(|a| chosen.iter().map(move |b| (*a, *b)))
+                {
+                    let (p, fleet) = lone_fleet(7, ours, we);
+                    let (q, joiner) = lone_fleet(9, theirs, they);
+                    let before = [factory_of(&fleet, &p), factory_of(&joiner, &q)];
+                    let (at_a, at_m) = (meet(&fleet, &joiner), meet(&joiner, &fleet));
+                    assert_eq!(defaults_of(&at_a), defaults_of(&at_m));
+                    let at_b = meet(&fleet, &at_m);
+                    let again = [
+                        meet(&at_a, &at_m),
+                        meet(&at_m, &at_a),
+                        meet(&at_a, &fleet),
+                        meet(&at_m, &joiner),
+                        meet(&at_b, &joiner),
+                        meet(&joiner, &at_b),
+                    ];
+                    for met in [&at_a, &at_m, &at_b].into_iter().chain(&again) {
+                        let after = [factory_of(met, &p), factory_of(met, &q)];
+                        for (was, now) in before.iter().zip(&after) {
+                            assert_eq!(
+                                (&now.logins, now.enabled(), now.priority),
+                                (&was.logins, was.enabled(), was.priority),
+                                "{was:?} became {now:?}"
+                            );
+                        }
+                        assert_eq!(normalized(met, id(A)), None);
+                    }
+                }
+            }
         }
 
         #[test]

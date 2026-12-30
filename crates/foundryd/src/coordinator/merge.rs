@@ -275,6 +275,14 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
     }
 }
 
+fn follows_in_both(a: Follows, b: Follows) -> Follows {
+    Follows {
+        login: a.login && b.login,
+        on: a.on && b.on,
+        priority: a.priority && b.priority,
+    }
+}
+
 pub(super) fn still_followed(stored: &ProjectFactory, now: &ProjectFactory) -> Follows {
     Follows {
         login: stored.follows.login && same_logins(&now.logins, &stored.logins),
@@ -1155,10 +1163,13 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                     true => (a.own_stamps.get(project), b.own_stamps.get(project)),
                     false => (b.own_stamps.get(project), a.own_stamps.get(project)),
                 };
-                let kept = match other_at > kept_at {
+                let mut kept = match other_at > kept_at {
                     true => with_own_of(other, kept),
                     false => kept,
                 };
+                if sa == sb && other_at == kept_at {
+                    kept.follows = follows_in_both(kept.follows, other.follows);
+                }
                 Some(Value::Setting(SettingValue::ProjectFactory(kept)))
             }
             (_, held, _) => held,
@@ -1248,6 +1259,15 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     for (project, at) in a.own_stamps.iter().chain(&b.own_stamps) {
         let held = out.own_stamps.entry(*project).or_insert(*at);
         *held = (*held).max(*at);
+    }
+    if let (Some(ours), Some(theirs), Some(chosen)) = (defaults_of(a), defaults_of(b), defaults)
+        && ours != theirs
+    {
+        for (project, factory) in &mut out.project_factory {
+            if a.project(*project).is_none() || b.project(*project).is_none() {
+                factory.follows = still_followed(factory, &factory.clone().followed(chosen));
+            }
+        }
     }
     out.numbered = a.numbered.clone();
     for (id, stamp) in &b.numbered {
