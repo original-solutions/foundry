@@ -16,7 +16,7 @@ The sandbox cannot be told to follow such links: its list is written once, when 
   - The places that are single files. Going into them finds nothing, and the folder above one, such as `~/.docker` or `~/.cargo`, holds other things too.
   - `.claude/projects` and `.zsh_sessions`. They hold what was typed, not files a person links to.
   - `.config/gcloud/virtenv`, where Python keeps links to its own program.
-  - `.codex`. It is not in `HOME_CREDENTIALS`. Codex keeps links to its own program there.
+  - `.codex`. It is in `HOME_CREDENTIALS`, so every factory session is kept from it, but it is not searched: Codex keeps links to its own program there.
   - The macOS folders and the account folders. The issue names the Home folders that hold only credentials, and these are not among them.
 - A link passes when it ends in a path the sandbox denies, when it leads to nothing, or when it is the denied folder itself. The parts of Foundry's home that the sandbox opens again to a session are judged as open, so a link into the shared cache fails.
 - What cannot be known fails: a folder that cannot be read, a link that cannot be followed, a home folder that is not known, account folders that cannot be listed, and a look that does not end in time. Only one look runs at a time, so one that hangs does not pile up others.

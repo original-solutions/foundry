@@ -7,6 +7,9 @@ use crate::process::ran;
 pub const SANDBOX_REASON: &str =
     "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
 
+pub const LISTING_REASON: &str =
+    "the folders a Codex build may read could not be listed on this machine";
+
 pub const CREDENTIALS_REASON: &str = "a build may be able to read a credential on this machine";
 
 #[derive(Clone, Debug)]

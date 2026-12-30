@@ -347,6 +347,10 @@ impl Gate<'_, '_> {
         room: Option<usize>,
     ) -> Result<Message, RunError> {
         let note = self.config_note(seen, log, attempt, kind, pull)?;
+        let reader = match room {
+            Some(_) => messages::Reader::Launch,
+            None => messages::Reader::LiveSession,
+        };
         let room = match room {
             Some(room) if note => room.saturating_sub(CONFIG_DIFFERS.len() + 2),
             Some(room) => room,
@@ -354,16 +358,22 @@ impl Gate<'_, '_> {
         };
         let conflict = (matches!(kind, Kind::Review | Kind::Receipt)
             && log.conflict_stands(attempt, pull))
-        .then(|| messages::merge_conflict_text(self.base(seen), &[]));
+        .then(|| messages::merge_conflict_text_for(reader, self.base(seen), &[]));
         let room = conflict
             .as_ref()
             .map_or(room, |text| room.saturating_sub(text.len() + 2));
         let message = match kind {
             Kind::Command => {
                 let (failure, _) = self.command_failure(log, attempt)?;
-                messages::gate_failed_within(&GateFailure::Command(failure), BODY_PATH, room)
+                messages::gate_failed_within(
+                    reader,
+                    &GateFailure::Command(failure),
+                    BODY_PATH,
+                    room,
+                )
             }
             Kind::Conflict => messages::gate_failed_within(
+                reader,
                 &GateFailure::Conflict {
                     base: self.base(seen).to_owned(),
                     paths: vec![],

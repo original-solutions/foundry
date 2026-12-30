@@ -109,7 +109,7 @@ impl Machine {
         assert!(store.apply_settings(settings).unwrap());
     }
 
-    fn interrupted(&self) -> SessionId {
+    fn interrupted(&self, provider: Provider) -> SessionId {
         let id = SessionId::random();
         let me = self.api.peers.me();
         let mut store = crate::lock::lock(&self.api.store);
@@ -119,7 +119,7 @@ impl Machine {
             version,
             deleted: false,
             body: Session {
-                provider: Provider::Codex,
+                provider,
                 id,
                 workspace: self.id,
                 terminal: TerminalId::random(),
@@ -148,7 +148,8 @@ impl Machine {
     }
 
     async fn resumed(&self, provider: &str) -> (StatusCode, String) {
-        let id = self.interrupted();
+        let stored = serde_json::from_value(serde_json::json!(provider)).unwrap();
+        let id = self.interrupted(stored);
         said(crate::api::factory::resume(&self.api, id, &body(provider), true).await).await
     }
 
@@ -232,10 +233,166 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
 async fn the_switch_refuses_codex_before_any_account_is_looked_at() {
     let machine = Machine::new().await;
     machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
-    let session = machine.interrupted();
+    let session = machine.interrupted(Provider::Codex);
     for worker in [Worker::Start(machine.id), Worker::Resume(session)] {
         let (status, said) = answer(&machine.api, worker, body("codex")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
         assert!(said.contains("This build cannot run Codex yet."), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_request_names() {
+    let unnamed = {
+        let mut asked: serde_json::Value = serde_json::from_slice(&body("claude")).unwrap();
+        asked.as_object_mut().unwrap().remove("provider");
+        Bytes::from(asked.to_string())
+    };
+    for sent in [unnamed, body("claude")] {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+        let session = machine.interrupted(Provider::Codex);
+        let (status, said) =
+            self::said(crate::api::factory::resume(&machine.api, session, &sent, false).await)
+                .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        assert!(said.contains("This build cannot run Codex yet."), "{said}");
+        assert_eq!(machine.sessions(), 0);
+
+        let machine = Machine::new().await;
+        let session = machine.interrupted(Provider::Codex);
+        let (status, said) =
+            self::said(crate::api::factory::resume(&machine.api, session, &sent, true).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+        assert!(said.contains(NO_KEY), "{said}");
+        assert_eq!(machine.sessions(), 0);
+    }
+}
+
+mod the_coordinators_own_request {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::factory::{fleet, messages};
+    use crate::sessions::factory::{BODY_PATH, FactoryStart};
+
+    fn built(name: &str) -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let path = exe.parent().and_then(Path::parent).unwrap().join(name);
+        assert!(path.exists(), "{} is not built", path.display());
+        path
+    }
+
+    fn with_a_codex(machine: &mut Machine) {
+        let dir = machine.dir.path();
+        let script = dir.join("codex.yaml");
+        std::fs::write(&script, "steps:\n- first_prompt\n- wait_input\n").unwrap();
+        let hub = dir.join("home");
+        let skill = hub.join(".claude/skills/factory-build");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: factory-build\ndescription: d\n---\n",
+        )
+        .unwrap();
+        let api = &mut machine.api;
+        let (me, store) = (api.peers.me(), api.store.clone());
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            me,
+            store.clone(),
+            dir,
+            built("foundry-holder"),
+        ));
+        let sessions = crate::sessions::Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            dir,
+            crate::sessions::Config {
+                codex: vec![
+                    built("foundry-fake-agent").display().to_string(),
+                    "codex".into(),
+                    "--script".into(),
+                    script.display().to_string(),
+                ],
+                agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
+                foundryd: "foundryd".into(),
+                claude: vec!["claude".into()],
+                claude_json: dir.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+                sandbox: None,
+            },
+        )
+        .with_git_home(hub)
+        .with_secrets(machine.secrets.clone());
+        sessions.login().hold(me, store, None);
+        api.terminals = terminals;
+        api.sessions = Arc::new(sessions);
+    }
+
+    #[tokio::test]
+    async fn starts_a_codex_build_on_the_worker() {
+        let mut machine = Machine::new().await;
+        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+        machine
+            .secrets
+            .set("github:octocat", "gho_made_up")
+            .unwrap();
+        with_a_codex(&mut machine);
+        let start = FactoryStart {
+            project: ProjectId(uuid::Uuid::from_u128(5)),
+            login: "octocat".into(),
+            model: "gpt-5.5".into(),
+            effort: "high".into(),
+            run: Some(RUN.parse().unwrap()),
+            suite_elsewhere: true,
+            provider: Provider::Codex,
+        };
+        let first = messages::launch("octocat/spoon-knife", 9, "octocat", None, BODY_PATH);
+        let sent = Bytes::from(fleet::start_body(&start, &first).to_string());
+
+        let (status, said) =
+            said(crate::api::factory::start(&machine.api, machine.id, &sent, true).await).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        let id: SessionId = serde_json::from_value(answer["id"].clone()).unwrap();
+        let record = crate::lock::lock(&machine.api.store)
+            .session(id)
+            .unwrap()
+            .unwrap()
+            .body;
+        assert_eq!(record.provider, Provider::Codex);
+        assert_eq!(record.model, "gpt-5.5");
+        assert_eq!(record.run, start.run);
+        assert_eq!(
+            record.account.map(|account| account.identity),
+            Some(IdentityKey::new("key", "ours"))
+        );
+        let messages = machine
+            .dir
+            .path()
+            .join("sessions")
+            .join(id.to_string())
+            .join("messages");
+        let written: Vec<String> = std::fs::read_dir(messages)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(written.contains(&first.body.unwrap()), "{written:?}");
+        let asked = "/SKILL.md and follow it with these arguments: octocat/spoon-knife#9 ";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let (snapshot, _) = machine.api.terminals.attach(record.terminal).await.unwrap();
+            let shown = String::from_utf8_lossy(&snapshot.bytes).into_owned();
+            if shown.contains(asked) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{shown}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        machine.api.sessions.end_factory(machine.id).await.unwrap();
     }
 }

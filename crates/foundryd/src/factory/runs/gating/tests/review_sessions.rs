@@ -2891,7 +2891,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
     mod review_settle {
         use super::super::a_failure_owed_to_a_session_that_has_ended::{
             firsts, launch_of, placed as resume_placed, resume_workspace, resumed_session,
-            sent_back,
+            says_once_what_to_do_about_a_closed_folder, sent_back,
         };
         use super::super::gate_a_failed_attempt_goes_back_into_the_session::HELD;
         use super::super::gate_session_retries_writes_and_waits::stuck_code;
@@ -3814,6 +3814,39 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             );
             assert_eq!(firsts(&flow.rig), [(resume_workspace(), expected)]);
             assert_eq!(sent_back(&flow.rig, &flow.run), [(1, 0)]);
+        }
+
+        #[test]
+        fn findings_owed_with_a_conflict_resume_a_session_with_one_sentence_on_closed_folders() {
+            let mut flow = Flow::ci();
+            flow.started();
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Finished,
+                Some((flow.gate, SessionState::Finished)),
+                None,
+                flow.turn,
+            );
+            flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+            flow.rig.worker.on_factory_file(Ok(file(&open(1, (1, 0)))));
+            assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
+            flow.hub.set_mergeable("CONFLICTING");
+            resume_placed(&mut flow.rig, &flow.run);
+            assert_eq!(
+                resume::advance(&flow.rig.ctx(), &flow.run).unwrap(),
+                ResumeStep::Started {
+                    resumes: 1,
+                    session: resumed_session()
+                }
+            );
+            let first = firsts(&flow.rig).remove(0).1.body.unwrap();
+            assert!(first.contains("F1 | blocker"), "{first}");
+            assert!(
+                first.ends_with("Merge origin/main into the branch, resolve the conflicts, push, and finish again."),
+                "{first}"
+            );
+            says_once_what_to_do_about_a_closed_folder(&first);
         }
 
         #[test]

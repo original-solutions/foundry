@@ -24,6 +24,11 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod contract_support;
+#[allow(dead_code)]
+#[path = "../src/link_walk.rs"]
+mod link_walk;
+#[path = "../src/sessions/opened.rs"]
+mod opened;
 
 use contract_support::{
     filled, git, on_path, placeholders, plain, printable, send_all, terminal_replies, write,
@@ -279,87 +284,29 @@ fn on_this_system(profile: &str) -> String {
 }
 
 fn opened_around_the_denied(profile: &str) -> String {
-    let entry = |line: &str| -> Option<(PathBuf, bool)> {
+    let entry = |line: &str| -> Option<(String, &'static str)> {
         let (path, access) = line.split_once(" = ")?;
-        let path = serde_json::from_str::<PathBuf>(path).ok()?;
-        ["\"read\"", "\"write\"", "\"deny\""]
-            .contains(&access)
-            .then(|| (path, access == "\"deny\""))
+        let path = serde_json::from_str::<String>(path).ok()?;
+        let access = ["read", "write", "deny"]
+            .into_iter()
+            .find(|known| access == format!("\"{known}\""))?;
+        (path == ":root" || Path::new(&path).is_absolute()).then_some((path, access))
     };
-    let entries: Vec<_> = profile.lines().filter_map(entry).collect();
-    let mut denied = BTreeSet::new();
-    let a_denied_file = |(path, denied): &&(PathBuf, bool)| *denied && path.is_absolute();
-    for (path, _) in entries.iter().filter(a_denied_file) {
-        denied.extend(with_links_followed(path));
-    }
-    let mut around = Vec::new();
-    open_around(Path::new("/"), &denied, &mut around);
-    around.retain(|path| !entries.iter().any(|(named, _)| named == Path::new(path)));
+    let named = profile.lines().filter_map(entry).collect();
+    let opened = opened::around_the_denied(named).unwrap();
     let mut lines = Vec::new();
     for line in profile.lines() {
         match entry(line) {
-            Some((path, _)) if path == Path::new(":root") => {
-                lines.push("\":minimal\" = \"read\"".to_string());
-                let open = |path: &String| format!("{} = \"read\"", Value::from(path.as_str()));
-                lines.extend(around.iter().map(open));
-            }
-            Some((folder, true))
-                if entries
+            Some((path, _)) if path == ":root" => lines.extend(
+                opened
                     .iter()
-                    .any(|(path, denied)| !denied && path.starts_with(&folder)) => {}
-            _ => lines.push(line.to_string()),
+                    .map(|(path, access)| format!("{} = \"{access}\"", Value::from(path.as_str()))),
+            ),
+            Some(_) => {}
+            None => lines.push(line.to_string()),
         }
     }
     lines.join("\n") + "\n"
-}
-
-fn with_links_followed(path: &Path) -> Vec<PathBuf> {
-    let mut names = vec![path.to_path_buf()];
-    let mut at = 0;
-    while let Some(name) = names.get(at).cloned() {
-        at += 1;
-        let above: Vec<_> = name.ancestors().collect();
-        let link = above
-            .into_iter()
-            .rev()
-            .find_map(|above| Some((above, std::fs::read_link(above).ok()?)));
-        let Some((link, target)) = link else {
-            continue;
-        };
-        let target = link.parent().unwrap().join(target);
-        let next = without_dots(&target.join(name.strip_prefix(link).unwrap()));
-        if !names.contains(&next) {
-            assert!(names.len() < 40, "{path:?} leads through too many links");
-            names.push(next);
-        }
-    }
-    names
-}
-
-fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
-    let held = std::fs::read_dir(folder).unwrap();
-    let mut held: Vec<PathBuf> = held.map(|held| held.unwrap().path()).collect();
-    held.sort();
-    for path in held {
-        let Ok(real) = path.canonicalize() else {
-            continue;
-        };
-        let of_the_sandbox = ["/dev", "/proc"].map(Path::new);
-        let mut closed = denied.iter().map(PathBuf::as_path).chain(of_the_sandbox);
-        if closed.any(|closed| real.starts_with(closed)) {
-            continue;
-        }
-        if denied.iter().any(|denied| denied.starts_with(&real)) {
-            if real == path {
-                open_around(&path, denied, into);
-            }
-            continue;
-        }
-        let name = path
-            .to_str()
-            .filter(|name| !name.contains(['*', '?', '[', ']']));
-        into.extend(name.map(str::to_string));
-    }
 }
 
 fn denied_in_home(profile: &str) -> Vec<String> {
@@ -1028,6 +975,7 @@ impl Rig {
                 ("HUB_STAGE", path(&foundry.join("hub-stage"))),
                 ("CLONE", path(&clone)),
                 ("FLEET_ADDRESS", own_address()),
+                ("CHECK_HOOK", post.clone()),
                 ("POST_HOOK", post),
                 ("DENY_REQUEST", answering(&denied_request())),
                 ("REFUSE_PATCH", answering(&refused_patch())),
@@ -1927,19 +1875,39 @@ mod c4_one_attempt {
         seat_refused_prompt_is_one_failed_call: answered(Kind::Seat, Answer::Events(REFUSED_PROMPT_EVENT), "a refused prompt");
         seat_failed_call_of_a_sub_agent_is_told_apart: a_sub_agents_call_fails(Kind::Seat);
         seat_failed_call_of_another_kind_is_told_apart: a_call_of_another_kind_fails(Kind::Seat);
+        build_refused_key_is_one_failed_call: answered(Kind::Build, REFUSED_KEY, "a 401");
+        build_unpaid_key_is_one_failed_call: answered(Kind::Build, UNPAID, "a 402");
+        build_rate_limit_is_one_failed_call: answered(Kind::Build, RATE_LIMITED, "a 429");
+        build_server_error_is_one_failed_call: answered(Kind::Build, BROKEN, "a 5xx");
+        build_too_long_a_conversation_is_one_failed_call: answered(Kind::Build, Answer::TooLong, "a too-long conversation");
+        build_too_long_a_conversation_as_a_400_is_one_failed_call: answered(Kind::Build, TOO_LONG_STATUS, "a too-long conversation, as a 400");
+        build_timeout_is_one_failed_call: answered(Kind::Build, Answer::Silent, "a timeout");
+        build_spent_quota_is_one_failed_call: attempt_fails(Kind::Build, Pays::Key, "spent quota");
+        build_answer_cut_off_is_one_failed_call: answered(Kind::Build, Answer::CutOff, "an answer cut off partway");
+        build_server_error_as_an_event_is_one_failed_call: answered(Kind::Build, Answer::Events(SERVER_ERROR_EVENT), "a server error, as an event");
+        build_server_error_as_an_event_with_an_id_is_one_failed_call: answered(Kind::Build, Answer::Events(SERVER_ERROR_EVENT_WITH_AN_ID), "a server error, as an event with a request id");
+        build_refused_prompt_is_one_failed_call: answered(Kind::Build, Answer::Events(REFUSED_PROMPT_EVENT), "a refused prompt");
+        build_failed_call_of_a_sub_agent_is_told_apart: a_sub_agents_call_fails(Kind::Build);
+        build_failed_call_of_another_kind_is_told_apart: a_call_of_another_kind_fails(Kind::Build);
     }
 
     #[test]
-    fn a_seat_against_the_stand_in_differs_from_the_shipped_profile_in_the_idle_timeout_only() {
-        let shipped = Kind::Seat.fixture();
-        let tested = giving_up_soon(shipped);
-        assert_eq!(one_attempt(tested.clone()), tested);
-        assert!(tested.contains("stream_idle_timeout_ms = 5000\n"));
-        assert_eq!(
-            tested.replace("stream_idle_timeout_ms = 5000\n", ""),
-            shipped
-        );
-        assert_eq!(one_attempt(shipped.to_string()), shipped);
+    fn against_the_stand_in_a_seat_and_a_build_differ_from_what_ships_in_the_idle_timeout_only() {
+        for kind in [Kind::Seat, Kind::Build] {
+            let shipped = kind.fixture();
+            let tested = giving_up_soon(shipped);
+            assert_eq!(one_attempt(tested.clone()), tested, "{kind:?}");
+            assert!(
+                tested.contains("stream_idle_timeout_ms = 5000\n"),
+                "{kind:?}"
+            );
+            assert_eq!(
+                tested.replace("stream_idle_timeout_ms = 5000\n", ""),
+                shipped,
+                "{kind:?}"
+            );
+            assert_eq!(one_attempt(shipped.to_string()), shipped, "{kind:?}");
+        }
     }
 
     #[test]
@@ -2573,15 +2541,19 @@ mod rig {
                 "Interrupt",
                 "SessionEnd",
             ] {
+                let command = match (kind, event) {
+                    (Kind::Build, "PreToolUse") => "@CHECK_HOOK@",
+                    _ => "@POST_HOOK@",
+                };
                 let hook = format!(
                     "[[hooks.{event}]]\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\n\
-                     command = \"@POST_HOOK@\"\n"
+                     command = \"{command}\"\n"
                 );
                 assert_eq!(text.matches(&hook).count(), 1, "{event} in {kind:?}");
             }
             assert_eq!(text.contains("sandbox_mode"), kind == Kind::Manual);
             let soon = giving_up_soon(text);
-            let retries = if kind == Kind::Seat { 0 } else { 1 };
+            let retries = if kind == Kind::Manual { 1 } else { 0 };
             for name in ["request_max_retries", "stream_max_retries"] {
                 let line = format!("{name} = {retries}\n");
                 assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
@@ -2596,7 +2568,12 @@ mod rig {
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
         for name in ["request_max_retries", "stream_max_retries"] {
-            assert!(Kind::Seat.fixture().contains(&format!("{name} = 0\n")));
+            for kind in [Kind::Seat, Kind::Build] {
+                assert!(
+                    kind.fixture().contains(&format!("{name} = 0\n")),
+                    "{kind:?}"
+                );
+            }
         }
     }
 
@@ -2835,7 +2812,6 @@ mod rig {
     fn the_build_profile_denies_every_credential_the_daemon_denies() {
         let mut denied = credentials_of_the_daemon("HOME_CREDENTIALS");
         denied.extend(credentials_of_the_daemon("MAC_CREDENTIALS"));
-        denied.insert(".codex");
         let found = denied_in_home(Kind::Build.fixture());
         let found: BTreeSet<_> = found.iter().map(String::as_str).collect();
         assert_eq!(found, denied);

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,12 @@ use toml::{Table, Value};
 
 use crate::codex_auth::HOME_VAR;
 
+use super::factory::{BuildAt, BuildSources};
+pub(super) use super::opened::Files;
+use super::opened::around_the_denied;
 use super::state::Hook;
 use super::{SessionError, claude};
+use crate::sandbox::LISTING_REASON;
 
 pub(super) const KEY_VAR: &str = "FOUNDRY_PROVIDER_KEY";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
@@ -22,7 +26,9 @@ const SHORT_HOOK_SECONDS: i64 = 3;
 const PERMISSIONS: &str = "default_permissions";
 const SEAT_PERMISSIONS: &str = "foundry-seat";
 const SEAT_CHECK: &str = "seat-check";
-const SEAT_CHECK_EFFORT: &str = "high";
+const CHECK_EFFORT: &str = "high";
+const BUILD_PERMISSIONS: &str = "foundry-build";
+const BUILD_CHECK: &str = "build-check";
 
 pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
@@ -66,6 +72,10 @@ pub struct Account {
     pub key: Option<Key>,
 }
 
+pub(super) fn kept_from_a_build() -> Vec<&'static str> {
+    REMOVED.into_iter().chain(claude::AGENTS).collect()
+}
+
 pub(super) struct Launch {
     pub(super) id: SessionId,
     pub(super) model: String,
@@ -73,6 +83,7 @@ pub(super) struct Launch {
     pub(super) first: Option<String>,
     pub(super) account: Account,
     pub(super) start_in: Option<PathBuf>,
+    pub(super) build: bool,
 }
 
 impl Launch {
@@ -93,7 +104,12 @@ impl Launch {
         if let Some(first) = &self.first {
             argv.extend(["--".into(), first.clone()]);
         }
-        claude::without(&REMOVED, argv)
+        let removed = if self.build {
+            kept_from_a_build()
+        } else {
+            REMOVED.to_vec()
+        };
+        claude::without(&removed, argv)
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
@@ -122,8 +138,19 @@ pub(super) struct Profile<'a> {
 }
 
 pub(super) enum Bounds<'a> {
-    Person { lessons: Option<&'a str> },
-    Seat { messages: &'a str, program: &'a str },
+    Person {
+        lessons: Option<&'a str>,
+    },
+    Seat {
+        messages: &'a str,
+        program: &'a str,
+    },
+    Build {
+        messages: &'a str,
+        lessons: Option<&'a str>,
+        files: &'a Files,
+        hosts: &'a [String],
+    },
 }
 
 impl Profile<'_> {
@@ -176,6 +203,35 @@ impl Profile<'_> {
                 set("permissions", table([(SEAT_PERMISSIONS, seat)]));
                 messages
             }
+            Bounds::Build {
+                messages,
+                lessons,
+                files,
+                hosts,
+            } => {
+                set("approval_policy", "never".into());
+                set("web_search", "disabled".into());
+                let words = std::iter::once(worktree_words(self.worktree))
+                    .chain(lessons.map(str::to_owned))
+                    .collect::<Vec<_>>();
+                set("developer_instructions", words.join("\n\n").into());
+                let features = [
+                    ("network_proxy", true.into()),
+                    ("unbounded_connection_retries", false.into()),
+                ];
+                set("features", table(features));
+                set("tui", table([("resume_cwd", "current".into())]));
+                set(PERMISSIONS, BUILD_PERMISSIONS.into());
+                let build = table([
+                    (
+                        "filesystem",
+                        named(files.iter().map(|(at, may)| (at, *may))),
+                    ),
+                    ("network", build_network(hosts)),
+                ]);
+                set("permissions", table([(BUILD_PERMISSIONS, build)]));
+                messages
+            }
         };
         set(
             "projects",
@@ -189,7 +245,7 @@ impl Profile<'_> {
             provider.insert("name".into(), "Foundry".into());
             provider.insert("base_url".into(), base_url.into());
             provider.insert("env_key".into(), KEY_VAR.into());
-            if let Bounds::Seat { .. } = self.bounds {
+            if let Bounds::Seat { .. } | Bounds::Build { .. } = self.bounds {
                 provider.insert("request_max_retries".into(), 0.into());
                 provider.insert("stream_max_retries".into(), 0.into());
             }
@@ -226,12 +282,23 @@ impl Profile<'_> {
                 .name()
                 .map(|event| (event.to_owned(), short(post))),
         );
-        if let Bounds::Seat { .. } = self.bounds {
-            for (event, entry) in seat_refusals() {
-                let entries = event.name().and_then(|event| hooks.get_mut(event));
-                if let Some(Value::Array(entries)) = entries {
-                    entries.push(entry);
+        match self.bounds {
+            Bounds::Person { .. } => {}
+            Bounds::Seat { .. } => {
+                for (event, entry) in seat_refusals() {
+                    let entries = event.name().and_then(|event| hooks.get_mut(event));
+                    if let Some(Value::Array(entries)) = entries {
+                        entries.push(entry);
+                    }
                 }
+            }
+            Bounds::Build { .. } => {
+                let check = claude::codex_check_command(self.curl_config);
+                hooks.extend(
+                    Hook::PreToolUse
+                        .name()
+                        .map(|event| (event.to_owned(), hook([("command", check.into())]))),
+                );
             }
         }
         hooks.into()
@@ -253,6 +320,24 @@ fn table<const N: usize>(entries: [(&str, Value); N]) -> Value {
             .map(|(name, value)| (name.to_owned(), value))
             .collect(),
     )
+}
+
+fn named<'a>(entries: impl Iterator<Item = (&'a String, &'a str)>) -> Value {
+    Value::Table(
+        entries
+            .map(|(name, value)| (name.clone(), value.into()))
+            .collect(),
+    )
+}
+
+fn build_network(hosts: &[String]) -> Value {
+    let every = "*".to_owned();
+    let domains = std::iter::once((&every, "allow")).chain(hosts.iter().map(|host| (host, "deny")));
+    table([
+        ("enabled", true.into()),
+        ("allow_local_binding", true.into()),
+        ("domains", named(domains)),
+    ])
 }
 
 fn hook<const N: usize>(settings: [(&str, Value); N]) -> Value {
@@ -318,64 +403,255 @@ pub(super) fn program_folder(command: &[String], search: Option<&OsStr>) -> Opti
         .map(Path::to_path_buf)
 }
 
-pub(crate) struct SeatCheck {
-    pub(crate) command: Command,
-    profile: PathBuf,
+pub(super) struct BuildPlaces<'a> {
+    pub(super) reach: &'a claude::Reach,
+    pub(super) data: &'a Path,
+    pub(super) given: &'a Path,
+    pub(super) program: &'a Path,
+    pub(super) walk: Option<&'a super::Walk>,
 }
 
-impl Drop for SeatCheck {
+pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
+    let files = named_files(places)?;
+    if !cfg!(target_os = "linux") {
+        return Ok(files);
+    }
+    match places.walk {
+        Some(walk) => walk
+            .run(move || Ok(around_the_denied(files)))
+            .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))?,
+        None => around_the_denied(files),
+    }
+    .map_err(SessionError::Refused)
+}
+
+fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
+    let BuildPlaces {
+        reach,
+        data,
+        given,
+        program,
+        ..
+    } = *places;
+    let sign_ins = reach
+        .denied
+        .iter()
+        .filter(|denied| program.starts_with(denied) && denied.ends_with(".codex"))
+        .map(|codex| codex.join("auth.json"));
+    let denied: BTreeSet<PathBuf> = reach
+        .denied
+        .iter()
+        .cloned()
+        .chain(sign_ins)
+        .chain([
+            data.join("secrets.json"),
+            data.join("accounts"),
+            given.to_path_buf(),
+        ])
+        .collect();
+    let reads = reach.read.iter().map(PathBuf::as_path).chain([program]);
+    let writes = reach.write.iter().map(PathBuf::as_path);
+    let closed = reach
+        .closed
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|closed| reach.write.iter().any(|root| closed.starts_with(root)));
+    for grant in reads.clone().chain(writes.clone()) {
+        if let Some(shut) = denied.iter().find(|shut| shut.starts_with(grant)) {
+            return Err(SessionError::Refused(format!(
+                "{} is a path no build may read, and the build's profile would open {}, which \
+                 holds it.",
+                shut.display(),
+                grant.display()
+            )));
+        }
+    }
+    let mut files = Files::from([(":root".to_owned(), "read")]);
+    let entries = denied
+        .iter()
+        .map(|path| (path.as_path(), "deny"))
+        .chain(reads.map(|path| (path, "read")))
+        .chain(writes.map(|path| (path, "write")))
+        .chain(closed.map(|path| (path, "read")));
+    for (path, access) in entries {
+        let name = path.to_str().ok_or_else(|| {
+            SessionError::Refused(format!(
+                "the path {} is not text, so a Codex build's profile cannot name it.",
+                path.display()
+            ))
+        })?;
+        files.insert(name.to_owned(), access);
+    }
+    Ok(files)
+}
+
+pub(crate) struct Check {
+    pub(crate) command: Command,
+    profile: PathBuf,
+    _folder: Option<CheckFolder>,
+}
+
+struct CheckFolder(PathBuf);
+
+impl Drop for CheckFolder {
+    fn drop(&mut self) {
+        if let Err(error) = super::factory::remove_folder(&self.0) {
+            tracing::warn!(folder = %self.0.display(), %error, "cannot remove the Codex check's folder");
+        }
+    }
+}
+
+impl Drop for Check {
     fn drop(&mut self) {
         remove(&self.profile);
     }
 }
 
-pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<SeatCheck, String> {
-    let (program, args) = codex.split_first().ok_or("no codex command is set")?;
-    let search = std::env::var_os("PATH");
-    let folder = program_folder(codex, search.as_deref())
-        .ok_or_else(|| format!("{program} is not a program on this machine"))?;
-    let place = home.join(SEAT_CHECK);
-    let made = |name: &str| {
-        let path = place.join(name);
-        std::fs::create_dir_all(&path)
-            .and_then(|()| path.canonicalize())
-            .map_err(|error| format!("cannot make {}: {error}", path.display()))
-    };
-    let (worktree, messages) = (made("workspace")?, made("messages")?);
-    let curl_config = messages.with_file_name("seat.curl");
-    let text = |path: &Path| {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("the path {} is not text", path.display()))
-    };
-    let key = Key {
-        value: String::new(),
-        base_url: None,
-    };
-    let name = format!("foundry-{SEAT_CHECK}");
-    let profile = home.join(format!("{name}.config.toml"));
-    remove(&profile);
-    Profile {
-        worktree: &text(&worktree)?,
-        curl_config: &curl_config,
-        effort: Some(SEAT_CHECK_EFFORT),
-        bounds: Bounds::Seat {
-            messages: &text(&messages)?,
-            program: &text(&folder)?,
-        },
-        key: Some(&key),
+impl Check {
+    fn new(
+        codex: &[String],
+        home: &Path,
+        name: &str,
+        permissions: &str,
+        messages: &Path,
+        profile: &Profile<'_>,
+    ) -> Result<Self, String> {
+        let (program, args) = codex.split_first().ok_or("no codex command is set")?;
+        let name = format!("foundry-{name}");
+        let path = home.join(format!("{name}.config.toml"));
+        remove(&path);
+        profile.write(&path).map_err(|error| error.to_string())?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .args(["sandbox", "-P", permissions, "-p", &name, "-C"])
+            .arg(messages)
+            .args(["--", "true"])
+            .env(HOME_VAR, home)
+            .current_dir(messages);
+        Ok(Self {
+            command,
+            profile: path,
+            _folder: None,
+        })
     }
-    .write(&profile)
-    .map_err(|error| error.to_string())?;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .args(["sandbox", "-P", SEAT_PERMISSIONS, "-p", &name, "-C"])
-        .arg(&messages)
-        .args(["--", "true"])
-        .env(HOME_VAR, home)
-        .current_dir(&messages);
-    Ok(SeatCheck { command, profile })
+}
+
+fn check_program(codex: &[String]) -> Result<PathBuf, String> {
+    let program = codex.first().ok_or("no codex command is set")?;
+    program_folder(codex, std::env::var_os("PATH").as_deref())
+        .ok_or_else(|| format!("{program} is not a program on this machine"))
+}
+
+fn made(path: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(path)
+        .and_then(|()| path.canonicalize())
+        .map_err(|error| format!("cannot make {}: {error}", path.display()))
+}
+
+fn as_text(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("the path {} is not text", path.display()))
+}
+
+const NO_KEY: Key = Key {
+    value: String::new(),
+    base_url: None,
+};
+
+pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String> {
+    let folder = check_program(codex)?;
+    let place = home.join(SEAT_CHECK);
+    let (worktree, messages) = (
+        made(&place.join("workspace"))?,
+        made(&place.join("messages"))?,
+    );
+    let profile = Profile {
+        worktree: as_text(&worktree)?,
+        curl_config: &messages.with_file_name("seat.curl"),
+        effort: Some(CHECK_EFFORT),
+        bounds: Bounds::Seat {
+            messages: as_text(&messages)?,
+            program: as_text(&folder)?,
+        },
+        key: Some(&NO_KEY),
+    };
+    Check::new(
+        codex,
+        home,
+        SEAT_CHECK,
+        SEAT_PERMISSIONS,
+        &messages,
+        &profile,
+    )
+}
+
+pub(crate) fn build_check(
+    codex: &[String],
+    home: &Path,
+    sources: &BuildSources,
+) -> Result<Check, String> {
+    check_program(codex)?;
+    let data = home
+        .parent()
+        .ok_or("the Codex home has no folder above it")?;
+    let data = made(data)?;
+    let place = made(&home.join(BUILD_CHECK))?;
+    let clone = place.join("clone.git");
+    let own = made(&clone.join("worktrees/tree"))?;
+    let worktree = made(&place.join("worktree"))?;
+    let checks = made(&place.join("messages"))?;
+    for left in std::fs::read_dir(&checks).into_iter().flatten().flatten() {
+        drop(CheckFolder(left.path()));
+    }
+    let folder = made(&checks.join(std::process::id().to_string()))?;
+    let kept = CheckFolder(folder.clone());
+    let messages = made(&folder.join("messages"))?;
+    for (file, text) in [
+        (
+            worktree.join(".git"),
+            format!("gitdir: {}\n", own.display()),
+        ),
+        (own.join("commondir"), "../..\n".to_owned()),
+        (
+            own.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        ),
+    ] {
+        std::fs::write(&file, text)
+            .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+    }
+    let listed = sources
+        .list(BuildAt {
+            worktree: &worktree,
+            folder: &folder,
+            data: &data,
+            clone: &clone,
+            given: &folder.with_file_name("s.given"),
+            skills_folder: &folder.join("skills"),
+            command: codex,
+            listed: None,
+            suite_elsewhere: false,
+            walk: None,
+        })
+        .map_err(|error| error.to_string())?;
+    let profile = Profile {
+        worktree: as_text(&worktree)?,
+        curl_config: &folder.with_file_name("s.curl"),
+        effort: Some(CHECK_EFFORT),
+        bounds: listed.bounds(as_text(&messages)?),
+        key: Some(&NO_KEY),
+    };
+    let mut check = Check::new(
+        codex,
+        home,
+        BUILD_CHECK,
+        BUILD_PERMISSIONS,
+        &messages,
+        &profile,
+    )?;
+    check._folder = Some(kept);
+    Ok(check)
 }
 
 pub(super) fn first_message(
@@ -391,6 +667,36 @@ pub(super) fn first_message(
     }
     let line = format!("Read the file {path} and follow it.");
     Ok((line, Some(prompt.to_owned())))
+}
+
+pub(super) fn build_prompt(
+    line: &str,
+    stage: Option<&Path>,
+    worktree: &str,
+) -> Result<String, SessionError> {
+    let Some(args) = line.strip_prefix("/factory-build ") else {
+        return Ok(line.to_owned());
+    };
+    let stage = stage.ok_or_else(|| {
+        SessionError::Refused(
+            "this machine's skills hub was not found, so a Codex build has no skill to follow."
+                .into(),
+        )
+    })?;
+    let staged = stage
+        .join(".claude/skills")
+        .join(crate::skills::hub::FACTORY_BUILD);
+    let skill = std::fs::canonicalize(&staged)
+        .map_err(|source| SessionError::Io {
+            what: format!("{}: resolve the skill's folder", staged.display()),
+            source,
+        })?
+        .join("SKILL.md");
+    Ok(format!(
+        "Read {} and follow it with these arguments: {}. If {worktree} has an AGENTS.md, read it first and follow it.",
+        skill.display(),
+        args.trim()
+    ))
 }
 
 pub(super) fn first_line(prompt: &str, path: &Path) -> Result<String, SessionError> {
@@ -428,6 +734,10 @@ pub(super) fn effort_of(path: &Path) -> Option<String> {
 
 pub(super) fn is_a_seats(path: &Path) -> bool {
     setting(path, PERMISSIONS).is_some_and(|name| name == SEAT_PERMISSIONS)
+}
+
+pub(super) fn is_a_builds(path: &Path) -> bool {
+    setting(path, PERMISSIONS).is_some_and(|name| name == BUILD_PERMISSIONS)
 }
 
 pub(super) fn remove_profile(session: &Session) {
@@ -507,6 +817,7 @@ pub(crate) mod tests {
             first: first.map(str::to_owned),
             account: account(Path::new("/accounts/one"), key),
             start_in: None,
+            build: false,
         }
     }
 
@@ -734,6 +1045,863 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    pub(crate) fn beside_a_folder_above(root: &Path, path: &Path) -> bool {
+        let within = path.parent().filter(|at| at.parent().is_some());
+        within.is_some_and(|at| at != root && root.starts_with(at)) && !root.starts_with(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn build_profile(
+        codex: &[String],
+        home: &Path,
+        sources: BuildSources,
+    ) -> Result<String, SessionError> {
+        use super::super::factory::{BuildFiles, Mark, MarkKind, SeatFiles};
+        use super::super::turns::Hider;
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
+
+        let place = home.join(BUILD_CHECK);
+        let (worktree, clone) = (place.join("worktree"), place.join("clone.git"));
+        let folder = place.join(format!("messages/{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let _made = CheckFolder(folder.clone());
+        let placed = BuildFiles {
+            own: SeatFiles {
+                folder: folder.clone(),
+                mark: Mark::of(ProjectId::random(), MarkKind::Build),
+                workspace: WorkspaceId::random(),
+                body: None,
+                hider: Hider {
+                    memory: Vec::new(),
+                    secrets: None,
+                },
+            },
+            data: home.parent().unwrap().to_path_buf(),
+            given: folder.with_file_name("s.given"),
+            comment: None,
+            listed: None,
+            sources,
+            suite_elsewhere: true,
+            skills_folder: folder.join("skills"),
+            command: codex.to_vec(),
+        }
+        .write_in(&worktree, &clone)?;
+        let text = Profile {
+            worktree: worktree.to_str().unwrap(),
+            curl_config: &folder.with_file_name("s.curl"),
+            effort: Some("high"),
+            bounds: placed.listed.bounds(placed.own.messages.to_str().unwrap()),
+            key: Some(&Key {
+                value: SECRET.into(),
+                base_url: None,
+            }),
+        }
+        .text()
+        .unwrap();
+        Ok(text)
+    }
+
+    mod a_builds_first_message {
+        use super::*;
+
+        const STAGE: &str = "/data/hub-stage";
+        const TREE: &str = "/data/worktrees/p/w";
+
+        #[test]
+        fn the_factorys_line_becomes_the_sentence_a_codex_build_follows() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let kept = root.join("hub/factory-build");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::create_dir_all(root.join("stage/.claude")).unwrap();
+            std::os::unix::fs::symlink(root.join("hub"), root.join("stage/.claude/skills"))
+                .unwrap();
+            assert_eq!(
+                build_prompt(
+                    "/factory-build acme/widgets#7 /data/sessions/x/messages/one.md",
+                    Some(&root.join("stage")),
+                    TREE,
+                )
+                .unwrap(),
+                format!(
+                    "Read {}/SKILL.md and follow it with these arguments: acme/widgets#7 /data/sessions/x/messages/one.md. If /data/worktrees/p/w has an AGENTS.md, read it first and follow it.",
+                    kept.display()
+                )
+            );
+        }
+
+        #[test]
+        fn any_other_line_is_passed_on_as_it_is() {
+            for line in [
+                "The factory gate failed: read /data/sessions/x/messages/two.md",
+                "/factory-builds acme/widgets#7",
+                " /factory-build acme/widgets#7",
+            ] {
+                for stage in [None, Some(Path::new(STAGE))] {
+                    assert_eq!(build_prompt(line, stage, TREE).unwrap(), line);
+                }
+            }
+        }
+
+        #[test]
+        fn a_build_with_no_skills_hub_is_refused() {
+            let refused = build_prompt("/factory-build acme/widgets#7 /b.md", None, TREE);
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                "this machine's skills hub was not found, so a Codex build has no skill to follow."
+            );
+        }
+    }
+
+    mod build {
+        use super::super::super::opened;
+        use super::seat::{filled, parsed};
+        use super::*;
+
+        const BUILD: &str = include_str!("../../tests/fixtures/codex/build.config.toml");
+        const FLEET: &str = "worker-one.tail.example";
+
+        struct Machinery {
+            _dir: tempfile::TempDir,
+            home: PathBuf,
+            data: PathBuf,
+            worktree: PathBuf,
+            clone: PathBuf,
+            folder: PathBuf,
+            stage: PathBuf,
+            program: PathBuf,
+        }
+
+        fn machinery() -> Machinery {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let clone = data.join("clones/p.git");
+            let own = clone.join("worktrees/tree");
+            let worktree = data.join("worktrees/p/w");
+            let id = dir.path().file_name().unwrap().to_str().unwrap();
+            let folder = data.join("sessions").join(id);
+            let stage = data.join("hub-stage");
+            let program = root.join("usr/@openai");
+            for made in [
+                &home,
+                &own,
+                &worktree,
+                &clone.join("objects"),
+                &clone.join("refs"),
+                &folder.join("messages"),
+                &stage,
+                &program,
+            ] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}\n", own.display()),
+            )
+            .unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(own.join("gitdir"), "x\n").unwrap();
+            Machinery {
+                _dir: dir,
+                home,
+                data,
+                worktree,
+                clone,
+                folder,
+                stage,
+                program,
+            }
+        }
+
+        impl Drop for Machinery {
+            fn drop(&mut self) {
+                if let Some(short) = claude::short_tmp(&self.folder) {
+                    claude::remove_short_tmp(&short, &self.folder.join(claude::TMP)).ok();
+                }
+            }
+        }
+
+        impl Machinery {
+            fn without_other_tests(&self, mut profile: Table) -> Table {
+                let root = self.home.parent().unwrap();
+                profile["permissions"][BUILD_PERMISSIONS]["filesystem"]
+                    .as_table_mut()
+                    .unwrap()
+                    .retain(|path, _| !beside_a_folder_above(root, Path::new(path)));
+                profile
+            }
+
+            fn given(&self) -> PathBuf {
+                let mut name = self.folder.file_name().unwrap().to_owned();
+                name.push(".given");
+                self.folder.with_file_name(name)
+            }
+
+            fn reach(&self) -> claude::Reach {
+                let seen = crate::skills::hub::Seen {
+                    stage: self.stage.clone(),
+                    folders: Vec::new(),
+                    sources: Vec::new(),
+                    skills: Vec::new(),
+                };
+                let credentials = claude::credential_paths(&self.home, &[]);
+                let bounds = claude::Bounds {
+                    worktree: &self.worktree,
+                    folder: &self.folder,
+                    data: &self.data,
+                    clone: &self.clone,
+                    credentials: &credentials,
+                    seen: Some(&seen),
+                    machines: &[],
+                    names: &[],
+                };
+                let sandbox = claude::sandbox(&bounds).unwrap();
+                claude::Reach {
+                    read: claude::reach(&bounds, Some(&sandbox))
+                        .read
+                        .into_iter()
+                        .chain([self.stage.clone()])
+                        .collect(),
+                    ..claude::reach(&bounds, Some(&sandbox))
+                }
+            }
+
+            fn places<'a>(&'a self, reach: &'a claude::Reach, given: &'a Path) -> BuildPlaces<'a> {
+                BuildPlaces {
+                    reach,
+                    data: &self.data,
+                    given,
+                    program: &self.program,
+                    walk: None,
+                }
+            }
+
+            fn named(&self) -> Files {
+                let (reach, given) = (self.reach(), self.given());
+                named_files(&self.places(&reach, &given)).unwrap()
+            }
+
+            fn files(&self) -> Files {
+                let (reach, given) = (self.reach(), self.given());
+                build_files(&self.places(&reach, &given)).unwrap()
+            }
+        }
+
+        fn text(path: &Path) -> &str {
+            path.to_str().unwrap()
+        }
+
+        fn build<'a>(
+            worktree: &'a str,
+            messages: &'a str,
+            files: &'a Files,
+            hosts: &'a [String],
+            key: Option<&'a Key>,
+        ) -> Profile<'a> {
+            Profile {
+                worktree,
+                curl_config: Path::new(CURL),
+                effort: Some("high"),
+                bounds: Bounds::Build {
+                    messages,
+                    lessons: None,
+                    files,
+                    hosts,
+                },
+                key,
+            }
+        }
+
+        fn fixture(machinery: &Machinery, base_url: &str) -> toml::Table {
+            let mut shown = BUILD.to_owned();
+            if !cfg!(target_os = "macos") {
+                shown = shown
+                    .lines()
+                    .filter(|line| !line.starts_with("\"@HOME@/Library/"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            let given = machinery.given();
+            for (name, value) in [
+                ("EFFORT", "high"),
+                ("WORKTREE", text(&machinery.worktree)),
+                ("WORKTREE_NAME", "tree"),
+                ("SESSION", text(&machinery.folder)),
+                ("CODEX_PROGRAM", text(&machinery.program)),
+                ("HOME", text(&machinery.home)),
+                ("FOUNDRY_HOME", text(&machinery.data)),
+                ("GIVEN_FILE", text(&given)),
+                ("HUB_STAGE", text(&machinery.stage)),
+                ("CLONE", text(&machinery.clone)),
+                ("FLEET_ADDRESS", FLEET),
+                ("BASE_URL", base_url),
+            ] {
+                shown = shown.replace(&format!("@{name}@"), value);
+            }
+            let mut table = filled(shown.parse().unwrap());
+            table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
+            if cfg!(target_os = "linux") {
+                let files = &mut table["permissions"][BUILD_PERMISSIONS]["filesystem"];
+                let named = files
+                    .as_table()
+                    .unwrap()
+                    .iter()
+                    .map(|(path, access)| {
+                        let access = match access.as_str().unwrap() {
+                            "deny" => "deny",
+                            "write" => "write",
+                            _ => "read",
+                        };
+                        (path.clone(), access)
+                    })
+                    .collect();
+                let opened = around_the_denied(named).unwrap();
+                *files = opened
+                    .into_iter()
+                    .map(|(path, access)| (path, Value::from(access)))
+                    .collect::<Table>()
+                    .into();
+            }
+            table
+        }
+
+        #[test]
+        fn the_profile_that_ships_is_the_one_the_contract_runs() {
+            let machinery = machinery();
+            let messages = machinery.folder.join("messages");
+            let hosts = [FLEET.to_owned()];
+            for (url, wanted) in [
+                (None, "https://api.openai.com/v1"),
+                (Some("https://own.example/v1"), "https://own.example/v1"),
+            ] {
+                let files = machinery.files();
+                let key = key(url);
+                let shipped = build(
+                    text(&machinery.worktree),
+                    text(&messages),
+                    &files,
+                    &hosts,
+                    Some(&key),
+                );
+
+                assert_eq!(
+                    machinery.without_other_tests(parsed(&shipped)),
+                    machinery.without_other_tests(fixture(&machinery, wanted))
+                );
+            }
+        }
+
+        #[test]
+        fn it_is_bounded_by_its_profile_and_asks_no_one() {
+            let files = Files::from([("/work".to_owned(), "write")]);
+            let hosts = [FLEET.to_owned(), "100.64.0.7".to_owned()];
+            let key = key(None);
+            let mut shipped = build(WORKTREE, "/data/s/messages", &files, &hosts, Some(&key));
+            shipped.bounds = Bounds::Build {
+                messages: "/data/s/messages",
+                lessons: Some("Lessons go in one file."),
+                files: &files,
+                hosts: &hosts,
+            };
+            let profile = parsed(&shipped);
+
+            assert_eq!(profile["approval_policy"].as_str(), Some("never"));
+            assert_eq!(profile["web_search"].as_str(), Some("disabled"));
+            assert_eq!(
+                profile["default_permissions"].as_str(),
+                Some("foundry-build")
+            );
+            assert_eq!(profile["tui"]["resume_cwd"].as_str(), Some("current"));
+            for absent in ["mcp_servers", "sandbox_mode", "project_doc_max_bytes"] {
+                assert!(!profile.contains_key(absent), "{absent}");
+            }
+            let trusted = profile["projects"].as_table().unwrap();
+            assert_eq!(trusted.keys().collect::<Vec<_>>(), ["/data/s/messages"]);
+            assert_eq!(
+                profile["developer_instructions"].as_str().unwrap(),
+                format!(
+                    "The code is in {WORKTREE}, not in the folder you start in. Give that folder \
+                     as the workdir of every command, and name files by their full path.\n\n\
+                     Lessons go in one file."
+                )
+            );
+            let features = &profile["features"];
+            assert_eq!(features["network_proxy"].as_bool(), Some(true));
+            let endless = features["unbounded_connection_retries"].as_bool();
+            assert_eq!(endless, Some(false));
+            let network = &profile["permissions"]["foundry-build"]["network"];
+            assert_eq!(network["enabled"].as_bool(), Some(true));
+            assert_eq!(network["allow_local_binding"].as_bool(), Some(true));
+            assert_eq!(network["domains"]["*"].as_str(), Some("allow"));
+            for host in &hosts {
+                assert_eq!(network["domains"][host.as_str()].as_str(), Some("deny"));
+            }
+            let provider = &profile["model_providers"]["foundry"];
+            assert_eq!(provider["request_max_retries"].as_integer(), Some(0));
+            assert_eq!(provider["stream_max_retries"].as_integer(), Some(0));
+            assert!(!shipped.text().unwrap().contains(SECRET));
+        }
+
+        #[test]
+        fn a_start_and_a_resume_name_the_profile_and_lose_the_agents_sockets() {
+            for conversation in [None, Some("conv-a")] {
+                for key in [key(None), key(Some("https://own.example/v1"))] {
+                    let argv = Launch {
+                        build: true,
+                        ..launch(Some(key), conversation, Some("go on"))
+                    }
+                    .argv(&command());
+
+                    for refused in ["--sandbox", "--dangerously-bypass-approvals-and-sandbox"] {
+                        assert!(!argv.iter().any(|arg| arg == refused), "{argv:?}");
+                    }
+                    let at = argv.iter().position(|arg| arg == "codex").unwrap();
+                    for name in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "OPENAI_API_KEY"] {
+                        assert!(
+                            argv[..at].windows(2).any(|pair| pair == ["-u", name]),
+                            "{argv:?}"
+                        );
+                    }
+                    assert!(argv.contains(&"-p".to_owned()));
+                }
+            }
+            let person = launch(None, None, None).argv(&command());
+            assert!(!person.iter().any(|arg| arg == "SSH_AUTH_SOCK"));
+        }
+
+        #[test]
+        fn its_profile_is_told_from_a_seats_and_a_persons() {
+            let home = tempfile::tempdir().unwrap();
+            let path = |name: &str| home.path().join(name);
+            let files = Files::new();
+            build(WORKTREE, "/m", &files, &[], None)
+                .write(&path("build"))
+                .unwrap();
+            Profile {
+                bounds: Bounds::Person { lessons: None },
+                ..build(WORKTREE, "/m", &files, &[], None)
+            }
+            .write(&path("person"))
+            .unwrap();
+
+            assert!(is_a_builds(&path("build")));
+            assert!(!is_a_seats(&path("build")));
+            assert!(!is_a_builds(&path("person")));
+            assert!(!is_a_builds(&path("gone")));
+        }
+
+        fn closed(files: &Files, path: &Path) -> bool {
+            let under = |named: &str| path.starts_with(named);
+            let nearest = files
+                .iter()
+                .filter(|(named, _)| under(named))
+                .max_by_key(|(named, _)| named.len());
+            match nearest {
+                Some((_, access)) => *access == "deny",
+                None => !files.contains_key(":root"),
+            }
+        }
+
+        #[test]
+        fn it_closes_every_credential_and_every_folder_of_foundrys_but_its_own() {
+            let machinery = machinery();
+            let (home, data) = (&machinery.home, &machinery.data);
+            for shut in [".ssh", ".codex", ".claude/projects"] {
+                std::fs::create_dir_all(home.join(shut)).unwrap();
+            }
+            std::fs::create_dir_all(home.join("open")).unwrap();
+            for account in ["one", "two"] {
+                std::fs::create_dir_all(data.join("accounts").join(account)).unwrap();
+            }
+            let given = machinery.given();
+            for secret in ["secrets.json", "sessions/other.given"] {
+                std::fs::write(data.join(secret), "{}").unwrap();
+            }
+            std::fs::write(&given, "{}").unwrap();
+
+            let mut shut = claude::credential_paths(home, &[]);
+            assert!(shut.contains(&home.join(".codex")));
+            shut.push(given.clone());
+            shut.extend(
+                [
+                    "secrets.json",
+                    "sessions/other.given",
+                    "sessions/other/tmp",
+                    "accounts",
+                    "accounts/one",
+                    "accounts/two/auth.json",
+                    "worktrees/p/other",
+                    "store",
+                ]
+                .map(|name| data.join(name)),
+            );
+            for files in [machinery.named(), machinery.files()] {
+                for path in &shut {
+                    assert!(closed(&files, path), "{} is open", path.display());
+                }
+                assert!(!closed(&files, &home.join("open")));
+                assert!(!files.keys().any(|path| path.starts_with("/proc")));
+            }
+            for path in [data.join("accounts"), data.join("secrets.json"), given] {
+                assert_eq!(machinery.named()[text(&path)], "deny");
+            }
+        }
+
+        #[test]
+        fn it_writes_the_builds_roots_and_reads_what_is_closed_inside_them() {
+            let machinery = machinery();
+            let files = machinery.files();
+            let at = |path: PathBuf| files.get(text(&path)).copied();
+            let Machinery {
+                worktree,
+                clone,
+                folder,
+                data,
+                stage,
+                ..
+            } = &machinery;
+            let own = clone.join("worktrees/tree");
+
+            let mut writes: Vec<&str> = files
+                .iter()
+                .filter(|(_, access)| **access == "write")
+                .map(|(path, _)| path.as_str())
+                .collect();
+            let mut wanted = [
+                worktree.clone(),
+                folder.join("gh"),
+                folder.join("tmp"),
+                data.join("cache"),
+                clone.join("objects"),
+                clone.join("refs"),
+                clone.join("logs"),
+                own.clone(),
+            ]
+            .map(|path| text(&path).to_owned());
+            writes.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(writes, wanted);
+            for name in [".git", ".codex", ".agents", ".claude"] {
+                assert_eq!(at(worktree.join(name)), Some("read"), "{name}");
+                assert!(worktree.join(name).exists(), "{name}");
+            }
+            for read in [
+                clone.join("objects/info"),
+                clone.join("refs/replace"),
+                own.join("commondir"),
+                own.join("gitdir"),
+                own.join("config.worktree"),
+                clone.clone(),
+                folder.clone(),
+                stage.clone(),
+                data.join("git-askpass"),
+                machinery.program.clone(),
+            ] {
+                assert_eq!(at(read.clone()), Some("read"), "{}", read.display());
+            }
+            assert_eq!(at(clone.join("config")), None);
+            assert_eq!(at(worktree.join("AGENTS.md")), None);
+        }
+
+        #[test]
+        fn a_program_under_the_users_codex_folder_is_read_and_the_sign_in_beside_it_is_not() {
+            let mut machinery = machinery();
+            let codex = machinery.home.join(".codex");
+            machinery.program = codex.join("packages/standalone");
+            std::fs::create_dir_all(&machinery.program).unwrap();
+            for name in ["auth.json", "config.toml"] {
+                std::fs::write(codex.join(name), "{}").unwrap();
+            }
+
+            for files in [machinery.named(), machinery.files()] {
+                assert_eq!(files[text(&machinery.program)], "read");
+                assert_eq!(files[text(&codex.join("auth.json"))], "deny");
+                assert!(!closed(&files, &machinery.program.join("codex")));
+                assert_ne!(files.get(text(&codex)), Some(&"read"));
+            }
+            let listed = machinery.files();
+            if cfg!(target_os = "linux") {
+                assert!(closed(&listed, &codex.join("config.toml")));
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_start_whose_folders_are_not_listed_in_time_is_held_and_not_failed() {
+            let machinery = machinery();
+            let (reach, given) = (machinery.reach(), machinery.given());
+            let walk = crate::sessions::Walk::within(std::time::Duration::from_millis(50));
+            let _other = walk.hold();
+
+            let refused = build_files(&BuildPlaces {
+                walk: Some(&walk),
+                ..machinery.places(&reach, &given)
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(&refused, SessionError::Sandbox(why) if why.starts_with(LISTING_REASON) && why.contains("were not listed in")),
+                "{refused}"
+            );
+        }
+
+        #[test]
+        fn a_folder_it_would_open_onto_a_closed_path_is_refused() {
+            let mut machinery = machinery();
+            machinery.program = machinery.home.clone();
+            let (reach, given) = (machinery.reach(), machinery.given());
+
+            let refused = build_files(&machinery.places(&reach, &given)).unwrap_err();
+
+            assert!(
+                matches!(&refused, SessionError::Refused(why) if why.contains("is a path no build may read")),
+                "{refused}"
+            );
+        }
+
+        struct Disk {
+            _dir: tempfile::TempDir,
+            root: PathBuf,
+        }
+
+        impl Disk {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path().canonicalize().unwrap();
+                let disk = Self { _dir: dir, root };
+                for file in [
+                    "shut/file",
+                    "home/secret",
+                    "home/open/file",
+                    "home/a[b",
+                    "elsewhere/kept",
+                    "dotfiles/secret",
+                    "dotfiles/other",
+                    "vault/other",
+                ] {
+                    disk.file(file);
+                }
+                for (link, target) in [
+                    ("home/link", "secret"),
+                    ("home/linked", "../elsewhere"),
+                    ("home/leads", "../dotfiles/secret"),
+                    ("home/later", "../dotfiles/hop"),
+                    ("dotfiles/hop", "../vault/absent"),
+                ] {
+                    std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+                }
+                disk
+            }
+
+            fn file(&self, name: &str) {
+                let path = self.root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+
+            fn named(&self, name: &str) -> String {
+                text(&self.root.join(name)).to_owned()
+            }
+
+            fn listed(&self) -> Files {
+                let mut files = Files::from([(":root".to_owned(), "read")]);
+                for denied in [
+                    "home/linked/absent",
+                    "shut",
+                    "shut/file",
+                    "home/secret",
+                    "home/leads",
+                    "home/later",
+                ] {
+                    files.insert(self.named(denied), "deny");
+                }
+                files.insert(self.named("shut/work"), "write");
+                around_the_denied(files).unwrap()
+            }
+        }
+
+        #[test]
+        fn a_linux_build_reads_each_entry_beside_a_denied_path_and_no_folder_that_holds_one() {
+            let disk = Disk::new();
+            let files = disk.listed();
+            let at = |name: &str| files.get(&disk.named(name)).copied();
+
+            assert_eq!(files.get(":root"), None);
+            assert_eq!(files[":minimal"], "read");
+            for open in [
+                "home/open",
+                "elsewhere/kept",
+                "dotfiles/other",
+                "vault/other",
+            ] {
+                assert_eq!(at(open), Some("read"), "{open}");
+            }
+            for denied in ["shut/file", "home/secret", "home/leads", "home/later"] {
+                assert_eq!(at(denied), Some("deny"), "{denied}");
+            }
+            assert_eq!(at("shut/work"), Some("write"));
+            for unnamed in [
+                "",
+                "shut",
+                "home",
+                "home/link",
+                "home/linked",
+                "home/a[b",
+                "elsewhere",
+                "dotfiles",
+                "dotfiles/secret",
+                "dotfiles/hop",
+                "vault",
+            ] {
+                let path = disk.root.join(unnamed);
+                let path = text(&path).trim_end_matches('/');
+                assert_eq!(files.get(path), None, "{unnamed}");
+            }
+            for system in ["/proc", "/dev"] {
+                assert!(!files.keys().any(|path| path.starts_with(system)));
+            }
+        }
+
+        #[test]
+        fn each_start_lists_the_folders_anew() {
+            let disk = Disk::new();
+            assert!(disk.listed().contains_key(&disk.named("home/open")));
+
+            disk.file("home/new/file");
+            std::os::unix::fs::symlink("secret", disk.root.join("home/new-link")).unwrap();
+            std::fs::remove_dir_all(disk.root.join("home/open")).unwrap();
+            let files = disk.listed();
+
+            assert_eq!(files.get(&disk.named("home/new")), Some(&"read"));
+            assert_eq!(files.get(&disk.named("home/new-link")), None);
+            assert_eq!(files.get(&disk.named("home/open")), None);
+        }
+
+        #[test]
+        fn a_denied_link_that_leads_round_in_a_ring_is_refused() {
+            let disk = Disk::new();
+            for (link, target) in [("ring", "gnir"), ("gnir", "ring")] {
+                std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+            }
+            assert_eq!(
+                opened::with_links_followed(&disk.root.join("ring")).unwrap(),
+                BTreeSet::from([disk.root.join("ring"), disk.root.join("gnir")])
+            );
+            for at in 0..=crate::link_walk::MOST_LINKS {
+                let (link, target) = (format!("chain{at}"), format!("chain{}", at + 1));
+                std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+            }
+
+            let refused = opened::with_links_followed(&disk.root.join("chain0")).unwrap_err();
+
+            assert!(refused.contains("more than 40 links"), "{refused}");
+        }
+
+        #[test]
+        fn the_check_runs_the_profile_a_build_gets_and_leaves_nothing_of_it() {
+            let machinery = machinery();
+            let home = machinery.data.join("codex-home");
+            std::fs::create_dir_all(&home).unwrap();
+            let program = machinery.program.join("codex");
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let codex = vec![text(&program).to_owned()];
+            let profile = home.join("foundry-build-check.config.toml");
+            let sources = BuildSources {
+                user_home: Some(machinery.home.clone()),
+                ..BuildSources::default()
+            };
+
+            let check = build_check(&codex, &home, &sources).unwrap();
+
+            let place = home.join("build-check");
+            let folder = place.join(format!("messages/{}", std::process::id()));
+            let messages = folder.join("messages");
+            let args: Vec<_> = check.command.get_args().collect();
+            assert_eq!(
+                args,
+                [
+                    "sandbox",
+                    "-P",
+                    "foundry-build",
+                    "-p",
+                    "foundry-build-check",
+                    "-C",
+                    text(&messages),
+                    "--",
+                    "true",
+                ]
+            );
+            assert_eq!(check.command.get_current_dir(), Some(messages.as_path()));
+            let shown: toml::Table = std::fs::read_to_string(&profile).unwrap().parse().unwrap();
+            let files = shown["permissions"]["foundry-build"]["filesystem"]
+                .as_table()
+                .unwrap();
+            assert_eq!(files[text(&place.join("worktree"))].as_str(), Some("write"));
+            assert_eq!(
+                files[text(&machinery.data.join("secrets.json"))].as_str(),
+                Some("deny")
+            );
+            assert_eq!(files.contains_key(":root"), !cfg!(target_os = "linux"));
+            assert!(is_a_builds(&profile));
+            let short = claude::short_tmp(&folder);
+            assert!(short.iter().all(|short| short.is_symlink()));
+            drop(check);
+            assert!(!profile.exists());
+            assert!(!folder.exists());
+            assert!(short.iter().all(|short| !short.is_symlink()));
+            assert!(build_check(&codex, &home, &sources).is_ok());
+        }
+
+        #[test]
+        fn a_check_removes_what_an_interrupted_one_left() {
+            let machinery = machinery();
+            let home = machinery.data.join("codex-home");
+            let left = home.join("build-check/messages").join(format!(
+                "left-{}-{}",
+                machinery.folder.file_name().unwrap().to_str().unwrap(),
+                "x".repeat(80)
+            ));
+            std::fs::create_dir_all(left.join(claude::TMP)).unwrap();
+            let short = claude::short_tmp(&left);
+            assert_eq!(short.is_some(), cfg!(target_os = "linux"));
+            if let Some(short) = &short {
+                claude::make_short_tmp(short, &left.join(claude::TMP)).unwrap();
+            }
+            let program = machinery.program.join("codex");
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sources = BuildSources {
+                user_home: Some(machinery.home.clone()),
+                ..BuildSources::default()
+            };
+
+            let check = build_check(&[text(&program).to_owned()], &home, &sources).unwrap();
+
+            assert!(!left.exists());
+            assert!(short.iter().all(|short| !short.is_symlink()));
+            assert!(check.command.get_current_dir().unwrap().is_dir());
+        }
+
+        #[test]
+        fn a_check_with_no_codex_says_so() {
+            let home = tempfile::tempdir().unwrap();
+
+            let refused = build_check(
+                &["no-such-codex".to_owned()],
+                home.path(),
+                &BuildSources::default(),
+            );
+
+            assert_eq!(
+                refused.err().as_deref(),
+                Some("no-such-codex is not a program on this machine")
+            );
+        }
+    }
+
     mod seat {
         use super::*;
 
@@ -774,7 +1942,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn parsed(profile: &Profile<'_>) -> toml::Table {
+        pub(super) fn parsed(profile: &Profile<'_>) -> toml::Table {
             profile.text().unwrap().parse().unwrap()
         }
 
@@ -812,14 +1980,14 @@ pub(crate) mod tests {
             }
         }
 
-        fn filled(table: toml::Table) -> toml::Table {
+        pub(super) fn filled(table: toml::Table) -> toml::Table {
             table
                 .into_iter()
                 .map(|(name, value)| (name, filled_value(value)))
                 .collect()
         }
 
-        fn filled_value(value: Value) -> Value {
+        pub(super) fn filled_value(value: Value) -> Value {
             match value {
                 Value::Table(table) => Value::Table(filled(table)),
                 Value::Array(entries) => {
@@ -827,6 +1995,10 @@ pub(crate) mod tests {
                 }
                 Value::String(text) => Value::String(
                     text.replace("@POST_HOOK@", &claude::post_command(Path::new(CURL)))
+                        .replace(
+                            "@CHECK_HOOK@",
+                            &claude::codex_check_command(Path::new(CURL)),
+                        )
                         .replace("@DENY_REQUEST@", DENY_REQUEST)
                         .replace("@REFUSE_PATCH@", REFUSE_PATCH),
                 ),

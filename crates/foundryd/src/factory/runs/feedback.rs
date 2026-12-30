@@ -5008,6 +5008,27 @@ mod tests {
         }
 
         #[test]
+        fn a_round_that_asks_for_a_merge_says_once_what_to_do_about_a_closed_folder() {
+            for why in ["conflict", "checks rust"] {
+                for review_gate in [false, true] {
+                    let mut world = World::new();
+                    world.rig.config.review_gate = review_gate;
+                    sent_back(&world, why);
+                    let message = told(&world);
+                    assert!(message.contains("git merge origin/main"), "{message}");
+                    assert_eq!(
+                        message
+                            .matches("the sandbox keeps that folder closed to this session")
+                            .count(),
+                        1,
+                        "{message}"
+                    );
+                    assert_eq!(message.matches("under .claude/").count(), 1, "{message}");
+                }
+            }
+        }
+
+        #[test]
         fn a_later_press_does_not_repeat_the_checks_an_earlier_round_was_told() {
             let world = World::new();
             world

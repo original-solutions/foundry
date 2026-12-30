@@ -645,7 +645,8 @@ async fn resume(
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
-                            agent_ready(&starting, factory.provider).await?;
+                            can_run(resume.provider, codex_open)?;
+                            agent_ready(&starting, resume.provider).await?;
                             starting
                                 .start_factory_resumed(&worktree, &resume, factory, first, comment)
                                 .await

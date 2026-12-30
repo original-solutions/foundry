@@ -244,6 +244,7 @@ impl SeatParts<'_> {
         let post = claude::post_command(self.curl_config);
         let answers = claude::Answers {
             allow: tool_allow(),
+            says_allow: true,
             deny: &tool_deny,
         };
         let check = claude::check_command_by(

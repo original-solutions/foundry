@@ -70,15 +70,18 @@ mod hooks;
 mod limit;
 pub(crate) mod links;
 pub mod message;
+mod opened;
 pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;
 pub mod turns;
 mod unsettle;
+mod walk;
 mod whole_suite;
 
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
+pub(crate) use walk::Walk;
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -309,6 +312,7 @@ struct Inner {
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     walking: Arc<tokio::sync::Mutex<()>>,
+    walk: Walk,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
     #[cfg(test)]
@@ -414,6 +418,7 @@ impl Sessions {
                 session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
                 walking: Arc::default(),
+                walk: Walk::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
                 #[cfg(test)]
@@ -452,6 +457,20 @@ impl Sessions {
 
     pub(crate) fn link_check(&self) -> links::LinkCheck {
         self.inner.link_check()
+    }
+
+    pub(crate) fn build_sources(&self) -> factory::ReadBuildSources {
+        let inner = self.inner.clone();
+        Arc::new(move || {
+            let inner = inner.clone();
+            Box::pin(async move {
+                let read = async {
+                    let shared = inner.on_store(|store| store.settings_shared()).await?;
+                    inner.build_sources(&shared).await
+                };
+                read.await.map_err(|error: SessionError| error.to_string())
+            })
+        })
     }
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
@@ -767,7 +786,14 @@ impl Inner {
                 self.prepare_claude(id, workspace, worktree, prompt, parts)
                     .await?
             }
-            Provider::Codex if factory.is_none_or(|f| f.args == factory::FactoryArgs::Council) => {
+            Provider::Codex
+                if factory.is_none_or(|f| {
+                    matches!(
+                        f.args,
+                        factory::FactoryArgs::Council | factory::FactoryArgs::Local
+                    )
+                }) =>
+            {
                 self.prepare_codex(id, workspace, worktree, model, prompt, parts)
                     .await?
             }
@@ -1079,11 +1105,8 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let credentials = match &marked {
                     Some(_) => {
-                        let home = crate::skills::hub::service_home(hub_home.clone()).ok_or_else(|| {
-                            SessionError::Refused(
-                                "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
-                            )
-                        })?;
+                        let home = crate::skills::hub::service_home(hub_home.clone());
+                        let home = claude::known_home(home)?;
                         claude::credential_paths(&home, &accounts)
                     }
                     None => Vec::new(),
@@ -1123,7 +1146,7 @@ impl Inner {
                     claude::person_settings_json(&curl)
                 };
                 for path in &credentials {
-                    claude::deny_read(&mut json, path, &worktree);
+                    claude::deny_read(&mut json, path, &worktree, seen.as_ref());
                 }
                 if marked.is_some() {
                     claude::deny_foundry(&mut json, &data);
@@ -1265,12 +1288,28 @@ impl Inner {
             }
         };
         let shared = self.on_store(|store| store.settings_shared()).await?;
+        let build = parts
+            .factory
+            .filter(|factory| factory.args == factory::FactoryArgs::Local);
+        let sources = match build {
+            Some(_) => self.build_sources(&shared).await?,
+            None => factory::BuildSources::default(),
+        };
         let home = PathBuf::from(&account.account.directory);
         let profile = codex::profile_path(&home, id);
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let key = account.key.clone();
-        let given_values: Vec<String> = key.iter().map(|key| key.value.clone()).collect();
+        let gh_token = build
+            .into_iter()
+            .flat_map(|factory| factory.env.iter())
+            .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
+            .map(|(_, value)| value.clone());
+        let given_values: Vec<String> = key
+            .iter()
+            .map(|key| key.value.clone())
+            .chain(gh_token.clone())
+            .collect();
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
@@ -1281,21 +1320,49 @@ impl Inner {
                 .factory
                 .map(|factory| factory.effort.clone())
                 .or_else(|| choice.effort.clone());
-            let seat = parts
+            let own = parts
                 .factory
                 .map(|factory| self.seat_files(id, workspace, factory, &token));
             let command = self.config.codex.clone();
+            let (seat, build) = match (own, build) {
+                (Some(own), Some(factory)) => (
+                    None,
+                    Some(factory::BuildFiles {
+                        own,
+                        data: data.clone(),
+                        given: given.clone(),
+                        comment: factory.comment,
+                        listed: factory.hub.clone(),
+                        sources,
+                        suite_elsewhere: factory.suite_elsewhere,
+                        skills_folder: skills_folder.clone(),
+                        command: command.clone(),
+                    }),
+                ),
+                (own, _) => (own, None),
+            };
             let before = parts
                 .resume
                 .map(|resume| codex::profile_path(&home, resume.from));
             blocking(move || {
                 let resolved = resolved_worktree(&worktree)?;
-                let (messages, first) = match seat {
-                    Some(seat) => {
+                let worktree = resolved.to_str().ok_or_else(|| {
+                    SessionError::Refused(
+                        "the worktree's path is not text, so a Codex profile cannot name it."
+                            .into(),
+                    )
+                })?;
+                let build = build.map(|build| build.write(&resolved)).transpose()?;
+                let (messages, first) = match (&build, seat) {
+                    (Some(build), _) => {
+                        let messages = build.own.messages.clone();
+                        (Some(messages), build.first(prompt, worktree)?)
+                    }
+                    (None, Some(seat)) => {
                         let start = seat.prepare(&resolved, prompt, codex::first_line)?;
                         (Some(start.messages), start.first)
                     }
-                    None => {
+                    (None, None) => {
                         let first = prompt.map(|prompt| {
                             let path = prompt_file(&claude::private_dir(&dir)?, id);
                             codex::first_line(&prompt, &path)
@@ -1308,26 +1375,24 @@ impl Inner {
                     .iter()
                     .map(|key| (codex::KEY_VAR, key.value.clone()))
                     .collect();
-                let given_json = claude::given_json(None, None, &inherited);
+                let given_json = claude::given_json(None, gh_token.as_deref(), &inherited);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
-                let worktree = resolved.to_str().ok_or_else(|| {
-                    SessionError::Refused(
-                        "the worktree's path is not text, so a Codex profile cannot name it."
-                            .into(),
-                    )
-                })?;
                 let lessons;
                 let program;
-                let bounds = match &messages {
-                    Some(messages) => {
+                let bounds = match (&build, &messages) {
+                    (Some(build), _) => build.listed.bounds(named_in_profile(
+                        "a Codex build",
+                        Some(&build.own.messages),
+                    )?),
+                    (None, Some(messages)) => {
                         program =
                             codex::program_folder(&command, std::env::var_os("PATH").as_deref());
                         codex::Bounds::Seat {
-                            messages: named_in_profile(Some(messages))?,
-                            program: named_in_profile(program.as_deref())?,
+                            messages: named_in_profile("a Codex seat", Some(messages))?,
+                            program: named_in_profile("a Codex seat", program.as_deref())?,
                         }
                     }
-                    None => {
+                    (None, None) => {
                         let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
                         lessons = match &seen {
                             Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
@@ -1373,6 +1438,7 @@ impl Inner {
                 first,
                 account,
                 start_in,
+                build: build.is_some(),
             }),
         })
     }
@@ -2752,6 +2818,19 @@ impl Inner {
         self.remove_agent_files(left).await;
     }
 
+    async fn build_sources(
+        &self,
+        shared: &foundry_proto::settings::SharedSettings,
+    ) -> Result<factory::BuildSources, SessionError> {
+        Ok(factory::BuildSources {
+            user_home: crate::skills::hub::service_home(self.hub_home()),
+            accounts: self.login.config_dirs().await?,
+            names: self.fleet_names(&shared.machines).await,
+            shared: shared.clone(),
+            walk: self.walk.clone(),
+        })
+    }
+
     async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
         let Some(cli) = self.tailscale.get().filter(|_| !machines.is_empty()) else {
             return Vec::new();
@@ -2960,7 +3039,7 @@ pub(crate) fn kept_from(provider: Provider) -> Vec<String> {
             .chain(claude::KEY_RIVALS)
             .chain(claude::AGENTS)
             .collect(),
-        Provider::Codex => codex::REMOVED.to_vec(),
+        Provider::Codex => codex::kept_from_a_build(),
         Provider::Antigravity => antigravity::kept_from_a_seat(),
         Provider::Grok => return grok::kept(true).into_iter().collect(),
         Provider::Unknown => Vec::new(),
@@ -3638,12 +3717,11 @@ fn prepare_lessons(
     Ok((resolved, prompt))
 }
 
-fn named_in_profile(path: Option<&Path>) -> Result<&str, SessionError> {
+fn named_in_profile<'a>(who: &str, path: Option<&'a Path>) -> Result<&'a str, SessionError> {
     path.and_then(Path::to_str).ok_or_else(|| {
-        SessionError::Refused(
-            "a folder a Codex seat reads is not found or its path is not text, so its profile cannot name it."
-                .into(),
-        )
+        SessionError::Refused(format!(
+            "a folder {who} reads is not found or its path is not text, so its profile cannot name it."
+        ))
     })
 }
 
@@ -3809,8 +3887,9 @@ mod names_an_update_drops {
     }
 
     #[test]
-    fn are_the_names_a_codex_session_drops() {
-        let launch = codex::Launch {
+    fn are_the_names_a_codex_build_drops_and_hold_every_one_a_session_does() {
+        let update = dropped_by_an_update(Provider::Codex);
+        let mut launch = codex::Launch {
             id: SessionId::random(),
             model: "gpt".into(),
             conversation: None,
@@ -3823,11 +3902,11 @@ mod names_an_update_drops {
                 key: None,
             },
             start_in: None,
+            build: true,
         };
-        assert_eq!(
-            dropped_by(&launch.argv(&cli())),
-            dropped_by_an_update(Provider::Codex)
-        );
+        assert_eq!(dropped_by(&launch.argv(&cli())), update);
+        launch.build = false;
+        assert!(dropped_by(&launch.argv(&cli())).is_subset(&update));
     }
 
     #[test]
