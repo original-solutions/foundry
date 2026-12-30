@@ -1329,7 +1329,7 @@ pub const CODEX_SHUT: &str = "This build cannot run Codex yet.";
 pub const CODEX_OPEN: CodexOpen = CodexOpen {
     sessions: true,
     seats: true,
-    builds: false,
+    builds: true,
 };
 
 pub const ANTIGRAVITY_OPEN: bool = true;
