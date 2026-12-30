@@ -2426,7 +2426,7 @@ mod tests {
         fn new() -> Self {
             let data = tempfile::Builder::new()
                 .prefix("fa")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();

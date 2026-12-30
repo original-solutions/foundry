@@ -6,6 +6,7 @@ use crate::factory::worker::{FactoryFile, FileRead};
 use crate::plain_file::plain_file;
 
 const RECEIPT_CAP: usize = 256 * 1024;
+pub(crate) const COUNCIL_RESULT_CAP: usize = 4 * 1024 * 1024;
 const TEXT_CAP: u64 = 16 * 1024 * 1024;
 const TEXTS_CAP: u64 = 64 * 1024 * 1024;
 const NAMED_CAP: usize = 500;
@@ -100,7 +101,10 @@ async fn read_at(
     }
     let mut text = file_text(worktree, file);
     let mut too_large = Vec::new();
-    if text.as_ref().is_some_and(|text| text.len() > RECEIPT_CAP) {
+    if text
+        .as_ref()
+        .is_some_and(|text| text.len() > text_cap(file))
+    {
         text = None;
         too_large.push(file.path().to_owned());
     }
@@ -268,8 +272,19 @@ fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
         .collect()
 }
 
+fn text_cap(file: FactoryFile) -> usize {
+    match file {
+        FactoryFile::CouncilResult => COUNCIL_RESULT_CAP,
+        FactoryFile::AcReceipt
+        | FactoryFile::ReviewResult
+        | FactoryFile::ArbiterResult
+        | FactoryFile::DirectorResult
+        | FactoryFile::ReleaseManagerResult => RECEIPT_CAP,
+    }
+}
+
 fn file_text(worktree: &Path, file: FactoryFile) -> Option<String> {
-    let plain = plain_file(worktree, file.path(), RECEIPT_CAP as u64 + 1).ok()?;
+    let plain = plain_file(worktree, file.path(), text_cap(file) as u64 + 1).ok()?;
     Some(String::from_utf8_lossy(&plain.head).into_owned())
 }
 

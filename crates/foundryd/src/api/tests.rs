@@ -217,7 +217,7 @@ impl Daemon {
         // folder on macOS would take most of.
         let data = tempfile::Builder::new()
             .prefix("fa")
-            .tempdir_in("/tmp")
+            .tempdir_in(crate::test_temp::test_temp_root())
             .unwrap();
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
@@ -9168,6 +9168,7 @@ mod council_seat {
             provider: foundry_proto::factory::Provider::Claude,
             project,
             lens: foundry_proto::settings::CouncilLens::Correctness,
+            label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
         };
@@ -9251,11 +9252,16 @@ mod council_seat {
         use crate::test_log::Logged;
 
         pub(super) async fn seated(daemon: &Daemon, lens: CouncilLens) -> SessionId {
+            labelled(daemon, lens, lens.as_str()).await
+        }
+
+        async fn labelled(daemon: &Daemon, lens: CouncilLens, label: &str) -> SessionId {
             let project = daemon.project();
             let workspace = daemon.create_workspace(project, "seat").await;
             let start = crate::sessions::factory::CouncilStart {
                 project,
                 lens,
+                label: label.into(),
                 model: MODEL.into(),
                 effort: "high".into(),
                 provider: foundry_proto::factory::Provider::Claude,
@@ -9284,6 +9290,16 @@ mod council_seat {
                     Some(name)
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn a_seat_that_shares_its_lens_is_named_by_its_number_too() {
+            let daemon = Daemon::new("- wait_input\n").await;
+            let seat = labelled(&daemon, CouncilLens::ShippingRisk, "shipping_risk 2").await;
+            assert_eq!(
+                session_record(&daemon, seat).body.name.as_deref(),
+                Some("shipping risk 2")
+            );
         }
 
         #[tokio::test]

@@ -19,7 +19,7 @@ use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
 };
 use crate::factory::ledger::steps::CouncilSite;
-use crate::factory::messages::Message;
+use crate::factory::messages::{BODY_LIMIT, Message};
 use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilFindingHeld, CouncilFindingState, CouncilNoRun,
     CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
@@ -614,6 +614,18 @@ impl Councils {
         self
     }
 
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub(crate) fn hold(
+        &self,
+        workspace: WorkspaceId,
+        run: &str,
+        head: &str,
+        read: CouncilReviewRead,
+    ) {
+        lock(&self.remembered).insert(workspace, (run.to_owned(), head.to_owned(), read));
+    }
+
     pub(crate) fn has(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
@@ -873,17 +885,17 @@ impl Job {
             Ok(seen) => seen,
             Err(why) => return could(CouncilNoRun::Unprepared, why, None),
         };
-        let mut asked: Vec<&CouncilSeatStart> = Vec::new();
-        for lens in CouncilLens::ALL {
-            let Some(seat) = self.start.seats.iter().find(|seat| seat.lens == lens) else {
-                return could(
-                    CouncilNoRun::StartFailed,
-                    format!("no seat has the {} lens", lens.as_str()),
-                    None,
-                );
-            };
-            asked.push(seat);
+        let asked = &self.start.seats;
+        if asked.is_empty() {
+            return could(
+                CouncilNoRun::StartFailed,
+                "the council has no seat".to_owned(),
+                None,
+            );
         }
+        let count = asked.len();
+        let lenses: Vec<CouncilLens> = asked.iter().map(|seat| seat.lens).collect();
+        let labels = CouncilLens::labels(&lenses);
         for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
             if !asked.iter().any(|seat| seat.provider == provider) {
                 continue;
@@ -932,17 +944,18 @@ impl Job {
                 }
             }
         }
-        asked.sort_by_key(|seat| matches!(seat.provider, Provider::Codex | Provider::Grok));
-        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
-        for seat in asked {
+        let mut opening: Vec<(usize, &CouncilSeatStart)> = asked.iter().enumerate().collect();
+        opening.sort_by_key(|(_, seat)| matches!(seat.provider, Provider::Codex | Provider::Grok));
+        let mut opened: Vec<(usize, CouncilSeatStart, SessionId)> = Vec::new();
+        for (at, seat) in opening {
             let lens = seat.lens;
             let brief = match seat.provider {
                 Provider::Codex | Provider::Grok | Provider::Antigravity => {
                     match tokio::fs::canonicalize(worktree).await {
                         Ok(whole) => match seat.provider {
-                            Provider::Codex => council::codex_brief(lens, &whole),
-                            Provider::Grok => council::grok_brief(lens, &whole),
-                            _ => council::antigravity_brief(lens, &whole),
+                            Provider::Codex => council::codex_brief(lens, count, &whole),
+                            Provider::Grok => council::grok_brief(lens, count, &whole),
+                            _ => council::antigravity_brief(lens, count, &whole),
                         },
                         Err(error) => {
                             let why = format!("the worktree is not resolved: {error}");
@@ -950,29 +963,34 @@ impl Job {
                         }
                     }
                 }
-                Provider::Claude | Provider::Unknown => council::brief(lens),
+                Provider::Claude | Provider::Unknown => council::brief(lens, count),
             };
             let start = CouncilStart {
                 provider: seat.provider,
                 project: self.start.project,
                 lens,
+                label: labels[at].clone(),
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
-                Ok(session) => opened.push((seat.clone(), session)),
+                Ok(session) => opened.push((at, seat.clone(), session)),
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
                     return could(
                         CouncilNoRun::StartFailed,
-                        format!("the {} seat did not start: {why}", lens.as_str()),
+                        format!("the {} seat did not start: {why}", labels[at]),
                         None,
                     );
                 }
             }
         }
-        opened.sort_by_key(|(seat, _)| seat.lens as u8);
+        opened.sort_by_key(|(at, _, _)| *at);
+        let opened: Vec<(CouncilSeatStart, SessionId)> = opened
+            .into_iter()
+            .map(|(_, seat, session)| (seat, session))
+            .collect();
         let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
         let begun = Instant::now();
         let cap = begun + self.cap;
@@ -1003,19 +1021,22 @@ impl Job {
         if let Some(read) = no_verdict(&parsed, 1) {
             return read;
         }
-        let next = council::turn_two(&parsed);
+        let next = council::turn_two(&parsed, count);
         let verdicts: Vec<Verdict> = parsed.into_iter().flatten().collect();
         let (first, after_one) = council::number(&verdicts, self.start.next_free);
         if next == Next::CleanPass {
             return done(&opened, &one, None, &first, None, true, after_one, facts);
         }
-        let blocks: Vec<String> = first
-            .iter()
-            .map(|verdict| redact(&council::block(verdict)))
-            .collect();
-        let follow_up = council::follow_up(&blocks);
+        let Some(follow_up) = council::follow_up_within(&first, BODY_LIMIT, &|text| redact(text))
+        else {
+            return could(
+                CouncilNoRun::Unprepared,
+                "the first turn's verdicts are too long to send to the seats",
+                Some(2),
+            );
+        };
         for (at, session) in sessions.iter().enumerate() {
-            let message = Message::new(council::FOLLOW_UP_LINE.to_owned(), follow_up.clone());
+            let message = Message::new(council::follow_up_line(count), follow_up.clone());
             if let Err(read) = self.send(*session, message, cap, at + 1).await {
                 return read;
             }
@@ -1423,7 +1444,7 @@ pub(crate) mod review_base_fetch {
         async fn with(refusing: bool) -> Gate {
             let dir = tempfile::Builder::new()
                 .prefix("fb")
-                .tempdir_in("/tmp")
+                .tempdir_in(crate::test_temp::test_temp_root())
                 .unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
             git(&root, &["init", "-q", "--bare", "remote.git"]);
@@ -2268,7 +2289,7 @@ mod tests {
                 assert_eq!(start.project, ProjectId(uuid::Uuid::from_u128(5)));
                 assert_eq!(
                     *first,
-                    Message::new(council::SEAT_LINE.to_owned(), council::brief(lens))
+                    Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 3))
                 );
             }
         }
@@ -2289,9 +2310,9 @@ mod tests {
             started.sort_by_key(|(_, start, _)| start.lens as u8);
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                 let (provider, brief) = if lens == CouncilLens::ALL[1] {
-                    (Provider::Codex, council::codex_brief(lens, &worktree))
+                    (Provider::Codex, council::codex_brief(lens, 3, &worktree))
                 } else {
-                    (Provider::Claude, council::brief(lens))
+                    (Provider::Claude, council::brief(lens, 3))
                 };
                 assert_eq!(start.provider, provider);
                 assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
@@ -2336,9 +2357,9 @@ mod tests {
                 assert_eq!(order, [second, third, first]);
                 for (_, start, message) in started {
                     let (provider, brief) = if start.lens == first {
-                        (Provider::Grok, council::grok_brief(first, &worktree))
+                        (Provider::Grok, council::grok_brief(first, 3, &worktree))
                     } else {
-                        (Provider::Claude, council::brief(start.lens))
+                        (Provider::Claude, council::brief(start.lens, 3))
                     };
                     assert_eq!(start.provider, provider);
                     assert_eq!(message, Message::new(council::SEAT_LINE.to_owned(), brief));
@@ -2436,10 +2457,10 @@ mod tests {
                 started.sort_by_key(|(_, start, _)| start.lens as u8);
                 for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                     let (provider, brief) = if lens == CouncilLens::ALL[1] {
-                        let brief = council::antigravity_brief(lens, &worktree);
+                        let brief = council::antigravity_brief(lens, 3, &worktree);
                         (Provider::Antigravity, brief)
                     } else {
-                        (Provider::Claude, council::brief(lens))
+                        (Provider::Claude, council::brief(lens, 3))
                     };
                     assert_eq!(start.provider, provider);
                     assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
@@ -3018,10 +3039,7 @@ mod tests {
             for (_, message) in &sent {
                 assert_eq!(
                     *message,
-                    Message::new(
-                        council::FOLLOW_UP_LINE.to_owned(),
-                        council::follow_up(&blocks)
-                    )
+                    Message::new(council::follow_up_line(3), council::follow_up(&blocks))
                 );
             }
             all_started_are_ended(&host);
@@ -3124,6 +3142,251 @@ mod tests {
             for (_, message) in host.sent() {
                 assert!(!format!("{message:?}").contains("pw0123"));
             }
+        }
+    }
+
+    mod council_list {
+        use super::*;
+
+        const FIVE: [CouncilLens; 5] = [
+            CouncilLens::Correctness,
+            CouncilLens::Correctness,
+            CouncilLens::ShippingRisk,
+            CouncilLens::Intent,
+            CouncilLens::Correctness,
+        ];
+
+        fn on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+            let mut start = start(repo);
+            start.seats = lenses
+                .iter()
+                .map(|lens| CouncilSeatStart {
+                    provider: foundry_proto::factory::Provider::Claude,
+                    lens: *lens,
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                })
+                .collect();
+            start
+        }
+
+        async fn read_of(
+            repo: &Repo,
+            lenses: &[CouncilLens],
+            scripts: Vec<Script>,
+        ) -> (Scripted, CouncilReviewRead) {
+            let host = Scripted::new(repo, scripts);
+            let (_, read) = review_of(
+                &host,
+                repo,
+                on(repo, lenses),
+                Duration::from_secs(5),
+                Duration::from_secs(20),
+            )
+            .await;
+            (host, read)
+        }
+
+        #[tokio::test]
+        async fn every_seat_starts_in_list_order_with_its_own_name_and_the_count_in_its_brief() {
+            let repo = repo();
+            let (host, read) = read_of(&repo, &FIVE, vec![answers(yes(), None); 5]).await;
+
+            let started = host.started();
+            let labels: Vec<&str> = started.iter().map(|(_, s, _)| s.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                [
+                    "correctness 1",
+                    "correctness 2",
+                    "shipping_risk",
+                    "intent",
+                    "correctness 3"
+                ]
+            );
+            for ((_, start, first), lens) in started.iter().zip(FIVE) {
+                assert_eq!(start.lens, lens);
+                assert_eq!(
+                    *first,
+                    Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 5))
+                );
+            }
+            let done = done(read);
+            assert!(done.clean_pass);
+            let lenses: Vec<CouncilLens> = done.seats.iter().map(|seat| seat.lens).collect();
+            assert_eq!(lenses, FIVE);
+            all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn five_seats_do_not_pass_when_only_the_fifth_says_no() {
+            let repo = repo();
+            let no = no_with("FINDING: new | a.rs:1 | the fifth seat saw it");
+            let mut scripts = vec![answers(yes(), Some(yes())); 4];
+            scripts.push(answers(no.clone(), Some(no)));
+
+            let (host, read) = read_of(&repo, &FIVE, scripts).await;
+
+            let done = done(read);
+            assert!(!done.clean_pass);
+            assert_eq!(done.seats.len(), 5);
+            for seat in &done.seats[..4] {
+                assert!(seat.verdicts.iter().all(|verdict| verdict.ready));
+            }
+            assert!(done.seats[4].verdicts.iter().all(|verdict| !verdict.ready));
+            let sent = host.sent();
+            assert_eq!(sent.len(), 5);
+            for (_, message) in &sent {
+                let text = format!("{message:?}");
+                assert!(text.contains("the fifth seat saw it"), "{text}");
+                for at in 1..=5 {
+                    assert!(text.contains(&format!("## Seat {at}")), "{at}: {text}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn one_of_five_seats_with_no_verdict_is_a_could_not_run() {
+            for silent in 0..5 {
+                let repo = repo();
+                let mut scripts = vec![answers(yes(), None); 5];
+                scripts[silent] = answers("I have nothing to say.".to_owned(), None);
+
+                let (_, read) = read_of(&repo, &FIVE, scripts).await;
+
+                assert_eq!(could_not_run(&read).0, CouncilNoRun::NoVerdict, "{silent}");
+            }
+        }
+
+        #[tokio::test]
+        async fn one_seat_alone_is_a_council() {
+            let repo = repo();
+            let (host, read) =
+                read_of(&repo, &[CouncilLens::Intent], vec![answers(yes(), None)]).await;
+
+            assert_eq!(host.started()[0].1.label, "intent");
+            let done = done(read);
+            assert!(done.clean_pass);
+            assert_eq!(done.seats.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn seven_seats_at_the_finding_limit_in_both_turns_use_no_id_twice() {
+            let repo = repo();
+            let raised = |seat: usize, turn: u32| {
+                let findings: Vec<String> = (0..council::FINDING_LIMIT)
+                    .map(|n| format!("FINDING: new | - | seat {seat} turn {turn} point {n}"))
+                    .collect();
+                no_with(&findings.join("\n"))
+            };
+            let scripts = (0..7)
+                .map(|seat| answers(raised(seat, 1), Some(raised(seat, 2))))
+                .collect();
+
+            let (_, read) = read_of(&repo, &[CouncilLens::Correctness; 7], scripts).await;
+
+            let done = done(read);
+            let given: Vec<String> = done
+                .seats
+                .iter()
+                .flat_map(|seat| &seat.verdicts)
+                .flat_map(|verdict| &verdict.findings)
+                .map(|finding| finding.id.clone())
+                .collect();
+            assert_eq!(given.len(), 280);
+            assert_eq!(given.iter().collect::<HashSet<_>>().len(), 280);
+            assert_eq!(done.next_free, 281);
+        }
+
+        fn raising(site: &str, text: &str) -> String {
+            let findings: Vec<String> = (0..council::FINDING_LIMIT)
+                .map(|_| format!("FINDING: new | {site} | {text}"))
+                .collect();
+            no_with(&findings.join("\n"))
+        }
+
+        async fn followed(seats: usize, site: &str, text: &str) -> Vec<String> {
+            let repo = repo();
+            let scripts = vec![answers(raising(site, text), Some(yes())); seats];
+            let (host, read) =
+                read_of(&repo, &vec![CouncilLens::Correctness; seats], scripts).await;
+            done(read);
+            let sent = host.sent();
+            assert_eq!(sent.len(), seats);
+            sent.iter()
+                .map(|(_, message)| message.body.clone().unwrap())
+                .collect()
+        }
+
+        fn carries_every_seat(body: &str, seats: usize) {
+            assert!(
+                body.len() <= crate::factory::messages::BODY_LIMIT,
+                "{}",
+                body.len()
+            );
+            assert!(body.starts_with("# The council's first turn"), "{body}");
+            for seat in 1..=seats {
+                assert!(body.contains(&format!("\n## Seat {seat}\n")), "{seat}");
+            }
+            for id in 1..=seats * council::FINDING_LIMIT {
+                assert!(body.contains(&format!("\nFINDING: c{id} | ")), "c{id}");
+            }
+            assert_eq!(body.matches("\nCOUNCIL-READY: no\n").count(), seats);
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_too_long_for_one_message_cuts_text_and_keeps_every_seat_and_id() {
+            for text in ["x".repeat(500), "€".repeat(500)] {
+                for body in followed(8, "src/a.rs:7", &text).await {
+                    carries_every_seat(&body, 8);
+                    assert!(body.contains(
+                        "The findings' text is cut to fit this message. Every finding keeps its id."
+                    ));
+                    assert_eq!(body.matches(" | src/a.rs:7 | ").count(), 160);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_whose_places_alone_are_too_long_leaves_them_out() {
+            let site = format!("src/{}.rs:7", "deep/".repeat(120));
+
+            for body in followed(7, &site, &"x".repeat(500)).await {
+                carries_every_seat(&body, 7);
+                assert!(body.contains(
+                    "The findings' places are left out and their text is cut to fit this message."
+                ));
+                assert!(!body.contains("deep/"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_that_fits_is_sent_whole() {
+            for body in followed(3, "src/a.rs:7", &"x".repeat(500)).await {
+                carries_every_seat(&body, 3);
+                assert!(!body.contains("to fit this message"));
+                assert_eq!(body.matches(&"x".repeat(500)).count(), 60);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_second_turn_that_cannot_carry_every_verdict_could_not_run_and_sends_nothing() {
+            let repo = repo();
+            let seats = 160;
+            let scripts = vec![answers(raising("-", "x"), Some(yes())); seats];
+
+            let (host, read) = read_of(&repo, &vec![CouncilLens::Intent; seats], scripts).await;
+
+            assert_eq!(
+                could_not_run(&read),
+                (
+                    CouncilNoRun::Unprepared,
+                    "the first turn's verdicts are too long to send to the seats".to_owned(),
+                    Some(2)
+                )
+            );
+            assert!(host.sent().is_empty());
+            all_started_are_ended(&host);
         }
     }
 
@@ -3406,10 +3669,7 @@ mod tests {
             for (_, message) in &sent {
                 assert_eq!(
                     *message,
-                    Message::new(
-                        council::FOLLOW_UP_LINE.to_owned(),
-                        council::follow_up(&blocks)
-                    )
+                    Message::new(council::follow_up_line(3), council::follow_up(&blocks))
                 );
             }
             all_started_are_ended(&host);
