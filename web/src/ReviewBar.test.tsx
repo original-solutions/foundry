@@ -161,13 +161,16 @@ describe("ReviewBar", () => {
       expect(onSave).not.toHaveBeenCalled();
     });
 
-    it("gives the focus to Discard when a refused save comes back to a locked bar", async () => {
+    it.each([
+      { to: "Save", when: "an open", during: { editable: true } as Access, name: "Save 2 changes" },
+      { to: "Discard", when: "a locked", during: locked, name: "Discard" },
+    ])("gives the focus dropped by a refused save to $to when it comes back to $when bar", async ({ during, name }) => {
       let finish: (r: Refusal[]) => void = () => {};
-      let lock: () => void = () => {};
+      let turn: () => void = () => {};
       function Locking() {
         const [access, setAccess] = useState<Access>({ editable: true });
         useEffect(() => {
-          lock = () => setAccess(locked);
+          turn = () => setAccess(during);
         }, []);
         return <ReviewBar changes={[runs, paused]} onSave={() => new Promise((resolve) => (finish = resolve))} onDiscard={() => {}} stale={[]} access={access} />;
       }
@@ -175,12 +178,12 @@ describe("ReviewBar", () => {
       await screen.findByRole("region", { name: "Unsaved changes" });
       submit().focus();
       fireEvent.click(submit());
-      act(() => lock());
+      act(() => turn());
       submit().blur();
       expect(document.activeElement).toBe(document.body);
       await act(async () => finish([{ key: "max_runs", message: "Too many" }]));
-      expect(submit().disabled).toBe(true);
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Discard" }));
+      expect(submit().disabled).toBe(!during.editable);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name }));
     });
   });
 
