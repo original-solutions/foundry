@@ -425,3 +425,26 @@ describe("council agents in the settings search", () => {
     for (const key of ["intent_antigravity_model", "intent_codex_model", "intent_codex_effort"]) expect(spotOn("council")(key)).toBeUndefined();
   });
 });
+
+describe("a council list in the settings search", () => {
+  const council: CouncilSettings = { seats: [{ lens: "correctness", model: "opus" }, { lens: "intent" }, { lens: "correctness", effort: "max" }] };
+
+  it("lists each seat's fields under its own name, each opening its own row", () => {
+    const all = settingsToFind({ ...base, council });
+    expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href.split("#")[1]])).toEqual([
+      ["Correctness 1 model", "opus", "seats_0_model"],
+      ["Correctness 1 effort", "Factory's", "seats_0_effort"],
+      ["Intent model", "Factory's", "seats_1_model"],
+      ["Intent effort", "Factory's", "seats_1_effort"],
+      ["Correctness 2 model", "Factory's", "seats_2_model"],
+      ["Correctness 2 effort", "max", "seats_2_effort"],
+    ]);
+  });
+
+  it("reads a seat's place in the list as a spot, only for a field of an open agent", () => {
+    expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
+    for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toBeUndefined();
+    open.seats = true;
+    for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+  });
+});

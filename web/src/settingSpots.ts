@@ -87,8 +87,6 @@ export type CouncilLens = (typeof councilLenses)[number]["lens"];
 
 export type CouncilPart = "model" | "effort" | "agent" | "codex_model" | "codex_effort" | "grok_model" | "grok_effort" | "antigravity_model";
 
-export type CouncilKey = `${CouncilLens}_${CouncilPart}`;
-
 export const councilParts: { part: CouncilPart; label: string }[] = [
   { part: "agent", label: "agent" },
   { part: "model", label: "model" },
@@ -100,18 +98,37 @@ export const councilParts: { part: CouncilPart; label: string }[] = [
   { part: "antigravity_model", label: "Antigravity model" },
 ];
 
-export const everyCouncilField = councilLenses.flatMap((l) =>
-  councilParts.map((p) => ({ key: `${l.lens}_${p.part}` as CouncilKey, lens: l.lens, part: p.part, label: `${l.label} ${p.label}`, help: l.help })),
-);
+export type CouncilTexts = Record<string, string | undefined>;
 
-export type CouncilTexts = Record<CouncilKey, string | undefined>;
+export const lensNamed = (lens: CouncilLens) => councilLenses.find((l) => l.lens === lens)!;
+
+export function seatLabels(lenses: readonly CouncilLens[]): string[] {
+  return lenses.map((lens, i) => {
+    const { label } = lensNamed(lens);
+    return lenses.filter((l) => l === lens).length > 1 ? `${label} ${lenses.slice(0, i + 1).filter((l) => l === lens).length}` : label;
+  });
+}
+
+export interface SeatRow {
+  id: string;
+  lens: CouncilLens;
+  label: string;
+  seat?: CouncilSeat;
+}
+
+export function councilSeats(council: CouncilSettings | undefined): SeatRow[] {
+  const seats = council?.seats?.length ? council.seats.map((seat, i) => ({ id: `seats_${i}`, lens: seat.lens, seat })) : councilLenses.map(({ lens }) => ({ id: lens, lens, seat: council?.[lens] }));
+  const labels = seatLabels(seats.map((s) => s.lens));
+  return seats.map((s, i) => ({ ...s, label: labels[i]! }));
+}
+
+export const seatFields = ({ id, lens, label }: Omit<SeatRow, "seat">) => councilParts.map((p) => ({ key: `${id}_${p.part}`, id, part: p.part, label: `${label} ${p.label}`, help: lensNamed(lens).help }));
 
 export const seatNamed = (seat: CouncilSeat | undefined) => seat?.agent ?? (seat?.codex && ({ provider: "codex", ...seat.codex } as const));
 
 export const councilTexts = (council: CouncilSettings | undefined): CouncilTexts =>
   Object.fromEntries(
-    councilLenses.flatMap(({ lens }) => {
-      const seat = council?.[lens];
+    councilSeats(council).flatMap(({ id, seat }) => {
       const named = seatNamed(seat);
       const on = (agent: SessionProvider) => (named?.provider === agent ? named : undefined);
       const parts: Record<CouncilPart, string | undefined> = {
@@ -124,9 +141,9 @@ export const councilTexts = (council: CouncilSettings | undefined): CouncilTexts
         grok_effort: on("grok")?.effort,
         antigravity_model: on("antigravity")?.model,
       };
-      return Object.entries(parts).map(([part, value]) => [`${lens}_${part}`, value || undefined]);
+      return Object.entries(parts).map(([part, value]) => [`${id}_${part}`, value || undefined]);
     }),
-  ) as CouncilTexts;
+  );
 
 export function councilShown(part: CouncilPart, value: string | undefined): string {
   if (part === "agent") return providerLabel(value ?? "claude");
@@ -150,28 +167,37 @@ export function seatAgents(): SessionProvider[] {
 
 export const seatsChooseAgent = () => seatAgents().length > 1;
 
-export const seatAgent = (texts: CouncilTexts, lens: CouncilLens): SessionProvider => seatAgents().find((agent) => agent === texts[`${lens}_agent`]) ?? "claude";
+export const seatAgent = (texts: CouncilTexts, id: string): SessionProvider => seatAgents().find((agent) => agent === texts[`${id}_agent`]) ?? "claude";
 
-export const onSeat = (texts: CouncilTexts, field: { lens: CouncilLens; part: CouncilPart }) => field.part === "agent" || partAgent[field.part] === seatAgent(texts, field.lens);
+export const onSeat = (texts: CouncilTexts, field: { id: string; part: CouncilPart }) => field.part === "agent" || partAgent[field.part] === seatAgent(texts, field.id);
 
-const councilSpots = () => everyCouncilField.filter((f) => (f.part === "agent" ? seatsChooseAgent() : seatAgents().includes(partAgent[f.part])));
+const partOpen = (part: CouncilPart) => (part === "agent" ? seatsChooseAgent() : seatAgents().includes(partAgent[part]));
 
-const councilFields = (texts: CouncilTexts) => councilSpots().filter((f) => onSeat(texts, f));
+const seatId = new RegExp(`^(seats_\\d+|${councilLenses.map((l) => l.lens).join("|")})$`);
+
+const councilSpot = (at: string) => councilParts.some(({ part }) => at.endsWith(`_${part}`) && seatId.test(at.slice(0, -part.length - 1)) && partOpen(part));
+
+const councilFields = (council: CouncilSettings | undefined, texts: CouncilTexts) =>
+  councilSeats(council)
+    .flatMap(seatFields)
+    .filter((f) => partOpen(f.part) && onSeat(texts, f));
 
 const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
 const directorModeKeys: (keyof typeof directorCopy)[] = ["needs_info", "stuck_retry", "disputed_finding"];
 
 const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
 
+const among = (keys: () => readonly string[]) => (at: string) => keys().includes(at);
+
 const spots = {
-  factory: factorySpots,
-  notifications: () => notifyKeys,
-  vims: () => vimsFields.map((f) => f.key),
-  director: () => directorKeys,
-  accounts: () => defaultsKeys,
-  council: () => councilSpots().map((f) => f.key),
-  machine: () => ["pause"],
-} satisfies Record<string, () => readonly string[]>;
+  factory: among(factorySpots),
+  notifications: among(() => notifyKeys),
+  vims: among(() => vimsFields.map((f) => f.key)),
+  director: among(() => directorKeys),
+  accounts: among(() => defaultsKeys),
+  council: councilSpot,
+  machine: among(() => ["pause"]),
+} satisfies Record<string, (at: string) => boolean>;
 
 export type SpotPage = keyof typeof spots;
 
@@ -179,7 +205,7 @@ export const spotOn =
   (page: SpotPage) =>
   (hash: string): Spot | undefined => {
     const at = hash.startsWith("#") ? hash.slice(1) : hash;
-    return (spots[page]() as readonly string[]).includes(at) ? { mark: at, kept: false } : undefined;
+    return spots[page](at) ? { mark: at, kept: false } : undefined;
   };
 
 function setting(page: string, where: string, field: { key: string; label: string; help: string }, value: string | undefined, also = ""): Setting {
@@ -214,7 +240,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   return [
     ...factoryFields(factory).map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
     ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], directorModeKeys.includes(key) ? "director mode drafts" : key === "paused" ? "director drafts pause" : "director drafts")),
-    ...councilFields(council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
+    ...councilFields(input.council, council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
     ...input.machines

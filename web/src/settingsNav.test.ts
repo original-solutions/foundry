@@ -110,6 +110,12 @@ describe("council", () => {
     expect(entry("council", { council: { intent: council.shipping_risk } }).summary).toBe("Factory's · Factory's · Antigravity gemini-3.6-pro");
   });
 
+  it("summarises a list of seats in its own order, whatever its length", () => {
+    const seats = [{ lens: "intent", model: "fable" }, { lens: "correctness" }, { lens: "correctness", codex: { model: "gpt-5.6-sol", effort: "high" } }, { lens: "correctness", model: "opus" }] as const;
+    expect(entry("council", { council: { seats: [...seats] } }).summary).toBe("fable · Factory's · Codex gpt-5.6-sol · opus");
+    expect(entry("council", { council: { seats: [{ lens: "intent" }] } }).summary).toBe("Factory's model");
+  });
+
   it("reads Factory's model when no seat has a model of its own", () => {
     expect(entry("council").summary).toBe("Factory's model");
     expect(entry("council", { council: {} }).summary).toBe("Factory's model");
