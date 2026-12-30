@@ -99,6 +99,46 @@ A sample from a peer on an older release has neither. The UI shows its version a
 - If pointing `current` fails, it writes the state back as it was before, answers `500` with the error, and the daemon keeps running.
 - Once both writes succeed it answers `202`. The daemon stops only after that answer has left, whether it went to a browser or as the answer of a carried call on the peer link, and stops anyway 5 seconds after the writes if it could not be sent. The service starts the new version, and the trial and rollback run as they do now.
 
+### Agent CLIs
+
+Each machine also checks whether a newer version of each agent CLI installed on it is out, and updates one when a person asks. U1 holds here too: the check installs nothing.
+
+What is checked:
+
+- A machine reads the latest version of a CLI when it first knows which version of it is installed, and then once an hour. It makes no request for a CLI that is not installed. The addresses are constants (`LATEST` in `cli_install.rs`), and no setting, environment variable or message names another ([ADR 175](../adr/0175-each-agent-cli-updates-itself-when-a-person-asks.md)):
+
+| CLI | Address | Answer |
+|---|---|---|
+| Claude Code | `https://downloads.claude.ai/claude-code-releases/latest` | The version, as plain text |
+| Codex | `https://releases.openai.com/codex/channels/latest` | JSON, `tag_name` is `rust-v<version>` |
+| Antigravity | `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<arch>.json` | JSON, `version`. `<os>` is `linux` or `darwin`, `<arch>` is `amd64` or `arm64` |
+| Grok | `https://x.ai/cli/stable` | The version, as plain text |
+
+- A read that fails, takes more than 10 seconds, or answers something that is not a version keeps the last known latest version. It logs one warning each time the cause changes, and is tried again at the next hourly check. The four reads do not wait for each other, and the rest of the machine's record does not wait for them.
+
+What the record says: `MachineHeld.cli_updates` has an entry for a CLI only while the latest version is above the installed one, compared as numbers, or while its update runs. `{"provider":"codex","installed":"0.179.0","latest":"0.180.0"}` has an update to offer. `running: true` is there while the update runs, and `failed` says why the last one did not reach the latest version. The field is left out when it is empty.
+
+`POST /api/machines/{id}/cli-update` with `{"provider":"codex"}`:
+
+- The carry layer sends it to machine `{id}`. It needs `CLI_UPDATE_SINCE`: a machine below it is `503`, and nothing was sent to it. `503` and `504` are as for every carried route.
+- `202`, with no body: the update started, and the record says how it goes.
+- `409 {"error":"..."}`: that CLI has no update to install there, or its update is already running. Nothing was started.
+- `400`: the body cannot be read.
+
+The machine runs the command it already runs that CLI with, with `update` added, so an install made with Homebrew or npm goes through its own package manager. The command reads nothing from a person, is stopped after 10 minutes, and gets neither an account's folder nor the names the daemon keeps from that provider's sessions. Updates of two CLIs can run at the same time. The daemon does not restart, and no session or terminal ends.
+
+When the command ends, the installed version is read again at once. If it reached the latest, the entry is gone. Otherwise `failed` is one of these, with the CLI's own command and name, until the next update of it starts:
+
+| `failed` | When |
+|---|---|
+| `` `codex update` failed. Run it on <machine> to see why. `` | The command failed |
+| `` `codex update` did not finish within 10 minutes. `` | It was stopped |
+| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not reach the latest, for example when Homebrew is behind the vendor |
+
+What the command prints is never in the record, a log line or an answer.
+
+Out: installing a CLI a machine lacks (a sign-in does that), choosing a version, going back to one, updating on its own, and the CLIs inside a Vims workspace.
+
 ### The UI
 
 The badge sits in the page's top bar, so it shows on a phone without opening the sidebar. It shows while any listed machine has `update_ready`, or while the checklist is open. It names each waiting tag and how many machines it waits on, grouped by tag. Machines between checks can wait on different tags, so "v0.9.1 on 2 machines, v0.9.0 on 1" is a normal state. Removed machines are left out. Each machine in the Machines view shows the version it runs and its waiting tag.

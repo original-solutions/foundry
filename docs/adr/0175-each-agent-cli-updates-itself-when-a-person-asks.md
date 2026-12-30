@@ -1,0 +1,34 @@
+# 175. Each agent CLI updates itself when a person asks
+
+Status: accepted, 2026-12-30
+
+## Context
+
+The updater checks only Foundry's own release tags. A worker's Claude Code, Codex, Antigravity or Grok went stale until someone opened a shell there, and Foundry then refused its sessions and seats with "Run `agy update` there."
+
+A machine has to learn that a newer version is out before it can offer one. `claude update` and `agy update` have no option that only checks: running them to find out would install.
+
+[170](0170-signing-in-installs-a-missing-cli.md) and [172](0172-signing-in-to-grok-installs-a-missing-grok.md) already hold each vendor's installer. Rerunning it would be a second way to update.
+
+## Decision
+
+- Each machine reads the latest version from the address the vendor's own install script reads. The four are constants in `LATEST`, beside `INSTALLERS`:
+  - Claude Code: `https://downloads.claude.ai/claude-code-releases/latest`
+  - Codex: `https://releases.openai.com/codex/channels/latest`
+  - Antigravity: `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<arch>.json`
+  - Grok: `https://x.ai/cli/stable`
+- No setting, environment variable or message names another address, so no peer and no web page can point a machine's check elsewhere.
+- An answer that is not a version is a failed read. The last known version stays, so an outage or a changed page never takes an offer away or makes a false one.
+- Only a person installs an update (U1 of [manual-updates.md](../specs/manual-updates.md)). The check runs no command.
+- An update is the CLI's own `update`, run with the command the machine already runs that CLI with. Foundry does not rerun the installer. The installer puts a copy in the vendor's own place, so on a machine where Homebrew or npm installed the CLI it would leave two copies, and `PATH` would choose between them. The CLI knows how it was installed.
+- That can end with the version unchanged, for example when Homebrew is behind the vendor. The machine reads the installed version again and says so, rather than taking the command's success for the update.
+- The command gets no account folder and none of the names the daemon keeps from that provider's sessions. It gets the names the installer gets, `CODEX_NON_INTERACTIVE` and `GROK_BIN_DIR`, so an update asks no question and lands where the install did.
+- What the command prints is dropped unread, because what `agy` prints can hold an email address ([171](0171-a-machine-lookup-who-acts-and-a-cli-probe-have-one-owner.md)). The entry names the command to run by hand instead.
+
+## Code
+
+- `crates/foundryd/src/cli_install.rs`: `LATEST`, `INSTALLERS`, `INSTALL_FIRST`
+- `crates/foundryd/src/cli_update.rs`: `CliUpdates`
+- `crates/foundryd/src/api/cli_update.rs`: `update`
+- `crates/foundry-proto/src/factory.rs`: `CliUpdate`
+- `crates/foundry-proto/src/messages.rs`: `CLI_UPDATE_SINCE`
