@@ -1989,6 +1989,146 @@ mod kept_apart {
     }
 }
 
+mod reopening {
+    use super::*;
+    use foundry_proto::messages::COUNCIL_REOPENS_SINCE;
+
+    const LATER: &str = "0000000000000000000000000000000000000004";
+
+    fn with_c1_closed() -> Side {
+        let mut side = Side::running();
+        side.flow.rig.config.limits.gate_retries = 9;
+        side.reads(finds(&["c1"]));
+        side.live.clear();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        side.reads(passed());
+        side.live.clear();
+        assert!(open_in_the_record(&side).is_empty());
+        side
+    }
+
+    fn open_in_the_record(side: &Side) -> Vec<String> {
+        side.flow
+            .rig
+            .ctx()
+            .council_record(8, 12, crate::factory::ledger::steps::CouncilKind::Shadow)
+            .unwrap()
+            .open()
+    }
+
+    fn asked_for(side: &mut Side, head: &str) {
+        let was = side.flow.head.clone();
+        side.flow.pushes(head);
+        let last = side
+            .flow
+            .steps()
+            .into_iter()
+            .rfind(|step| step.starts_with("review-session-requested "))
+            .unwrap();
+        let k = side.k();
+        let again = last
+            .replacen(&format!(" {k} "), &format!(" {} ", k + 1), 1)
+            .replace(&was, head);
+        assert_ne!(again, last);
+        side.flow
+            .rig
+            .ctx()
+            .write_step(
+                &side.flow.run,
+                &Step::parse(&again),
+                &Cause::new(CauseStep::Gate, "asked-again"),
+            )
+            .unwrap();
+    }
+
+    fn drives_at(side: &mut Side, protocol: u16) {
+        side.shows();
+        side.flow.rig.view = std::mem::take(&mut side.flow.rig.view).speaking(machine(), protocol);
+        side.drives_as_seen();
+    }
+
+    fn starts_at(side: &mut Side, protocol: u16) -> CouncilReviewStart {
+        let before = side.flow.starts().len();
+        let k = side.k();
+        side.flow.rig.worker.on_create(Ok(shadow_ws(k)));
+        drives_at(side, protocol);
+        assert_eq!(side.flow.starts().len(), before + 1, "{:?}", side.calls());
+        side.live.push(Live {
+            run: side.flow.run.clone(),
+            k,
+            head: side.flow.head.clone(),
+            workspace: shadow_ws(k),
+        });
+        side.flow.starts().pop().unwrap()
+    }
+
+    #[test]
+    fn only_a_machine_that_speaks_it_is_sent_the_closed_ids() {
+        for (protocol, closed) in [
+            (COUNCIL_REOPENS_SINCE, vec!["c1".to_owned()]),
+            (COUNCIL_REOPENS_SINCE - 1, Vec::new()),
+        ] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            let start = starts_at(&mut side, protocol);
+            assert_eq!(start.closed, closed);
+            assert!(start.findings.is_empty());
+            side.reads(passed());
+            assert_eq!(side.flow.count("council-shadow "), 3);
+        }
+    }
+
+    #[test]
+    fn a_start_sent_again_holds_the_closed_ids_back_from_a_machine_now_below_it() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        starts_at(&mut side, COUNCIL_REOPENS_SINCE);
+        for (protocol, closed) in [
+            (COUNCIL_REOPENS_SINCE - 1, Vec::new()),
+            (COUNCIL_REOPENS_SINCE, vec!["c1".to_owned()]),
+        ] {
+            let before = side.flow.starts().len();
+            side.flow
+                .rig
+                .clock
+                .advance(crate::factory::runs::gating::COUNCIL_START_EVERY);
+            side.flow
+                .rig
+                .worker
+                .on_council_state(Ok(CouncilReviewRead::Waits {
+                    reason: "the machine is full".into(),
+                }));
+            drives_at(&mut side, protocol);
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), before + 1);
+            assert_eq!(starts.last().unwrap().closed, closed);
+        }
+    }
+
+    #[test]
+    fn an_older_shadow_that_ends_last_reopens_what_was_closed_before_it_was_asked() {
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            asked_for(&mut side, LATER);
+            side.starts();
+            let older = side.live.remove(0);
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(super::super::council::holds(&["c1"]));
+            assert_eq!(open_in_the_record(&side), ["c1"], "restarts: {restarts}");
+        }
+    }
+}
+
 mod beside_the_run {
     use super::*;
 

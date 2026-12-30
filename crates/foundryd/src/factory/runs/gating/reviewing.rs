@@ -2061,6 +2061,7 @@ impl RunContext<'_> {
             title,
             pull_request_body,
             findings: record.standing(),
+            closed: Vec::new(),
             next_free: of.next_free,
             seats: self.council_seats(shared),
         })

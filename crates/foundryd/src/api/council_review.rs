@@ -1856,6 +1856,7 @@ mod tests {
             title: "feat: the widget turns".to_owned(),
             pull_request_body: "Closes #9".to_owned(),
             findings: Vec::new(),
+            closed: Vec::new(),
             next_free: 1,
             seats: CouncilLens::ALL
                 .into_iter()
@@ -3117,6 +3118,223 @@ mod tests {
             for (_, message) in host.sent() {
                 assert!(!format!("{message:?}").contains("pw0123"));
             }
+        }
+    }
+
+    mod names_a_closed_finding {
+        use super::*;
+        use crate::factory::council::{Completed, Record, Site, complete};
+        use crate::factory::ledger::steps::{CouncilKind, Step};
+
+        fn held(id: &str, text: &str, state: CouncilFindingState) -> CouncilFindingHeld {
+            CouncilFindingHeld {
+                id: id.to_owned(),
+                site: None,
+                text: text.to_owned(),
+                state,
+            }
+        }
+
+        fn with_c8_closed(repo: &Repo) -> CouncilReviewStart {
+            CouncilReviewStart {
+                review: 2,
+                findings: vec![held(
+                    "c7",
+                    "c8 is the same defect",
+                    CouncilFindingState::Open,
+                )],
+                closed: vec!["c8".to_owned()],
+                next_free: 9,
+                ..start(repo)
+            }
+        }
+
+        fn yes_and(still_open: &str) -> String {
+            format!("{}\nSTILL-OPEN: {still_open}", yes())
+        }
+
+        fn no_and(still_open: &str) -> String {
+            no_with(&format!("STILL-OPEN: {still_open}"))
+        }
+
+        async fn seat_two_says(
+            repo: &Repo,
+            start: CouncilReviewStart,
+            one: String,
+            two: String,
+        ) -> (Scripted, CouncilReviewRead) {
+            let host = Scripted::new(
+                repo,
+                vec![
+                    answers(yes_and("none"), Some(yes_and("none"))),
+                    answers(one, Some(two)),
+                    answers(yes_and("none"), Some(yes_and("none"))),
+                ],
+            );
+            let (_, read) = review_of(
+                &host,
+                repo,
+                start,
+                Duration::from_secs(5),
+                Duration::from_secs(20),
+            )
+            .await;
+            (host, read)
+        }
+
+        fn the_record_before(start: &CouncilReviewStart) -> Record {
+            let raised = |id: &str, text: &str| Step::CouncilFinding {
+                pr: start.pull_request,
+                kind: CouncilKind::Review,
+                id: id.to_owned(),
+                head: start.base.clone(),
+                site: None,
+                text: text.to_owned(),
+            };
+            Record::new(start.pull_request, CouncilKind::Review).after(&[
+                raised("c7", "c8 is the same defect"),
+                raised("c8", "the cap is off by one"),
+                Step::CouncilSaved {
+                    pr: start.pull_request,
+                    kind: CouncilKind::Review,
+                    review: 1,
+                    head: start.base.clone(),
+                    base: start.base.clone(),
+                    clean: false,
+                    open: vec!["c7".to_owned()],
+                    closed: vec!["c8".to_owned()],
+                    settled: Vec::new(),
+                },
+            ])
+        }
+
+        fn last_verdicts(done: &CouncilDone) -> Vec<Verdict> {
+            done.seats
+                .iter()
+                .map(|seat| {
+                    let last = seat.verdicts.last().unwrap();
+                    Verdict {
+                        ready: last.ready,
+                        win: last.win.unwrap(),
+                        risk: last.risk.unwrap(),
+                        findings: last
+                            .findings
+                            .iter()
+                            .map(|found| council::Finding {
+                                id: council::FindingId::Known(found.id.clone()),
+                                site: Site::None,
+                                text: found.text.clone(),
+                            })
+                            .collect(),
+                        still_open: last.still_open.clone(),
+                    }
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_closed_id_on_a_last_turn_still_open_line_completes_and_reopens_it() {
+            let repo = repo();
+            let start = with_c8_closed(&repo);
+            let before = the_record_before(&start);
+            assert_eq!(before.open(), ["c7"]);
+
+            let (_, read) =
+                seat_two_says(&repo, start.clone(), no_and("c7"), no_and("c7, c8")).await;
+
+            let done = done(read);
+            assert!(!done.clean_pass);
+            assert_eq!(done.seats.len(), 3);
+            for seat in &done.seats {
+                assert_eq!(seat.verdicts.len(), 2);
+            }
+            let said = done.seats[1].verdicts.last().unwrap();
+            assert!(!said.ready);
+            assert_eq!(
+                said.still_open,
+                Some(vec!["c7".to_owned(), "c8".to_owned()])
+            );
+
+            let steps = complete(
+                &before,
+                &Completed {
+                    review: 2,
+                    head: start.head,
+                    base: start.base,
+                    passed_in_turn_one: done.clean_pass,
+                    seats: last_verdicts(&done),
+                },
+            );
+            assert!(
+                !steps
+                    .iter()
+                    .any(|step| matches!(step, Step::CouncilFinding { .. })),
+                "{steps:?}"
+            );
+            assert_eq!(before.after(&steps).open(), ["c7", "c8"]);
+        }
+
+        #[tokio::test]
+        async fn an_id_the_record_does_not_hold_on_that_line_is_still_no_verdict() {
+            let repo = repo();
+            let start = with_c8_closed(&repo);
+
+            let (host, read) = seat_two_says(&repo, start, no_and("c7"), no_and("c7, c99")).await;
+
+            let (kind, reason, turn) = could_not_run(&read);
+            assert_eq!(kind, CouncilNoRun::NoVerdict);
+            assert!(reason.contains("STILL-OPEN names c99"), "{reason}");
+            assert_eq!(turn, Some(2));
+            all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn a_closed_id_may_be_named_in_turn_one_on_either_line() {
+            for one in [
+                no_and("c7, c8"),
+                no_with("FINDING: c8 | - | the cap is back\nSTILL-OPEN: c7"),
+            ] {
+                let repo = repo();
+                let start = with_c8_closed(&repo);
+
+                let (_, read) = seat_two_says(&repo, start, one, no_and("c7, c8")).await;
+
+                let done = done(read);
+                assert!(!done.seats[1].verdicts[0].ready);
+                assert_eq!(done.next_free, 9);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_settled_id_on_a_still_open_line_is_left_out_in_both_turns() {
+            let repo = repo();
+            let mut start = with_c8_closed(&repo);
+            start
+                .findings
+                .push(held("c5", "settled one", CouncilFindingState::Settled));
+
+            let (_, read) = seat_two_says(&repo, start, no_and("c5, c7"), yes_and("c5")).await;
+
+            let done = done(read);
+            let verdicts = &done.seats[1].verdicts;
+            assert_eq!(verdicts[0].still_open, Some(vec!["c7".to_owned()]));
+            assert_eq!(verdicts[1].still_open, Some(Vec::new()));
+            assert!(verdicts[1].ready);
+        }
+
+        #[tokio::test]
+        async fn the_body_file_the_seats_read_is_the_same_whether_or_not_a_finding_is_closed() {
+            let mut shown = Vec::new();
+            for closed in [vec!["c8".to_owned()], Vec::new()] {
+                let repo = repo();
+                let mut start = with_c8_closed(&repo);
+                start.closed = closed;
+                let (_, read) = seat_two_says(&repo, start, no_and("c7"), yes_and("none")).await;
+                assert_eq!(done(read).seats.len(), 3);
+                shown.push(std::fs::read_to_string(repo.path.join(COUNCIL_BODY_PATH)).unwrap());
+            }
+            assert!(shown[0].contains("c8 is the same defect"), "{}", shown[0]);
+            assert_eq!(shown[0], shown[1]);
         }
     }
 

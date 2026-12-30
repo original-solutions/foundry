@@ -2351,6 +2351,127 @@ mod moved_head {
     }
 }
 
+mod reopening {
+    use super::*;
+    use foundry_proto::messages::COUNCIL_REOPENS_SINCE;
+
+    const LATER: &str = "0000000000000000000000000000000000000004";
+
+    fn with_c1_closed() -> Flow {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.limits.gate_retries = 9;
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        let step = flow.reviewed(finds(&["c2"]));
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        flow.pushes(MOVED);
+        flow
+    }
+
+    fn speaks(flow: &mut Flow, protocol: u16) {
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), protocol);
+    }
+
+    fn started_at(flow: &mut Flow, protocol: u16) -> CouncilReviewStart {
+        let before = flow.starts().len();
+        flow.requested();
+        for _ in 0..4 {
+            if flow.starts().len() > before {
+                break;
+            }
+            flow.gate_is(SessionState::Finished);
+            speaks(flow, protocol);
+            flow.go();
+        }
+        assert_eq!(flow.starts().len(), before + 1, "{:?}", flow.steps());
+        flow.starts().pop().unwrap()
+    }
+
+    fn held(start: &CouncilReviewStart) -> Vec<(&str, &str, CouncilFindingState)> {
+        start
+            .findings
+            .iter()
+            .map(|held| (held.id.as_str(), held.text.as_str(), held.state))
+            .collect()
+    }
+
+    fn waits_past_its_time(flow: &Flow) {
+        flow.rig.clock.advance(COUNCIL_START_EVERY);
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Waits {
+                reason: "the account is at its limit".into(),
+            }));
+        assert!(matches!(flow.go(), GateStep::Waiting { .. }));
+    }
+
+    #[test]
+    fn a_machine_that_speaks_it_is_sent_the_closed_ids_beside_what_stands() {
+        let mut flow = with_c1_closed();
+        let start = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(start.closed, ["c1"]);
+        assert_eq!(
+            held(&start),
+            [("c2", "the c2 fault", CouncilFindingState::Open)]
+        );
+    }
+
+    #[test]
+    fn a_machine_below_it_is_sent_a_start_without_the_field_and_its_review_runs() {
+        let mut flow = with_c1_closed();
+        let start = started_at(&mut flow, COUNCIL_REOPENS_SINCE - 1);
+        let written = serde_json::to_value(&start).unwrap();
+        assert!(written.get("closed").is_none(), "{written}");
+        assert_eq!(
+            held(&start),
+            [("c2", "the c2 fault", CouncilFindingState::Open)]
+        );
+        flow.rig.worker.on_council_state(Ok(passed()));
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_start_sent_again_holds_the_closed_ids_back_from_a_machine_now_below_it() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        waits_past_its_time(&flow);
+        assert_eq!(flow.starts().pop().unwrap().closed, ["c1"]);
+        speaks(&mut flow, COUNCIL_REOPENS_SINCE - 1);
+        waits_past_its_time(&flow);
+        assert_eq!(flow.starts().len(), 5);
+        assert!(flow.starts().pop().unwrap().closed.is_empty());
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_closed_finding_a_seat_names_is_open_in_the_record_and_in_the_next_start() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        flow.rig.worker.on_council_state(Ok(holds(&["c1", "c2"])));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert_eq!(flow.count("council-finding "), 2);
+        let posted = flow.comments().pop().unwrap();
+        let open = posted.split_once("Open findings:\n").unwrap().1;
+        for text in ["the c1 fault", "the c2 fault"] {
+            assert!(open.contains(text), "{posted}");
+        }
+
+        flow.pushes(LATER);
+        let next = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open)
+            ]
+        );
+        assert!(next.closed.is_empty());
+        assert_eq!(next.next_free, 3);
+    }
+}
+
 mod unreadable_secrets {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};

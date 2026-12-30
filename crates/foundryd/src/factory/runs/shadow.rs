@@ -71,6 +71,7 @@ impl Shadows {
             title: String::new(),
             pull_request_body: String::new(),
             findings: Vec::new(),
+            closed: Vec::new(),
             next_free: 1,
             seats: Vec::new(),
         };
