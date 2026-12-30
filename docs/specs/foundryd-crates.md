@@ -136,7 +136,7 @@ The expected numbers are estimates until issue H measures them. The build gets a
 A move is `git mv` of the module's files to `crates/<crate>/src/`, at the same depth, plus the edits that make it compile:
 
 - `foundryd` and the crates between re-export or import the module (C3).
-- An item marked `pub(crate)` that another crate now uses becomes `pub`. Only those change. `cli_version`, `codex_models`, `link_walk`, `private_folder` and `tail` are private modules today and become `pub mod`.
+- An item marked `pub(crate)` that another crate now uses becomes `pub`. Only those change, and the ones [the API's daemon tests](#tests-that-reach-up) use. `cli_version`, `codex_models`, `link_walk`, `private_folder` and `tail` are private modules today and become `pub mod`.
 - `attention.rs` implements `raise::Source` for `sessions::claude::Login`. Once `raise` is in `foundry-core` and `Login` in `foundry-sessions`, that impl does not compile in `foundry-api` (E0117). Issue E moves it next to `Login`. It uses only `raise` and `claude_auth`, both in `foundry-core`. It is the only such impl in the product code.
 - A `macro_rules!` macro that crosses a crate line gets `#[macro_export]`, and its own module re-exports it with `pub use`, so callers keep the module path, as in `crate::skills::hub_not_reached!()`. A macro its body calls is written `$crate::…`. Five macros cross:
 
@@ -182,7 +182,7 @@ A move can also bring a test into a job. The Grok sign-in tests in `accounts.rs`
 
 `release-cfg` selects `daemon`, `tailscale` and `secrets`. No test leaves those three.
 
-The tests in `api/tests.rs` that name `daemon` are most of that file: at least 232 of its 291 tests start a whole daemon through its `Daemon` helper, which calls `daemon::build`. Neither job runs them today, and both would if they moved into `daemon`. So issue I moves them to a test module of their own in `foundryd`, `crates/foundryd/src/api_tests.rs`, which neither job selects. Tests that start no daemon stay in `api/tests.rs`. The new module keeps the `#[cfg(not(macos_check))]` line that `api/tests.rs` is declared with today, because it uses test helpers of `api` that have the line too. ADR 0163 allows the line only in `api/` and `factory/`, so issue I adds this module to the ADR.
+The tests in `api/tests.rs` that name `daemon` are most of that file: at least 232 of its 291 tests start a whole daemon through its `Daemon` helper, which calls `daemon::build`. Neither job runs them today, and both would if they moved into `daemon`. So issue I moves them to a test module of their own in `foundryd`, `crates/foundryd/src/api_tests.rs`, which neither job selects. Tests that start no daemon stay in `api/tests.rs`. The new module keeps the `#[cfg(not(macos_check))]` line that `api/tests.rs` is declared with today, because it uses test helpers of `api` that have the line too. ADR 0163 allows the line only in `api/` and `factory/`, so issue I adds this module to the ADR. These tests also use private modules of `api`: `arbiter`, `carry`, `council_review`, `director`, `review_round` and `session_job`. Those modules stay private. `api` re-exports the items the tests need from a `testing` module behind the `testing` feature (C5), and each of those items becomes `pub`.
 
 ### Test helpers and TypeScript types
 
@@ -203,7 +203,7 @@ The checks do not keep a list of crates to update. They read the workspace membe
 
 ### No comments, and its baseline
 
-`crates/foundryd/tests/no_comments.rs` already counts comments in every `.rs` file under `crates/`, so a new crate is covered the day it appears. `crates/foundryd/tests/comment_baseline.txt` is keyed by path. A move renames the file's row by hand in the same change, with the same count. `FOUNDRY_COMMENT_BASELINE=write` cannot do it, since it only lowers counts and would read the new path as a file that gained comments. A test that moves by itself, in B, D or F, leaves its comments behind, because the file that receives it may not gain any. The row of the file it left is then lowered with `FOUNDRY_COMMENT_BASELINE=write`.
+`crates/foundryd/tests/no_comments.rs` already counts comments in every `.rs` file under `crates/`, so a new crate is covered the day it appears. `crates/foundryd/tests/comment_baseline.txt` is keyed by path. A move renames the file's row by hand in the same change, with the same count. `FOUNDRY_COMMENT_BASELINE=write` cannot do it, since it only lowers counts and would read the new path as a file that gained comments. A test that moves by itself, in B, D, F or the first step of I, leaves its comments behind, because the file that receives it may not gain any. A new file such as `api_tests.rs` starts at none. The row of the file it left is then lowered with `FOUNDRY_COMMENT_BASELINE=write`.
 
 The same file also checks the docs:
 
@@ -279,9 +279,9 @@ Nine issues. Each one builds, passes the gate and merges on its own, and the dae
 
 In the Files column, "the Cargo files" are the root `Cargo.toml` and `Cargo.lock`, the new crate's `Cargo.toml`, and `Cargo.toml` and `src/lib.rs` of `foundryd` and of each crate that imports the moved modules. The checks find the new crate by themselves, so no move edits `module_graph.rs` or `no_comments.rs`.
 
-"The path pages" are the files that name source files by path: `crates/foundryd/tests/comment_baseline.txt`, `docs/code-map.md`, the Code sections in `docs/adr/`, `AGENTS.md`, `README.md`, `docs/specs/README.md`, and every other file in the repo that names a moved file. Those include `docs/install.md` (`update.rs`, `store/mod.rs`), `docs/claude-code-contract.md` (`sessions/claude.rs`), any page in `docs/feature-map/` that names a moved file, in its Source line or below it, the other specs, and the `web/src/*_cases.json` files.
+"The path pages" are the files that name source files by path: `crates/foundryd/tests/comment_baseline.txt`, `docs/code-map.md`, the Code sections in `docs/adr/`, `AGENTS.md`, `README.md`, `docs/specs/README.md`, and every other file in the repo that names a moved file. Those include `docs/install.md` (`update.rs`, `store/mod.rs`), `docs/claude-code-contract.md` (`sessions/claude.rs`), any page in `docs/feature-map/` that names a moved file, in its Source line or below it, the other specs, and any `web/src/*_cases.json` file that points at one.
 
-Tests fail on a stale path in the comment baseline, the code map, the Code sections and the two index pages. No test reads the paths in the rest, `AGENTS.md` among them. So each move ends with a search of the whole repo for `crates/foundryd/src/` and `crates/foundryd/build.rs`. It must find no path whose file or folder was there before the move and is gone after it.
+Tests fail on a stale path in the comment baseline, the code map, the Code sections and the two index pages. No test reads the paths in the rest, `AGENTS.md` among them. So each move ends with a search of the whole repo for `foundryd/src/` and `foundryd/build.rs`. The search leaves out `crates/` because some specs do, such as P4, P5, P6 and `unattended-work.md`. It must find no path that points a reader or a tool at a file or folder that was there before the move and is gone after it. Three kinds of hit stay as they are: sample data in a test or a `_cases.json` file, a URL pinned to a commit, and a statement about a named past commit, such as the measurements in this spec. The pull request lists the hits it leaves.
 
 An issue that names one of these groups in its Files runs that search first and writes the files out.
 
