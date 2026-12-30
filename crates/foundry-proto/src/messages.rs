@@ -2332,8 +2332,19 @@ mod review_settles {
     use super::*;
 
     #[test]
-    fn settles_sent_to_a_review_are_the_newest_thing_this_build_speaks() {
+    fn settles_sent_to_a_review_are_newer_than_a_seat_on_any_provider() {
         assert_eq!(REVIEW_SETTLES_SINCE, MULTI_PROVIDER_SEATS_SINCE + 1);
-        assert_eq!(PROTOCOL, REVIEW_SETTLES_SINCE);
+        const { assert!(PROTOCOL >= REVIEW_SETTLES_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_list {
+    use super::*;
+
+    #[test]
+    fn a_council_of_any_number_of_seats_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(COUNCIL_LIST_SINCE, REVIEW_SETTLES_SINCE + 1);
+        assert_eq!(PROTOCOL, COUNCIL_LIST_SINCE);
     }
 }

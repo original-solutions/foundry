@@ -8392,21 +8392,21 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn council_set() -> CouncilSettings {
-            CouncilSettings {
-                correctness: CouncilSeat {
-                    agent: None,
-                    codex: None,
-                    model: Some("opus".into()),
-                    effort: None,
-                },
-                shipping_risk: CouncilSeat {
-                    agent: None,
-                    codex: None,
-                    model: None,
-                    effort: Some("high".into()),
-                },
-                intent: CouncilSeat::default(),
-            }
+            CouncilSettings::default()
+                .with(
+                    CouncilLens::Correctness,
+                    CouncilSeat {
+                        model: Some("opus".into()),
+                        ..CouncilSeat::default()
+                    },
+                )
+                .with(
+                    CouncilLens::ShippingRisk,
+                    CouncilSeat {
+                        effort: Some("high".into()),
+                        ..CouncilSeat::default()
+                    },
+                )
         }
 
         pub(crate) fn settings_with_council() -> SharedSettings {
@@ -8447,9 +8447,13 @@ pub(crate) mod tests {
             assert_eq!(read.council, CouncilSettings::default());
             assert!(read.council.is_default());
             assert!(read.council_seen.is_empty());
-            for lens in CouncilLens::ALL {
-                assert_eq!(read.council.seat(lens), &CouncilSeat::default());
-            }
+            assert_eq!(
+                read.council.seats(),
+                CouncilLens::ALL.map(|lens| LensSeat {
+                    lens,
+                    seat: CouncilSeat::default()
+                })
+            );
         }
 
         #[test]
@@ -8488,7 +8492,7 @@ pub(crate) mod tests {
             let sent = serde_json::json!({ "intent": { "model": "sonnet" } });
             let read: CouncilSettings = serde_json::from_value(sent.clone()).unwrap();
             assert_eq!(
-                read.intent,
+                read.seats()[2].seat,
                 CouncilSeat {
                     agent: None,
                     codex: None,
@@ -8496,8 +8500,8 @@ pub(crate) mod tests {
                     effort: None,
                 }
             );
-            assert_eq!(read.correctness, CouncilSeat::default());
-            assert_eq!(read.shipping_risk, CouncilSeat::default());
+            assert_eq!(read.seats()[0].seat, CouncilSeat::default());
+            assert_eq!(read.seats()[1].seat, CouncilSeat::default());
             assert!(!read.is_default());
             assert_eq!(serde_json::to_value(&read).unwrap(), sent);
         }
@@ -8508,13 +8512,13 @@ pub(crate) mod tests {
                 model: "gpt-5.5-codex".into(),
                 effort: "high".into(),
             };
-            let settings = CouncilSettings {
-                intent: CouncilSeat {
+            let settings = council_set().with(
+                CouncilLens::Intent,
+                CouncilSeat {
                     codex: Some(codex),
                     ..CouncilSeat::default()
                 },
-                ..council_set()
-            };
+            );
             assert_round_trip(&settings);
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(
@@ -8531,9 +8535,9 @@ pub(crate) mod tests {
                 "fourth": { "model": "x" },
             }))
             .unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(read.correctness.model.as_deref(), Some("opus"));
-            assert_eq!(read.correctness.effort, None);
-            assert_eq!(read.shipping_risk, CouncilSeat::default());
+            assert_eq!(read.seats()[0].seat.model.as_deref(), Some("opus"));
+            assert_eq!(read.seats()[0].seat.effort, None);
+            assert_eq!(read.seats()[1].seat, CouncilSeat::default());
             assert_eq!(
                 serde_json::to_value(&read).unwrap(),
                 serde_json::json!({ "correctness": { "model": "opus" } })
@@ -8633,38 +8637,192 @@ pub(crate) mod tests {
         #[test]
         fn a_seat_reads_its_own_model_and_effort_and_each_falls_back_on_its_own() {
             let base = factory("sonnet", "medium");
-            let none = CouncilSettings::default();
-            for lens in CouncilLens::ALL {
-                assert_eq!(
-                    none.model_and_effort(lens, &base),
-                    ("sonnet".to_owned(), "medium".to_owned())
-                );
-            }
-            let council = council_set();
+            let of = |council: &CouncilSettings| {
+                council
+                    .seats()
+                    .iter()
+                    .map(|entry| entry.seat.model_and_effort(&base))
+                    .collect::<Vec<_>>()
+            };
+            let pair = |model: &str, effort: &str| (model.to_owned(), effort.to_owned());
             assert_eq!(
-                council.model_and_effort(CouncilLens::Correctness, &base),
-                ("opus".to_owned(), "medium".to_owned())
+                of(&CouncilSettings::default()),
+                vec![pair("sonnet", "medium"); 3]
             );
             assert_eq!(
-                council.model_and_effort(CouncilLens::ShippingRisk, &base),
-                ("sonnet".to_owned(), "high".to_owned())
+                of(&council_set()),
+                [
+                    pair("opus", "medium"),
+                    pair("sonnet", "high"),
+                    pair("sonnet", "medium"),
+                ]
             );
-            assert_eq!(
-                council.model_and_effort(CouncilLens::Intent, &base),
-                ("sonnet".to_owned(), "medium".to_owned())
-            );
-            let both = CouncilSettings {
-                intent: CouncilSeat {
-                    agent: None,
-                    codex: None,
+            let both = CouncilSettings::default().with(
+                CouncilLens::Intent,
+                CouncilSeat {
                     model: Some("haiku".into()),
                     effort: Some("low".into()),
+                    ..CouncilSeat::default()
                 },
-                ..CouncilSettings::default()
-            };
+            );
+            assert_eq!(of(&both)[2], pair("haiku", "low"));
+        }
+    }
+
+    mod council_list {
+        use super::*;
+
+        fn on(lens: CouncilLens, model: &str) -> LensSeat {
+            LensSeat {
+                lens,
+                seat: CouncilSeat {
+                    model: Some(model.into()),
+                    ..CouncilSeat::default()
+                },
+            }
+        }
+
+        #[test]
+        fn a_list_of_five_with_two_lenses_shared_is_written_as_seats_and_reads_back_in_order() {
+            let sent = serde_json::json!({ "seats": [
+                { "lens": "correctness", "model": "opus" },
+                { "lens": "intent" },
+                { "lens": "correctness", "codex": { "model": "gpt-5.5-codex", "effort": "high" } },
+                { "lens": "shipping_risk", "effort": "low" },
+                { "lens": "correctness", "agent": { "provider": "grok", "model": "grok-4.5" } },
+            ] });
+            let read: CouncilSettings = serde_json::from_value(sent.clone()).unwrap();
             assert_eq!(
-                both.model_and_effort(CouncilLens::Intent, &base),
-                ("haiku".to_owned(), "low".to_owned())
+                read.seats().iter().map(|seat| seat.lens).collect::<Vec<_>>(),
+                [
+                    CouncilLens::Correctness,
+                    CouncilLens::Intent,
+                    CouncilLens::Correctness,
+                    CouncilLens::ShippingRisk,
+                    CouncilLens::Correctness,
+                ]
+            );
+            assert!(!read.is_default() && !read.one_per_lens());
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+
+        #[test]
+        fn a_council_stored_before_the_list_keeps_every_seat_through_the_next_save() {
+            let stored = r#"{"correctness":{"model":"opus","effort":"high"},"shipping_risk":{"model":"sonnet","codex":{"model":"gpt-5.5-codex","effort":"xhigh"}},"intent":{"agent":{"provider":"grok","model":"grok-4.5","effort":"low"}}}"#;
+            let read: CouncilSettings = serde_json::from_str(stored).unwrap();
+            assert_eq!(
+                read.seats(),
+                [
+                    LensSeat {
+                        lens: CouncilLens::Correctness,
+                        seat: CouncilSeat {
+                            model: Some("opus".into()),
+                            effort: Some("high".into()),
+                            ..CouncilSeat::default()
+                        },
+                    },
+                    LensSeat {
+                        lens: CouncilLens::ShippingRisk,
+                        seat: CouncilSeat {
+                            model: Some("sonnet".into()),
+                            codex: Some(AgentModel {
+                                model: "gpt-5.5-codex".into(),
+                                effort: "xhigh".into(),
+                            }),
+                            ..CouncilSeat::default()
+                        },
+                    },
+                    LensSeat {
+                        lens: CouncilLens::Intent,
+                        seat: CouncilSeat {
+                            agent: Some(SeatAgent {
+                                provider: Provider::Grok,
+                                model: "grok-4.5".into(),
+                                effort: Some("low".into()),
+                            }),
+                            ..CouncilSeat::default()
+                        },
+                    },
+                ]
+            );
+            assert_eq!(serde_json::to_string(&read).unwrap(), stored);
+            let mut more = read.seats().to_vec();
+            more.push(on(CouncilLens::Intent, "haiku"));
+            let more = CouncilSettings::of(more);
+            let json = serde_json::to_value(&more).unwrap();
+            assert_eq!(json["seats"].as_array().unwrap().len(), 4, "{json}");
+            let again: CouncilSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(again.seats()[..3], *read.seats());
+        }
+
+        #[test]
+        fn one_seat_per_lens_in_any_order_is_written_in_the_shape_an_older_build_reads() {
+            let council = CouncilSettings::of(vec![
+                on(CouncilLens::Intent, "haiku"),
+                on(CouncilLens::Correctness, "opus"),
+                on(CouncilLens::ShippingRisk, "sonnet"),
+            ]);
+            assert!(council.one_per_lens());
+            let json = serde_json::to_value(&council).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({
+                    "correctness": { "model": "opus" },
+                    "shipping_risk": { "model": "sonnet" },
+                    "intent": { "model": "haiku" },
+                })
+            );
+            assert_eq!(
+                serde_json::from_value::<CouncilSettings>(json).unwrap(),
+                council
+            );
+        }
+
+        #[test]
+        fn a_list_that_leaves_a_lens_out_or_repeats_one_is_not_one_per_lens() {
+            for lenses in [
+                vec![CouncilLens::Correctness],
+                vec![CouncilLens::Correctness, CouncilLens::Intent],
+                vec![
+                    CouncilLens::Correctness,
+                    CouncilLens::Correctness,
+                    CouncilLens::Intent,
+                ],
+            ] {
+                let council =
+                    CouncilSettings::of(lenses.iter().map(|lens| on(*lens, "opus")).collect());
+                assert!(!council.one_per_lens(), "{lenses:?}");
+                assert_eq!(council.seats().len(), lenses.len());
+                assert_round_trip(&council);
+            }
+        }
+
+        #[test]
+        fn a_list_has_no_largest_size_and_an_empty_one_reads_as_no_list() {
+            let many = CouncilSettings::of(vec![on(CouncilLens::Intent, "opus"); 500]);
+            assert_eq!(many.seats().len(), 500);
+            assert_round_trip(&many);
+            let empty: CouncilSettings =
+                serde_json::from_value(serde_json::json!({ "seats": [] })).unwrap();
+            assert_eq!(empty, CouncilSettings::default());
+        }
+
+        #[test]
+        fn a_seat_is_named_by_its_lens_and_numbered_only_when_the_lens_has_more() {
+            use CouncilLens::{Correctness, Intent, ShippingRisk};
+            assert_eq!(
+                CouncilLens::labels(&CouncilLens::ALL),
+                ["correctness", "shipping_risk", "intent"]
+            );
+            assert_eq!(
+                CouncilLens::labels(&[Correctness, Intent, Correctness, ShippingRisk, Intent]),
+                [
+                    "correctness 1",
+                    "intent 1",
+                    "correctness 2",
+                    "shipping_risk",
+                    "intent 2",
+                ]
             );
         }
     }
@@ -8709,10 +8867,7 @@ pub(crate) mod tests {
                     } }),
                 ),
             ] {
-                let council = CouncilSettings {
-                    intent: held,
-                    ..CouncilSettings::default()
-                };
+                let council = CouncilSettings::default().with(CouncilLens::Intent, held);
                 assert!(!council.is_default());
                 let json = serde_json::to_value(&council).unwrap();
                 assert_eq!(json, serde_json::json!({ "intent": sent }));
