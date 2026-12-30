@@ -221,20 +221,24 @@ fn still_open(rest: &str, ids: &Ids) -> Result<Vec<String>, NoVerdict> {
         return Ok(Vec::new());
     }
     let mut named: Vec<String> = Vec::new();
+    let mut settled: Vec<String> = Vec::new();
     for item in rest.split(',') {
         if item.trim().eq_ignore_ascii_case("none") {
             return Err(malformed("STILL-OPEN names none beside an id"));
         }
         let id = known_id(item).ok_or_else(|| malformed("a STILL-OPEN id is not c<n>"))?;
-        if named.contains(&id) {
+        if named.contains(&id) || settled.contains(&id) {
             return Err(malformed(format!("STILL-OPEN names {id} twice")));
         }
-        if !ids.earlier.contains(&id) {
+        if ids.settled.contains(&id) {
+            settled.push(id);
+        } else if ids.earlier.contains(&id) || ids.closed.contains(&id) {
+            named.push(id);
+        } else {
             return Err(malformed(format!(
-                "STILL-OPEN names {id}, which is not open from an earlier review"
+                "STILL-OPEN names {id}, which no earlier review of this pull request left"
             )));
         }
-        named.push(id);
     }
     Ok(named)
 }
@@ -355,23 +359,32 @@ pub fn parse(message: &str, ids: &Ids) -> Result<Verdict, NoVerdict> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ids {
     earlier: Vec<String>,
+    closed: BTreeSet<String>,
+    settled: BTreeSet<String>,
     given: BTreeSet<String>,
 }
 
 impl Ids {
     pub fn new(record: &Record, given: &[String]) -> Ids {
-        Ids {
-            earlier: record.open(),
-            given: given
-                .iter()
-                .filter(|id| record.get(id).is_none())
-                .cloned()
-                .collect(),
-        }
+        let given: Vec<String> = given
+            .iter()
+            .filter(|id| record.get(id).is_none())
+            .cloned()
+            .collect();
+        Ids::of(&record.open(), &given)
+            .and_not_open(&record.closed(), &record.in_state(State::Settled))
+    }
+
+    pub fn and_not_open(mut self, closed: &[String], settled: &[String]) -> Ids {
+        self.closed = closed.iter().cloned().collect();
+        self.settled = settled.iter().cloned().collect();
+        self
     }
 
     pub fn allows(&self, id: &str) -> bool {
-        self.earlier.iter().any(|open| open == id) || self.given.contains(id)
+        self.earlier.iter().any(|open| open == id)
+            || self.closed.contains(id)
+            || self.given.contains(id)
     }
 
     pub fn earlier_open(&self) -> Vec<String> {
@@ -533,6 +546,8 @@ impl Ids {
     pub fn of(open: &[String], given: &[String]) -> Ids {
         Ids {
             earlier: open.to_vec(),
+            closed: BTreeSet::new(),
+            settled: BTreeSet::new(),
             given: given
                 .iter()
                 .filter(|id| !open.contains(id))
@@ -778,9 +793,17 @@ impl Record {
     }
 
     pub fn open(&self) -> Vec<String> {
+        self.in_state(State::Open)
+    }
+
+    pub fn closed(&self) -> Vec<String> {
+        self.in_state(State::Closed)
+    }
+
+    fn in_state(&self, state: State) -> Vec<String> {
         self.held
             .values()
-            .filter(|held| held.state == State::Open)
+            .filter(|held| held.state == state)
             .map(|held| held.id.clone())
             .collect()
     }
