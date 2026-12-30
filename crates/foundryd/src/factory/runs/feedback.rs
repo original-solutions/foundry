@@ -1794,10 +1794,18 @@ fn new_feedback(
     Ok(items)
 }
 
-pub(super) fn still_left(seen: &Seen) -> Vec<String> {
-    let mut left = seen.feedback_left.clone();
-    left.retain(|id| !is_settled(seen, id));
-    left
+pub(super) fn left_for_the_next_run(seen: &Seen) -> Option<Event> {
+    let undelivered = seen.feedback_undelivered.as_ref();
+    let since_ms = undelivered
+        .map(|round| round.since_ms)
+        .or(seen.feedback_left_since)?;
+    let decided = undelivered
+        .into_iter()
+        .flat_map(|round| &round.items)
+        .filter(|id| *id != CONFLICTS_ITEM);
+    let left = seen.feedback_left.iter().filter(|id| !is_settled(seen, id));
+    let items: Vec<String> = decided.chain(left).cloned().collect();
+    (!items.is_empty()).then_some(Event::FeedbackLeft { items, since_ms })
 }
 
 fn is_settled(seen: &Seen, id: &str) -> bool {
@@ -9724,6 +9732,29 @@ mod tests {
                     .calls()
                     .contains(&Call::EndSessions { workspace: fresh() })
             );
+        }
+
+        #[test]
+        fn a_round_that_failed_in_setup_leaves_its_feedback_for_the_next_run() {
+            let world = round_in_setup();
+            let decided = world.seen().feedback_sent;
+            assert!(!decided.is_empty());
+            world.rig.step(
+                &world.run,
+                &format!(
+                    "stuck-stop {{\"code\":\"{}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}",
+                    StuckCode::FeedbackSetupFailed
+                ),
+            );
+            assert!(matches!(
+                world.try_go().unwrap(),
+                FeedbackStep::Stuck { .. }
+            ));
+            let Some(Event::FeedbackLeft { items, .. }) = left_for_the_next_run(&world.seen())
+            else {
+                panic!("nothing is left for the next run");
+            };
+            assert_eq!(std::collections::BTreeSet::from_iter(items), decided);
         }
 
         #[test]

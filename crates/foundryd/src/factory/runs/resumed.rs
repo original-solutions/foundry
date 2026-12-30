@@ -11,7 +11,7 @@ use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
 use super::directing::known_apps;
-use super::feedback::still_left;
+use super::feedback::left_for_the_next_run;
 use super::gating;
 use super::progress::{
     Seen, is_lost, launched_workspace, read_progress, resumed_in_place, run_machine, step_text,
@@ -873,12 +873,9 @@ fn missing(
         missing.push((Event::CommentFloor { at }, cause.clone()));
     }
     if !has(events, names::FEEDBACK_LEFT)
-        && let Some(since_ms) = before.feedback_left_since
+        && let Some(left) = left_for_the_next_run(before)
     {
-        let items = still_left(before);
-        if !items.is_empty() {
-            missing.push((Event::FeedbackLeft { items, since_ms }, cause.clone()));
-        }
+        missing.push((left, cause.clone()));
     }
     if !has(events, names::STATE_CHANGED) {
         missing.push((

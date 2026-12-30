@@ -28449,25 +28449,48 @@ mod a_starting_ask {
         const EDITED: &str = "2026-10-04T10:16:00Z";
         const EDITED_LATER: &str = "2026-10-04T10:17:00Z";
 
-        fn stuck_with_left(rig: &Rig, left: &[&str], since: Vec<Event>) -> RunId {
-            let round = [
-                Event::StateChanged {
-                    from: State::Building,
-                    to: State::PrOpen,
-                },
-                Event::FeedbackRelaunching {
-                    n: 1,
-                    branch: "fac/7-1".into(),
-                    items: vec!["pr-comment:1".into()],
-                    left: left.iter().map(|id| (*id).to_owned()).collect(),
-                    message: "Feedback 1 of 1".into(),
+        fn opened() -> Event {
+            Event::StateChanged {
+                from: State::Building,
+                to: State::PrOpen,
+            }
+        }
+
+        fn decided(n: u32, items: &[&str], left: &[&str]) -> Event {
+            let named = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+            Event::FeedbackRelaunching {
+                n,
+                branch: "fac/7-1".into(),
+                items: named(items),
+                left: named(left),
+                message: "Feedback 1 of 1".into(),
+            }
+        }
+
+        fn launched() -> [Event; 2] {
+            [
+                Event::SessionLaunched {
+                    thread_id: build_session().to_string(),
+                    worktree: Some(WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)).to_string()),
+                    branch: Some("fac/7-1".into()),
+                    model_instance: None,
+                    model: Some("sonnet".into()),
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Fix it".into()),
                 },
                 Event::StateChanged {
                     from: State::PrOpen,
                     to: State::Building,
                 },
-            ];
-            stuck_after_a_pull_request_with(rig, 7, round.into_iter().chain(since).collect())
+            ]
+        }
+
+        fn stuck_with_left(rig: &Rig, left: &[&str], since: Vec<Event>) -> RunId {
+            let round = [opened(), decided(1, &["pr-comment:1"], left)];
+            let extra = round.into_iter().chain(launched()).chain(since).collect();
+            stuck_after_a_pull_request_with(rig, 7, extra)
         }
 
         fn resume(rig: &mut Rig, run: &RunId) -> Vec<RunEvent> {
@@ -28551,6 +28574,60 @@ mod a_starting_ask {
                     comment_id: "41".into(),
                 }],
             );
+            assert_eq!(carried(&resume(&mut rig, &run)), 0);
+        }
+
+        #[test]
+        fn is_carried_with_the_items_of_a_later_round_whose_session_never_started() {
+            let mut rig = Rig::new();
+            let first = [
+                opened(),
+                decided(1, &["pr-comment:1"], &["pr-comment:2", "issue-comment:41"]),
+            ];
+            let later = [
+                opened(),
+                decided(2, &["pr-comment:2"], &["issue-comment:41"]),
+            ];
+            let extra = first.into_iter().chain(launched()).chain(later).collect();
+            let run = stuck_after_a_pull_request_with(&rig, 7, extra);
+            let before = read_progress(&rig.ledger.read(&run).unwrap());
+            assert!(before.feedback_left_since.is_some());
+            let after = read_progress(&resume(&mut rig, &run));
+            assert_eq!(after.feedback_left, ["pr-comment:2", "issue-comment:41"]);
+            assert_eq!(after.feedback_left_since, before.feedback_left_since);
+        }
+
+        #[test]
+        fn is_all_of_a_first_round_whose_session_never_started_but_a_request_to_resolve_conflicts()
+        {
+            let mut rig = Rig::new();
+            let items = ["resolve-conflicts", "pr-comment:1", "issue-comment:41"];
+            let run =
+                stuck_after_a_pull_request_with(&rig, 7, vec![opened(), decided(1, &items, &[])]);
+            let stuck = rig.ledger.read(&run).unwrap();
+            let decision = stuck
+                .iter()
+                .position(|event| event.event == "feedback_relaunching")
+                .unwrap();
+            let report = read_progress(&stuck[..decision]).pr_open_since;
+            assert!(report.is_some());
+            let after = read_progress(&resume(&mut rig, &run));
+            assert_eq!(after.feedback_left, items[1..]);
+            assert_eq!(after.feedback_left_since, report);
+        }
+
+        #[test]
+        fn is_nothing_when_a_round_that_never_started_only_asked_to_resolve_conflicts() {
+            let mut rig = Rig::new();
+            let round = vec![opened(), decided(1, &["resolve-conflicts"], &[])];
+            let run = stuck_after_a_pull_request_with(&rig, 7, round);
+            assert_eq!(carried(&resume(&mut rig, &run)), 0);
+        }
+
+        #[test]
+        fn is_nothing_when_the_session_of_a_round_that_left_none_started() {
+            let mut rig = Rig::new();
+            let run = stuck_with_left(&rig, &[], vec![]);
             assert_eq!(carried(&resume(&mut rig, &run)), 0);
         }
 

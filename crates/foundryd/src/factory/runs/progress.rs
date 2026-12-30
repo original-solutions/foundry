@@ -150,6 +150,12 @@ pub struct Relaunch {
     pub message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedbackUndelivered {
+    pub items: Vec<String>,
+    pub since_ms: u64,
+}
+
 /// The `gate-sending <attempt> <ordinal>` step: the attempt, and the ordinal of the session run it was gated on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sending {
@@ -417,14 +423,14 @@ pub struct Seen {
     pub feedback_sent: BTreeSet<String>,
     pub feedback_left: Vec<String>,
     pub feedback_left_since: Option<u64>,
+    pub feedback_undelivered: Option<FeedbackUndelivered>,
     /// The number on the newest `feedback_relaunching` line, 0 before any: how many feedback relaunches the run has had.
     pub feedback_relaunches: u32,
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
     /// Epoch ms of the first `pr-open` since the last feedback relaunch: the earlier of the newest
-    /// PR report, its `comments-unread-from` and the gate pass (or the line's time). Issue comments are read from here, PR
-    /// comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts between them.
-    /// A feedback relaunch resets both; a trip to `building` or a re-gate does not move them.
+    /// PR report, its `comments-unread-from` and the gate pass (or the line's time).
+    /// A feedback relaunch resets it; a trip to `building` or a re-gate does not move it.
     pub pr_open_since: Option<u64>,
     pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
@@ -1330,6 +1336,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.worktree = worktree;
                 seen.worktree_done = false;
                 seen.relaunch_launched = seen.relaunch.is_some();
+                seen.feedback_undelivered = None;
                 let (resumed_branch, resumed_run) =
                     resumed_from.map(|from| (from.branch, from.run)).unzip();
                 seen.resumed_from = resumed_branch;
@@ -1676,12 +1683,20 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     branch,
                     message,
                 });
-                let read_from = [seen.feedback_left_since, seen.pr_open_since];
-                seen.feedback_left_since = read_from
-                    .into_iter()
-                    .flatten()
-                    .min()
-                    .filter(|_| !left.is_empty());
+                let undelivered_since = seen.feedback_undelivered.take().map(|u| u.since_ms);
+                let read_from = [
+                    seen.feedback_left_since,
+                    seen.pr_open_since,
+                    undelivered_since,
+                ]
+                .into_iter()
+                .flatten()
+                .min();
+                seen.feedback_left_since = read_from.filter(|_| !left.is_empty());
+                seen.feedback_undelivered = read_from.map(|since_ms| FeedbackUndelivered {
+                    items: items.clone(),
+                    since_ms,
+                });
                 seen.feedback_left = left;
                 seen.pr_open_since = None;
                 seen.pr_open_reached_ms = None;
@@ -6286,6 +6301,54 @@ mod tests {
                     let seen = seen_of(&second);
                     assert!(seen.feedback_left.is_empty());
                     assert_eq!(seen.feedback_left_since, None);
+                }
+
+                #[test]
+                fn is_undelivered_from_its_decision_until_a_session_is_launched() {
+                    let since_ms = seen_of(&pass()).pr_open_since.unwrap();
+                    let undelivered = |items: &[&str]| {
+                        Some(FeedbackUndelivered {
+                            items: items.iter().map(|id| id.to_string()).collect(),
+                            since_ms,
+                        })
+                    };
+                    let decided = plus(&pass(), vec![deciding(8, 1, &["review:9"])]);
+                    assert_eq!(
+                        seen_of(&decided).feedback_undelivered,
+                        undelivered(&["review:9"])
+                    );
+                    let again = plus(&decided, vec![deciding(9, 1, &["review:9", "review:10"])]);
+                    assert_eq!(
+                        seen_of(&again).feedback_undelivered,
+                        undelivered(&["review:9", "review:10"])
+                    );
+                    let stuck = plus(&again, vec![moved(10, "pr-open", "stuck")]);
+                    assert_eq!(
+                        seen_of(&stuck).feedback_undelivered,
+                        undelivered(&["review:9", "review:10"])
+                    );
+                    let session = plus(&again, vec![launched(10)]);
+                    assert_eq!(seen_of(&session).feedback_undelivered, None);
+                }
+
+                #[test]
+                fn is_undelivered_from_the_report_the_run_it_resumes_read_it_from() {
+                    let carried = line(
+                        1,
+                        "feedback_left",
+                        json!({"items": ["review:9"], "since_ms": 1}),
+                    );
+                    let resumed = plus(
+                        &plus(&[carried], pass()),
+                        vec![deciding(8, 1, &["review:9"])],
+                    );
+                    assert_eq!(
+                        seen_of(&resumed).feedback_undelivered,
+                        Some(FeedbackUndelivered {
+                            items: vec!["review:9".into()],
+                            since_ms: 1
+                        })
+                    );
                 }
 
                 #[test]
