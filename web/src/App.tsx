@@ -205,20 +205,22 @@ function Layout() {
                       const where = locate(machines, id, state.hostSessions, state.hostWorkspaces, state.records);
                       return (
                         <div key={id} data-testid={`pane-${id}`} onPointerDownCapture={side && focusPane(id)} onFocusCapture={side && focusPane(id)} className={`absolute ${place} ${seen}`}>
-                          <TerminalPane
-                            id={id}
-                            running={terminalRunning(state, id)}
-                            active={id === terminalId}
-                            name={where?.name}
-                            command={!!where && !where.session}
-                            glyph={where?.glyph}
-                            finding={id === terminalId ? finding : 0}
-                            onFindClose={() => setFinding(0)}
-                            here={!!where && !where.relay && where.machine.id === here}
-                            workspace={where?.session && !where.relay ? where.workspace.id : undefined}
-                            changesOf={where?.relay ? undefined : where?.workspace.id}
-                            onFile={where && !where.relay ? (file) => openChanges(where.workspace.id, file) : undefined}
-                          />
+                          <CatchBoundary getResetKey={() => id} errorComponent={PageError}>
+                            <TerminalPane
+                              id={id}
+                              running={terminalRunning(state, id)}
+                              active={id === terminalId}
+                              name={where?.name}
+                              command={!!where && !where.session}
+                              glyph={where?.glyph}
+                              finding={id === terminalId ? finding : 0}
+                              onFindClose={() => setFinding(0)}
+                              here={!!where && !where.relay && where.machine.id === here}
+                              workspace={where?.session && !where.relay ? where.workspace.id : undefined}
+                              changesOf={where?.relay ? undefined : where?.workspace.id}
+                              onFile={where && !where.relay ? (file) => openChanges(where.workspace.id, file) : undefined}
+                            />
+                          </CatchBoundary>
                         </div>
                       );
                     })}
