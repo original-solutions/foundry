@@ -1,9 +1,9 @@
 use foundry_proto::factory::FactorySettings;
-use foundry_proto::messages::CODEX_BUILDS_SINCE;
+use foundry_proto::messages::CODEX_BUILDS_OPEN_SINCE;
 
 use super::*;
 
-const BELOW_BUILDS: u16 = CODEX_BUILDS_SINCE - 1;
+const BELOW_BUILDS: u16 = CODEX_BUILDS_OPEN_SINCE - 1;
 
 fn on(model: &str, effort: &str) -> FactorySettings {
     FactorySettings {
@@ -63,7 +63,7 @@ async fn builds_are_not_set_to_codex_while_a_machine_cannot_run_a_codex_build() 
         }
     }
     for edit in setting() {
-        let (_dir, coordinator) = acting_here(stored(None), Some(CODEX_BUILDS_SINCE));
+        let (_dir, coordinator) = acting_here(stored(None), Some(CODEX_BUILDS_OPEN_SINCE));
         made(&coordinator, None, edit.clone()).await.unwrap();
         let now = coordinator.held().await.unwrap();
         assert_eq!(now.factory.map(set), Some(edit));
@@ -73,7 +73,7 @@ async fn builds_are_not_set_to_codex_while_a_machine_cannot_run_a_codex_build() 
 #[tokio::test]
 async fn builds_are_set_to_codex_while_a_machine_last_seen_at_the_constant_is_offline() {
     for edit in setting() {
-        let (_dir, coordinator) = acting_here(stored(None), Some(CODEX_BUILDS_SINCE));
+        let (_dir, coordinator) = acting_here(stored(None), Some(CODEX_BUILDS_OPEN_SINCE));
         assert!(!coordinator.peers.online().contains(&id(B)));
         made(&coordinator, None, edit.clone()).await.unwrap();
         let now = coordinator.held().await.unwrap();
@@ -121,7 +121,7 @@ async fn a_codex_build_is_never_passed_on_to_an_acting_machine_below_the_constan
                 assert_eq!(said(Err(error)), OLDER, "{edit:?}");
             }
         }
-        lock(&coordinator.speaks).insert(id(B), CODEX_BUILDS_SINCE);
+        lock(&coordinator.speaks).insert(id(B), CODEX_BUILDS_OPEN_SINCE);
         assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
     }
     lock(&coordinator.speaks).insert(id(B), BELOW);
@@ -153,7 +153,7 @@ async fn a_machine_below_is_not_listed_while_builds_have_codex() {
         assert!(!lists(&coordinator, protocol).await, "{protocol:?}");
     }
     let (_dir, coordinator) = acting_here(held, Some(BELOW));
-    assert!(lists(&coordinator, Some(CODEX_BUILDS_SINCE)).await);
+    assert!(lists(&coordinator, Some(CODEX_BUILDS_OPEN_SINCE)).await);
     let claude = stored(Some(FactorySettings::default()));
     let (_dir, coordinator) = acting_here(claude, Some(BELOW));
     assert!(lists(&coordinator, Some(BELOW)).await);

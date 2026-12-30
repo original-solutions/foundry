@@ -1,6 +1,6 @@
 use foundry_proto::factory::FactorySettings;
 use foundry_proto::messages::{
-    CODEX_BUILDS_SINCE, CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+    CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE,
 };
 use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, SeatAgent};
 
@@ -153,19 +153,19 @@ async fn a_machine_is_listed_only_at_the_highest_constant_that_applies() {
         (
             seats(codex("high"), claude()),
             builds.clone(),
-            CODEX_SEATS_OPEN_SINCE,
+            CODEX_BUILDS_OPEN_SINCE,
         ),
         (
             seats(codex("high"), antigravity("high")),
             builds.clone(),
-            CODEX_SEATS_OPEN_SINCE,
+            CODEX_BUILDS_OPEN_SINCE,
         ),
         (
             seats(claude(), antigravity("high")),
             builds.clone(),
-            MULTI_PROVIDER_SEATS_SINCE,
+            CODEX_BUILDS_OPEN_SINCE,
         ),
-        (CouncilSettings::default(), builds, CODEX_BUILDS_SINCE),
+        (CouncilSettings::default(), builds, CODEX_BUILDS_OPEN_SINCE),
     ] {
         let settings = SharedSettings {
             council,

@@ -125,6 +125,7 @@ pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
 pub const RULING_UNNAMED_SINCE: u16 = 77;
 pub const COUNCIL_REOPENS_SINCE: u16 = 78;
 pub const COUNCIL_LIST_SINCE: u16 = 79;
+pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2404,8 +2405,19 @@ mod council_list {
     use super::*;
 
     #[test]
-    fn a_council_of_any_number_of_seats_is_the_newest_thing_this_build_speaks() {
+    fn a_council_of_any_number_of_seats_is_newer_than_closed_findings_sent_to_a_council() {
         assert_eq!(COUNCIL_LIST_SINCE, COUNCIL_REOPENS_SINCE + 1);
-        assert_eq!(PROTOCOL, COUNCIL_LIST_SINCE);
+        const { assert!(PROTOCOL >= COUNCIL_LIST_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod codex_builds_open {
+    use super::*;
+
+    #[test]
+    fn builds_set_to_codex_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(CODEX_BUILDS_OPEN_SINCE, COUNCIL_LIST_SINCE + 1);
+        assert_eq!(PROTOCOL, CODEX_BUILDS_OPEN_SINCE);
     }
 }
