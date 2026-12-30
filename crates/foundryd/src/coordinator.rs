@@ -1155,14 +1155,14 @@ impl Coordinator {
                 vims: answer.clone(),
                 sender_speaks,
             };
-            let taken = Arc::clone(&self.taken);
+            let peers = self.peers.clone();
             let asked = on_store(&self.store, move |store| {
                 let held = store.settings().map_err(Unnumbered::read)?;
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                let unheard = not_heard_who_may_have_seeded(&held, me, &lock(&taken));
-                if let Some(refusal) = unseeded_refusal(&held, &edit, &unheard) {
+                let offline = listed_but_offline(&held, me, &peers.online());
+                if let Some(refusal) = unseeded_refusal(&held, &edit, &offline) {
                     return Err(Unnumbered::Breaks(refusal));
                 }
                 keep_defaults(&held, &mut edit);
@@ -1370,7 +1370,7 @@ impl Coordinator {
             })
             .await;
         }
-        if !not_heard_who_may_have_seeded(&held, self.me, &lock(&self.taken)).is_empty() {
+        if !listed_but_offline(&held, me, &online).is_empty() {
             return Ok(false);
         }
         on_store(&self.store, move |store| {
@@ -2044,15 +2044,15 @@ impl CreateMemory {
 
 pub const KEEP_DEFAULTS_EVERY: Duration = Duration::from_secs(60);
 
-fn not_heard_who_may_have_seeded(
+fn listed_but_offline(
     held: &SharedSettings,
     me: MachineId,
-    taken: &BTreeMap<MachineId, Instant>,
+    online: &BTreeSet<MachineId>,
 ) -> Vec<MachineId> {
     held.machines
         .iter()
         .map(|machine| machine.id)
-        .filter(|id| *id != me && !taken.contains_key(id))
+        .filter(|id| *id != me && !online.contains(id))
         .collect()
 }
 
@@ -12059,23 +12059,35 @@ mod tests {
             held
         }
 
+        fn list(coordinator: &Coordinator, peer: MachineId) {
+            let mut store = lock(&coordinator.store);
+            let mut held = unseeded_beside(peer);
+            held.seq += store.settings().unwrap().seq;
+            held.priority = vec![coordinator.me, peer];
+            store.apply_settings(held).unwrap();
+            drop(store);
+            lock(&coordinator.taken).insert(peer, Instant::now());
+        }
+
         #[tokio::test(start_paused = true)]
-        async fn the_seeding_loop_waits_for_every_listed_machine_even_one_it_holds_no_change_of() {
+        async fn the_seeding_loop_waits_for_a_listed_machine_that_is_offline_even_one_heard_before()
+        {
             let (_dir, coordinator) = alone();
-            let peer = id(B);
-            let held = unseeded_beside(peer);
-            assert!(!family_seen(&held, Family::Factory).contains_key(&peer));
-            lock(&coordinator.store).apply_settings(held).unwrap();
+            list(&coordinator, id(B));
             let seeding = tokio::spawn(super::super::keep_project_defaults(Arc::clone(
                 &coordinator,
             )));
             tokio::time::sleep(KEEP_DEFAULTS_EVERY * 3 + STEP).await;
             assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
-
-            lock(&coordinator.taken).insert(peer, Instant::now());
-            tokio::time::sleep(KEEP_DEFAULTS_EVERY * 2).await;
-            assert!(defaults_of(&coordinator.held().await.unwrap()).is_some());
             seeding.abort();
+        }
+
+        #[tokio::test]
+        async fn the_defaults_are_seeded_while_every_listed_machine_is_online() {
+            let (_dir, coordinator, peer, _there) = acting_peer(PROJECT_DEFAULTS_SINCE).await;
+            list(&coordinator, peer);
+            assert!(coordinator.keep_project_defaults().await.unwrap());
+            assert!(defaults_of(&coordinator.held().await.unwrap()).is_some());
         }
 
         #[tokio::test(start_paused = true)]
@@ -12797,26 +12809,21 @@ mod tests {
 
         #[tokio::test]
         async fn a_default_change_before_the_seeding_is_refused_and_names_who_may_have_seeded() {
-            let peer = MachineId::random();
-            let unseeded = unseeded_beside(peer);
-            for (heard, why) in [
+            let (_offline_dir, offline) = alone();
+            list(&offline, id(B));
+            let (_online_dir, online, peer, _there) = acting_peer(PROJECT_DEFAULTS_SINCE).await;
+            list(&online, peer);
+            for (coordinator, why) in [
                 (
-                    false,
-                    "they are not set yet, and may already be set on peer, which it has not \
-                     heard from since it started",
+                    offline,
+                    "they are not set yet, and may already be set on peer, which it cannot \
+                     reach now",
                 ),
                 (
-                    true,
+                    online,
                     "they are not set yet, and it sets them itself within about a minute",
                 ),
             ] {
-                let (_dir, coordinator) = alone();
-                let mut held = unseeded.clone();
-                held.priority = vec![coordinator.me];
-                lock(&coordinator.store).apply_settings(held).unwrap();
-                if heard {
-                    lock(&coordinator.taken).insert(peer, Instant::now());
-                }
                 let before = coordinator.held().await.unwrap();
                 assert_eq!(defaults_of(&before), None);
                 let made = coordinator

@@ -918,7 +918,7 @@ pub(super) const PROJECT_DEFAULTS: &str = "project_defaults";
 pub(super) fn unseeded_refusal(
     held: &SharedSettings,
     edit: &Edit,
-    unheard: &[MachineId],
+    offline: &[MachineId],
 ) -> Option<Refusal> {
     let Edit::SetFactory { settings } = edit else {
         return None;
@@ -926,13 +926,13 @@ pub(super) fn unseeded_refusal(
     if settings.project_defaults.is_none() || defaults_of(held).is_some() {
         return None;
     }
-    let names: Vec<String> = unheard.iter().map(|id| held.machine_name(*id)).collect();
+    let names: Vec<String> = offline.iter().map(|id| held.machine_name(*id)).collect();
     let why = if names.is_empty() {
         "they are not set yet, and it sets them itself within about a minute".to_owned()
     } else {
         format!(
-            "they are not set yet, and may already be set on {}, which it has not heard from \
-             since it started",
+            "they are not set yet, and may already be set on {}, which it cannot \
+             reach now",
             names.join(", ")
         )
     };

@@ -36,7 +36,7 @@ export const SETTING_HELP: Record<Setting, string> = {
 };
 export const FOLLOWING = "follows All projects";
 export const NOT_SET = "Not set yet";
-export const UNSEEDED = "The defaults for GitHub login, Factory and Priority are not set yet. The acting coordinator sets them about a minute after it has heard from every machine in the fleet. Until then each project keeps its own. If a machine is gone for good, remove it in Settings → Machines.";
+export const UNSEEDED = "The defaults for GitHub login, Factory and Priority are not set yet. The acting coordinator sets them within about a minute while every machine in the fleet is online. Until then each project keeps its own. If a machine is gone for good, remove it in Settings → Machines.";
 
 export const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "high", label: "High" },
