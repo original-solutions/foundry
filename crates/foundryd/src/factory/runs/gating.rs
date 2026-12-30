@@ -371,7 +371,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
-use crate::factory::placing::{self, Slots};
+use crate::factory::placing::{self, SettlesReader, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
@@ -2810,10 +2810,12 @@ impl Gate<'_, '_> {
             self.ctx.project.id,
         )
         .run_on(self.shared, self.provider);
-        if self.owes_settles(k)?
-            && placing::settles_reader(self.ctx.view, who.clone(), need)
-                != placing::SettlesReader::None
-        {
+        let reader = if self.owes_settles(k)? {
+            placing::settles_reader(self.ctx.view, self.shared, who.clone(), need)
+        } else {
+            SettlesReader::None
+        };
+        if reader != SettlesReader::None {
             who = who.settling();
         }
         Ok(self
@@ -2826,7 +2828,11 @@ impl Gate<'_, '_> {
                 self.run,
                 &gate::name(self.run, k),
             )
-            .map(Target::Machine))
+            .map(Target::Machine)
+            .map_err(|refused| placing::Refused {
+                reader_away: reader == SettlesReader::Away,
+                ..refused
+            }))
     }
 
     /// The ledger as it stands.

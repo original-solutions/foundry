@@ -2168,6 +2168,7 @@ fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiE
     Ok(Some(answering::Desk {
         me: view.peers.me(),
         store: view.store.clone(),
+        online: view.peers.online(),
         leases: view.leases.clone(),
         hide: view.ledger_hide(),
         answering,

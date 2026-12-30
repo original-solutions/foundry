@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
@@ -155,6 +155,7 @@ impl NotPosting {
 pub struct Desk {
     pub me: MachineId,
     pub store: Arc<Mutex<Store>>,
+    pub online: BTreeSet<MachineId>,
     pub leases: Arc<Leases>,
     pub hide: Hide,
     pub answering: Arc<Answering>,
@@ -415,10 +416,16 @@ impl Desk {
     fn settles_read(&self, watched: &Watched, review: config::Review) -> Result<bool, String> {
         let store = lock(&self.store);
         let settings = store.settings().map_err(|error| error.to_string())?;
-        let view = StoreView::read(&store, self.me, BTreeSet::new(), BTreeMap::new())
-            .map_err(|error| error.to_string())?;
+        let view = StoreView::read_placing(
+            &store,
+            self.me,
+            self.online.clone(),
+            self.leases.unreachable(),
+        )
+        .map_err(|error| error.to_string())?;
         let who = placing::For::project(&watched.login, &settings, watched.project);
-        let reader = placing::settles_reader(&view, who, placing::Need::of_review(review));
+        let reader =
+            placing::settles_reader(&view, &settings, who, placing::Need::of_review(review));
         Ok(reader != SettlesReader::None)
     }
 
@@ -875,6 +882,7 @@ mod the_project_connection {
             desk: Desk {
                 me,
                 store,
+                online: BTreeSet::from([me]),
                 leases,
                 hide: shown(),
                 answering: Arc::new(Answering::new(reach(hub.clone()))),
@@ -937,6 +945,50 @@ mod the_project_connection {
         assert_eq!(shown.given, None);
         assert!(board.hub.director_calls().is_empty());
         assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+    }
+
+    fn reader_offline(board: &mut Board, seconds: u64) {
+        let me = board.desk.me;
+        let mut store = board.desk.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.machines = vec![crate::factory::runs::testing::named_machine(me, "mac")];
+        store.apply_settings(settings).unwrap();
+        drop(store);
+        board.desk.online = BTreeSet::new();
+        board
+            .desk
+            .leases
+            .found_unreachable([(me, std::time::Duration::from_secs(seconds))].into());
+    }
+
+    #[test]
+    fn a_board_answer_is_not_posted_once_the_only_reader_is_gone() {
+        let mut board = waiting_on("", true);
+        reader_offline(&mut board, 300);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        let why = shown.cannot_post.expect("the answer was let through");
+        assert!(why.contains("REVIEW_SETTLES_SINCE"), "{why}");
+        assert!(board.hub.director_calls().is_empty());
+    }
+
+    #[test]
+    fn a_board_answer_is_posted_while_the_only_reader_is_just_away() {
+        let mut board = waiting_on("", true);
+        reader_offline(&mut board, 299);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        assert_eq!(shown.cannot_post, None);
+        assert_eq!(board.hub.director_calls().len(), 1);
+    }
+
+    #[test]
+    fn a_board_answer_reads_the_placing_without_the_fleets_sessions() {
+        use crate::store::Op;
+        let board = waiting_on("", true);
+        board.desk.store.lock().unwrap().fail(Op::Since, 1);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        assert_eq!(shown.cannot_post, None);
+        assert_eq!(board.desk.store.lock().unwrap().failing(Op::Since), 1);
     }
 
     #[test]

@@ -5,7 +5,8 @@ use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd}
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
-    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNSEEN_SINCE,
+    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE,
+    RULING_UNSEEN_SINCE,
 };
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
@@ -41,6 +42,14 @@ pub(super) const NO_SETTLES_READER: &str = "the project names no Director login,
      take its reviews is known to speak REVIEW_SETTLES_SINCE, so a ruling of wrong would not reach \
      the next review: update Foundry on a machine that reviews, or name a Director login in \
      Settings → Projects";
+const NO_UNNAMED_RULER: &str = "a build session of the project can hold the login the ruling would \
+     post as, and no machine that can take the Director speaks RULING_UNNAMED_SINCE, so a comment \
+     the build session wrote could be read as the ruling: update Foundry on a machine that can take \
+     the Director, or name a Director login in Settings → Projects";
+const UNNAMED_RULER_OLD: &str = "a build session of the project can hold the login the ruling would \
+     post as, and the machine it was asked on speaks a protocol below RULING_UNNAMED_SINCE, so a \
+     comment the build session wrote could be read as the ruling: update Foundry on that machine, \
+     or name a Director login in Settings → Projects";
 const SETTLES_READER_AWAY: &str = "waiting for its machine: every machine that can take its \
      reviews and speaks REVIEW_SETTLES_SINCE is offline";
 const UNSURE_REASON: &str =
@@ -891,6 +900,7 @@ impl Arbiter<'_, '_> {
         }
         placing::settles_reader(
             self.ctx.view,
+            shared,
             placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id),
             placing::Need::of_review(self.ctx.config.review),
         )
@@ -901,9 +911,21 @@ impl Arbiter<'_, '_> {
         log: &Log,
         shared: &SharedSettings,
         ask: &Ask,
+        target: Target,
     ) -> Result<Option<GateStep>, RunError> {
         if let Some(why) = refusal(self.ctx) {
             return self.withheld(log, ask, &why).map(Some);
+        }
+        let too_old = self
+            .ctx
+            .view
+            .protocol(target)
+            .is_some_and(|speaks| speaks < RULING_UNNAMED_SINCE);
+        if too_old
+            && let Some(login) = self.posts_as()?
+            && !self.unforgeable(&login)?
+        {
+            return self.withheld(log, ask, UNNAMED_RULER_OLD).map(Some);
         }
         match self.settles_reader(shared) {
             SettlesReader::Ready => Ok(None),
@@ -1074,10 +1096,16 @@ impl Arbiter<'_, '_> {
             return Ok(GateStep::Queued);
         }
         let k = log.next_k() + u32::from(earlier.is_some() && reusing.is_none());
+        let named = self.unforgeable(&poster.login)?;
+        let who = placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id);
         let target = match room.place(
             self.ctx.view,
             shared,
-            placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id),
+            if named {
+                who.clone()
+            } else {
+                who.clone().unnamed()
+            },
             placing::Need::Arbiter,
             self.run,
             &gate::arbiter_name(self.run, k),
@@ -1098,6 +1126,18 @@ impl Arbiter<'_, '_> {
                         refused.reasons.join("; ")
                     ),
                 });
+            }
+            Err(_)
+                if !named
+                    && !placing::could_take(
+                        self.ctx.view,
+                        &placing::paused(shared),
+                        who,
+                        placing::Need::Arbiter,
+                    )
+                    .is_empty() =>
+            {
+                return self.refused(NO_UNNAMED_RULER);
             }
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
@@ -1572,7 +1612,7 @@ impl Arbiter<'_, '_> {
             return self.stopping(log, ask, target, why);
         }
         let Some(workspace) = self.workspace(ask.k) else {
-            if let Some(step) = self.may_resend(log, shared, ask)? {
+            if let Some(step) = self.may_resend(log, shared, ask, target)? {
                 return Ok(step);
             }
             let findings = self.findings(&ask.ids)?;
@@ -1596,7 +1636,7 @@ impl Arbiter<'_, '_> {
             .protocol(target)
             .is_some_and(|since| since >= RULING_RESEND_SINCE);
         if resends && !log.started.contains(&ask.k) {
-            if let Some(step) = self.may_resend(log, shared, ask)? {
+            if let Some(step) = self.may_resend(log, shared, ask, target)? {
                 return Ok(step);
             }
             let findings = self.findings(&ask.ids)?;
@@ -1931,11 +1971,7 @@ impl Arbiter<'_, '_> {
         let identity = self.ctx.project.identity();
         let own_posts = self.ctx.settings.project.director.is_empty();
         let directs = |login: &String| is_login(login) && !identity.is_own_login(login);
-        let asked = ask
-            .login
-            .iter()
-            .filter(|login| own_posts || !identity.is_own_login(login))
-            .cloned();
+        let asked = ask.login.iter().cloned();
         let now = self.posts_as()?.filter(|login| own_posts || directs(login));
         let mut logins: Vec<String> = Vec::new();
         for login in asked.chain(now) {

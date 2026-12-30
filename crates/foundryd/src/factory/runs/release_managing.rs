@@ -699,6 +699,7 @@ mod tests {
             gates: 0,
             all_gates: false,
             unheard: false,
+            reader_away: false,
         });
         assert_eq!(
             desk.ask(),

@@ -4083,7 +4083,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         None,
                         0.0,
                         None,
-                        foundry_proto::messages::REVIEW_SETTLES_SINCE,
+                        foundry_proto::messages::RULING_UNNAMED_SINCE,
                     );
                 }
 
@@ -5576,7 +5576,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         let step = lost(&flow);
                         let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
-                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{ASKED}`")), "{comment}");
                         assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
                     }
 
@@ -6305,6 +6305,115 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(creates_of(&flow.rig).len(), before);
                     }
 
+                    mod on_a_machine_that_needs_a_name {
+                        use super::*;
+                        use foundry_proto::messages::{REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE};
+
+                        fn speaking(flow: &mut Flow, placed: &[u32], speaks: u16) {
+                            fleet_speaking(
+                                flow,
+                                Some(2),
+                                SessionState::Idle,
+                                placed,
+                                None,
+                                0.0,
+                                None,
+                                speaks,
+                            );
+                        }
+
+                        #[test]
+                        fn a_login_the_build_session_holds_is_not_asked_there() {
+                            let mut flow = undirected_as(LOGIN, LOGIN_TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            speaking(&mut flow, &[], RULING_UNNAMED_SINCE - 1);
+                            let before = creates_of(&flow.rig).len();
+                            let step = rule(&flow, &asked);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            assert!(comment.contains("no ruling was asked: "), "{comment}");
+                            assert!(comment.contains("RULING_UNNAMED_SINCE"), "{comment}");
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            assert_eq!(creates_of(&flow.rig).len(), before);
+                        }
+
+                        #[test]
+                        fn a_machine_that_can_rule_for_no_one_is_not_told_to_update() {
+                            let mut flow = undirected_as(LOGIN, LOGIN_TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            speaking(&mut flow, &[], RULING_UNNAMED_SINCE - 1);
+                            flow.rig.view = std::mem::take(&mut flow.rig.view)
+                                .holding(builder(), MachineHeld::default())
+                                .holding(machine(), MachineHeld::default());
+                            let step = rule(&flow, &asked);
+                            assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                            assert!(
+                                flow.rig
+                                    .sim
+                                    .comments()
+                                    .iter()
+                                    .all(|comment| !comment.contains("RULING_UNNAMED_SINCE")),
+                                "{:?}",
+                                flow.rig.sim.comments()
+                            );
+                        }
+
+                        #[test]
+                        fn a_login_the_build_session_can_not_hold_is_asked_there() {
+                            let mut flow = undirected_as(BOT, TOKEN);
+                            let (_, asked) = to_ask(&mut flow);
+                            speaking(&mut flow, &[], REVIEW_SETTLES_SINCE);
+                            assert_eq!(rule(&flow, &asked), GateStep::Running);
+                            assert_eq!(flow.arbiter.arbiter_starts()[0].login, BOT);
+                        }
+
+                        fn left_unanswered(login: &'static str, token: &'static str) -> Flow {
+                            let mut flow = undirected_as(login, token);
+                            let (_, asked) = to_ask(&mut flow);
+                            speaking(&mut flow, &[], RULING_UNNAMED_SINCE);
+                            flow.arbiter.on_start_arbiter(Err(WorkerError::Unreachable(
+                                "the machine went away".into(),
+                            )));
+                            assert_eq!(rule(&flow, &asked), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            flow
+                        }
+
+                        #[test]
+                        fn a_start_is_not_sent_again_to_a_machine_put_back_to_an_older_build() {
+                            for placed in [&[1][..], &[]] {
+                                let mut flow = left_unanswered(LOGIN, LOGIN_TOKEN);
+                                speaking(&mut flow, placed, RULING_UNNAMED_SINCE - 1);
+                                let before = creates_of(&flow.rig).len();
+                                let step = pass(&flow);
+                                let comment = stuck_as(&flow, &step, "session-stuck");
+                                assert!(
+                                    comment
+                                        .contains("the ruling asked earlier was not sent again: "),
+                                    "{comment}"
+                                );
+                                assert!(comment.contains("RULING_UNNAMED_SINCE"), "{comment}");
+                                assert_eq!(arbiter_calls(&flow), 1);
+                                assert_eq!(creates_of(&flow.rig).len(), before);
+                            }
+                        }
+
+                        #[test]
+                        fn a_start_that_names_its_login_is_sent_again_to_it() {
+                            let mut flow = left_unanswered(BOT, TOKEN);
+                            speaking(&mut flow, &[1], RULING_UNNAMED_SINCE - 1);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                        }
+
+                        #[test]
+                        fn a_start_that_names_none_is_sent_again_to_a_machine_that_reads_it() {
+                            let mut flow = left_unanswered(LOGIN, LOGIN_TOKEN);
+                            speaking(&mut flow, &[1], RULING_UNNAMED_SINCE);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                        }
+                    }
+
                     #[test]
                     fn a_council_project_asks_only_when_a_machine_that_seats_it_reads_settles() {
                         use crate::factory::config::Review;
@@ -6474,6 +6583,17 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_project_login_that_was_to_post_is_told_once_a_director_is_named() {
+                        let (mut flow, _) = posted_then_lost(LOGIN, LOGIN_TOKEN, LOGIN);
+                        flow.rig.settings.project.director = ARB.into();
+                        let step = pass(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(comment.contains(&format!("`{LOGIN}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{ARB}`")), "{comment}");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
                     fn a_ruling_the_app_posted_is_found_after_a_director_is_named() {
                         let (mut flow, id) = posted_then_lost(BOT, TOKEN, BOT);
                         let hub = flow.hub.clone();
@@ -6593,6 +6713,48 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .collect::<Vec<_>>(),
                             ["F1"]
                         );
+                    }
+
+                    #[test]
+                    fn a_review_that_owes_a_ruling_waits_for_its_reader_and_goes_elsewhere_once_it_is_gone()
+                     {
+                        fn only_an_older_one_online(flow: &mut Flow, seconds: u64) {
+                            reader_gone(flow, &[], seconds);
+                            flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(
+                                builder(),
+                                foundry_proto::messages::REVIEW_SETTLES_SINCE - 1,
+                            );
+                        }
+                        let mut flow = undirected();
+                        let head = asked_as_the_connection(&mut flow);
+                        assert_eq!(
+                            ruled_on(&flow, &head, "ruling F1 wrong: the test covers it"),
+                            GateStep::NotReady
+                        );
+                        flow.turn = 2;
+                        flow.head = head.clone();
+                        flow.gate = gate_number(&flow);
+                        flow.hub.set_runs(
+                            &head,
+                            &[
+                                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                                ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                            ],
+                        );
+                        let before = calls(&flow.rig).len();
+                        only_an_older_one_online(&mut flow, 299);
+                        for _ in 0..3 {
+                            let step = flow.go();
+                            assert!(
+                                matches!(step, GateStep::Running | GateStep::Waiting { .. }),
+                                "{step:?}"
+                            );
+                        }
+                        assert!(placed_since(&flow, before).is_empty());
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        only_an_older_one_online(&mut flow, 300);
+                        flow.accepted();
+                        assert_eq!(placed_since(&flow, before), [Target::Machine(builder())]);
                     }
 
                     #[test]

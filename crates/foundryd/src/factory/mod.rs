@@ -405,11 +405,20 @@ impl Leased {
 pub struct Leases {
     held: Mutex<BTreeMap<ProjectId, Leased>>,
     book: Arc<pass::Book>,
+    unreachable: Mutex<BTreeMap<MachineId, Duration>>,
 }
 
 impl Leases {
     pub fn book(&self) -> Arc<pass::Book> {
         self.book.clone()
+    }
+
+    pub fn unreachable(&self) -> BTreeMap<MachineId, Duration> {
+        lock(&self.unreachable).clone()
+    }
+
+    pub(crate) fn found_unreachable(&self, spans: BTreeMap<MachineId, Duration>) {
+        *lock(&self.unreachable) = spans;
     }
 
     /// The lease of `project`, while this machine runs it.
@@ -854,6 +863,7 @@ impl<H: Host> Factory<H> {
                 book: self.book.clone(),
                 clock: self.clock.clone(),
                 offline,
+                leases: self.leases.clone(),
                 kept: Mutex::default(),
                 vims: self.vims.clone(),
                 skills: self.skills.clone(),
@@ -914,6 +924,7 @@ struct Shared<H: Host> {
     book: Arc<pass::Book>,
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
+    leases: Arc<Leases>,
     kept: Mutex<worker::KeptView>,
     vims: Arc<VimsState>,
     skills: Option<PathBuf>,
@@ -1186,6 +1197,7 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
+    shared.leases.found_unreachable(unreachable.clone());
     let fleet = match worker::StoreView::read_kept(
         &mut lock(&shared.kept),
         &lock(&shared.store),

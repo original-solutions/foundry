@@ -1082,6 +1082,18 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_comment_that_can_not_be_kept_is_not_posted() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            std::fs::create_dir_all(rig.repo.path.join(SAVED).join("held")).unwrap();
+
+            let result = rig.run(unnamed(&rig)).await;
+
+            assert_eq!((rig.host.starts(), rig.posts()), (1, 0));
+            assert!(result.contains("failed "), "{result}");
+            assert!(!result.contains(URL), "{result}");
+        }
+
+        #[tokio::test]
         async fn a_named_login_keeps_no_copy() {
             let rig = rig(Script::EndsWith(one_stands()));
 

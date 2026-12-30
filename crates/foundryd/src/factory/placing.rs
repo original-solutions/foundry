@@ -32,7 +32,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
     DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
-    REVIEW_SETTLES_SINCE, SANDBOX_SINCE,
+    REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{CouncilLens, Limits, SharedSettings};
@@ -135,6 +135,7 @@ pub struct For<'a> {
     antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
     settles: bool,
+    unnamed: bool,
 }
 
 impl<'a> For<'a> {
@@ -148,6 +149,7 @@ impl<'a> For<'a> {
             antigravity_seats: None,
             codex_build: None,
             settles: false,
+            unnamed: false,
         }
     }
 
@@ -196,6 +198,13 @@ impl<'a> For<'a> {
     pub fn settling(self) -> Self {
         For {
             settles: true,
+            ..self
+        }
+    }
+
+    pub fn unnamed(self) -> Self {
+        For {
+            unnamed: true,
             ..self
         }
     }
@@ -508,12 +517,13 @@ pub struct Refused {
     pub gates: usize,
     pub all_gates: bool,
     pub unheard: bool,
+    pub reader_away: bool,
     pub allowed: Allowed,
 }
 
 impl Refused {
     pub fn waits(&self) -> bool {
-        self.busy || self.paused || self.unheard || self.allowed != Allowed::Any
+        self.busy || self.paused || self.unheard || self.reader_away || self.allowed != Allowed::Any
     }
 
     pub fn of_allowed_machines(&self) -> Option<String> {
@@ -640,15 +650,19 @@ pub enum SettlesReader {
 
 pub fn settles_reader<'a>(
     view: &dyn FleetView,
+    settings: &SharedSettings,
     who: impl Into<For<'a>>,
     need: Need,
 ) -> SettlesReader {
     let who = who.into().settling();
     let allowed = who.allowed(need);
+    let paused = paused(settings);
+    let listed = |id: MachineId| settings.machines.iter().any(|machine| machine.id == id);
     let mut away = false;
     for sample in newest(view.samples()) {
         let machine = sample.owner;
-        let refused = allowed.is_some_and(|allowed| !allowed.contains(&machine))
+        let refused = paused.contains(&machine)
+            || allowed.is_some_and(|allowed| !allowed.contains(&machine))
             || not_held(view, machine, &who, need).is_some();
         if refused {
             continue;
@@ -657,7 +671,7 @@ pub fn settles_reader<'a>(
         if view.online(target) {
             return SettlesReader::Ready;
         }
-        away |= !gate::is_gone(view.unreachable_for(target));
+        away |= listed(machine) && !gate::is_gone(view.unreachable_for(target));
     }
     if away {
         SettlesReader::Away
@@ -942,6 +956,7 @@ fn pick(
         busy,
         paused,
         unheard,
+        reader_away: false,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
             None => Allowed::Any,
@@ -1047,7 +1062,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, REVIEW_SESSION_SINCE, "REVIEW_SESSION_SINCE")),
         ),
-        Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
+        Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE").or_else(|| {
+            who.unnamed
+                .then(|| below(speaks, RULING_UNNAMED_SINCE, "RULING_UNNAMED_SINCE"))
+                .flatten()
+        })),
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::ReleaseManager => why.extend(below(
             speaks,
@@ -4151,6 +4170,44 @@ mod tests {
         }
 
         #[test]
+        fn an_unnamed_ruling_is_kept_from_a_machine_that_would_need_the_login() {
+            use foundry_proto::messages::RULING_UNNAMED_SINCE;
+            let (mac, vps, settings) = two();
+            let old = RULING_UNNAMED_SINCE - 1;
+            let ruler = |who: For<'_>, newer: u16| {
+                let view = StoreView::builder()
+                    .sample(sample(mac, 0, 0.1))
+                    .held(mac, plain())
+                    .online(mac)
+                    .speaks(mac, old)
+                    .sample(sample(vps, 0, 0.9))
+                    .held(vps, plain())
+                    .online(vps)
+                    .speaks(vps, newer)
+                    .build();
+                place_check(
+                    &view,
+                    &settings,
+                    who,
+                    Need::Arbiter,
+                    &|_| 0,
+                    &ForGates::default(),
+                )
+                .map_err(|refused| (refused.waits(), refused.reasons))
+            };
+            assert_eq!(ruler(For::any(LOGIN), RULING_UNNAMED_SINCE), Ok(mac));
+            assert_eq!(
+                ruler(For::any(LOGIN).unnamed(), RULING_UNNAMED_SINCE),
+                Ok(vps)
+            );
+            let why = format!("speaks protocol {old}, below RULING_UNNAMED_SINCE");
+            assert_eq!(
+                ruler(For::any(LOGIN).unnamed(), old),
+                Err((false, vec![format!("mac: {why}"), format!("vps: {why}")]))
+            );
+        }
+
+        #[test]
         fn a_machine_below_director_since_is_skipped_with_a_reason_naming_it() {
             let (mac, _, settings) = two();
             let old = DIRECTOR_SINCE - 1;
@@ -4303,31 +4360,70 @@ mod tests {
                 .speaks(machine, speaks)
         }
 
-        fn away(minutes: u64) -> StoreView {
-            let mac = MachineId::random();
-            known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE)
-                .unreachable(mac, Duration::from_secs(minutes * 60))
+        fn away(machine: MachineId, minutes: u64) -> StoreView {
+            known(StoreView::builder(), machine, 0.1, REVIEW_SETTLES_SINCE)
+                .unreachable(machine, Duration::from_secs(minutes * 60))
                 .build()
         }
 
         #[test]
+        fn a_paused_machine_is_no_reader_online_or_away() {
+            let (mac, vps, settings) = two();
+            let online = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE)
+                .online(mac)
+                .build();
+            let reader = |view: &StoreView, settings: &SharedSettings| {
+                settles_reader(view, settings, LOGIN, Need::GateSession)
+            };
+            assert_eq!(reader(&online, &settings), SettlesReader::Ready);
+            let mut paused = settings.clone();
+            paused.paused.insert(mac);
+            let mut no_sessions = settings.clone();
+            no_sessions.limits.insert(
+                mac,
+                Limits {
+                    max_sessions: 0,
+                    max_load_per_core: 4.0,
+                    min_free_disk: Bytes(0),
+                },
+            );
+            for stopped in [paused, no_sessions] {
+                assert_eq!(reader(&online, &stopped), SettlesReader::None);
+                assert_eq!(reader(&away(mac, 1), &stopped), SettlesReader::None);
+                assert_eq!(reader(&away(vps, 1), &stopped), SettlesReader::Away);
+            }
+        }
+
+        #[test]
+        fn a_machine_taken_out_of_the_settings_is_not_waited_for() {
+            let (mac, _, mut settings) = two();
+            let reader = |settings: &SharedSettings| {
+                settles_reader(&away(mac, 0), settings, LOGIN, Need::GateSession)
+            };
+            assert_eq!(reader(&settings), SettlesReader::Away);
+            settings.machines.retain(|machine| machine.id != mac);
+            assert_eq!(reader(&settings), SettlesReader::None);
+        }
+
+        #[test]
         fn one_online_machine_that_reads_them_is_enough_whatever_the_others_speak() {
-            let (mac, vps, _) = two();
+            let (mac, vps, settings) = two();
             let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
             assert_eq!(
-                settles_reader(&view.build(), LOGIN, Need::GateSession),
+                settles_reader(&view.build(), &settings, LOGIN, Need::GateSession),
                 SettlesReader::None
             );
             let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
             let view = known(view, vps, 0.1, REVIEW_SETTLES_SINCE).online(vps);
             assert_eq!(
-                settles_reader(&view.build(), LOGIN, Need::GateSession),
+                settles_reader(&view.build(), &settings, LOGIN, Need::GateSession),
                 SettlesReader::Ready
             );
         }
 
         #[test]
         fn a_reader_just_gone_offline_is_away_until_it_is_taken_as_gone() {
+            let (mac, _, settings) = two();
             for (minutes, reader) in [
                 (0, SettlesReader::Away),
                 (4, SettlesReader::Away),
@@ -4335,7 +4431,7 @@ mod tests {
                 (60, SettlesReader::None),
             ] {
                 assert_eq!(
-                    settles_reader(&away(minutes), LOGIN, Need::GateSession),
+                    settles_reader(&away(mac, minutes), &settings, LOGIN, Need::GateSession),
                     reader,
                     "{minutes}"
                 );
@@ -4344,13 +4440,13 @@ mod tests {
 
         #[test]
         fn an_online_machine_that_can_not_read_them_does_not_hide_a_reader_that_is_away() {
-            let (mac, vps, _) = two();
+            let (mac, vps, settings) = two();
             let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
             let view = known(view, vps, 0.1, REVIEW_SETTLES_SINCE)
                 .unreachable(vps, Duration::from_secs(60))
                 .build();
             assert_eq!(
-                settles_reader(&view, LOGIN, Need::GateSession),
+                settles_reader(&view, &settings, LOGIN, Need::GateSession),
                 SettlesReader::Away
             );
         }
@@ -4371,11 +4467,11 @@ mod tests {
                 .build();
             let limited = For::project(LOGIN, &settings, project);
             assert_eq!(
-                settles_reader(&view, limited, Need::GateSession),
+                settles_reader(&view, &settings, limited, Need::GateSession),
                 SettlesReader::None
             );
             assert_eq!(
-                settles_reader(&view, "someone-else", Need::GateSession),
+                settles_reader(&view, &settings, "someone-else", Need::GateSession),
                 SettlesReader::None
             );
             let no_review = StoreView::builder()
@@ -4385,7 +4481,7 @@ mod tests {
                 .online(mac)
                 .build();
             assert_eq!(
-                settles_reader(&no_review, LOGIN, Need::GateSession),
+                settles_reader(&no_review, &settings, LOGIN, Need::GateSession),
                 SettlesReader::None
             );
         }
