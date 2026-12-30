@@ -127,6 +127,10 @@ pub enum Event {
     CommentFloor {
         at: String,
     },
+    FeedbackLeft {
+        items: Vec<String>,
+        since_ms: u64,
+    },
     SessionInterrupted {
         resumes: u32,
         relaunch: bool,
@@ -213,6 +217,8 @@ pub enum Event {
         n: u32,
         branch: String,
         items: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<String>,
         message: String,
     },
     FeedbackForwarding {
@@ -296,6 +302,7 @@ pub mod names {
     pub const SESSION_LAUNCHED: &str = "session_launched";
     pub const COMMENT_FORWARDED: &str = "comment_forwarded";
     pub const COMMENT_FLOOR: &str = "comment_floor";
+    pub const FEEDBACK_LEFT: &str = "feedback_left";
     pub const SESSION_INTERRUPTED: &str = "session_interrupted";
     pub const SESSION_RATE_LIMITED: &str = "session_rate_limited";
     pub const SESSION_PAUSED: &str = "session_paused";
@@ -336,6 +343,7 @@ impl Event {
             Event::SessionLaunched { .. } => names::SESSION_LAUNCHED,
             Event::CommentForwarded { .. } => names::COMMENT_FORWARDED,
             Event::CommentFloor { .. } => names::COMMENT_FLOOR,
+            Event::FeedbackLeft { .. } => names::FEEDBACK_LEFT,
             Event::SessionInterrupted { .. } => names::SESSION_INTERRUPTED,
             Event::SessionRateLimited { .. } => names::SESSION_RATE_LIMITED,
             Event::SessionPaused { .. } => names::SESSION_PAUSED,
@@ -385,8 +393,8 @@ impl Event {
     }
 }
 
-/// The 34 events, each with the names of its `data` fields in the order the runner writes them.
-pub const FIELDS: [(&str, &[&str]); 34] = [
+/// The 35 events, each with the names of its `data` fields in the order the runner writes them.
+pub const FIELDS: [(&str, &[&str]); 35] = [
     (names::CLAIMED, &["machine", "github_user"]),
     (names::TRIAGE_RESULT, &["passed", "reasons"]),
     (names::QUESTIONS_POSTED, &["questions"]),
@@ -407,6 +415,7 @@ pub const FIELDS: [(&str, &[&str]); 34] = [
     ),
     (names::COMMENT_FORWARDED, &["comment_id"]),
     (names::COMMENT_FLOOR, &["at"]),
+    (names::FEEDBACK_LEFT, &["items", "since_ms"]),
     (
         names::SESSION_INTERRUPTED,
         &[
@@ -445,7 +454,7 @@ pub const FIELDS: [(&str, &[&str]); 34] = [
     (names::REGATE_RELAUNCHING, &["attempt", "branch", "message"]),
     (
         names::FEEDBACK_RELAUNCHING,
-        &["n", "branch", "items", "message"],
+        &["n", "branch", "items", "left", "message"],
     ),
     (
         names::FEEDBACK_FORWARDING,
@@ -753,13 +762,13 @@ mod tests {
     }
 
     #[test]
-    fn the_field_table_names_the_34_events_once_each() {
-        assert_eq!(FIELDS.len(), 34);
+    fn the_field_table_names_the_35_events_once_each() {
+        assert_eq!(FIELDS.len(), 35);
         let mut names: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 34);
-        assert_eq!(fields("finished").unwrap(), FIELDS[33].1);
+        assert_eq!(names.len(), 35);
+        assert_eq!(fields("finished").unwrap(), FIELDS[34].1);
         assert_eq!(fields("merged"), None);
         assert_eq!(
             CAUSE_FIELDS,
@@ -975,6 +984,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_feedback_round_names_the_items_it_left_only_when_there_are_some() {
+        let older = json!({"n": 1, "branch": "b", "items": ["review:1"], "message": "m"});
+        let decided = |left: Vec<String>| Event::FeedbackRelaunching {
+            n: 1,
+            branch: "b".into(),
+            items: vec!["review:1".into()],
+            left,
+            message: "m".into(),
+        };
+        let read = Event::from_parts(names::FEEDBACK_RELAUNCHING, &older).unwrap();
+        assert_eq!(read, decided(vec![]));
+        assert_eq!(decided(vec![]).parts().1, older);
+        let left = decided(vec!["review:2".into()]);
+        assert_eq!(left.parts().1["left"], json!(["review:2"]));
+        assert_eq!(
+            Event::from_parts(names::FEEDBACK_RELAUNCHING, &left.parts().1).unwrap(),
+            left
+        );
+    }
+
     /// The names the round's reset and the workspace names are read by are the ones the
     /// ledger writes: a rename of either event fails here, not in a silent miscount.
     #[test]
@@ -983,6 +1013,7 @@ mod tests {
             n: 1,
             branch: "feat/pr-12".into(),
             items: vec![],
+            left: vec![],
             message: String::new(),
         };
         assert_eq!(relaunching.name(), names::FEEDBACK_RELAUNCHING);
@@ -1041,6 +1072,7 @@ mod tests {
                 names::SESSION_LAUNCHED,
                 names::COMMENT_FORWARDED,
                 names::COMMENT_FLOOR,
+                names::FEEDBACK_LEFT,
                 names::SESSION_INTERRUPTED,
                 names::SESSION_RATE_LIMITED,
                 names::SESSION_PAUSED,
@@ -1091,6 +1123,34 @@ mod tests {
                 json!({"event": "comment_floor", "data": {"at": "2026-12-21T09:59:59Z"}})
             );
             assert_eq!(fields("comment_floor"), Some(&["at"][..]));
+        }
+    }
+
+    mod feedback_left {
+        use serde_json::json;
+
+        use super::super::{Event, fields, names};
+
+        #[test]
+        fn is_written_as_its_name_the_ids_left_and_when_their_report_was() {
+            let left = Event::FeedbackLeft {
+                items: vec!["review:9".into(), "issue-comment:4".into()],
+                since_ms: 1_791_108_796_123,
+            };
+            assert_eq!(left.name(), names::FEEDBACK_LEFT);
+            let written = json!({
+                "event": "feedback_left",
+                "data": {
+                    "items": ["review:9", "issue-comment:4"],
+                    "since_ms": 1_791_108_796_123_u64
+                }
+            });
+            assert_eq!(serde_json::to_value(&left).unwrap(), written);
+            assert_eq!(
+                Event::from_parts("feedback_left", &written["data"]),
+                Some(left)
+            );
+            assert_eq!(fields("feedback_left"), Some(&["items", "since_ms"][..]));
         }
     }
 }

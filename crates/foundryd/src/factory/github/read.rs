@@ -2670,10 +2670,11 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 6] = [
+const MARKER_PREFIXES: [&str; 7] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
+    "<!-- foundry-arbiter ",
     "<!-- foundry-council",
     "<!-- foundry-merged",
     crate::factory::decision::MARKER_PREFIX,
@@ -2748,7 +2749,7 @@ pub const PR_FEEDBACK_QUERY: &str = concat!(
     "fullDatabaseId state body submittedAt author { __typename login } ",
     "lastEditedAt editor { __typename login } ",
     "userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } ",
-    "comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } ",
+    "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } ",
     "lastEditedAt } } } } ",
     "comments(last: 100) { totalCount pageInfo { startCursor } nodes { ",
     "fullDatabaseId body createdAt author { __typename login } ",
@@ -2765,7 +2766,7 @@ pub const REVIEWS_BEFORE_QUERY: &str = concat!(
     "fullDatabaseId state body submittedAt author { __typename login } ",
     "lastEditedAt editor { __typename login } ",
     "userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } ",
-    "comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } ",
+    "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } ",
     "lastEditedAt } } } } } } }",
 );
 
@@ -3428,6 +3429,8 @@ struct FeedbackInline {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    full_database_id: Option<DatabaseId>,
+    #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     path: Option<String>,
@@ -3603,16 +3606,11 @@ fn comment_time(comment: &FeedbackPrComment) -> Option<&str> {
 /// The review states whose inline comments are read: every submitted one.
 const FEEDBACK_STATES: [&str; 4] = ["CHANGES_REQUESTED", "COMMENTED", "APPROVED", "DISMISSED"];
 
-/// The id of a review or comment as the decimal digits GitHub gave, or `None` when it is not a
-/// number.
-fn database_id(id: Option<&DatabaseId>) -> Option<String> {
+fn database_id(id: Option<&DatabaseId>) -> Option<u64> {
     match id? {
         // A JSON number is read only as a whole number JavaScript also holds exactly.
-        DatabaseId::Number(number) => number
-            .as_u64()
-            .filter(|id| *id < (1 << 53))
-            .map(|id| id.to_string()),
-        DatabaseId::Text(text) => digits::<u64>(text).map(|id| id.to_string()),
+        DatabaseId::Number(number) => number.as_u64().filter(|id| *id < (1 << 53)),
+        DatabaseId::Text(text) => digits(text),
     }
 }
 
@@ -3669,6 +3667,7 @@ pub enum FeedbackKind {
 /// A comment a review left on a line of the pull request's diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineComment {
+    pub id: Option<u64>,
     pub path: String,
     /// The line it is on, or was on when the diff changed; `None` when GitHub gives neither.
     pub line: Option<u64>,
@@ -4219,6 +4218,7 @@ pub fn pr_feedback<G: Gh + ?Sized>(
                 }
             }
             inline.push(InlineComment {
+                id: database_id(c.full_database_id.as_ref()),
                 path: c.path.clone().unwrap_or_default(),
                 line: c.line.or(c.original_line),
                 body: c.body.clone().unwrap_or_default(),
@@ -10484,6 +10484,59 @@ mod tests {
         }
     }
 
+    mod a_ruling_comment {
+        use super::*;
+        use crate::factory::arbiter::{Ruling, Verdict, comment};
+
+        fn posted() -> String {
+            let run = foundry_proto::factory::RunId::new("owner/repo", 6, 1).unwrap();
+            comment(
+                &run,
+                1,
+                &"a".repeat(40),
+                &[Ruling {
+                    id: "F1".into(),
+                    verdict: Verdict::Wrong,
+                    reason: "the case is covered".into(),
+                }],
+            )
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_issue_s_feedback() {
+            let fake = answering(&[
+                rest_reply(&[
+                    rest_node(7, Some("tom"), "2026-10-04T10:01:00Z", &posted()),
+                    rest_node(
+                        8,
+                        Some("tom"),
+                        "2026-10-04T10:02:00Z",
+                        "settle F1: the foundry-arbiter ruling is right",
+                    ),
+                ]),
+                activity_body_reply("b", None),
+            ]);
+            assert_eq!(ids_of(&activity_of(&fake, &["tom"])), vec!["8"]);
+        }
+
+        #[test]
+        fn by_an_instructor_s_login_is_never_read_as_the_pull_request_s_feedback() {
+            let body = posted();
+            let got = read_feedback(&feedback_reply(
+                &[review_node(
+                    11,
+                    "COMMENTED",
+                    &body,
+                    Some("2026-10-04T11:00:00Z"),
+                    "rawphp",
+                    &[],
+                )],
+                &[pr_comment_node(21, &body, "2026-10-04T11:00:00Z", "rawphp")],
+            ));
+            assert_eq!(got, vec![]);
+        }
+    }
+
     #[test]
     fn activity_ignores_deleted_authors_and_lists_the_comments_oldest_first() {
         let fake = answering(&[
@@ -11397,7 +11450,7 @@ mod tests {
             "editor { __typename login }",
             "author { __typename login }",
             "originalLine",
-            "comments(first: 50) { totalCount nodes { id body path line originalLine",
+            "comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine",
             "userContentEdits(first: 20)",
             "totalCount nodes { editedAt editor { __typename login } }",
         ] {
@@ -11422,14 +11475,19 @@ mod tests {
         let softfac = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } lastEditedAt } } } } comments(last: 100) { nodes { fullDatabaseId body createdAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } } } } } }";
         assert_eq!(
             PR_FEEDBACK_QUERY,
-            softfac.replace(
-                "comments(last: 100) { nodes {",
-                "comments(last: 100) { totalCount pageInfo { startCursor } nodes {"
-            )
+            softfac
+                .replace(
+                    "comments(last: 100) { nodes {",
+                    "comments(last: 100) { totalCount pageInfo { startCursor } nodes {"
+                )
+                .replace(
+                    "nodes { id body path line",
+                    "nodes { id fullDatabaseId body path line"
+                )
         );
         assert_eq!(
             REVIEWS_BEFORE_QUERY,
-            "query($owner: String!, $name: String!, $number: Int!, $before: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50, before: $before) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id body path line originalLine author { __typename login } lastEditedAt } } } } } } }"
+            "query($owner: String!, $name: String!, $number: Int!, $before: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(last: 50, before: $before) { totalCount pageInfo { startCursor } nodes { fullDatabaseId state body submittedAt author { __typename login } lastEditedAt editor { __typename login } userContentEdits(first: 20) { totalCount nodes { editedAt editor { __typename login } } } comments(first: 50) { totalCount nodes { id fullDatabaseId body path line originalLine author { __typename login } lastEditedAt } } } } } } }"
         );
     }
 
@@ -11506,6 +11564,7 @@ mod tests {
                 created_at: "2026-10-04T11:00:00Z".into(),
                 body: "please fix".into(),
                 inline: vec![InlineComment {
+                    id: None,
                     path: "src/a.rs".into(),
                     line: Some(7),
                     body: "rename this".into(),
@@ -12004,6 +12063,42 @@ mod tests {
                 ("src/e.rs", None, "nowhere"),
             ]
         );
+    }
+
+    mod an_inline_comments_id {
+        use super::*;
+
+        fn with_id(id: Value) -> Value {
+            let mut node = inline_node("keep", "src/a.rs", 7, "rawphp");
+            node["fullDatabaseId"] = id;
+            node
+        }
+
+        #[test]
+        fn is_read_when_it_is_a_number_and_its_lack_does_not_drop_the_comment() {
+            let inline = [
+                with_id(json!("6082131994")),
+                with_id(json!(42)),
+                with_id(json!("42 --comments")),
+                with_id(Value::Null),
+                inline_node("keep", "src/a.rs", 7, "rawphp"),
+            ];
+            let got = read_feedback(&feedback_reply(
+                &[review_node(
+                    11,
+                    "COMMENTED",
+                    "",
+                    Some("2026-10-04T11:00:00Z"),
+                    "rawphp",
+                    &inline,
+                )],
+                &[],
+            ));
+            assert_eq!(
+                got[0].inline.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [Some(6_082_131_994), Some(42), None, None, None]
+            );
+        }
     }
 
     #[test]

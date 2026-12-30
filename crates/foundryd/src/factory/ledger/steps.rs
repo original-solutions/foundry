@@ -1983,7 +1983,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("ruling-login", Some(rest)) => {
             let (k, login) = rest.split_once(' ')?;
-            if !is_login(login) {
+            if !is_login(login.strip_suffix("[bot]").unwrap_or(login)) {
                 return None;
             }
             Some(Step::RulingLogin {
@@ -4509,6 +4509,39 @@ mod tests {
                 };
                 assert_eq!(Step::parse(text), step);
                 assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_login_that_is_a_github_app_round_trips() {
+                for login in ["softfac-app[bot]", &format!("{}[bot]", "a".repeat(39))] {
+                    let text = format!("ruling-login 1 {login}");
+                    let step = Step::RulingLogin {
+                        k: 1,
+                        login: login.to_owned(),
+                    };
+                    assert_eq!(Step::parse(&text), step);
+                    assert_eq!(step.to_string(), text);
+                }
+            }
+
+            #[test]
+            fn a_ruling_login_that_only_looks_like_a_github_app_is_unknown() {
+                let long = format!("ruling-login 1 {}[bot]", "a".repeat(40));
+                for text in [
+                    "ruling-login 1 [bot]",
+                    "ruling-login 1 not.a.login[bot]",
+                    "ruling-login 1 softfac-app[bot][bot]",
+                    "ruling-login 1 softfac-app[bot] x",
+                    "ruling-login 1 softfac-app [bot]",
+                    "ruling-login 1 softfac-app[BOT]",
+                    "ruling-login 1 softfac-app[bot",
+                    "ruling-login 1 softfac-app[other]",
+                    long.as_str(),
+                ] {
+                    let parsed = Step::parse(text);
+                    assert_eq!(parsed, Step::Unknown(text.to_owned()), "{text:?}");
+                    assert_eq!(parsed.to_string(), text);
+                }
             }
 
             #[test]

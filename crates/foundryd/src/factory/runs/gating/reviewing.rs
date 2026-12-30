@@ -636,6 +636,7 @@ impl Gate<'_, '_> {
                 since: Some(since),
                 now: self.ctx.ledger.now_ms(),
                 provider: self.provider,
+                floor: placing::Floor::Any,
             });
         }
         Ok(Some(GateStep::Waiting {
@@ -1560,7 +1561,7 @@ impl Gate<'_, '_> {
     }
 
     fn settles(&self, req: &Req, log: &Log) -> Result<Option<Vec<ReviewSettle>>, RunError> {
-        let mut owed = self.settles_owed(req)?;
+        let mut owed = self.settles_owed(req.k)?;
         if let Some(chosen) = log.settles_sent.get(&req.k) {
             let chosen = finding_ids(chosen);
             owed.retain(|settle| chosen.holds(&settle.id));
@@ -1577,15 +1578,14 @@ impl Gate<'_, '_> {
         }))
     }
 
-    fn settles_owed(&self, req: &Req) -> Result<Vec<ReviewSettle>, RunError> {
+    pub(super) fn settles_owed(&self, k: u32) -> Result<Vec<ReviewSettle>, RunError> {
         let ctx = self.ctx;
         let director = &ctx.settings.project.director;
-        let mut settles: Vec<ReviewSettle> =
-            ruling::owed_rulings(&ctx.ledger.read(self.run)?, req.k)
-                .into_iter()
-                .map(|settle| question::credited(director, settle))
-                .collect();
-        settles.extend(question::kept_settles(ctx, self.run, self.pr, req.k)?);
+        let mut settles: Vec<ReviewSettle> = ruling::owed_rulings(&ctx.ledger.read(self.run)?, k)
+            .into_iter()
+            .map(|settle| question::credited(director, settle))
+            .collect();
+        settles.extend(question::kept_settles(ctx, self.run, self.pr, k)?);
         Ok(settles)
     }
 

@@ -36,6 +36,7 @@ fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
             n: 1,
             branch: branch.clone(),
             items: vec!["resolve-conflicts".into()],
+            left: vec![],
             message: "Resolve the conflicts.".into(),
         },
     );

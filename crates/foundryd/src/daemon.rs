@@ -921,7 +921,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 let (gh, _) = trackers.tracker(&watched.repo, &watched.logins)?;
                 let tracker: Arc<dyn crate::factory::github::Commenting> = Arc::new(
                     crate::factory::github::Hiding::new(Arc::new(gh), hide)
-                        .with_arbiter_poster(trackers.arbiter_posting(&watched.director))
+                        .with_arbiter_poster(trackers.arbiter_posting(
+                            &watched.director,
+                            &watched.repo,
+                            &watched.logins,
+                        ))
                         .with_ruling_poster(trackers.ruling_posting()),
                 );
                 Some(tracker)

@@ -837,12 +837,18 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, self.session_need(), false)?;
+            self.queue(
+                log,
+                attempt,
+                self.session_need(),
+                false,
+                crate::factory::placing::Floor::Any,
+            )?;
             return Ok(GateStep::Queued);
         }
         let (_, now) = self.fresh()?;
         let k = now.max_k + 1;
-        let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
+        let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) => {
                 if refused.waits() {

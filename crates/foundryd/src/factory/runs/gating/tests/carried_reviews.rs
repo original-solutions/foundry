@@ -680,6 +680,7 @@ mod a_round_that_did_more {
                 Event::FeedbackRelaunching {
                     n: 1,
                     branch: BRANCH.into(),
+                    left: vec![],
                     items: items.iter().map(|&item| item.to_owned()).collect(),
                     message: String::new(),
                 },

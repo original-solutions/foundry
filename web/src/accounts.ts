@@ -224,7 +224,7 @@ export function antigravityRefusal(agent: AgentHeld, machine: string): Antigravi
 
 const GROK_LEAST = "1.0.116";
 
-export const GROK_HELP = "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared.";
+export const GROK_HELP = "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared.";
 
 export const grokAccounts = (records: AccountRecord[] | undefined, machine: string): AccountRecord[] =>
   (records ?? []).filter((record) => heldGrok(record) && record.owner === machine).sort((a, b) => a.email.localeCompare(b.email) || (a.identity < b.identity ? -1 : 1));

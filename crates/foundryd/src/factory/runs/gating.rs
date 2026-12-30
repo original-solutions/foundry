@@ -366,7 +366,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
-use crate::factory::placing::{self, Slots};
+use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
@@ -2751,12 +2751,13 @@ impl Gate<'_, '_> {
     }
 
     fn session_need(&self) -> placing::Need {
-        match self.ctx.config.review {
-            config::Review::Council => placing::Need::Council,
-            config::Review::Off | config::Review::ReviewGate | config::Review::Shadow => {
-                placing::Need::GateSession
-            }
-        }
+        placing::Need::of_review(self.ctx.config.review)
+    }
+
+    fn owes_settles(&self, k: u32) -> Result<bool, RunError> {
+        Ok(self.ctx.settings.project.director.is_empty()
+            && self.ctx.config.review_gate
+            && !self.settles_owed(k)?.is_empty())
     }
 
     fn queue(
@@ -2765,6 +2766,7 @@ impl Gate<'_, '_> {
         attempt: u32,
         need: placing::Need,
         room: bool,
+        floor: Floor,
     ) -> Result<placing::InLine, RunError> {
         if !room {
             super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
@@ -2784,6 +2786,7 @@ impl Gate<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
             provider: self.provider,
+            floor,
         });
         if since.is_none() || self.fresh()?.0.clock_runs() {
             self.write(
@@ -2806,7 +2809,11 @@ impl Gate<'_, '_> {
         need: placing::Need,
         refused: &placing::Refused,
     ) -> Result<GateStep, RunError> {
-        let line = self.queue(log, attempt, need, true)?;
+        let floor = match refused.reader {
+            Reach::None => Floor::Any,
+            Reach::Ready | Reach::Away => Floor::Settles,
+        };
+        let line = self.queue(log, attempt, need, true, floor)?;
         super::building::note_machine_wait(self.ctx, self.run, CauseStep::Gate, refused)?;
         let why = refused.of_allowed_machines().unwrap_or_else(|| {
             let head = if refused.paused {
@@ -2824,22 +2831,37 @@ impl Gate<'_, '_> {
         })
     }
 
-    fn place_on(&self, need: placing::Need, name: &str) -> Result<Target, placing::Refused> {
-        self.room
+    fn place_on(
+        &self,
+        need: placing::Need,
+        k: u32,
+    ) -> Result<Result<Target, placing::Refused>, RunError> {
+        let mut who = placing::For::project(
+            &self.ctx.project.fleet_login,
+            self.shared,
+            self.ctx.project.id,
+        )
+        .run_on(self.shared, self.provider);
+        let reader = if self.owes_settles(k)? {
+            placing::settles_reader(self.ctx.view, self.shared, who.clone(), need)
+        } else {
+            Reach::None
+        };
+        if reader != Reach::None {
+            who = who.above(Floor::Settles);
+        }
+        Ok(self
+            .room
             .place(
                 self.ctx.view,
                 self.shared,
-                placing::For::project(
-                    &self.ctx.project.fleet_login,
-                    self.shared,
-                    self.ctx.project.id,
-                )
-                .run_on(self.shared, self.provider),
+                who,
                 need,
                 self.run,
-                name,
+                &gate::name(self.run, k),
             )
             .map(Target::Machine)
+            .map_err(|refused| placing::Refused { reader, ..refused }))
     }
 
     /// The ledger as it stands.
@@ -3300,7 +3322,7 @@ impl Gate<'_, '_> {
             Choice::Ci(again) => return self.begin_ci(attempt, again, turn, slots),
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, placing::Need::Gate, false)?;
+            self.queue(log, attempt, placing::Need::Gate, false, Floor::Any)?;
             return Ok(GateStep::Queued);
         }
         let base_sha = self
@@ -3317,9 +3339,9 @@ impl Gate<'_, '_> {
             .and_then(|machine| machine.parse::<Target>().ok())
             .filter(|target| matches!(target, Target::Host(_)));
         let target = match hosted.map_or_else(
-            || self.place_on(placing::Need::Gate, &gate::name(self.run, k)),
-            Ok,
-        ) {
+            || self.place_on(placing::Need::Gate, k),
+            |host| Ok(Ok(host)),
+        )? {
             Ok(target) => target,
             Err(refused) => {
                 if refused.waits() {
@@ -3474,11 +3496,11 @@ impl Gate<'_, '_> {
             return Ok(Some(step));
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, self.session_need(), false)?;
+            self.queue(log, attempt, self.session_need(), false, Floor::Any)?;
             return Ok(Some(GateStep::Queued));
         }
         let k = log.max_k + 1;
-        let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
+        let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) if refused.waits() => {
                 return self
@@ -3958,7 +3980,7 @@ impl Gate<'_, '_> {
                     if !placed_now {
                         if slots.gates_free == 0 {
                             let (_, now) = self.fresh()?;
-                            self.queue(&now, req.attempt, placing::Need::Gate, false)?;
+                            self.queue(&now, req.attempt, placing::Need::Gate, false, Floor::Any)?;
                             return Ok(GateStep::Waiting {
                                 reason: NO_GATE_SLOT.into(),
                             });
