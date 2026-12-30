@@ -4,7 +4,7 @@ import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
-import { fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 const opened = vi.hoisted(() => ({ grok: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -20,9 +20,9 @@ vi.mock("./TerminalPane", () => ({
 }));
 
 beforeEach(() => FakeSocket.install());
-afterEach(() => {
+afterEach(async () => {
+  await endTest();
   opened.grok = true;
-  vi.unstubAllGlobals();
 });
 
 const grokAccount = (label: string, extra: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${label}`, owner: "m1", provider: "grok", kind: "subscription", identity: `grok/${label}`, email: label, directory: `/h/${label}`, status: "ready", ...extra });
@@ -168,7 +168,7 @@ describe("New Session where Grok cannot start", () => {
   });
 
   it("offers Add account where the machine has none, on that machine and on Grok", async () => {
-    const { reads } = fakeDaemon({ "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }) });
+    const { reads } = fakeDaemon({ "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }), "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}) });
     const { dialog } = await onGrok({ accounts: [grokAccount("gone", { removed: true }), grokAccount("elsewhere", { owner: "m2" })] });
     expect(within(dialog).getByRole("alert").textContent).toBe("No Grok account on studio.");
     expect(startButton(dialog).disabled).toBe(true);
@@ -222,6 +222,7 @@ describe("New Session when the daemon refuses the Grok account", () => {
     const { reads } = fakeDaemon({
       "POST /api/workspaces/w1/sessions": () => json(503, { error: "home is signed out on studio.", reason: "account_signed_out" }),
       "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+      "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}),
       "POST /api/machines/m1/accounts/sign-in/s1": () => json(200, { state: "pending" }),
     });
     const { dialog } = await onGrok();
