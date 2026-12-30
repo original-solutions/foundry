@@ -8,7 +8,8 @@ Status: accepted, 2026-12-26
 
 ## Decision
 
-- **One cfg leaves them out.** The `macos-check` job sets `--cfg macos_check` in `RUSTFLAGS`, and nothing else sets it. Every other build, on a machine or in CI, compiles every test. `Cargo.toml` declares the cfg, so `unexpected_cfgs` accepts it.
+- **One cfg leaves them out.** The `macos-check` job sets `--cfg macos_check` in `RUSTFLAGS`, and one step of the `lint` job does too. Nothing else sets it: every other build, on a machine or in CI, compiles every test. `Cargo.toml` declares the cfg, so `unexpected_cfgs` accepts it.
+- **`lint` checks that build on Linux.** Its step runs `cargo check -p foundryd --lib --profile test --locked` with the cfg in the step's own `env`, whenever `lint` has work to do. `macos-check` no longer builds the tests for a change outside its paths (#2515), so a test that uses a helper the cfg leaves out would otherwise merge and fail on `main`. The cfg breaks the build on Linux the same way, so no macOS runner is needed. It is not in the job's `env`, because clippy there covers every test.
 - **Each test-only item in `factory/` and `api/` carries it.** A new test module, or a helper only tests use, under `crates/foundryd/src/factory/` or `crates/foundryd/src/api/` has two attributes:
 
   ```rust

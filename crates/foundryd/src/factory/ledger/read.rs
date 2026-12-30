@@ -810,7 +810,7 @@ mod tests {
                 .map(|(name, _)| *name)
                 .filter(|name| *name != "comment_floor")
                 .collect();
-            assert_eq!(previous.len(), 33);
+            assert_eq!(previous.len(), 34);
             assert!(!previous.contains(&read[0].event.as_str()));
             let mut kept = String::new();
             kept.push_str(&read[0].data.to_string());

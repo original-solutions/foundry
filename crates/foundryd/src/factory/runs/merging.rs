@@ -2137,6 +2137,7 @@ mod merging {
                 n: 1,
                 branch: BRANCH.into(),
                 items: vec!["900".into()],
+                left: vec![],
                 message: "do not merge this".into(),
             };
             let step = |step: Step| Event::StepChanged {

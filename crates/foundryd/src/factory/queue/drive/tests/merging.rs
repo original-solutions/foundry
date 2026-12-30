@@ -409,6 +409,7 @@ const RECORDED: [(&str, RunChange, &str); 5] = [
             n: 1,
             branch: format!("fac/{}-1", issue_of(pr)),
             items: vec!["900".into()],
+            left: vec![],
             message: "Change it.".into(),
         },
         ROUND_WAITING,
