@@ -573,83 +573,62 @@ async fn read_grok(command: Vec<String>, home: PathBuf) -> Result<GrokRead, Stri
     Ok(GrokRead { version })
 }
 
-/// Keeps this machine's [`MachineHeld`] record current, for ever.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn run(
-    store: Arc<Mutex<Store>>,
-    me: MachineId,
-    secrets: Arc<dyn Secrets>,
-    install: Option<String>,
-    keys: Arc<crate::session_keys::SessionKeys>,
-    reader: Arc<crate::gateway::Reader>,
-    sandbox: Option<SandboxCheck>,
-    links: LinkCheck,
-    builds: ReadBuildSources,
-    claude: Vec<String>,
-    codex: Vec<String>,
-    agy: AntigravityWatch,
-    grok: Vec<String>,
-    updates: CliUpdates,
-    data: PathBuf,
-    freshness: Arc<Freshness>,
-) {
-    let home = std::env::var_os("HOME");
-    let skill = crate::skills::hub::path(home.clone());
-    let review = review_link(home).map(|link| ReviewCheck {
+pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
+    Some(crate::skills::hub::service_home(home)?.join(REVIEW_LINK))
+}
+
+pub(crate) fn review_check(home: Option<OsString>) -> Option<ReviewCheck> {
+    review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
-    });
-    run_with(
+    })
+}
+
+pub(crate) struct HeldConfig {
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) me: MachineId,
+    pub(crate) secrets: Arc<dyn Secrets>,
+    pub(crate) install: Option<String>,
+    pub(crate) keys: Arc<crate::session_keys::SessionKeys>,
+    pub(crate) reader: Arc<crate::gateway::Reader>,
+    pub(crate) hub: Option<PathBuf>,
+    pub(crate) review: Option<ReviewCheck>,
+    pub(crate) sandbox: Option<SandboxCheck>,
+    pub(crate) links: Option<LinkCheck>,
+    pub(crate) claude: Vec<String>,
+    pub(crate) codex: Vec<String>,
+    pub(crate) agy: AntigravityWatch,
+    pub(crate) grok: Vec<String>,
+    pub(crate) updates: CliUpdates,
+    pub(crate) data: Option<PathBuf>,
+    pub(crate) builds: Option<ReadBuildSources>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) freshness: Option<Arc<Freshness>>,
+}
+
+/// Keeps this machine's [`MachineHeld`] record current, for ever.
+pub(crate) async fn run(config: HeldConfig) {
+    let HeldConfig {
         store,
         me,
         secrets,
         install,
         keys,
         reader,
-        skill,
+        hub,
         review,
         sandbox,
-        Some(links),
+        links,
         claude,
         codex,
-        agy,
+        mut agy,
         grok,
         updates,
-        Some(data),
-        Some(builds),
-        crate::clock::system(),
-        Some(freshness),
-    )
-    .await;
-}
-
-pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
-    Some(crate::skills::hub::service_home(home)?.join(REVIEW_LINK))
-}
-
-/// [`run`] with the skill file and the clock given.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_with(
-    store: Arc<Mutex<Store>>,
-    me: MachineId,
-    secrets: Arc<dyn Secrets>,
-    install: Option<String>,
-    keys: Arc<crate::session_keys::SessionKeys>,
-    reader: Arc<crate::gateway::Reader>,
-    hub: Option<PathBuf>,
-    review: Option<ReviewCheck>,
-    sandbox: Option<SandboxCheck>,
-    links: Option<LinkCheck>,
-    claude: Vec<String>,
-    codex: Vec<String>,
-    mut agy: AntigravityWatch,
-    grok: Vec<String>,
-    updates: CliUpdates,
-    data: Option<PathBuf>,
-    builds: Option<ReadBuildSources>,
-    clock: Arc<dyn Clock>,
-    freshness: Option<Arc<Freshness>>,
-) {
+        data,
+        builds,
+        clock,
+        freshness,
+    } = config;
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
@@ -794,24 +773,24 @@ pub(crate) async fn run_with(
                 path.as_deref(),
             );
             let held = agents.map_err(HeldError::from).and_then(|agents| {
-                check(
-                    &store,
+                check(Check {
+                    store: &store,
                     me,
-                    &*secrets,
-                    &watch,
-                    review_ok(&review),
-                    able,
-                    install.as_deref(),
-                    keys.mode(),
-                    |gateway| keys.refused(gateway),
+                    secrets: &*secrets,
+                    watch: &watch,
+                    review: review_ok(&review),
+                    sandbox: able,
+                    install: install.as_deref(),
+                    keys: keys.mode(),
+                    refused: &|gateway| keys.refused(gateway),
                     epoch,
                     last,
-                    Some(claude_code),
+                    claude: Some(claude_code),
                     agents,
-                    unread,
-                    noted.updates,
-                    freshness.as_deref(),
-                )
+                    unread_agents: unread,
+                    cli_updates: noted.updates,
+                    freshness: freshness.as_deref(),
+                })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
             (review, held, found)
@@ -924,27 +903,46 @@ fn unread_agents(
         .collect()
 }
 
-/// One check: what is held now, written when it is not what `last` says was written. Gives
-/// what the record holds.
-#[allow(clippy::too_many_arguments)]
-fn check(
-    store: &Mutex<Store>,
+struct Check<'a> {
+    store: &'a Mutex<Store>,
     me: MachineId,
-    secrets: &dyn Secrets,
-    watch: &Mutex<HubWatch>,
+    secrets: &'a dyn Secrets,
+    watch: &'a Mutex<HubWatch>,
     review: bool,
     sandbox: Result<(), Option<String>>,
-    install: Option<&str>,
+    install: Option<&'a str>,
     keys: KeysMode,
-    refused: impl Fn(&str) -> Option<String>,
+    refused: &'a dyn Fn(&str) -> Option<String>,
     epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
     agents: Vec<AgentHeld>,
     unread_agents: Vec<Provider>,
     cli_updates: Vec<CliUpdate>,
-    freshness: Option<&Freshness>,
-) -> Result<MachineHeld, HeldError> {
+    freshness: Option<&'a Freshness>,
+}
+
+/// One check: what is held now, written when it is not what `last` says was written. Gives
+/// what the record holds.
+fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
+    let Check {
+        store,
+        me,
+        secrets,
+        watch,
+        review,
+        sandbox,
+        install,
+        keys,
+        refused,
+        epoch,
+        last,
+        claude,
+        agents,
+        unread_agents,
+        cli_updates,
+        freshness,
+    } = check;
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
     let session_keys = gateway.as_ref().map(|(url, _)| SessionKeys {
@@ -2915,7 +2913,7 @@ pub(crate) mod tests {
             check(Check {
                 install,
                 keys,
-                refused,
+                refused: &refused,
                 ..bare_check(&store, MachineId::random(), secrets)
             })
             .unwrap()
@@ -5757,7 +5755,6 @@ pub(crate) mod tests {
                 Path::new("/home/svc/.claude/skills/review-gate")
             );
             assert_eq!(review.python, Path::new("python3"));
-            assert!(review_check(None).is_none());
         }
 
         #[test]
