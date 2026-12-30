@@ -6444,9 +6444,33 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn the_login_a_run_was_claimed_as_is_not_read_back_once_the_project_drops_it() {
                         let (mut flow, _) = posted_then_lost(LOGIN, LOGIN_TOKEN, LOGIN);
                         flow.rig.project.logins = vec!["another-bot".into()];
+                        flow.rig.project.fleet_login = "another-bot".into();
+                        assert!(!flow.rig.project.identity().is_own_login(LOGIN));
                         let step = pass(&flow);
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
+                    fn another_login_of_the_project_is_not_read_back_either() {
+                        const SECOND: &str = "second-bot";
+                        let (mut flow, _) = posted_then_lost(SECOND, LOGIN_TOKEN, SECOND);
+                        flow.rig.project.logins = vec![LOGIN.into(), SECOND.into()];
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
+                    fn a_director_named_as_a_project_login_is_not_told_as_the_rulings_author() {
+                        let (mut flow, _) = posted_then_lost(BOT, TOKEN, "someone-else");
+                        flow.rig.settings.project.director = LOGIN.into();
+                        let step = pass(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(
+                            comment.contains(&format!("a comment from `{BOT}` that")),
+                            "{comment}"
+                        );
                     }
 
                     #[test]
@@ -12176,6 +12200,27 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             assert!(comment.contains("REVIEW_SETTLES_SINCE"), "{comment}");
                             assert_eq!(arbiter_calls(&flow), 1);
                             posts_nothing(&flow);
+                        }
+
+                        #[test]
+                        fn a_director_login_cleared_waits_to_send_again_while_the_reader_is_just_gone()
+                         {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            unname_the_director(&mut flow, BOT, TOKEN);
+                            fleet_speaking(
+                                &mut flow,
+                                Some(2),
+                                SessionState::Idle,
+                                &[1],
+                                Some(Duration::from_secs(60)),
+                                0.0,
+                                None,
+                                foundry_proto::messages::REVIEW_SETTLES_SINCE,
+                            );
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
                         }
 
                         #[test]
