@@ -152,7 +152,12 @@ function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: st
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStarted }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
+interface Starts {
+  onStarted: OnStarted;
+  onLate: OnStarted;
+}
+
+function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStarted, onLate }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean } & Starts) {
   const machines = provider === "grok" && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
   const held = new Set(open.held ?? []);
   const cliAt = (id: string) => cliOn(provider, fleet, here, id);
@@ -164,9 +169,16 @@ function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStar
   const [typed, setTyped] = useState("");
   const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
   const label = open.email ?? typed.trim();
+  const shows = useRef(false);
+  useEffect(() => {
+    shows.current = true;
+    return () => {
+      shows.current = false;
+    };
+  }, []);
   const start = useMutation({
     mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
-    onSuccess: (started, { machine }) => onStarted(machine, started),
+    onSuccess: (started, { machine }) => (shows.current ? onStarted : onLate)(machine, started),
   });
   const missing = provider !== "claude" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
   const go = (device: boolean) => {
@@ -222,12 +234,12 @@ function chooseFirst(event: Event) {
   first.focus();
 }
 
-function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: OnStarted }) {
+function Pick({ open, title, machines, ...starts }: { open: AddAccountOpen; title: string; machines: MachineView[] } & Starts) {
   const focus = useReturnFocus();
   return (
     <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} {...focus} onOpenAutoFocus={chooseFirst}>
       <DialogHead title={title} />
-      <SignInForm provider="claude" open={open} machines={machines} onStarted={onStarted} />
+      <SignInForm provider="claude" open={open} machines={machines} {...starts} />
     </Dialog.Content>
   );
 }
@@ -411,7 +423,7 @@ const methods: { value: AddMethod; label: string }[] = [
 
 const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
 
-function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string; onStarted: OnStarted }) {
+function Choose({ open, title, machines, fleet, here, ...starts }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string } & Starts) {
   const [provider, setProvider] = useState<SignInProvider>(open.provider ?? "claude");
   const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
   const [sending, setSending] = useState(false);
@@ -434,7 +446,7 @@ function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAc
           </div>
         )}
         {method === "sign_in" || provider === "grok" ? (
-          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned onStarted={onStarted} />
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned {...starts} />
         ) : (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
         )}
@@ -501,7 +513,7 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-export function Signing<O extends { state: string }>({ running, name, title, words, here, queryKey, ask, show, onSignedIn }: {
+export function Signing<O extends { state: string }>({ running, name, title, words, here, queryKey, ask, show, onSignedIn, onEnded }: {
   running: Running;
   name: string;
   title: string;
@@ -511,6 +523,7 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
   ask: () => Promise<O>;
   show: (outcome: O) => ReactNode;
   onSignedIn?: () => void;
+  onEnded?: () => void;
 }) {
   const [endedAt, setEndedAt] = useState<number>();
   const [releasedAt, setReleasedAt] = useState<number>();
@@ -539,6 +552,7 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
   const failed = failedAfter(outcome, endedAt);
   if (failed) return <Result testId="sign-in-failed-modal" title={title} ok={false}>{failed.message}</Result>;
   const ending = () => {
+    onEnded?.();
     setEndedAt(Date.now());
     void outcome.refetch();
   };
@@ -566,6 +580,23 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
 
 const signInKey = (running: Running) => ["sign-in", running.machine, running.sign_in] as const;
 
+function useSignInEnd(running: Running | undefined) {
+  const queryClient = useQueryClient();
+  const over = useRef<string>(undefined);
+  const { mutate: end } = useMutation({ mutationFn: ({ machine, sign_in }: Running) => cancelSignIn(machine, sign_in), retry: 2 });
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      const finished = over.current === running.sign_in || settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)));
+      if (!finished) end(running);
+    };
+  }, [end, queryClient, running]);
+  const ended = () => {
+    over.current = running?.sign_in;
+  };
+  return { end, ended };
+}
+
 interface AddProps {
   open: AddAccountOpen | undefined;
   onClose: () => void;
@@ -575,8 +606,9 @@ interface AddProps {
   fleet?: AgentFleet;
 }
 
-function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, onStarted: OnStarted) => ReactNode }) {
+function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, starts: Starts) => ReactNode }) {
   const [running, setRunning] = useState<Running>();
+  const { end, ended } = useSignInEnd(running);
   const close = () => {
     setRunning(undefined);
     onClose();
@@ -598,9 +630,13 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, title, childr
               ask={() => signInOutcome(running.machine, running.sign_in)}
               show={(outcome) => outcomeShown(outcome, nameOf(running.machine), title)}
               onSignedIn={onSignedIn}
+              onEnded={ended}
             />
           ) : (
-            children(open, (machine, started) => setRunning({ machine, ...started }))
+            children(open, {
+              onStarted: (machine, started) => setRunning({ machine, ...started }),
+              onLate: (machine, started) => end({ machine, ...started }),
+            })
           ))}
       </Dialog.Portal>
     </Dialog.Root>
@@ -611,7 +647,7 @@ export function AddClaudeAccount(props: AddProps) {
   const title = props.open?.email ? `Sign in as ${props.open.email}` : "Add Claude account";
   return (
     <SignInDialog {...props} title={title}>
-      {(open, onStarted) => <Pick open={open} title={title} machines={props.machines} onStarted={onStarted} />}
+      {(open, starts) => <Pick open={open} title={title} machines={props.machines} {...starts} />}
     </SignInDialog>
   );
 }
@@ -625,7 +661,7 @@ export function AddAccount(props: AddProps) {
   const title = addTitle(props.open);
   return (
     <SignInDialog {...props} title={title}>
-      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} fleet={props.fleet} here={props.here} onStarted={onStarted} />}
+      {(open, starts) => <Choose open={open} title={title} machines={props.machines} fleet={props.fleet} here={props.here} {...starts} />}
     </SignInDialog>
   );
 }
@@ -655,11 +691,10 @@ function Opening({ name, error }: { name: string; error: Error | null }) {
 }
 
 export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSignedIn?: () => void }) {
-  const queryClient = useQueryClient();
   const [machine, setMachine] = useState<{ id: string; name: string }>();
   const [running, setRunning] = useState<Running>();
   const attempt = useRef(0);
-  const { mutate: end } = useMutation({ mutationFn: ({ machine, sign_in }: Running) => cancelSignIn(machine, sign_in), retry: 2 });
+  const { end } = useSignInEnd(running);
   const start = useMutation({
     mutationFn: (asked: { machine: string; attempt: number }) => startSignIn(asked.machine, { provider: "antigravity" }),
     onSuccess: (started, asked) => {
@@ -674,12 +709,6 @@ export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSi
     },
     [],
   );
-  useEffect(() => {
-    if (!running) return;
-    return () => {
-      if (!settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)))) end(running);
-    };
-  }, [end, queryClient, running]);
   const signIn = (on: { id: string; name: string }) => {
     attempt.current += 1;
     setMachine(on);
