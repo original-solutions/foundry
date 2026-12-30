@@ -3535,17 +3535,13 @@ mod tests {
         text.matches("\n\nFeedback ").count()
     }
 
-    fn missing_from(text: &str, total: usize) -> usize {
+    fn follows_from(text: &str, total: usize) -> usize {
         let (_, note) = text
-            .rsplit_once(
-                "\n\n[The factory cut this feedback to fit its message. Everything from item ",
-            )
+            .rsplit_once("\n\n[The factory cut this feedback to fit its message. Items ")
             .expect("the closing note");
-        note.strip_suffix(&format!(
-            " of {total} on is missing. Say so in your reply.]"
-        ))
-        .and_then(|from| from.parse().ok())
-        .expect("the first missing item")
+        note.strip_suffix(&format!(" to {total} follow in a later message.]"))
+            .and_then(|from| from.parse().ok())
+            .expect("the first item that follows")
     }
 
     mod feedback_message {
@@ -3844,7 +3840,7 @@ mod tests {
             assert!(text.starts_with(&opening()), "{}", &text[..80]);
             assert!(text.contains(&format!("\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n")));
             assert!(text.contains("\n\nFeedback 1 of 1000\n"));
-            assert_eq!(missing_from(text, 1000), items_shown(text) + 1);
+            assert_eq!(follows_from(text, 1000), items_shown(text) + 1);
         }
 
         #[test]
@@ -3865,7 +3861,7 @@ mod tests {
                 let text = body(&message);
                 assert!(text.len() <= BODY_LIMIT, "{}", text.len());
                 assert!(text.starts_with(&opening()));
-                assert_eq!(missing_from(text, 300), items_shown(text) + 1);
+                assert_eq!(follows_from(text, 300), items_shown(text) + 1);
             }
         }
     }
@@ -4536,7 +4532,7 @@ mod tests {
                         .unwrap();
                     assert!(text.len() <= BODY_LIMIT);
                     assert!(text.contains("gh api repos/"));
-                    assert_eq!(missing_from(&text, 1000), items_shown(&text) + 1);
+                    assert_eq!(follows_from(&text, 1000), items_shown(&text) + 1);
                     assert_eq!(
                         text.matches("gh api repos/").count(),
                         text.matches(" --jq .body]").count(),

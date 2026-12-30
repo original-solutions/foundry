@@ -3138,6 +3138,154 @@ mod tests {
             }
         }
 
+        mod a_round_that_leaves_items_out {
+            use std::collections::BTreeSet;
+
+            use super::*;
+
+            const MADE: u32 = 1_000;
+
+            fn comments() -> Vec<Item> {
+                (1..=u64::from(MADE))
+                    .map(|id| pr_comment(id, "2026-10-04T11:00:00Z", "Rename this one, please."))
+                    .collect()
+            }
+
+            fn named(decision: &Value, field: &str) -> Vec<String> {
+                decision[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|id| id.as_str().unwrap().to_string())
+                    .collect()
+            }
+
+            fn shown(decision: &Value) -> usize {
+                let message = decision["message"].as_str().unwrap();
+                message.matches("\n\nFeedback ").count()
+            }
+
+            fn back_to_pr_open(world: &mut World) {
+                world.pad(100);
+                passed_gate(&world.rig, &world.run);
+                world.rig.moved(&world.run, State::Building, State::PrOpen);
+                world.rig.view = fleet().build();
+                world.forget_reads();
+            }
+
+            fn world_with_items_left() -> World {
+                let mut world = World::reviewed();
+                world.set_feedback(comments());
+                world.round();
+                back_to_pr_open(&mut world);
+                world
+            }
+
+            #[test]
+            fn records_as_sent_only_the_items_its_message_shows() {
+                let world = World::new();
+                world.set_feedback(comments());
+                let step = world.go();
+                let decision = &world.decisions()[0];
+                let sent = named(decision, "items");
+                assert!(
+                    sent.len() > 1 && sent.len() < MADE as usize,
+                    "{}",
+                    sent.len()
+                );
+                assert_eq!(sent.len(), shown(decision));
+                assert!(matches!(step, FeedbackStep::Decided { items, .. } if items == sent.len()));
+                let left = named(decision, "left");
+                assert_eq!(
+                    [sent, left].concat(),
+                    comments()
+                        .into_iter()
+                        .map(|item| item.id)
+                        .collect::<Vec<_>>()
+                );
+            }
+
+            #[test]
+            fn is_followed_by_rounds_that_send_the_rest_once_each() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let first = named(&world.decisions()[0], "items");
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                assert_eq!(last["n"], 2);
+                let second = named(&last, "items");
+                assert_eq!(second.len(), shown(&last));
+                let mut sent = BTreeSet::new();
+                for id in first.iter().chain(&second) {
+                    assert!(sent.insert(id.clone()), "{id} was sent twice");
+                }
+                let rest = named(&last, "left");
+                assert_eq!(sent.len() + rest.len(), MADE as usize);
+            }
+
+            #[test]
+            fn does_not_make_the_next_one_send_what_is_never_read_as_feedback() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let gated = world.seen().pass.unwrap().at_ms;
+                let mut items = comments();
+                items.push(pr_comment(
+                    5_000,
+                    &at_ms(gated - 5_000),
+                    "review-gate round",
+                ));
+                items.push(pr_comment(5_001, &at_ms(gated + 5_000), "and this"));
+                world.set_feedback(items);
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                let last = world.decisions().pop().unwrap();
+                let named = [named(&last, "items"), named(&last, "left")].concat();
+                assert!(!named.contains(&"pr-comment:5000".to_string()));
+                assert!(named.contains(&"pr-comment:5001".to_string()));
+            }
+
+            #[test]
+            fn is_kept_in_mind_by_a_round_that_only_resolves_conflicts() {
+                let world = world_with_items_left();
+                let left = named(&world.decisions()[0], "left");
+                assert!(!left.is_empty());
+                world.rig.step(&world.run, "resolve-conflicts-asked");
+                assert!(matches!(
+                    world.go(),
+                    FeedbackStep::Decided {
+                        round: 2,
+                        items: 1,
+                        ..
+                    }
+                ));
+                assert!(world.reads().is_empty());
+                let last = world.decisions().pop().unwrap();
+                assert_eq!(named(&last, "items"), ["resolve-conflicts"]);
+                assert_eq!(named(&last, "left"), left);
+            }
+
+            #[test]
+            fn is_over_once_a_round_shows_all_that_was_left() {
+                let world = world_with_items_left();
+                world.wait(TEN_MINUTES);
+                let left = named(&world.decisions()[0], "left");
+                world.set_feedback(
+                    comments()
+                        .into_iter()
+                        .filter(|item| left.last() == Some(&item.id))
+                        .collect(),
+                );
+                assert!(matches!(
+                    world.go(),
+                    FeedbackStep::Decided {
+                        round: 2,
+                        items: 1,
+                        ..
+                    }
+                ));
+                assert_eq!(world.decisions().pop().unwrap().get("left"), None);
+            }
+        }
+
         mod a_body_edit_not_sent {
             use super::*;
 
