@@ -1340,10 +1340,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.resumed_from = resumed_branch;
                 seen.resumed_from_run = resumed_run;
                 if seen.first_launch.is_none() {
-                    seen.first_launch = Some(Launched {
-                        worktree: seen.worktree.clone(),
-                        resumed_from_run: seen.resumed_from_run.clone(),
-                    });
+                    seen.first_launch = Some(newest_launch(&seen));
                 }
                 if let Some(branch) = branch {
                     seen.last_branch = Some(branch);
@@ -2084,11 +2081,14 @@ pub(crate) fn run_of_build_name(repo: &str, name: &str) -> Option<RunId> {
 }
 
 pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
-    let newest = Launched {
+    in_place_at(run, seen, &newest_launch(seen))
+}
+
+fn newest_launch(seen: &Seen) -> Launched {
+    Launched {
         worktree: seen.worktree.clone(),
         resumed_from_run: seen.resumed_from_run.clone(),
-    };
-    in_place_at(run, seen, &newest)
+    }
 }
 
 fn in_place_at(run: &RunId, seen: &Seen, launch: &Launched) -> Option<RunId> {
@@ -2101,8 +2101,7 @@ fn in_place_at(run: &RunId, seen: &Seen, launch: &Launched) -> Option<RunId> {
 }
 
 pub(super) fn kept_workspace(run: &RunId, seen: &Seen) -> Option<WorkspaceId> {
-    resumed_in_place(run, seen)?;
-    launched_workspace(seen)
+    kept_at(run, seen, &newest_launch(seen))
 }
 
 fn kept_at(run: &RunId, seen: &Seen, launch: &Launched) -> Option<WorkspaceId> {
