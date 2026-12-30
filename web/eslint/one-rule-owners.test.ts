@@ -389,6 +389,21 @@ tester.run("one-rule-owners: how often a schedule repeats", rule, {
   ],
 });
 
+const lineCounts = [{ messageId: "lineCounts" }];
+
+tester.run("one-rule-owners: the lines a change adds and removes", rule, {
+  valid: [
+    { code: "const x = <LineCounts added={t.added} removed={t.removed} />;", filename: drawn },
+    { code: 'const x = <span className={file.removed ? "line-through" : "text-neutral-600"}>{file.path}</span>;', filename: drawn },
+    { code: 'const x = <span className="text-red-400">−{file.removed}</span>;', filename: drawn },
+    { code: 'const x = <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>;', filename: "/repo/web/src/LineCounts.tsx" },
+  ],
+  invalid: [
+    { code: 'const x = <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>;', filename: drawn, errors: lineCounts },
+    { code: 'const x = <span className={file.removed! ? `font-mono text-red-400` : "text-neutral-600"} />;', filename: "/repo/web/src/flow/LineCounts.tsx", errors: lineCounts },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

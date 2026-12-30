@@ -349,6 +349,32 @@ pub(super) fn begin<Fut>(
     });
 }
 
+pub(super) fn at_work(jobs: &Running, workspace: WorkspaceId) -> bool {
+    working(jobs, workspace, |_, _| true)
+}
+
+pub(super) fn at_work_on(
+    jobs: &Running,
+    workspace: WorkspaceId,
+    run: Option<&str>,
+    head: &str,
+) -> bool {
+    working(jobs, workspace, |held_run, held_head| {
+        run.is_none_or(|run| held_run == run) && held_head.eq_ignore_ascii_case(head)
+    })
+}
+
+fn working(
+    jobs: &Running,
+    workspace: WorkspaceId,
+    wanted: impl FnOnce(&str, &str) -> bool,
+) -> bool {
+    jobs.with(workspace, |(run, head), done| {
+        wanted(run, head) && !done.load(Ordering::SeqCst)
+    })
+    .unwrap_or(false)
+}
+
 struct Forget {
     jobs: Running,
     workspace: WorkspaceId,
@@ -458,6 +484,36 @@ pub(super) fn json_result<T: DeserializeOwned>(text: &str, run: &str, head: &str
         return None;
     }
     serde_json::from_str(lines.next()?).ok()
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod at_work_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use foundry_proto::ids::WorkspaceId;
+
+    use super::{Running, at_work, at_work_on};
+
+    #[tokio::test]
+    async fn a_job_is_at_work_on_its_own_run_and_head_until_it_is_done() {
+        for finished in [false, true] {
+            let (jobs, workspace) = (Running::default(), WorkspaceId::random());
+            let key = ("7-1-d1".to_owned(), "ab12".to_owned());
+            jobs.begin(workspace, key, Arc::new(AtomicBool::new(finished)), |_| {
+                tokio::spawn(std::future::pending())
+            });
+            let on = |run, head| at_work_on(&jobs, workspace, run, head);
+
+            assert_eq!(at_work(&jobs, workspace), !finished);
+            assert_eq!(on(None, "AB12"), !finished);
+            assert_eq!(on(Some("7-1-d1"), "ab12"), !finished);
+            assert!(!on(Some("7-1-d2"), "ab12"));
+            assert!(!on(None, "cd34"));
+            assert!(!at_work(&jobs, WorkspaceId::random()));
+        }
+    }
 }
 
 #[cfg(test)]

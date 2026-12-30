@@ -282,6 +282,11 @@ fn is_invisible_or_separator(c: char) -> bool {
     )
 }
 
+pub fn defused(text: &str) -> String {
+    text.replace('@', "@\u{200b}")
+        .replace("<!--", "<\u{200b}!--")
+}
+
 pub fn escape_line_ends(text: &str) -> String {
     text.replace('\r', "\\r").replace('\n', "\\n")
 }
@@ -381,6 +386,15 @@ pub fn sha256(text: &str) -> String {
 #[cfg(not(macos_check))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_defused_text_pings_no_one_and_opens_no_comment() {
+        assert_eq!(
+            defused("@tom <!-- foundry --> a@b <! --"),
+            "@\u{200b}tom <\u{200b}!-- foundry --> a@\u{200b}b <! --"
+        );
+        assert_eq!(defused("plain\r\ntext"), "plain\r\ntext");
+    }
     use crate::sessions::brief::HIDDEN;
 
     const KEY: &str = "sk9AbC3dEf5GhI7jKl1MnO2pQr4StU"; // 30 mixed letters and digits

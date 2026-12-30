@@ -939,8 +939,7 @@ pub fn enroll_line(keys: &Keys) -> String {
 }
 
 pub fn show_command() -> ExitCode {
-    let Some(home) = crate::home::home() else {
-        eprintln!("foundryd keys show: set FOUNDRY_HOME or HOME");
+    let Some(home) = crate::home::for_command("keys show") else {
         return ExitCode::FAILURE;
     };
     let keys = crate::secrets::for_this_machine(&home)

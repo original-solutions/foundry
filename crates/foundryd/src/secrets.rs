@@ -439,6 +439,10 @@ pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
     }
 }
 
+pub fn hiding(secrets: Arc<dyn Secrets>) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
+    Arc::new(move |text: &str| hide_known(text, &*secrets))
+}
+
 pub fn if_read(text: &str, hidden: String) -> Option<String> {
     (hidden != HIDDEN_UNREADABLE || text == HIDDEN_UNREADABLE).then_some(hidden)
 }
@@ -1417,15 +1421,12 @@ pub(crate) fn is_web_url(value: &str) -> bool {
 /// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and
 /// stores it in this machine's secret store. It never prints the value.
 pub fn set_command(name: &str) -> ExitCode {
-    let result = match crate::home::home() {
-        Some(home) => for_this_machine(&home)
-            .map_err(SetError::from)
-            .and_then(|secrets| set_from(&*secrets, name, io::BufReader::new(io::stdin()))),
-        None => {
-            eprintln!("foundryd secret set: set FOUNDRY_HOME or HOME");
-            return ExitCode::FAILURE;
-        }
+    let Some(home) = crate::home::for_command("secret set") else {
+        return ExitCode::FAILURE;
     };
+    let result = for_this_machine(&home)
+        .map_err(SetError::from)
+        .and_then(|secrets| set_from(&*secrets, name, io::BufReader::new(io::stdin())));
     match result {
         Ok(stored) => {
             println!("{}", stored_message(&stored));
@@ -1439,8 +1440,7 @@ pub fn set_command(name: &str) -> ExitCode {
 }
 
 pub fn clear_command(name: &str) -> ExitCode {
-    let Some(home) = crate::home::home() else {
-        eprintln!("foundryd secret clear: set FOUNDRY_HOME or HOME");
+    let Some(home) = crate::home::for_command("secret clear") else {
         return ExitCode::FAILURE;
     };
     let cleared = if clearable(name) {
@@ -1503,8 +1503,7 @@ pub fn github_default_command(login: &str) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(home) = crate::home::home() else {
-        eprintln!("foundryd github default: set FOUNDRY_HOME or HOME");
+    let Some(home) = crate::home::for_command("github default") else {
         return ExitCode::FAILURE;
     };
     match for_this_machine(&home).and_then(|secrets| secrets.set(GITHUB_DEFAULT, login)) {
@@ -3139,6 +3138,18 @@ mod tests {
         let cli = FileSecrets::new(dir.path().join("secrets.json"));
         set_from(&cli, "github:octocat", "ghp_late\n".as_bytes()).unwrap();
         assert_eq!(hide_known(text, &daemon), "pushing with *** now");
+    }
+
+    #[test]
+    fn a_held_hiding_function_hides_a_token_set_after_it_was_built() {
+        let (dir, daemon) = file();
+        daemon.set(GATEWAY, "gw-key-1").unwrap();
+        let hide = hiding(Arc::new(daemon));
+        let text = "pushing with ghp_late now";
+        assert_eq!(hide(text), text);
+        let cli = FileSecrets::new(dir.path().join("secrets.json"));
+        set_from(&cli, "github:octocat", "ghp_late\n".as_bytes()).unwrap();
+        assert_eq!(hide(text), "pushing with *** now");
     }
 
     #[test]

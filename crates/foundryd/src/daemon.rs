@@ -74,7 +74,7 @@ const OPEN_FILES: u64 = 10240;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
-    #[error("set FOUNDRY_HOME or HOME to say where the data directory is")]
+    #[error("{}", crate::home::NO_HOME)]
     NoHome,
     #[error("HOME is not set, so Claude Code's state file cannot be found")]
     NoClaudeState,
@@ -763,10 +763,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         clock.clone(),
         crate::factory::vims::relay::Relay::signed_in(secrets.clone(), clock.clone()),
         Some(room.clone()),
-        {
-            let secrets = secrets.clone();
-            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
-        },
+        secrets::hiding(secrets.clone()),
     ));
     api.relay = Some(relay.clone());
     peers.serve_relay(relay.clone());
@@ -865,10 +862,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::runtime::Handle::current(),
         leases.book(),
     ));
-    let hide: Hide = {
-        let secrets = secrets.clone();
-        Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
-    };
+    let hide: Hide = secrets::hiding(secrets.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone())
         .merge(api::director_save::router(
             coordinator.clone(),
@@ -1278,14 +1272,13 @@ impl crate::attention::Desking for FactoryDesk {
     ) -> Result<(), crate::attention::Refusal> {
         use crate::attention::Refusal;
         use crate::factory::runs::directing::{Counter, Refused, Sending};
-        let secrets = self.secrets.clone();
         let counter = Counter {
             me: self.me,
             sending: Sending::process(),
             store: &self.store,
             leases: &self.leases,
             reach: &self.trackers,
-            hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
+            hide: secrets::hiding(self.secrets.clone()),
         };
         counter
             .act(run, FactoryDesk::asked(&act, name), machine)

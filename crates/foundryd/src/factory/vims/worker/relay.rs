@@ -103,7 +103,7 @@ impl VimsView {
         me: MachineId,
     ) -> VimsView {
         for host in runs {
-            let HostRunBody::Vims(vims) = &host.body;
+            let vims = host.vims();
             if vims.turn_mode.is_headless() {
                 continue;
             }
@@ -214,10 +214,9 @@ impl VimsView {
 
 impl VimsWorker<'_> {
     pub(super) fn relay_run(&self, run: &RunId) -> bool {
-        self.snapshot().iter().any(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            &host.run == run && !vims.turn_mode.is_headless()
-        })
+        self.snapshot()
+            .iter()
+            .any(|host| &host.run == run && !host.vims().turn_mode.is_headless())
     }
 
     pub(super) fn relay_reown(&self) {
@@ -230,13 +229,10 @@ impl VimsWorker<'_> {
         let held: Vec<(RunId, VimsWorkspace)> = self
             .snapshot()
             .iter()
-            .filter(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                !vims.turn_mode.is_headless()
-            })
+            .filter(|host| !host.vims().turn_mode.is_headless())
             .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
+                host.vims()
+                    .workspaces
                     .iter()
                     .filter(|w| !is_gate(w.role) && !ending(w))
                     .map(|w| (host.run.clone(), w.clone()))

@@ -622,6 +622,13 @@ pub struct HostRun {
     pub body: HostRunBody,
 }
 
+impl HostRun {
+    pub fn vims(&self) -> &VimsRun {
+        let HostRunBody::Vims(run) = &self.body;
+        run
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostRunBody {
