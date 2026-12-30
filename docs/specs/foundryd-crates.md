@@ -174,11 +174,13 @@ Each such test moves by C4 before its crate is cut, while everything is still on
 
 Some of these tests run on macOS today. `macos-check` selects tests by top module (`MACOS_MODULES`), and `skills`, `terminals`, `sessions` and `workspaces` are on that list, while `api`, `factory`, `coordinator`, `attention` and `digest` are not. A test that moves from the first group to the second would stop running on macOS with no failure. So:
 
-- Such a test goes into a module named `macos_too` in the area that receives it, in a file of its own, such as `api/macos_too.rs`.
-- `macos-check` also selects `test(/::macos_too::/)`, and the `macos` path filter also matches those files. Issue A adds both, before any test moves.
+- Such a test goes into a module named `macos_too` in the area that receives it. The area declares it as `#[cfg(test)] mod macos_too { mod tests; }`, so the file is `api/macos_too/tests.rs` for `api`. The module graph test already takes a path that ends in `tests.rs` as a test file. It would fail on a file named `macos_too.rs`, as one it never scanned.
+- `macos-check` also selects `test(/::macos_too::/)`, and the `macos` path filter also matches `macos_too/tests.rs` files. Issue A adds both, before any test moves.
 - A `macos_too` module never has the `#[cfg(not(macos_check))]` line of ADR 0163. A helper it shares with the tests around it loses that line too, as `factory::ledger::testing` does today. Issue A adds a test for the first rule and a line to the ADR.
 
-`release-cfg` selects `daemon`, `tailscale` and `secrets`. No test leaves those three.
+A move can also bring a test into a job. The Grok sign-in tests in `accounts.rs` name `sessions`, so they move there, and `macos-check` starts to run them. That is allowed. The issue's pull request lists each test that joins a job, and the job must pass with it. What no move may do is take a test out of a job.
+
+`release-cfg` selects `daemon`, `tailscale` and `secrets`. No test leaves those three. The tests in `api/tests.rs` that name `daemon` join both jobs in issue I.
 
 ### Test helpers and TypeScript types
 
@@ -199,12 +201,12 @@ The checks do not keep a list of crates to update. They read the workspace membe
 
 ### No comments, and its baseline
 
-`crates/foundryd/tests/no_comments.rs` already counts comments in every `.rs` file under `crates/`, so a new crate is covered the day it appears. `crates/foundryd/tests/comment_baseline.txt` is keyed by path. A move renames the file's row by hand in the same change, with the same count. `FOUNDRY_COMMENT_BASELINE=write` cannot do it, since it only lowers counts and would read the new path as a file that gained comments.
+`crates/foundryd/tests/no_comments.rs` already counts comments in every `.rs` file under `crates/`, so a new crate is covered the day it appears. `crates/foundryd/tests/comment_baseline.txt` is keyed by path. A move renames the file's row by hand in the same change, with the same count. `FOUNDRY_COMMENT_BASELINE=write` cannot do it, since it only lowers counts and would read the new path as a file that gained comments. A test that moves by itself, in B, D or F, leaves its comments behind, because the file that receives it may not gain any. The row of the file it left is then lowered with `FOUNDRY_COMMENT_BASELINE=write`.
 
 The same file also checks the docs:
 
 - Every `pub mod` of `crates/foundryd/src/lib.rs` needs a row in `docs/code-map.md`. Issue A makes it read the `lib.rs` of [each crate cut from `foundryd`](#which-crates-the-checks-read), and match a row by the crate and the module.
-- Every path in an ADR's Code section and in the code map must exist. A move updates those paths, and the ones in `AGENTS.md`, in the same change.
+- Every path in an ADR's Code section and in the code map must exist. A move updates those paths in the same change.
 
 ### The module graph
 
@@ -239,16 +241,18 @@ The new crates are libraries with no `[[bin]]` and no `main.rs`. They are linked
 `cargo clippy --workspace` and `cargo nextest run --workspace` pick up a new crate with no change. The places that name a path or a package do not, and each move updates the ones it affects:
 
 - **Path filters in `.github/workflows/check.yml`.** The `release_cfg`, `macos` and `web` patterns name files under `crates/foundryd/src/`. `foundry-core` takes `secrets`, `tailscale` and most of the macOS list. `foundry-sessions` takes `sessions` and `workspaces`. `foundry-factory` takes `factory/status.rs`, and `foundry-api` takes `attention.rs` and `api/`.
-- **Package lists in the same file.** The `release-cfg`, `macos-check` and `lint` steps pass `-p foundryd`. They must also name the crate that now holds the tests, or those tests silently stop running there. The `binary_id(foundryd)` filter widens with them.
+- **Package lists in the same file.** The `release-cfg`, `macos-check` and `lint` steps pass `-p foundryd`. They must also name the crate that now holds the tests, or those tests silently stop running there. The `binary_id(foundryd)` filter widens with them. Today's tests compare module names only, so they would pass with a crate missing. Issue A adds one that finds the crates holding a module of `MACOS_MODULES` or `RELEASE_CFG_MODULES`, or a `macos_too` module, and fails when such a crate is missing from the `-p` list of a step that must build it, from the `binary_id` filter, or from the `macos` or `release_cfg` path filter.
 - **The tests that hold `check.yml` to the source**, in `crates/foundryd/src/factory/config.rs`. Some scan only `foundryd`'s own `src` and must scan every crate cut from it. This is part of issue A. The same file also lists example paths, such as `crates/foundryd/src/secrets.rs`, with the jobs each must start. Those paths change with the filters, so every move that edits `check.yml` edits them too.
 - **The release key.** `.github/workflows/release.yml` and `.github/scripts/release.py` (`UPDATE_RS`) read `RELEASE_KEY_HEX` out of `crates/foundryd/src/update.rs`, and `crates/foundryd/tests/release_workflow.rs` writes that path in its fixture. All three change with `foundry-core`. If one is missed, the next release fails.
 - **`.github/secret_scanning.yml`** excludes `crates/foundryd/src/fixtures/app-key.pem`, a test key, by path. It changes with `foundry-core`. No test catches a stale path here.
+- **The two index pages**, `README.md` and `docs/specs/README.md`. Every path they name must exist, by `web/guide.test.ts`, and a test in `factory/config.rs` deletes each path they name and expects the web suite to start. That test also names `crates/foundryd/src/api/council_settings.rs` itself, so issue I changes it there too.
+- **Integration tests that include a source file.** `tests/daemon.rs` and `tests/fleet/main.rs` include `src/test_env.rs`, which moves with `foundry-core`. `tests/codex_contract.rs` and `tests/grok_contract.rs` include `src/sessions/claude.rs` and `src/sessions/codex.rs`, which move with `foundry-sessions`. A path left behind does not compile.
 - **Two web tests**, `web/src/cards.test.ts` and `web/src/factoryReadout.test.ts`, read `raise.rs`, `attention.rs` and `factory/status.rs` by path.
 
 ## Risks
 
 - **A check passes because it reads nothing.** This is the main risk of moving files under tests that scan paths. Issue A lands first, and each move's pull request states the number of files each scan read before and after.
-- **A test is lost in a move.** Each issue compares the sorted test names of `cargo nextest list --workspace` before and after, with crate and module prefixes removed. The lists must match, apart from tests the issue says it adds. It compares the tests `macos-check` and `release-cfg` select in the same way, with each job's own filter and flags, because a moved test can leave a job and still be in the workspace list.
+- **A test is lost in a move.** Each issue compares the sorted test names of `cargo nextest list --workspace` before and after, with crate and module prefixes removed. The lists must match, apart from tests the issue says it adds. It also lists the tests `macos-check` and `release-cfg` select before and after, with each job's own filter and flags, because a moved test can leave a job and still be in the workspace list. A job may gain tests, which the pull request names, and may lose none.
 - **Open branches conflict.** A move touches hundreds of files. Git follows a renamed file, but a new file on an old branch lands in the old folder. Merge each move when few pull requests touch that area, and rebase the rest after it.
 - **Queued issues name old paths.** After each move, open factory issues that name a moved file need their paths corrected before a run picks them up.
 - **More public items.** `pub(crate)` no longer keeps an item inside the daemon once a crate line runs through it. Nothing outside this repo uses these crates, and the module graph test still holds the ownership rules.
@@ -261,23 +265,27 @@ Nine issues. Each one builds, passes the gate and merges on its own, and the dae
 
 | # | Issue | Files | Blocked by |
 |---|-------|-------|------------|
-| A | The source checks read several crates. The module graph, the code map check and the `check.yml` checks read the crates from the workspace members, so no later issue edits a list. The graph accepts a re-exported `#[macro_export]`. `macos-check` also runs `macos_too` modules. New checks: no upward dev-dependency, no second binary, no `testing` or `ts` under `[dependencies]`. Each is proved on a made-up two-crate tree | `crates/foundryd/tests/module_graph.rs`, `crates/foundryd/tests/no_comments.rs`, `crates/foundryd/src/factory/config.rs`, `check.yml`, ADR 0163, `AGENTS.md` | none |
-| B | The tests of the future `foundry-core` name nothing above it | The 14 files in the first row of [Tests that reach up](#tests-that-reach-up), the test files that receive them, and the `macos_too.rs` files for those from `skills` and `terminals` | A |
-| C | Cut `foundry-core`, with its `testing` and `ts` features | Its modules, `Cargo.toml`, `Cargo.lock`, `crates/foundryd/Cargo.toml`, `crates/foundryd/src/lib.rs`, `check.yml`, `factory/config.rs`, `release.yml`, `.github/scripts/release.py`, `release_workflow.rs`, `.github/secret_scanning.yml`, `web/src/cards.test.ts`, the comment baseline, the code map, ADR paths | A, B |
-| D | The tests of `sessions` and `workspaces` name nothing above them | `sessions/factory.rs`, `sessions/tests.rs`, `workspaces/tests.rs`, the test files that receive them, and the `macos_too.rs` files | A |
-| E | Cut `foundry-sessions`. `impl Source for Login` moves from `attention.rs` to `sessions/claude.rs` first, in the same issue | Its modules, `attention.rs`, the Cargo files, `check.yml`, `factory/config.rs`, the baseline, the code map, ADR paths | C, D |
-| F | The tests of `factory` name nothing above it | The five factory files in the third row, and the test files that receive them | none |
-| G | Cut `foundry-factory` | Its modules, `factory/config.rs` among them, the Cargo files, `check.yml`, `web/src/factoryReadout.test.ts`, the baseline, the code map, ADR paths | E, F |
-| H | Cut `foundry-coordinator`, measure it against the exit criterion, and write the result in this spec | `coordinator.rs`, `coordinator/`, the Cargo files, `check.yml` and `factory/config.rs` if the crate holds a `macos_too` module, the baseline, the code map, ADR paths, `docs/specs/foundryd-crates.md` | G |
-| I | Cut `foundry-api`. The tests in `api/tests.rs` that name `daemon` move to `foundryd` first, in the same issue | `api/`, `attention.rs`, `digest`, `build.rs`, the Cargo files, `check.yml`, `factory/config.rs`, `web/src/cards.test.ts`, the baseline, the code map, ADR paths | H |
+| A | The source checks read several crates. The module graph, the code map check and the `check.yml` checks read the crates from the workspace members, so no later issue edits a list. The graph accepts a re-exported `#[macro_export]`. `macos-check` also runs `macos_too` modules. New checks: every crate with tests a job selects is in that job's `-p` list and path filter, no upward dev-dependency, no second binary, no `testing` or `ts` under `[dependencies]`. Each is proved on a made-up two-crate tree | `crates/foundryd/tests/module_graph.rs`, `crates/foundryd/tests/no_comments.rs`, `crates/foundryd/src/factory/config.rs`, `check.yml`, ADR 0163, `AGENTS.md` | none |
+| B | The tests of the future `foundry-core` name nothing above it | The 14 files in the first row of [Tests that reach up](#tests-that-reach-up), the test files that receive them, the `macos_too` modules for those from `skills` and `terminals`, and the comment baseline | A |
+| C | Cut `foundry-core`, with its `testing` and `ts` features | Its modules, the Cargo files, `check.yml`, `factory/config.rs`, `release.yml`, `.github/scripts/release.py`, `release_workflow.rs`, `.github/secret_scanning.yml`, `tests/daemon.rs`, `tests/fleet/main.rs`, `web/src/cards.test.ts`, the path pages | A, B |
+| D | The tests of `sessions` and `workspaces` name nothing above them | `sessions/factory.rs`, `sessions/tests.rs`, `workspaces/tests.rs`, the test files that receive them, the `macos_too` modules, and the comment baseline | A |
+| E | Cut `foundry-sessions`. `impl Source for Login` moves from `attention.rs` to `sessions/claude.rs` first, in the same issue | Its modules, `attention.rs`, the Cargo files, `check.yml`, `factory/config.rs`, `tests/codex_contract.rs`, `tests/grok_contract.rs`, the path pages | C, D |
+| F | The tests of `factory` name nothing above it | The five factory files in the third row, the test files that receive them, and the comment baseline | none |
+| G | Cut `foundry-factory` | Its modules, `factory/config.rs` among them, the Cargo files, `check.yml`, `web/src/factoryReadout.test.ts`, the path pages | E, F |
+| H | Cut `foundry-coordinator`, measure it against the exit criterion, and write the result in this spec | `coordinator.rs`, `coordinator/`, the Cargo files, `check.yml` and `factory/config.rs` if the crate holds a `macos_too` module, the path pages, `docs/specs/foundryd-crates.md` | G |
+| I | Cut `foundry-api`. The tests in `api/tests.rs` that name `daemon` move to `foundryd` first, in the same issue | `api/`, `attention.rs`, `digest`, `build.rs`, the Cargo files, `check.yml`, `factory/config.rs`, `web/src/cards.test.ts`, the path pages | H |
 
 In the Files column, "the Cargo files" are the root `Cargo.toml` and `Cargo.lock`, the new crate's `Cargo.toml`, and `Cargo.toml` and `src/lib.rs` of `foundryd` and of each crate that imports the moved modules. The checks find the new crate by themselves, so no move edits `module_graph.rs` or `no_comments.rs`.
+
+"The path pages" are the files that name source files by path: `crates/foundryd/tests/comment_baseline.txt`, `docs/code-map.md`, the Code sections in `docs/adr/`, `AGENTS.md`, `README.md`, `docs/specs/README.md`, and the pages in `docs/feature-map/` whose Source line names a moved file. Tests fail on a stale path in all of them but `AGENTS.md` and the feature map, so each move searches those two by hand. An issue that names one of these groups in its Files writes the files out.
+
+"The test files that receive them" include the file that declares a new test module, such as `api/mod.rs`.
 
 B, D and F change only test code. If one of them is too large for a review, it can be cut again by file, since each test moves on its own.
 
 ## Tests
 
-- **The source checks (A).** On a made-up tree of two crates, each check fails for a loop, a forbidden edge written `foundry_core::x`, a missing code map row, a file in no crate, an upward dev-dependency, a second binary, a `testing` feature under `[dependencies]`, a `#[macro_export]` with no re-export, and a `macos_too` module that `macos_check` leaves out. A crate added to the made-up workspace is read with no other edit. On the real tree they pass with the same file counts as before.
-- **Each test move (B, D, F).** The set of test names is the same in the workspace, in `macos-check` and in `release-cfg`, and `cargo nextest run --workspace` passes.
-- **Each crate (C, E, G, H, I).** `cargo nextest run -p <crate>` passes by itself, which shows that the crate declares every dependency it needs. The gate passes on the workspace. No file in `web/src/generated/` changes. The `release-cfg` and `macos-check` jobs run the same tests as before.
+- **The source checks (A).** On a made-up tree of two crates, each check fails for a loop, a forbidden edge written `foundry_core::x`, a missing code map row, a file in no crate, an upward dev-dependency, a second binary, a `testing` feature under `[dependencies]`, a `#[macro_export]` with no re-export, a `macos_too` module that `macos_check` leaves out, and a crate that holds a module of `MACOS_MODULES` or `RELEASE_CFG_MODULES`, or a `macos_too` module, and is missing from a job's `-p` list, its `binary_id` filter or its path filter. A crate added to the made-up workspace is read with no other edit. On the real tree they pass with the same file counts as before.
+- **Each test move (B, D, F).** The set of test names in the workspace is the same. `macos-check` and `release-cfg` lose no test, and the pull request lists any they gain. `cargo nextest run --workspace` passes.
+- **Each crate (C, E, G, H, I).** `cargo nextest run -p <crate>` passes by itself, which shows that the crate declares every dependency it needs. The gate passes on the workspace. No file in `web/src/generated/` changes. The `release-cfg` and `macos-check` jobs lose no test.
 - **The target (H).** The two commands in [Today's cost and the target](#todays-cost-and-the-target) on the same worker, three one-line changes, with all three times written down.
