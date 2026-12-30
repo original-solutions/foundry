@@ -1937,6 +1937,342 @@ mod kept_apart {
     }
 }
 
+mod reopening {
+    use super::*;
+    use foundry_proto::messages::COUNCIL_REOPENS_SINCE;
+
+    const LATER: &str = "0000000000000000000000000000000000000004";
+    const LAST: &str = "0000000000000000000000000000000000000005";
+
+    fn with_c1_closed() -> Side {
+        let mut side = Side::running();
+        side.flow.rig.config.limits.gate_retries = 9;
+        side.reads(finds(&["c1"]));
+        side.live.clear();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        side.reads(passed());
+        side.live.clear();
+        assert!(open_in_the_record(&side).is_empty());
+        side
+    }
+
+    fn open_in_the_record(side: &Side) -> Vec<String> {
+        side.flow
+            .rig
+            .ctx()
+            .council_record(8, 12, crate::factory::ledger::steps::CouncilKind::Shadow)
+            .unwrap()
+            .open()
+    }
+
+    fn asked_for(side: &mut Side, head: &str) {
+        let was = side.flow.head.clone();
+        side.flow.pushes(head);
+        let last = side
+            .flow
+            .steps()
+            .into_iter()
+            .rfind(|step| step.starts_with("review-session-requested "))
+            .unwrap();
+        let k = side.k();
+        let again = last
+            .replacen(&format!(" {k} "), &format!(" {} ", k + 1), 1)
+            .replace(&was, head);
+        assert_ne!(again, last);
+        side.flow
+            .rig
+            .ctx()
+            .write_step(
+                &side.flow.run,
+                &Step::parse(&again),
+                &Cause::new(CauseStep::Gate, "asked-again"),
+            )
+            .unwrap();
+    }
+
+    fn drives_at(side: &mut Side, protocol: u16) {
+        side.shows();
+        side.flow.rig.view = std::mem::take(&mut side.flow.rig.view).speaking(machine(), protocol);
+        side.drives_as_seen();
+    }
+
+    fn starts_at(side: &mut Side, protocol: u16) -> CouncilReviewStart {
+        let before = side.flow.starts().len();
+        let k = side.k();
+        side.flow.rig.worker.on_create(Ok(shadow_ws(k)));
+        drives_at(side, protocol);
+        assert_eq!(side.flow.starts().len(), before + 1, "{:?}", side.calls());
+        side.live.push(Live {
+            run: side.flow.run.clone(),
+            k,
+            head: side.flow.head.clone(),
+            workspace: shadow_ws(k),
+        });
+        side.flow.starts().pop().unwrap()
+    }
+
+    #[test]
+    fn only_a_machine_that_speaks_it_is_sent_the_closed_ids() {
+        for (protocol, closed) in [
+            (COUNCIL_REOPENS_SINCE, vec!["c1".to_owned()]),
+            (COUNCIL_REOPENS_SINCE - 1, Vec::new()),
+        ] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            let start = starts_at(&mut side, protocol);
+            assert_eq!(start.closed, closed);
+            assert!(start.findings.is_empty());
+            side.reads(passed());
+            assert_eq!(side.flow.count("council-shadow "), 3);
+        }
+    }
+
+    #[test]
+    fn a_start_sent_again_holds_the_closed_ids_back_from_a_machine_now_below_it() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        starts_at(&mut side, COUNCIL_REOPENS_SINCE);
+        for (protocol, closed) in [
+            (COUNCIL_REOPENS_SINCE - 1, Vec::new()),
+            (COUNCIL_REOPENS_SINCE, vec!["c1".to_owned()]),
+        ] {
+            let before = side.flow.starts().len();
+            side.flow
+                .rig
+                .clock
+                .advance(crate::factory::runs::gating::COUNCIL_START_EVERY);
+            side.flow
+                .rig
+                .worker
+                .on_council_state(Ok(CouncilReviewRead::Waits {
+                    reason: "the machine is full".into(),
+                }));
+            drives_at(&mut side, protocol);
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), before + 1);
+            assert_eq!(starts.last().unwrap().closed, closed);
+        }
+    }
+
+    #[test]
+    fn an_older_shadow_that_ends_last_reopens_what_was_closed_before_it_was_asked() {
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            asked_for(&mut side, LATER);
+            side.starts();
+            let older = side.live.remove(0);
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(super::super::council::holds(&["c1"]));
+            assert_eq!(open_in_the_record(&side), ["c1"], "restarts: {restarts}");
+        }
+    }
+
+    fn says_of_c1(text: &str) -> CouncilReviewRead {
+        use super::super::council::{done_with, found, verdict};
+        let seat = || verdict(false, vec![found("c1", text)], &[]);
+        done_with([seat(), seat(), seat()], false)
+    }
+
+    #[test]
+    fn an_older_shadow_that_ends_last_leaves_closed_what_newer_ones_reopened_and_closed() {
+        for (read, open) in [
+            (super::super::council::holds(&["c1"]), Vec::new()),
+            (says_of_c1("another fault"), vec!["c2"]),
+        ] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            side.reads(super::super::council::holds(&["c1"]));
+            assert_eq!(open_in_the_record(&side), ["c1"]);
+            side.live.clear();
+            asked_for(&mut side, LAST);
+            side.starts();
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            side.reads(read);
+            assert_eq!(open_in_the_record(&side), open);
+        }
+    }
+
+    #[test]
+    fn an_older_shadow_given_a_finding_open_raises_no_other_once_a_newer_one_closed_it() {
+        for restarts in [false, true] {
+            let mut side = Side::running();
+            side.flow.rig.config.limits.gate_retries = 9;
+            side.reads(finds(&["c1"]));
+            side.live.clear();
+            side.review_gate_sends_back();
+            side.flow.pushes(NEXT);
+            side.asks();
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, MOVED);
+            side.starts();
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert!(open_in_the_record(&side).is_empty());
+            assert_eq!(side.flow.count("council-finding "), 1);
+        }
+    }
+
+    fn kept_words(side: &Side) -> Vec<(String, String)> {
+        side.flow
+            .steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilFinding { id, text, .. } => Some((id, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn numbered_from(next: u64, read: CouncilReviewRead) -> CouncilReviewRead {
+        let CouncilReviewRead::Done(mut done) = read else {
+            panic!("{read:?}");
+        };
+        done.next_free = next;
+        CouncilReviewRead::Done(done)
+    }
+
+    #[test]
+    fn an_older_shadows_new_words_are_kept_when_a_newer_one_already_reopened_the_finding() {
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            side.reads(super::super::council::holds(&["c1"]));
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
+            assert_eq!(kept_words(&side)[1].1, "another fault");
+        }
+    }
+
+    #[test]
+    fn an_older_shadows_new_words_are_kept_when_a_newer_one_saved_the_findings_settle() {
+        for restarts in [false, true] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            let at = side.flow.after_now();
+            side.flow.says("tom", "User", at, "settle c1: intended");
+            side.reads(passed());
+            let saved =
+                side.flow
+                    .steps()
+                    .into_iter()
+                    .rev()
+                    .find_map(|step| match Step::parse(&step) {
+                        Step::CouncilSaved { settled, .. } => Some(settled),
+                        _ => None,
+                    });
+            assert_eq!(saved.unwrap()[0].id, "c1");
+            side.live = vec![older];
+            if restarts {
+                side.restarts();
+            }
+            side.reads(says_of_c1("another fault"));
+            assert_eq!(open_in_the_record(&side), ["c2"]);
+            assert_eq!(kept_words(&side)[1].1, "another fault");
+            assert!(side.comments().pop().unwrap().contains("another fault"));
+        }
+    }
+
+    #[test]
+    fn what_turn_one_said_under_a_closed_id_is_kept_when_the_last_turn_only_lists_it() {
+        use super::super::council::{after_turn_one, found, holds, verdict};
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let says = || verdict(false, vec![found("c1", "the token is logged")], &[]);
+        side.reads(after_turn_one([says(), says(), says()], holds(&["c1"])));
+        assert_eq!(open_in_the_record(&side), ["c1", "c2"]);
+        assert_eq!(kept_words(&side)[1].1, "the token is logged");
+    }
+
+    #[test]
+    fn an_older_shadow_leaves_closed_what_one_older_still_closed_before_the_newest_ended() {
+        let mut side = Side::running();
+        side.flow.rig.config.limits.gate_retries = 9;
+        side.reads(finds(&["c1"]));
+        side.live.clear();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let oldest = side.live.remove(0);
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let middle = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        let newest = side.live.remove(0);
+        for ends in [oldest, newest] {
+            side.live = vec![ends];
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+        }
+        side.live = vec![middle];
+        side.reads(super::super::council::holds(&["c1"]));
+        assert!(open_in_the_record(&side).is_empty());
+    }
+
+    #[test]
+    fn new_words_take_no_id_that_another_live_shadow_may_give() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let older = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        let starts = side.flow.starts();
+        let [.., first, second] = &starts[..] else {
+            panic!("{starts:?}");
+        };
+        let (first, second) = (first.next_free, second.next_free);
+        assert!(second > first + 119, "{first} {second}");
+        side.reads(numbered_from(second, says_of_c1("another fault")));
+        side.live = vec![older];
+        let raised = format!("c{first}");
+        side.reads(numbered_from(first + 1, finds(&[&raised])));
+        assert_eq!(
+            kept_words(&side)[1..],
+            [
+                (format!("c{second}"), "another fault".to_owned()),
+                (raised.clone(), format!("the {raised} fault")),
+            ]
+        );
+    }
+}
+
 mod beside_the_run {
     use super::*;
 

@@ -1321,7 +1321,8 @@ mod factory_check {
         fn note(name: &str) -> String {
             format!(
                 "note: .github/workflows/{name}: runs on a push to a foundry-queue-build/ branch; \
-                 leave those branches out before you turn the merge queue on\n"
+                 this build makes none, so leave those branches out only while a machine on an \
+                 older build can coordinate the fleet\n"
             )
         }
 
@@ -1508,6 +1509,23 @@ mod factory_check {
         assert!(help.contains("`foundry-queue-build/`"), "help: {help}");
         assert!(
             help.contains("reads no network and no secret"),
+            "help: {help}"
+        );
+    }
+
+    #[test]
+    fn its_help_says_only_an_older_builds_queue_makes_the_branches_it_notes() {
+        let out = foundryd(&["factory", "check", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(
+            help.contains(
+                "The merge queue of this build makes no such branch: only a machine on an older build that coordinates the fleet builds candidates there."
+            ),
+            "help: {help}"
+        );
+        assert!(
+            !help.contains("where the merge queue builds a candidate"),
             "help: {help}"
         );
     }

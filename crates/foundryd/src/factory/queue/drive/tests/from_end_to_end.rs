@@ -1,5 +1,6 @@
+use super::direct::{github_says, that_wait};
 use super::*;
-use crate::factory::github::read::{Feedback, FeedbackKind};
+use crate::factory::github::read::{Feedback, FeedbackKind, Mergeable};
 use crate::factory::placing::{Reserved, Slots};
 use crate::factory::runs::feedback::{self, FeedbackStep};
 
@@ -57,23 +58,12 @@ fn an_instructor_has_written_everywhere(queue: &Queue, pr: u64) {
 }
 
 fn never_waits_for_a_person(queue: &Queue, pulls: &[u64]) {
-    let mut said = BTreeSet::new();
-    for _ in 0..4 * pulls.len() + 1 {
+    for _ in 0..4 {
         let board = queue.pass();
         for pull in pulls {
-            if let Some(landed) = queue.landed_as(*pull) {
-                if said.insert(landed.clone()) {
-                    queue.main_says(&landed, "success");
-                }
-                continue;
-            }
-            let card = queue.card(&board, *pull);
-            assert_ne!(card.state, RunQueueState::Person, "#{pull}: {card:?}");
-            if queue
-                .built(*pull)
-                .is_some_and(|(_, commit, ..)| said.insert(commit))
-            {
-                queue.candidate_says(*pull, "success");
+            if queue.landed_as(*pull).is_none() {
+                let card = queue.card(&board, *pull);
+                assert_ne!(card.state, RunQueueState::Person, "#{pull}: {card:?}");
             }
         }
     }
@@ -86,46 +76,8 @@ fn merged(queue: &Queue, pulls: &[u64]) -> Vec<u64> {
     landed.copied().collect()
 }
 
-fn green_until_nothing_moves(queue: &Queue, pulls: &[u64]) -> Board {
-    let mut said = BTreeSet::new();
-    for _ in 0..4 * pulls.len() {
-        queue.pass();
-        for pull in pulls {
-            if let Some(landed) = queue.landed_as(*pull) {
-                if said.insert(landed.clone()) {
-                    queue.main_says(&landed, "success");
-                }
-            } else if queue
-                .built(*pull)
-                .is_some_and(|(_, commit, ..)| said.insert(commit))
-            {
-                queue.candidate_says(*pull, "success");
-            }
-        }
-    }
-    queue.pass()
-}
-
-#[test]
-fn criterion_2_of_two_that_break_together_the_first_merges_and_the_second_goes_back() {
-    let queue = Queue::with(&[12, 13]);
-    queue.passes(2);
-    queue.candidate_says(12, "success");
-    queue.candidate_says(13, "failure");
-    queue.pass();
-    let landed = queue.landed_as(12).unwrap();
-    queue.main_says(&landed, "success");
-    queue.passes(2);
-    queue.candidate_says(13, "failure");
-    let board = queue.passes(3);
-    let back = queue.steps(13);
-    let back = back
-        .iter()
-        .find(|step| step.starts_with("queue-sent-back "));
-    assert!(back.is_some_and(|step| step.contains("lint")), "{back:?}");
-    assert_eq!(queue.card(&board, 13).state, RunQueueState::Out);
-    assert_eq!(merged(&queue, &[12, 13]), [12]);
-    assert_eq!(board.line, None);
+fn until_nothing_moves(queue: &Queue) -> Board {
+    queue.passes(4)
 }
 
 #[test]
@@ -161,9 +113,9 @@ fn a_pull_request_with_old_comments_edits_and_a_decision_joins_by_itself_and_mer
 #[test]
 fn an_instructors_comment_starts_a_round_and_the_old_head_is_not_merged() {
     for runs_free in [0, 1] {
-        let queue = Queue::with(&[12]);
-        queue.passes(2);
-        queue.candidate_says(12, "success");
+        let queue = that_wait(&[12]);
+        queue.pass();
+        assert_eq!(queue.words(12), ["queue-joined"]);
         queue.later(10 * MINUTE);
         let wrote = comment(
             FeedbackKind::PrComment,
@@ -189,6 +141,7 @@ fn an_instructors_comment_starts_a_round_and_the_old_head_is_not_merged() {
             assert!(!matches!(round, FeedbackStep::None), "{round:?}");
         }
         assert_eq!(queue.calls(Op::PrFeedback).len(), 1);
+        github_says(&queue, 12, Mergeable::Mergeable);
         for _ in 0..3 {
             let board = queue.pass();
             assert_eq!(queue.card(&board, 12).state, RunQueueState::Out);
@@ -202,9 +155,9 @@ fn an_instructors_comment_starts_a_round_and_the_old_head_is_not_merged() {
 
 #[test]
 fn a_comment_that_was_read_still_stops_the_merge_after_a_later_read_fails() {
-    let queue = Queue::with(&[12]);
-    queue.passes(2);
-    queue.candidate_says(12, "success");
+    let queue = that_wait(&[12]);
+    queue.pass();
+    assert_eq!(queue.words(12), ["queue-joined"]);
     let read_feedback = |runs_free| {
         queue.later(10 * MINUTE);
         queue
@@ -234,6 +187,7 @@ fn a_comment_that_was_read_still_stops_the_merge_after_a_later_read_fails() {
     assert!(matches!(round, FeedbackStep::Waiting { .. }), "{round:?}");
     queue.rig.fake.fail(Op::PrFeedback, 1);
     assert!(read_feedback(1).is_err());
+    github_says(&queue, 12, Mergeable::Mergeable);
     for _ in 0..3 {
         let board = queue.pass();
         assert_eq!(queue.card(&board, 12).state, RunQueueState::Out);
@@ -243,7 +197,7 @@ fn a_comment_that_was_read_still_stops_the_merge_after_a_later_read_fails() {
 
     queue.rig.fake.set_feedback(REPO, 12, vec![]);
     assert_eq!(read_feedback(1).unwrap(), FeedbackStep::None);
-    green_until_nothing_moves(&queue, &[12]);
+    until_nothing_moves(&queue);
     assert_eq!(merged(&queue, &[12]), [12]);
 }
 
@@ -256,9 +210,8 @@ fn criterion_5_under_press_one_press_on_the_head_merges_it_whatever_is_written_l
         queue.rig.step(&run_of(pr, 1), ASKS_A_PERSON);
         queue.rig.step(&run_of(pr, 1), RULING);
     }
-    let board = green_until_nothing_moves(&queue, &[12, 13]);
+    let board = until_nothing_moves(&queue);
     assert_eq!(merged(&queue, &[12, 13]), Vec::<u64>::new());
-    assert_eq!(queue.calls(Op::CreateQueueRef), Vec::<String>::new());
     let card = queue.card(&board, 12);
     assert_eq!(card.state, RunQueueState::Person);
     let texts: Vec<_> = card.holds.iter().map(|hold| hold.text.as_str()).collect();
@@ -266,8 +219,9 @@ fn criterion_5_under_press_one_press_on_the_head_merges_it_whatever_is_written_l
     assert_eq!(keys(&card), ["press"]);
 
     queue.press(12, &["press"]);
+    github_says(&queue, 12, Mergeable::Unknown);
     queue.pass();
-    queue.candidate_says(12, "success");
+    assert_eq!(queue.words(12), ["queue-joined"]);
     let later = [
         EDITS[0],
         EDITS[1],
@@ -276,68 +230,28 @@ fn criterion_5_under_press_one_press_on_the_head_merges_it_whatever_is_written_l
     ];
     let history = approval_history(LABELED_AT, "tom", &later);
     queue.rig.fake.set_history(REPO, issue_of(12), history);
-    green_until_nothing_moves(&queue, &[12, 13]);
+    github_says(&queue, 12, Mergeable::Mergeable);
+    until_nothing_moves(&queue);
     assert_eq!(merged(&queue, &[12, 13]), [12]);
-}
-
-#[test]
-fn criterion_7_the_one_that_fixes_a_red_branch_merges_from_fourth_in_line() {
-    let pulls = [12, 13, 14, 15];
-    let queue = Queue::with(&pulls);
-    queue.main_is_at(MOVED);
-    queue.main_says(MOVED, "failure");
-    let mut tried = BTreeSet::new();
-    for _ in 0..12 {
-        queue.pass();
-        for pull in pulls {
-            let Some((_, commit, _, on)) = queue.built(pull) else {
-                continue;
-            };
-            if queue.landed_as(15).is_none() && tried.insert(commit) {
-                assert_eq!(on, MOVED, "#{pull} is built alone");
-                let conclusion = if pull == 15 { "success" } else { "failure" };
-                queue.candidate_says(pull, conclusion);
-            }
-        }
-    }
-    let fixed = queue.landed_as(15).unwrap_or_else(|| {
-        panic!("{:?}", pulls.map(|pull| queue.steps(pull)));
-    });
-    for pull in [12, 13, 14] {
-        let words = queue.words(pull);
-        assert!(!words.contains(&"queue-sent-back".to_owned()), "{words:?}");
-    }
-    queue.main_says(&fixed, "success");
-    let board = green_until_nothing_moves(&queue, &pulls);
-    assert_eq!(merged(&queue, &pulls), pulls);
-    assert_eq!(board.line, None);
 }
 
 #[test]
 fn criterion_8_pull_requests_merge_in_the_order_the_release_manager_gives() {
     let pulls = [12, 13, 14, 15, 16];
-    let queue = Queue::with(&pulls);
+    let queue = that_wait(&pulls);
     queue.pass();
-    queue.manager.orders(&[16, 14, 15, 13]);
-    let mut landed: Vec<u64> = Vec::new();
-    let mut said = BTreeSet::new();
-    for _ in 0..24 {
-        queue.pass();
-        for pull in pulls {
-            if let Some(sha) = queue.landed_as(pull) {
-                if !landed.contains(&pull) {
-                    landed.push(pull);
-                    queue.main_says(&sha, "success");
-                }
-            } else if queue
-                .built(pull)
-                .is_some_and(|(_, commit, ..)| said.insert(commit))
-            {
-                queue.candidate_says(pull, "success");
-            }
-        }
+    queue.manager.orders(&[16, 14, 15, 13, 12]);
+    queue.pass();
+    for pull in pulls {
+        github_says(&queue, pull, Mergeable::Mergeable);
     }
-    assert_eq!(landed, [12, 16, 14, 15, 13]);
+    queue.pass();
+    let sent = queue.calls(Op::SquashMerge);
+    let sent: Vec<&str> = sent
+        .iter()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(sent, ["16", "14", "15", "13", "12"]);
 }
 
 #[test]

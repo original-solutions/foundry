@@ -123,15 +123,15 @@ The same run also hung when it kept its database inside the worktree, and nobody
 
 ## Beside the merge queue
 
-The merge queue spec is #2227. The council has not voted on this section. Since [ADR 0177](../adr/0177-a-merge-queue-on-automatic-asks-nobody.md), a ruling, a **Continue** and an edit of the issue hold no pull request in the queue, in either mode.
+The merge queue spec is #2227. The council has not voted on this section. Since [ADR 0181](../adr/0181-a-merge-queue-on-automatic-asks-nobody.md), a ruling, a **Continue** and an edit of the issue hold no pull request in the queue, in either mode.
 
-- **B3 has no hold in the queue.** B3 makes `wrong` rulings more common. [council.md](council.md) CN8, 4 keeps `autonomy: merge` from merging a pull request with a settled finding. The queue does not read rulings, so under `auto` a pull request with a finding a ruling settled merges with no press (ADR 0177). A project that wants a person before each merge uses `press`.
-- **Continue is a person's words.** The queue reads no one's words and not B2a's marker, so a **Continue** does not make the pull request wait for a press (ADR 0177).
-- **B6.** The body edit that reopens an issue holds its pull request under `autonomy: merge` only (ADR 0148). In the queue it holds nothing (ADR 0177).
-- **B1.** A retry is a new run on the same pull request. The queue counts what it sends back per pull request, so a retry does not reset the count.
+- **B3 has no hold in the queue.** B3 makes `wrong` rulings more common. [council.md](council.md) CN8, 4 keeps `autonomy: merge` from merging a pull request with a settled finding. The queue does not read rulings, so under `auto` a pull request with a finding a ruling settled merges with no press (ADR 0181). A project that wants a person before each merge uses `press`.
+- **Continue is a person's words.** The queue reads no one's words and not B2a's marker, so a **Continue** does not make the pull request wait for a press (ADR 0181).
+- **B6.** The body edit that reopens an issue holds its pull request under `autonomy: merge` only (ADR 0148). In the queue it holds nothing (ADR 0181).
+- **B1.** A retry is a new run on the same pull request. The queue sends a pull request back for every conflict and keeps no count ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)), so a retry changes nothing there.
 - **A1 picks the reviewer only.** Automatic merging goes through the queue, not `autonomy: merge`.
-- **A2.** A required check that runs only on pull requests never runs on a `foundry-queue/` branch. A project with one cannot use the queue until that is solved.
-- **A3.** The re-run leaves `foundry-queue/` branches alone. The queue rebuilds a failure once itself.
+- **A2.** A required check that runs only on pull requests is enough for the queue, which merges on the checks of the pull request's own head ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)).
+- **A3.** The re-run leaves the `foundry-queue/` branches of an older build alone. This build makes none.
 - **Timing.** Both baselines below are recorded before the queue's `press` starts on foundry.
 
 ## Measures
@@ -164,7 +164,7 @@ The merge queue spec is #2227. The council has not voted on this section. Since 
 
 ## Risks
 
-- **A `wrong` ruling settles something that mattered.** The reason is on the pull request, the new head is still reviewed, and a project that wants a person before each merge sets the queue to `press`. Under `auto` nothing about the ruling waits for a person (ADR 0177).
+- **A `wrong` ruling settles something that mattered.** The reason is on the pull request, the new head is still reviewed, and a project that wants a person before each merge sets the queue to `press`. Under `auto` nothing about the ruling waits for a person (ADR 0181).
 - **B2 improves nothing the main measure sees.** An answered question is a person touching the issue. That is why questions have their own measure.
 - **Allowed machines hides work.** An issue that waits is not stuck. The unclaimed count is there for it.
 - **B6 stops a second build somebody wanted.** One had only comments and no body edit. It would now need one edit, and the comment says so.

@@ -71,6 +71,7 @@ impl Shadows {
             title: String::new(),
             pull_request_body: String::new(),
             findings: Vec::new(),
+            closed: Vec::new(),
             next_free: 1,
             seats: Vec::new(),
         };
@@ -128,6 +129,7 @@ struct Put {
 struct Given {
     base: String,
     open: Vec<String>,
+    closed: Vec<String>,
 }
 
 struct Driver<'a, 'b> {
@@ -222,19 +224,6 @@ fn put(events: &[RunEvent], k: u32) -> Option<Put> {
     last
 }
 
-fn given(kept: Option<&Kept>, events: &[RunEvent], k: u32) -> Option<Given> {
-    match kept {
-        Some(kept) => Some(Given {
-            base: kept.start.base.clone(),
-            open: open_in(&kept.start),
-        }),
-        None => put(events, k).map(|put| Given {
-            base: put.base,
-            open: put.given,
-        }),
-    }
-}
-
 fn open_in(start: &CouncilReviewStart) -> Vec<String> {
     start
         .findings
@@ -253,15 +242,38 @@ fn saved(events: &[RunEvent], which: impl Fn(u32) -> bool) -> bool {
     })
 }
 
-fn within(mut steps: Vec<Step>, given: &Given, newer: bool, record: &council::Record) -> Vec<Step> {
+fn closed_after(events: &[RunEvent], k: u32) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(step_text)
+        .filter_map(|text| match Step::parse(&text) {
+            Step::CouncilSaved {
+                kind: CouncilKind::Shadow,
+                review,
+                closed,
+                ..
+            } if review > k => Some(closed),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn within(
+    mut steps: Vec<Step>,
+    given: &Given,
+    newer: Option<&[String]>,
+    record: &council::Record,
+) -> Vec<Step> {
     for step in &mut steps {
         if let Step::CouncilSaved { open, closed, .. } = step {
-            closed.retain(|id| !newer && given.open.contains(id));
-            if newer {
+            closed.retain(|id| newer.is_none() && given.open.contains(id));
+            if let Some(closed_since) = newer {
                 open.retain(|id| {
-                    record
-                        .get(id)
-                        .is_none_or(|held| held.state != council::State::Closed)
+                    !(given.open.contains(id) || closed_since.contains(id))
+                        || record
+                            .get(id)
+                            .is_none_or(|held| held.state != council::State::Closed)
                 });
             }
         }
@@ -552,10 +564,10 @@ impl Driver<'_, '_> {
             };
             self.write(&shadow.run, &asked)?;
         }
-        let sent = self
-            .ctx
-            .worker()?
-            .start_council(workspace, kept.start.clone());
+        let sent = self.ctx.worker()?.start_council(
+            workspace,
+            self.ctx.council_start_for(kept.machine, kept.start.clone()),
+        );
         match sent {
             Ok(()) => {
                 kept.sent = Some(Sent {
@@ -814,6 +826,34 @@ impl Driver<'_, '_> {
         self.archive(shadow)
     }
 
+    fn given(
+        &self,
+        shadow: &Shadow,
+        events: &[RunEvent],
+        kept: Option<&Kept>,
+        pr: u64,
+    ) -> Result<Option<Given>, RunError> {
+        if let Some(kept) = kept {
+            return Ok(Some(Given {
+                base: kept.start.base.clone(),
+                open: open_in(&kept.start),
+                closed: kept.start.closed.clone(),
+            }));
+        }
+        let Some(put) = put(events, shadow.k) else {
+            return Ok(None);
+        };
+        let history = self
+            .ctx
+            .ledger
+            .council_history(self.ctx.repo(), shadow.run.issue())?;
+        Ok(Some(Given {
+            base: put.base,
+            open: put.given,
+            closed: council::closed_when_shadow_asked(&history, &shadow.run, pr, shadow.k),
+        }))
+    }
+
     fn complete(
         &self,
         shadow: &Shadow,
@@ -823,13 +863,13 @@ impl Driver<'_, '_> {
     ) -> Result<(), RunError> {
         let ctx = self.ctx;
         let seen = read_progress(events);
-        let Some((seats, verdicts)) = ctx.council_said(done.seats)? else {
+        let Some(said) = ctx.council_said(done.seats)? else {
             return self.incomplete(shadow, &seen, SEAT_SILENT);
         };
         let pr = self.pull_request(&seen)?;
         let tip = self.tip(&seen)?;
         let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
-        let given = given(kept, events, shadow.k);
+        let given = self.given(shadow, events, kept, pr)?;
         let steps = council::complete(
             &record,
             &council::Completed {
@@ -838,8 +878,13 @@ impl Driver<'_, '_> {
                 base: given
                     .as_ref()
                     .map_or_else(String::new, |given| given.base.clone()),
+                given_closed: given
+                    .as_ref()
+                    .map_or_else(|| record.closed(), |given| given.closed.clone()),
+                next_free: done.next_free,
                 passed_in_turn_one: done.clean_pass,
-                seats: verdicts,
+                turn_one: said.turn_one,
+                seats: said.verdicts,
             },
         );
         let after = record.after(&steps);
@@ -847,7 +892,7 @@ impl Driver<'_, '_> {
             let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
-                seats: verdicts_given(&seats),
+                seats: verdicts_given(&said.seats),
                 diff_facts: done
                     .diff_facts
                     .and_then(|facts| foundry_proto::hex::decode(&facts)),
@@ -864,12 +909,13 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
-            Ok(council::shadow_text(&facts, &seats, &held, hide))
+            Ok(council::shadow_text(&facts, &said.seats, &held, hide))
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {
-                let newer = saved(events, |review| review > shadow.k);
-                within(steps, &given, newer, &record)
+                let newer = saved(events, |review| review > shadow.k)
+                    .then(|| closed_after(events, shadow.k));
+                within(steps, &given, newer.as_deref(), &record)
             }
             _ => Vec::new(),
         };

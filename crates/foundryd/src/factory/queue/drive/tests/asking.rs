@@ -1,3 +1,4 @@
+use super::direct::that_wait;
 use super::*;
 use crate::factory::github::fake::FakeMerge;
 use crate::factory::github::read::{IssueSnapshot, SnapshotIssue};
@@ -73,7 +74,7 @@ fn one_with_a_round_waiting_costs_github_nothing() {
 
 #[test]
 fn an_issue_the_pass_already_read_as_open_is_not_asked_for_again() {
-    let mut queue = Queue::with(&[12]);
+    let mut queue = that_wait(&[12]);
     queue.rig.snapshot = Some(Arc::new(IssueSnapshot {
         read_at: std::time::Duration::ZERO,
         label_writes: 0,
@@ -81,6 +82,6 @@ fn an_issue_the_pass_already_read_as_open_is_not_asked_for_again() {
         cut: false,
     }));
     let board = queue.pass();
-    assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
+    assert_eq!(queue.card(&board, 12).state, RunQueueState::Waiting);
     assert_eq!(queue.calls(Op::Issue), Vec::<String>::new());
 }

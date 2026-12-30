@@ -1,6 +1,6 @@
-# 177. A merge queue on Automatic asks nobody
+# 181. A merge queue on Automatic asks nobody
 
-Status: accepted, 2026-12-30. Amends [ADR 0165](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md) and [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md).
+Status: accepted, 2026-12-30. Amends [ADR 0165](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md), [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md) and [ADR 0177](0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md), which kept the four holds that wait for a person.
 
 ## Context
 
@@ -18,7 +18,7 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 - Under `press`, the one hold is that nobody has pressed for this head. A press is for a head, not for a list of reasons, so nothing written after it takes it back. A new head needs a new press.
 - A project with `review: off` still waits for a press under `auto`, because nothing scored its diff.
 - An instructor still stops a pull request by writing. A comment read while the run is at `factory:pr-open` starts a feedback round, and the pull request is out of the queue until the round's head has passed. The label `queue:out` and a review that requests changes stop it too, and both are read again for the send.
-- The holds the queue records itself stay: sent back twice, nothing to merge, a refused build or merge, a lost answer, no landing tree, and a landing with another tree.
+- The two holds the queue records itself stay: a merge GitHub refused, and a merge whose answer was lost.
 - `autonomy: merge` is unchanged. ADR 0148's rule on an instructor's words, the protected paths of council.md CN10 and the read of rulings hold there as before.
 
 ## Consequences
@@ -28,7 +28,7 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 - A comment that was read is not lost when a later read fails. It is recorded as owed a round before anything else that can fail, and keeps the pull request out until its round is decided or a read finds nothing. Every conflict round reads the comments first, whether or not a read is due, carries what it finds, and does not start while that read fails, so no round settles a comment it does not hold. When the read or the start of a conflict round fails, it is tried again after one minute, then after twice as long each time, and never later than the next read of the comments is due. Feedback a round left out because it did not fit one message keeps the pull request out in the same way.
 - A comment on the pull request, or a review that only comments, written before the gate passed starts no round, and one written after it does. The feedback step reads the pull request from the gate's pass on, and the issue from the report. The pass that counts is the last one before the run reached `pr-open`: a new commit or an arbiter's ruling gates the pull request again, and a comment from before that starts no round. On a run gated in CI (`gate_in_ci`) the gate passes only once the required checks are green, and the review can run before that, so a comment made while the review runs may come before the pass. On a run gated on a machine the gate passes before the review starts, and it does not wait for the required checks. This is intended: what was written before the head was gated does not hold it.
 - A Director's `wrong` ruling can merge with nobody having read it.
-- The queue makes fewer calls to GitHub on each pass: no timeline, no comments with their edits, and no comparison for the protected paths.
+- The queue makes fewer calls to GitHub on each pass: no timeline, no comments with their edits, and no list of the files a pull request changes for the protected paths.
 
 ## Code
 

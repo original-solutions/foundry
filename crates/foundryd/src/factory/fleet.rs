@@ -2421,6 +2421,7 @@ mod tests {
                 title: "the title".into(),
                 pull_request_body: "the pr body".into(),
                 findings: Vec::new(),
+                closed: Vec::new(),
                 next_free: 1,
                 seats: CouncilLens::ALL
                     .into_iter()

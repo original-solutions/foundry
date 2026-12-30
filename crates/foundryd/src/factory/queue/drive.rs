@@ -1,30 +1,21 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{
-    MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord, QueueStop, QueueStopWhy,
-};
+use foundry_proto::factory::{MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::SharedSettings;
 
-use self::merge::Front;
 use super::board::{self, Board};
-use super::candidate::{self, Asked as Building};
+use super::candidate;
 use super::entry::{self, Answer, Asked, Facts, Mode, Press, Project};
 use super::history::Past;
-use super::landed::{self, Landed};
-use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
-use super::rules::{
-    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, MINUTE_MS, Notice, Pauses, Place, Snapshot,
-    StepOut, Stop, Stopped, Tip,
-};
-use crate::factory::github::read::CommitShape;
+use super::members::{self, FactsOf, Gathered, KeptFacts, Member};
+use super::rules::{self, BETWEEN_ASKS_MS, Pauses, Snapshot};
+use crate::factory::github::read::Mergeable;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
 use crate::factory::ledger::events::CauseStep;
-use crate::factory::ledger::steps::{
-    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
-};
+use crate::factory::ledger::steps::{QueueHeldKind, QueueJoinedBy, QueueSentBack, Step};
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
 
@@ -85,13 +76,6 @@ struct Driver<'a, 'b> {
     unanswered: Cell<bool>,
 }
 
-enum Landing {
-    Known(Option<rules::Merged>),
-    NotAllRead,
-}
-
-type Checks = BTreeMap<u64, Vec<RefCheck>>;
-
 impl Driver<'_, '_> {
     fn close(&self) -> Result<(), RunError> {
         self.ctx.held()?;
@@ -135,7 +119,11 @@ impl Driver<'_, '_> {
             queue.judge_under(self.ctx.ledger.generation());
         }
         let records = self.ctx.ledger.queue_records();
-        let record = match records.adopt(self.ctx.project.id) {
+        let project = self.ctx.project.id;
+        let record = match records
+            .take_try_again(project)
+            .and_then(|_| records.adopt(project))
+        {
             Ok(record) => record,
             Err(error) => {
                 board.line = Some(board::says(NOT_FINISHED));
@@ -144,23 +132,12 @@ impl Driver<'_, '_> {
         };
         let done = self.turn(mode, board, record.as_ref());
         if let Err(error) = &done {
-            board.line = Some(self.stands(record.as_ref(), error));
-        }
-        done
-    }
-
-    fn stands(&self, record: Option<&QueueRecord>, error: &RunError) -> QueueLine {
-        self.stop_kept(record).unwrap_or_else(|| {
-            board::says(match error {
+            board.line = Some(board::says(match error {
                 RunError::Tracker(_) => NOT_ANSWERED,
                 _ => NOT_FINISHED,
-            })
-        })
-    }
-
-    fn stop_kept(&self, record: Option<&QueueRecord>) -> Option<QueueLine> {
-        let stopped = still_stopped(record).next()?;
-        board::line(&[stopped], &self.branch())
+            }));
+        }
+        done
     }
 
     fn turn(
@@ -186,9 +163,7 @@ impl Driver<'_, '_> {
         let record = kept.as_ref();
         self.show(board, &gathered.members, record);
         if !finished.answered {
-            board.line = self
-                .stop_kept(record)
-                .or_else(|| Some(board::says(NOT_ANSWERED)));
+            board.line = Some(board::says(NOT_ANSWERED));
             return Ok(());
         }
         if let Some(why) = self.behind(self.shared)? {
@@ -203,23 +178,17 @@ impl Driver<'_, '_> {
         let project = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {
             Ok(project) => {
                 self.settled("project", Ok(()))?;
-                self.ctx.reads().queue.branch = Some(project.branch.clone());
                 project
             }
             Err(stopped) => {
-                let kept = stopped.fault.as_ref().and_then(|_| self.stop_kept(record));
                 let told = stopped.fault.map_or(Ok(()), |fault| Err(fault.into()));
                 self.settled("project", told)?;
                 self.project_stopped(&gathered.members, &stopped.why);
                 self.show(board, &gathered.members, record);
-                board.line = kept.or_else(|| Some(board::says(stopped.why)));
+                board.line = Some(board::says(stopped.why));
                 return Ok(());
             }
         };
-        let commit = self
-            .ctx
-            .tracker()?
-            .branch_tip(self.ctx.repo(), &project.branch)?;
         for member in &mut gathered.members {
             if member.past.merged.is_some() {
                 continue;
@@ -233,7 +202,7 @@ impl Driver<'_, '_> {
         }
         let record = kept.as_ref();
         self.show(board, &gathered.members, record);
-        let line = self.work(&project, commit, record, &mut gathered);
+        let line = self.work(&project, record, &mut gathered);
         self.show(board, &gathered.members, record);
         board.line = line?;
         if ordering {
@@ -270,44 +239,20 @@ impl Driver<'_, '_> {
     }
 
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
-        let pulls = members::pulls(self.ctx, members, record, &Checks::new());
-        let capped = members
-            .iter()
-            .filter(|member| {
-                let press = member
-                    .head
-                    .as_deref()
-                    .and_then(|head| pressed(record, member, head));
-                board::sent_back_twice_unwaived(member, press.map_or(&[], |press| &press.waives))
-            })
-            .map(|member| member.run.clone())
-            .collect();
-        let shown = {
-            let queue = &mut self.ctx.reads().queue;
-            queue.capped = capped;
-            queue.shown.clone()
-        };
-        let branch = self.branch();
+        let shown = self.ctx.reads().queue.shown.clone();
         board.runs = board::runs(
             members,
-            pulls,
+            members::pulls(members, record),
             record,
             self.ctx.ledger.now_ms(),
             &shown,
-            &branch,
         );
     }
 
-    fn branch(&self) -> String {
-        let branch = self.ctx.reads().queue.branch.clone();
-        branch.unwrap_or_else(|| "the default branch".to_owned())
-    }
-
     fn project_stopped(&self, members: &[Member], why: &str) {
-        let branch = self.branch();
         for member in members.iter().filter(|member| !member.joined()) {
             if let Some(head) = &member.head
-                && board::standing(member, head, &branch).is_empty()
+                && board::standing(member, head).is_none()
             {
                 self.ctx
                     .reads()
@@ -328,9 +273,7 @@ impl Driver<'_, '_> {
             return Ok(());
         };
         let why = candidate::said(self.ctx, why);
-        self.write(member, &Step::QueueLeft { head, why })?;
-        self.ctx.reads().queue.failing.remove(&member.pull);
-        Ok(())
+        self.write(member, &Step::QueueLeft { head, why })
     }
 
     fn shows(&self, member: &Member, card: foundry_proto::factory::RunQueue) {
@@ -381,7 +324,7 @@ impl Driver<'_, '_> {
         });
         let answers = |facts: &Facts| {
             let answer = entry::judge(facts, mode, press.as_ref());
-            self.with_put_aside(member, &head, &project.branch, press.as_ref(), answer)
+            self.with_put_aside(member, &head, press.as_ref(), answer)
         };
         let (mut facts, kept) = self.facts(project, member, &head, reading)?;
         let mut answer = answers(&facts);
@@ -448,7 +391,7 @@ impl Driver<'_, '_> {
             issue_updated: snapped.map(|issue| issue.updated_at.clone()),
         };
         let now_ms = self.ctx.ledger.now_ms();
-        if reading == Reading::MayKeep && !member.windowed() {
+        if reading == Reading::MayKeep {
             let reads = self.ctx.reads();
             let kept = reads.queue.facts.get(&member.run).filter(|kept| {
                 kept.of == of && now_ms.saturating_sub(kept.read_ms) < BETWEEN_ASKS_MS
@@ -488,12 +431,11 @@ impl Driver<'_, '_> {
         &self,
         member: &Member,
         head: &str,
-        branch: &str,
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let mut asides: Vec<entry::Hold> = board::standing(member, head, branch)
-            .iter()
+        let mut asides: Vec<entry::Hold> = board::standing(member, head)
+            .into_iter()
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
             .map(board::hold)
             .map(|aside| entry::Hold {
@@ -515,105 +457,98 @@ impl Driver<'_, '_> {
     fn work(
         &self,
         project: &Project,
-        commit: String,
         record: Option<&QueueRecord>,
         gathered: &mut Gathered,
     ) -> Result<Option<QueueLine>, RunError> {
-        let on_tip = self.checks_on(&commit, &project.branch, &project.checks)?;
-        let (checks, unread) = self.answers(project, &mut gathered.members)?;
-        let records = self.ctx.ledger.queue_records();
         self.ctx.held()?;
-        self.read_what_landed(&commit, gathered)?;
-        let behind = self.behind_a_stop(&commit, record)?;
-        let here = |pull: u64| gathered.members.iter().any(|member| member.pull == pull);
-        let stops = records
-            .stops(self.ctx.project.id, |stop| {
-                stop.tip == commit
-                    || behind.contains(&stop.tip)
-                    || matches!(stop.why, QueueStopWhy::OtherContent { pull, .. }
-                        if !stop.tried_again || here(pull))
-            })
-            .map_err(refused)?;
-        let merged = match self.merged(&commit, gathered)? {
-            Landing::Known(merged) => merged,
-            Landing::NotAllRead => {
-                let kept = self.stop_kept(record);
-                return Ok(kept.or_else(|| Some(board::says(NOT_ANSWERED))));
+        for member in &mut gathered.members {
+            if let Some(head) = member.now.lost.clone() {
+                let held = Step::QueueHeld {
+                    head,
+                    k: member.past.next(),
+                    kind: QueueHeldKind::AnswerLost,
+                    words: board::ANSWER_LOST.to_owned(),
+                };
+                self.write(member, &held)?;
             }
-        };
-        let mut pulls = members::pulls(self.ctx, &gathered.members, record, &checks);
-        pulls
-            .retain(|pull| !(matches!(pull.place, Place::Out(_)) && unread.contains(&pull.number)));
-        let decision = rules::decide(&Snapshot {
+        }
+        let line = rules::line(&Snapshot {
             now_ms: self.ctx.ledger.now_ms(),
-            checks_minutes: project.config.limits.checks_minutes,
-            required: project.checks.clone(),
-            merged,
-            pulls,
+            pulls: members::pulls(&gathered.members, record),
             order: record.map(|record| members::named(&gathered.members, &record.order)),
-            stops: stops.into_iter().filter_map(stop_held).collect(),
-            pauses: Pauses::default(),
-            tip: Tip {
-                seen_ms: members::first_seen(self.ctx, &commit),
-                checks: on_tip.iter().map(members::state_of).collect(),
-                commit: commit.clone(),
-            },
         });
-        let mut notices = decision.notices;
-        let (last, first): (Vec<Action>, Vec<Action>) =
-            decision.actions.into_iter().partition(merges);
-        for action in first.into_iter().chain(last) {
-            if let Action::Stop(stop) = action {
-                self.ctx.held()?;
-                records
-                    .stop(
-                        self.ctx.project.id,
-                        QueueStop {
-                            why: stop_kept(&stop),
-                            tip: commit.clone(),
-                            tried_again: false,
-                        },
-                    )
-                    .map_err(refused)?;
-                notices.push(Notice::Stopped(stop));
-                continue;
-            }
-            let Some(pull) = pull_of(&action) else {
-                continue;
-            };
+        for pull in line {
             let Some(member) = gathered
                 .members
                 .iter_mut()
-                .find(|member| member.pull == pull && member.joined())
+                .find(|member| member.pull == pull && member.past.merged.is_none())
             else {
                 continue;
             };
-            let about = if merges(&action) && member.windowed() {
-                merge::about(pull)
-            } else {
-                format!("#{pull}")
-            };
-            let acted = self.asked(self.act(project, member, action, &checks, &commit));
-            if acted.is_ok() {
-                self.settled(&merge::about(pull), Ok(()))?;
-            }
-            self.settled(&about, acted)?;
+            let taken = self.asked(self.take(project, member));
+            self.settled(&merge::about(pull), taken)?;
             member.read_again(self.ctx, self.ctx.config)?;
             if member.now.sending.is_some() {
                 break;
             }
-            if member.past.merged.is_some() {
-                let read = self.asked(self.read_what_landed(&commit, gathered));
-                self.settled(&format!("#{pull} landed"), read)?;
-                notices.retain(|notice| !matches!(notice, Notice::TipRed { .. }));
-                notices.extend(still_stopped(records.read(self.ctx.project.id)?.as_ref()));
-            }
         }
-        self.forget(&commit, &gathered.members);
-        notices.extend(self.untested_behind(project, &commit)?);
-        let line = board::line(&notices, &project.branch);
-        let waits = !unread.is_empty() || self.unanswered.get();
-        Ok(line.or_else(|| waits.then(|| board::says(NOT_ANSWERED))))
+        let mut red = Vec::new();
+        let read = self.asked(self.tip(project, &gathered.members, &mut red));
+        self.settled("the tip", read)?;
+        if !red.is_empty() {
+            return Ok(Some(board::red(&red, &project.branch)));
+        }
+        Ok(self.unanswered.get().then(|| board::says(NOT_ANSWERED)))
+    }
+
+    fn take(&self, project: &Project, member: &mut Member) -> Result<(), RunError> {
+        let Some(head) = member.joined_under().map(str::to_owned) else {
+            return Ok(());
+        };
+        let pull = self
+            .ctx
+            .tracker()?
+            .pull_to_merge(self.ctx.repo(), member.pull)?;
+        match pull.mergeable {
+            Mergeable::Unknown => Ok(()),
+            Mergeable::Mergeable => self.merge(project, member, &head),
+            Mergeable::Conflicting if pull.head_sha == head => {
+                if !self.still_stands(project, member, &head)? {
+                    return Ok(());
+                }
+                let why = QueueSentBack::Conflict;
+                let sent_back = Step::QueueSentBack {
+                    head: head.clone(),
+                    why,
+                };
+                self.write(member, &sent_back)?;
+                self.ask_a_round(member)?;
+                self.shows(member, board::out(&head, entry::ROUND_WAITING));
+                Ok(())
+            }
+            Mergeable::Conflicting => Ok(()),
+        }
+    }
+
+    fn tip(
+        &self,
+        project: &Project,
+        members: &[Member],
+        red: &mut Vec<String>,
+    ) -> Result<(), RunError> {
+        let tip = self
+            .ctx
+            .tracker()?
+            .branch_tip(self.ctx.repo(), &project.branch)?;
+        self.forget(&tip, members);
+        let checks = self.checks_on(&tip, &project.branch, &project.checks)?;
+        red.extend(
+            checks
+                .into_iter()
+                .filter(|check| check.state == RefCheckState::Failed)
+                .map(|check| check.name),
+        );
+        Ok(())
     }
 
     fn asked(&self, done: Result<(), RunError>) -> Result<(), RunError> {
@@ -621,166 +556,6 @@ impl Driver<'_, '_> {
             self.unanswered.set(true);
         }
         done
-    }
-
-    fn act(
-        &self,
-        project: &Project,
-        member: &mut Member,
-        action: Action,
-        checks: &Checks,
-        tip: &str,
-    ) -> Result<(), RunError> {
-        let run = member.run.clone();
-        let write = |step: &Step| candidate::write(self.ctx, &run, step);
-        match action {
-            Action::Build {
-                entered,
-                head,
-                build,
-                on,
-                failed,
-                misses,
-                ..
-            } => self.build(
-                member,
-                Building {
-                    entered,
-                    head: &head,
-                    k: build,
-                    on: &on,
-                    tip,
-                    failed,
-                    misses,
-                },
-            ),
-            Action::AskLanding {
-                head,
-                build,
-                tip,
-                waited_ms,
-                ..
-            } => {
-                let front = Front {
-                    head: &head,
-                    k: build,
-                    tip: &tip,
-                    waited_ms,
-                };
-                if !member.windowed() {
-                    return self.ask_landing(project, member, &front);
-                }
-                self.merge(project, member, &front)
-            }
-            Action::StepOut { why, .. } => write(&Step::QueueSteppedOut {
-                head: member.joined_under().unwrap_or_default().to_owned(),
-                k: member.at(),
-                why: match why {
-                    StepOut::Failed { checks } => QueueSteppedOut::Failed { checks },
-                    StepOut::Beside { pull } => QueueSteppedOut::Beside { pull },
-                    StepOut::TipRed { checks } => QueueSteppedOut::TipRed { checks },
-                    StepOut::Unanswered { .. } => QueueSteppedOut::Unanswered,
-                },
-            }),
-            Action::SendBack { head, why, .. } => {
-                let why = match why {
-                    Fault::Conflict => QueueSentBack::Conflict,
-                    Fault::Checks(names) => QueueSentBack::Checks {
-                        run: checks
-                            .get(&member.pull)
-                            .and_then(|checks| failing_run(checks, &names)),
-                        names: names.join(", "),
-                    },
-                };
-                write(&Step::QueueSentBack {
-                    head: head.clone(),
-                    why,
-                })?;
-                self.ask_a_round(member)?;
-                self.shows(member, board::out(&head, entry::ROUND_WAITING));
-                Ok(())
-            }
-            Action::Hold { head, why, .. } => {
-                let (kind, words) = board::held(&why, &project.branch);
-                write(&Step::QueueHeld {
-                    head,
-                    k: member.at(),
-                    kind,
-                    words,
-                })
-            }
-            Action::Merge {
-                head, build, tip, ..
-            } => {
-                let front = Front {
-                    head: &head,
-                    k: build,
-                    tip: &tip,
-                    waited_ms: 0,
-                };
-                self.merge(project, member, &front)
-            }
-            Action::Stop(_) => Ok(()),
-        }
-    }
-
-    fn build(&self, member: &Member, asked: Building<'_>) -> Result<(), RunError> {
-        let (head, k) = (asked.head.to_owned(), asked.k);
-        let now_ms = self.ctx.ledger.now_ms();
-        let failing = self
-            .ctx
-            .reads()
-            .queue
-            .failing
-            .get(&member.pull)
-            .filter(|failing| failing.head == head)
-            .cloned();
-        if let Some(failing) = &failing
-            && failing.times > 1
-            && now_ms.saturating_sub(failing.last_ms) < BETWEEN_ASKS_MS
-        {
-            self.unanswered.set(true);
-            return Ok(());
-        }
-        let error = match candidate::build(self.ctx, member, asked) {
-            Ok(()) => {
-                self.ctx.reads().queue.failing.remove(&member.pull);
-                return Ok(());
-            }
-            Err(error @ RunError::LeaseLost(_)) => return Err(error),
-            Err(error) => error,
-        };
-        let failing = Failing {
-            waited_ms: failing.as_ref().map_or(0, |failing| {
-                let since = now_ms.saturating_sub(failing.last_ms);
-                failing.waited_ms + since.min(BETWEEN_ASKS_MS)
-            }),
-            last_ms: now_ms,
-            times: failing.as_ref().map_or(1, |failing| failing.times + 1),
-            head: head.clone(),
-        };
-        if failing.waited_ms >= LANDING_MS || member.unanswered() {
-            candidate::write(
-                self.ctx,
-                &member.run,
-                &Step::QueueSteppedOut {
-                    head,
-                    k,
-                    why: QueueSteppedOut::Unanswered,
-                },
-            )?;
-            self.ctx.reads().queue.failing.remove(&member.pull);
-            self.unanswered.set(true);
-            tracing::warn!(
-                project = %self.ctx.project.id,
-                pull = member.pull,
-                "factory: a build with no answer steps aside in the merge queue: {}",
-                self.ctx.hide(&error.to_string())
-            );
-            return Ok(());
-        }
-        self.ctx.reads().queue.failing.insert(member.pull, failing);
-        Err(error)
     }
 
     fn checks_on(
@@ -814,202 +589,15 @@ impl Driver<'_, '_> {
         Ok(checks)
     }
 
-    fn checks_on_the_head(&self, head: &str, names: &[String]) -> Result<Vec<RefCheck>, RunError> {
-        let checks = self
-            .ctx
-            .tracker()?
-            .actions_checks(self.ctx.repo(), head, names)?;
-        Ok(checks.into_iter().map(RefCheck::from).collect())
-    }
-
-    fn answers(
-        &self,
-        project: &Project,
-        members: &mut [Member],
-    ) -> Result<(Checks, BTreeSet<u64>), RunError> {
-        let mut every = Checks::new();
-        let mut unread = BTreeSet::new();
-        for member in members {
-            let Some((k, _, content)) = member.made() else {
-                continue;
-            };
-            let commit = content.commit.clone();
-            let branch = candidate::branch(member.pull, k);
-            let read = if member.joined_under() == Some(commit.as_str()) {
-                self.checks_on_the_head(&commit, &project.checks)
-            } else {
-                self.checks_on(&commit, &branch, &project.checks)
-            };
-            let about = format!("#{} checks", member.pull);
-            match read {
-                Ok(checks) => {
-                    self.settled(&about, Ok(()))?;
-                    let written = self.write_result(project, member, k, &commit, &checks);
-                    self.settled(&format!("#{} result", member.pull), written)?;
-                    every.insert(member.pull, checks);
-                }
-                Err(error) => {
-                    self.settled(&about, Err(error))?;
-                    unread.insert(member.pull);
-                    every.insert(
-                        member.pull,
-                        project.checks.iter().map(|name| not_read(name)).collect(),
-                    );
-                }
-            }
-        }
-        Ok((every, unread))
-    }
-
-    fn write_result(
-        &self,
-        project: &Project,
-        member: &mut Member,
-        k: u32,
-        commit: &str,
-        checks: &[RefCheck],
-    ) -> Result<(), RunError> {
-        let overdue = self
-            .ctx
-            .ledger
-            .now_ms()
-            .saturating_sub(members::built_ms(self.ctx, member, commit))
-            >= project
-                .config
-                .limits
-                .checks_minutes
-                .saturating_mul(MINUTE_MS);
-        let result = match result_of(checks, overdue) {
-            Some(QueueResult::Passed) if member.past.passed.contains(&k) => return Ok(()),
-            Some(QueueResult::Passed) => QueueResult::Passed,
-            Some(result) if !member.now.answered.contains(&k) => result,
-            _ => return Ok(()),
-        };
-        let head = member.joined_under().unwrap_or_default().to_owned();
-        self.write(member, &Step::QueueResult { head, k, result })
-    }
-
-    fn merged(&self, tip: &str, gathered: &Gathered) -> Result<Landing, RunError> {
-        let pasts = gathered.pasts();
-        if pasts.iter().all(|(_, past)| past.passed.is_empty()) {
-            return Ok(Landing::Known(None));
-        }
-        let shape = self.shape(tip)?;
-        let mut found = members::merged(&pasts, tip, &shape, None);
-        if found.is_none() {
-            found = match landed::as_the_tip(self.ctx, gathered, &pasts, tip)? {
-                Landed::By(pull, head) => members::merged(&pasts, tip, &shape, Some(&(pull, head))),
-                Landed::Nobody => None,
-                Landed::NotAllRead => return Ok(Landing::NotAllRead),
-            };
-        }
-        let merged = found
-            .map(|merged| self.as_built(&pasts, merged))
-            .transpose()?;
-        Ok(Landing::Known(merged))
-    }
-
-    fn as_built(
-        &self,
-        pasts: &[(u64, &Past)],
-        mut merged: rules::Merged,
-    ) -> Result<rules::Merged, RunError> {
-        if merged.onto != merged.parent
-            && let Some(tree) = members::tree_of(pasts, &merged.onto)
-            && self.shape(&merged.parent)?.tree == tree
-        {
-            merged.onto.clone_from(&merged.parent);
-        }
-        Ok(merged)
-    }
-
-    fn behind_a_stop(
-        &self,
-        tip: &str,
-        record: Option<&QueueRecord>,
-    ) -> Result<Vec<String>, RunError> {
-        let left = record.is_some_and(|record| {
-            record.stops.iter().any(|stop| {
-                stop.tip != tip && matches!(stop.why, QueueStopWhy::OtherContent { .. })
-            })
-        });
-        if left {
-            return Ok(self.shape(tip)?.parents);
-        }
-        Ok(Vec::new())
-    }
-
-    fn shape(&self, commit: &str) -> Result<CommitShape, RunError> {
-        let kept = self.ctx.reads().queue.shapes.get(commit).cloned();
-        if let Some(kept) = kept {
-            return Ok(kept);
-        }
-        let shape = self.ctx.tracker()?.commit_shape(self.ctx.repo(), commit)?;
-        self.ctx
-            .reads()
-            .queue
-            .shapes
-            .insert(commit.to_owned(), shape.clone());
-        Ok(shape)
-    }
-
     fn forget(&self, tip: &str, members: &[Member]) {
-        let mut commits = BTreeSet::from([tip.to_owned()]);
-        let mut built = BTreeSet::new();
-        for member in members {
-            if member.unanswered() {
-                commits.insert(member.aside_key());
-            }
-            if let Some((k, _, content)) = member.made() {
-                commits.insert(content.commit.clone());
-                built.insert((member.pull, k));
-            }
-        }
-        let mut reads = self.ctx.reads();
-        let queue = &mut reads.queue;
-        let parents = queue.shapes.get(tip).map(|shape| shape.parents.clone());
-        commits.extend(parents.into_iter().flatten());
-        let sent = members.iter().filter_map(|member| {
-            let (_, sha) = member.past.merged.as_ref()?;
-            Some(sha.clone())
-        });
-        commits.extend(sent);
-        commits.extend(queue.untested.iter().map(|(_, sha)| sha.clone()));
-        queue.verified.retain(|sha| commits.contains(sha));
-        queue.seen.retain(|commit, _| commits.contains(commit));
-        queue.shapes.retain(|commit, _| commits.contains(commit));
-        queue.passed.retain(|commit, _| commits.contains(commit));
-        queue.landings.retain(|key, landing| {
-            built.contains(key)
-                || landing.tip == tip
-                    && members
-                        .iter()
-                        .any(|member| member.asked_under(key.0, key.1))
-        });
-        queue
-            .failing
-            .retain(|pull, _| members.iter().any(|member| member.pull == *pull));
-        queue
-            .facts
-            .retain(|run, _| members.iter().any(|member| member.run == *run));
-        queue
-            .shown
-            .retain(|run, _| members.iter().any(|member| member.run == *run));
+        let here: BTreeSet<_> = members.iter().map(|member| &member.run).collect();
+        let queue = &mut self.ctx.reads().queue;
+        queue.passed.retain(|commit, _| commit == tip);
+        queue.facts.retain(|run, _| here.contains(run));
+        queue.shown.retain(|run, _| here.contains(run));
     }
 
     fn clean(&self, gathered: &mut Gathered) -> Result<bool, RunError> {
-        let window: BTreeSet<(u64, u32)> = gathered
-            .members
-            .iter()
-            .filter(|member| member.windowed())
-            .map(|member| (member.pull, member.at()))
-            .collect();
-        let bases: BTreeSet<String> = gathered
-            .members
-            .iter()
-            .filter(|member| member.windowed())
-            .filter_map(|member| Some(member.now.candidate.as_ref()?.on.clone()))
-            .collect();
         let left = |pull: u64, past: &Past| -> Vec<(u32, String)> {
             let cleared = self
                 .ctx
@@ -1020,13 +608,7 @@ impl Driver<'_, '_> {
                 .cloned()
                 .unwrap_or_default();
             past.left_over()
-                .filter(|(k, _)| !cleared.contains(k) && !window.contains(&(pull, *k)))
-                .filter(|(k, _)| {
-                    !past
-                        .made
-                        .iter()
-                        .any(|made| made.k == *k && bases.contains(&made.content.commit))
-                })
+                .filter(|(k, _)| !cleared.contains(k))
                 .map(|(k, head)| (k, head.to_owned()))
                 .collect()
         };
@@ -1113,10 +695,6 @@ impl Driver<'_, '_> {
     }
 }
 
-fn merges(action: &Action) -> bool {
-    matches!(action, Action::Merge { .. } | Action::AskLanding { .. })
-}
-
 fn passing(fault: &TrackerError) -> bool {
     !matches!(
         fault,
@@ -1131,68 +709,6 @@ fn refused(error: QueueError) -> RunError {
     }
 }
 
-fn not_read(name: &str) -> RefCheck {
-    RefCheck {
-        name: name.to_owned(),
-        state: RefCheckState::Pending,
-        conclusion: String::new(),
-        run: None,
-    }
-}
-
-fn result_of(checks: &[RefCheck], overdue: bool) -> Option<QueueResult> {
-    let named = |wanted: &dyn Fn(&RefCheck) -> bool| {
-        let names: Vec<&str> = checks
-            .iter()
-            .filter(|check| wanted(check))
-            .map(|check| check.name.as_str())
-            .collect();
-        (!names.is_empty()).then(|| names.join(", "))
-    };
-    if checks
-        .iter()
-        .all(|check| check.state == RefCheckState::Passed)
-    {
-        return Some(QueueResult::Passed);
-    }
-    if let Some(checks) = named(&|check| check.state == RefCheckState::Failed) {
-        return Some(QueueResult::Failed { checks });
-    }
-    named(&|check| match check.state {
-        RefCheckState::Interrupted | RefCheckState::Missing => true,
-        RefCheckState::NoRun => overdue,
-        _ => false,
-    })
-    .map(|what| QueueResult::NoResult { what })
-}
-
-fn failing_run(checks: &[RefCheck], names: &[String]) -> Option<String> {
-    checks
-        .iter()
-        .filter(|check| check.state == RefCheckState::Failed && names.contains(&check.name))
-        .find_map(|check| check.run.clone())
-}
-
-fn pull_of(action: &Action) -> Option<u64> {
-    match action {
-        Action::Build { pull, .. }
-        | Action::AskLanding { pull, .. }
-        | Action::StepOut { pull, .. }
-        | Action::SendBack { pull, .. }
-        | Action::Hold { pull, .. }
-        | Action::Merge { pull, .. } => Some(*pull),
-        Action::Stop(_) => None,
-    }
-}
-
-fn stop_kept(stop: &Stop) -> QueueStopWhy {
-    match stop.clone() {
-        Stop::Check { check, candidates } => QueueStopWhy::Check { check, candidates },
-        Stop::TipCheck { check, candidates } => QueueStopWhy::TipCheck { check, candidates },
-        Stop::OtherContent { pull, commit } => QueueStopWhy::OtherContent { pull, commit },
-    }
-}
-
 fn pressed<'a>(
     record: Option<&'a QueueRecord>,
     member: &Member,
@@ -1202,27 +718,4 @@ fn pressed<'a>(
         .presses
         .iter()
         .find(|press| press.run == member.run && press.head == head)
-}
-
-fn still_stopped(record: Option<&QueueRecord>) -> impl Iterator<Item = Notice> + '_ {
-    record
-        .into_iter()
-        .flat_map(|record| record.stops.iter().cloned())
-        .filter(|stop| !stop.tried_again)
-        .filter_map(stop_held)
-        .map(|stopped| Notice::Stopped(stopped.why))
-}
-
-fn stop_held(stop: QueueStop) -> Option<Stopped> {
-    let why = match stop.why {
-        QueueStopWhy::Check { check, candidates } => Stop::Check { check, candidates },
-        QueueStopWhy::TipCheck { check, candidates } => Stop::TipCheck { check, candidates },
-        QueueStopWhy::OtherContent { pull, commit } => Stop::OtherContent { pull, commit },
-        QueueStopWhy::Unknown => return None,
-    };
-    Some(Stopped {
-        why,
-        tip: stop.tip,
-        tried_again: stop.tried_again,
-    })
 }

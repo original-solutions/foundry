@@ -342,6 +342,8 @@ pub struct CouncilReviewStart {
     pub title: String,
     pub pull_request_body: String,
     pub findings: Vec<CouncilFindingHeld>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     pub next_free: u64,
     pub seats: Vec<CouncilSeatStart>,
 }
@@ -6362,6 +6364,7 @@ mod tests {
                     text: "the cap".to_owned(),
                     state: CouncilFindingState::Open,
                 }],
+                closed: Vec::new(),
                 next_free: 3,
                 seats: CouncilLens::ALL
                     .into_iter()
@@ -6408,6 +6411,27 @@ mod tests {
             assert_eq!(read, start());
             let extra = written.replacen('{', r#"{"token":"x","#, 1);
             assert!(serde_json::from_str::<CouncilReviewStart>(&extra).is_err());
+        }
+
+        mod reopening {
+            use super::*;
+
+            #[test]
+            fn closed_ids_are_written_only_when_there_are_some_and_a_start_without_them_reads() {
+                let none = serde_json::to_value(start()).unwrap();
+                assert!(none.get("closed").is_none(), "{none}");
+                let read: CouncilReviewStart = serde_json::from_value(none).unwrap();
+                assert!(read.closed.is_empty());
+
+                let mut some = start();
+                some.closed = vec!["c1".to_owned()];
+                let written = serde_json::to_value(&some).unwrap();
+                assert_eq!(written["closed"], serde_json::json!(["c1"]));
+                assert_eq!(
+                    serde_json::from_value::<CouncilReviewStart>(written).unwrap(),
+                    some
+                );
+            }
         }
 
         #[test]
