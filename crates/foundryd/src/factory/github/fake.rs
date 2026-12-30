@@ -15,15 +15,15 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
-    Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile, ChangedFiles,
-    CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
-    FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
-    IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
-    MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
-    PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView,
-    SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since, factory_state, full_id,
-    is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
-    text_changes_since, timeline_reaches,
+    self, Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile,
+    ChangedFiles, CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry,
+    EditHistory, FactoryIdentity, Feedback, InstructorComment, InstructorComments, InstructorWords,
+    IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing,
+    MAX_COMPARED_FILES, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest, PullChange,
+    PullFile, PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun,
+    ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
+    factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval,
+    judge_merged_hold, plain_label, text_changes_since, timeline_reaches,
 };
 use super::write::{
     CANDIDATES, IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
@@ -189,7 +189,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -269,6 +269,7 @@ pub enum Op {
     Unassign,
     IssueComments,
     TypedComments,
+    InstructorComments,
     CreateIssueComment,
     CreatePrComment,
     EditIssueComment,
@@ -377,6 +378,7 @@ impl Op {
             | Op::FileAt
             | Op::IssueComments
             | Op::TypedComments
+            | Op::InstructorComments
             | Op::CouncilMarked
             | Op::LabelNames
             | Op::NewestOwn
@@ -523,6 +525,7 @@ struct Repo {
     issues: BTreeMap<u64, FakeIssue>,
     comments: BTreeMap<u64, Vec<IssueComment>>,
     typed: BTreeMap<u64, (String, u64)>,
+    comment_edits: BTreeMap<u64, (String, String)>,
     pulls: BTreeMap<u64, FakePull>,
     pr_comments: BTreeMap<u64, Vec<String>>,
     checks: BTreeMap<String, Vec<CheckStatus>>,
@@ -1370,6 +1373,14 @@ fn joined(names: &[String]) -> String {
     names.join(",")
 }
 
+fn utc(at_ms: u64) -> String {
+    let at = i64::try_from(at_ms / 1_000)
+        .ok()
+        .and_then(|at| jiff::Timestamp::from_second(at).ok())
+        .expect("a time GitHub can give");
+    at.to_string()
+}
+
 fn stamp(id: u64) -> String {
     format!(
         "2026-01-01T{:02}:{:02}:{:02}Z",
@@ -1726,6 +1737,20 @@ impl FakeGitHub {
             .insert(id, (typename.to_owned(), at_ms));
     }
 
+    pub fn edit_last_comment(&self, repo: &str, issue: u64, editor: &str, at: &str, body: &str) {
+        self.edit(repo, |known| {
+            let comment = known
+                .comments
+                .get_mut(&issue)
+                .and_then(|comments| comments.last_mut())
+                .expect("a comment to edit");
+            body.clone_into(&mut comment.body);
+            known
+                .comment_edits
+                .insert(comment.id, (editor.to_owned(), at.to_owned()));
+        });
+    }
+
     pub fn comments_on(&self, repo: &str, issue: u64) -> Vec<IssueComment> {
         self.lock()
             .repos
@@ -1826,6 +1851,10 @@ impl FakeGitHub {
 
     pub fn set_closed(&self, repo: &str, issue: u64, closed: bool) {
         self.edit_issue(repo, issue, |known| known.closed = closed);
+    }
+
+    pub fn set_body(&self, repo: &str, issue: u64, body: &str) {
+        self.edit_issue(repo, issue, |known| body.clone_into(&mut known.body));
     }
 
     pub fn set_labels(&self, repo: &str, issue: u64, labels: &[&str]) {
@@ -2658,6 +2687,64 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn instructor_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+    ) -> Result<InstructorComments, TrackerError> {
+        self.read(Op::InstructorComments, issue.to_string(), repo, |at| {
+            let history = &at.issue(issue)?.history;
+            let mut comments: Vec<(u64, InstructorComment)> = at
+                .comments
+                .get(&issue)
+                .into_iter()
+                .flatten()
+                .filter_map(|comment| {
+                    let author = comment.author.clone()?;
+                    let (typename, at_ms) = at
+                        .typed
+                        .get(&comment.id)
+                        .cloned()
+                        .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
+                    let edit = at.comment_edits.get(&comment.id);
+                    let kept =
+                        read::is_instructor_comment(&author, &typename, &comment.body, instructors)
+                            && edit.is_none_or(|(editor, _)| {
+                                read::is_instructor(Some(editor), instructors)
+                            });
+                    kept.then(|| {
+                        (
+                            at_ms,
+                            InstructorComment {
+                                author,
+                                written_at: utc(at_ms),
+                                edited_at: edit.map(|(_, at)| at.clone()),
+                                body: comment.body.clone(),
+                            },
+                        )
+                    })
+                })
+                .collect();
+            comments.sort_by_key(|(at_ms, _)| *at_ms);
+            let comments: Vec<InstructorComment> =
+                comments.into_iter().map(|(_, comment)| comment).collect();
+            let body_edited_at = comments.first().and_then(|oldest| {
+                read::instructors_body_edit(
+                    &history.user_content_edits,
+                    history.last_edited_at.as_deref(),
+                    history.editor.as_ref(),
+                    &oldest.written_at,
+                    instructors,
+                )
+            });
+            Ok(InstructorComments {
+                comments,
+                body_edited_at,
+            })
+        })
+    }
+
     fn typed_comments(
         &self,
         repo: &str,
@@ -3338,7 +3425,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4261,7 +4348,7 @@ mod fake_github_typed_calls {
                 PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
-                LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
+                LabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, CouncilMarked,
                 CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
         )
         .filter(|(op, writes)| op.writes() != *writes)
