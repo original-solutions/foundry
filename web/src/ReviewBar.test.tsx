@@ -3,6 +3,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Change, Refusal } from "./reviewDiff";
 import { ReviewBar } from "./ReviewBar";
+import type { Access } from "./settingAccess";
 import { renderApp } from "./test-utils";
 
 const runs: Change = { key: "max_runs", label: "Runs at once", before: "3", after: "4" };
@@ -120,6 +121,45 @@ describe("ReviewBar", () => {
     const region = await screen.findByRole("region", { name: "Unsaved changes" });
     expect(region.textContent).toContain("Effort high → empty");
     expect(region.textContent).toContain("Login empty → octo");
+  });
+
+  describe("access", () => {
+    const locked: Access = { editable: false, reason: "The coordinator is too old" };
+    const submit = () => screen.getByRole("button", { name: "Save 2 changes" }) as HTMLButtonElement;
+
+    it("says why beside a Save that sends nothing while the settings are locked, and leaves Discard open", async () => {
+      const onSave = vi.fn(async () => []);
+      const onDiscard = vi.fn();
+      await bar({ access: locked, onSave, onDiscard });
+      const why = await screen.findByText("The coordinator is too old");
+      expect(why.closest("[data-beside]")?.getAttribute("data-beside")).toBe("save");
+      expect(submit().disabled).toBe(true);
+      expect(submit().getAttribute("aria-describedby")).toBe(why.id);
+      await act(async () => fireEvent.click(submit()));
+      expect(onSave).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(onDiscard).toHaveBeenCalledTimes(1);
+    });
+
+    it("saves as before while the settings are editable", async () => {
+      const onSave = vi.fn(async () => []);
+      await bar({ access: { editable: true }, onSave });
+      expect((await screen.findByRole("region", { name: "Unsaved changes" })).querySelector("[data-beside] p")).toBeNull();
+      expect(submit().hasAttribute("aria-describedby")).toBe(false);
+      await act(async () => fireEvent.click(submit()));
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes a fresh look at a stale row while locked, then still does not save", async () => {
+      const onLook = vi.fn();
+      const onSave = vi.fn(async () => []);
+      await bar({ access: locked, onLook, onSave, stale: ["max_runs"] });
+      fireEvent.click(await screen.findByRole("button", { name: "Look again" }));
+      expect(onLook).toHaveBeenCalledTimes(1);
+      expect(submit().disabled).toBe(true);
+      await act(async () => fireEvent.click(submit()));
+      expect(onSave).not.toHaveBeenCalled();
+    });
   });
 
   function Held({ refuse = false }: { refuse?: boolean }) {
