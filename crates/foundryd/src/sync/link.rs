@@ -1397,6 +1397,18 @@ mod tests {
             warnings
         }
 
+        fn run_event() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: RunId::new("original-solutions/foundry", 2667, 1).unwrap(),
+                generation: 1,
+                ts: "2026-12-31T10:40:00.000Z".into(),
+                ms: 1_798_713_600_000,
+                event: "gate_failed".into(),
+                data: serde_json::json!({}),
+                cause: None,
+            })
+        }
+
         fn list(store: &Mutex<Store>, machines: &[MachineId]) {
             let mut store = store.lock().unwrap();
             let mut held = store.settings().unwrap();
@@ -1426,16 +1438,7 @@ mod tests {
             let written = {
                 let mut store = store.lock().unwrap();
                 let record = workspace_record(&mut store, me);
-                let event = FactoryBody::RunEvent(RunEvent {
-                    run: RunId::new("original-solutions/foundry", 2667, 1).unwrap(),
-                    generation: 1,
-                    ts: "2026-12-31T10:40:00.000Z".into(),
-                    ms: 1_798_713_600_000,
-                    event: "gate_failed".into(),
-                    data: serde_json::json!({}),
-                    cause: None,
-                });
-                let (factory, _) = store.write_own_factory(me, event).unwrap();
+                let (factory, _) = store.write_own_factory(me, run_event()).unwrap();
                 (record.version(), factory)
             };
             assert_eq!(written, (501, 701));
@@ -1602,6 +1605,69 @@ mod tests {
                 "{warnings:?}"
             );
             assert_eq!(next_versions(&store), (501, 701));
+        }
+
+        #[tokio::test]
+        async fn a_raise_names_the_stored_records_it_leaves_below_what_the_peer_holds() {
+            let logged = Logged::everywhere();
+            let only_records = Held {
+                records: Some(500),
+                ..Held::default()
+            };
+            let only_factory = Held {
+                factory: Some(700),
+                ..Held::default()
+            };
+            for (held, left) in [
+                (HIGHER, "2 records and 1 factory records already"),
+                (only_records, "2 records and 0 factory records already"),
+                (only_factory, "0 records and 1 factory records already"),
+            ] {
+                let (_data, me, store, peers) = node();
+                {
+                    let mut store = store.lock().unwrap();
+                    workspace_record(&mut store, me);
+                    workspace_record(&mut store, me);
+                    store.write_own_factory(me, run_event()).unwrap();
+                }
+                let peer = MachineId::random();
+                let (ours, mut theirs) = Conn::pair();
+                let accept = tokio::spawn(async move { peers.accept(ours).await });
+                let hello = hello_holding(peer, PROTOCOL, me, held);
+                theirs.send.send(hello).await.unwrap();
+                opens(&mut theirs).await;
+                accept.abort();
+
+                let warnings = warnings_naming(&logged, peer);
+                assert_eq!(warnings.len(), 1, "{warnings:?}");
+                assert!(warnings[0].contains(left), "{warnings:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_raise_that_leaves_no_stored_record_below_names_none() {
+            let logged = Logged::everywhere();
+            let (peer, _) = next_versions_after(HIGHER).await;
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!warnings[0].contains("already"), "{warnings:?}");
+        }
+
+        #[tokio::test]
+        async fn a_raise_beside_an_unusable_number_says_that_number_is_ignored() {
+            let logged = Logged::everywhere();
+            let held = Held {
+                records: Some(UNUSABLE),
+                ..HIGHER
+            };
+            let (peer, _) = next_versions_after(held).await;
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[1].contains("records up to version (ignored)")
+                    && warnings[1].contains("factory records up to 700"),
+                "{warnings:?}"
+            );
         }
 
         #[tokio::test]
