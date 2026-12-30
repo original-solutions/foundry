@@ -1172,10 +1172,8 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// The keychain a keychain-era release kept a Mac's secrets in: on macOS, unless this debug
-/// run skips it with `FOUNDRY_SECRETS=file`; elsewhere none.
 fn keychain() -> Option<Box<dyn OldStore>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     if !skips_keychain(std::env::var_os("FOUNDRY_SECRETS").as_deref(), OVERRIDE) {
         return Some(Box::new(Keychain { service: "foundry" }));
     }
@@ -2669,6 +2667,11 @@ mod tests {
             .unwrap();
         assert_eq!(mode(&home), 0o700);
         assert_eq!(mode(&parent.path().join("a")), 0o700);
+    }
+
+    #[test]
+    fn a_unit_test_never_gets_the_login_keychain() {
+        assert!(keychain().is_none());
     }
 
     #[test]

@@ -5822,7 +5822,7 @@ mod the_launch {
         }
 
         fn paragraph(sent: &Sent, text: &str) -> String {
-            messages::director_paragraph(REPO, ISSUE, &stopped(), sent, text)
+            messages::director_paragraph(&stopped(), sent, text)
         }
 
         fn directed(from: Option<&ResumeFrom>, paragraph: &str) -> Message {

@@ -27,7 +27,7 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
-use super::text::{code_block, code_span, command_line, sanitize, short_sha, tail};
+use super::text::{code_block, code_span, command_line, digits, sanitize, short_sha, tail};
 use super::worker::Target;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::tail::tail_bytes;
@@ -279,8 +279,8 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
     )
 }
 
-pub fn asking_comment(repo: &str, issue: u64, body: &str) -> String {
-    instruction_text(body, repo, issue)
+pub fn asking_comment(repo: &str, comment_id: u64, body: &str) -> String {
+    instruction_text(body, Some(&read_comment(repo, comment_id)))
 }
 
 const RESUME_FAILED: &str = "Resume failed (";
@@ -459,17 +459,11 @@ pub fn reviewed(message: Message, review_gate: bool) -> Message {
 
 const DIRECTOR_INSTRUCTION: &str = "This text is the instruction for this run: apply it as an instructor's comment, newest last. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win. The Director's comment on the issue is the public copy of this answer and not a second instruction: do not apply it again.";
 
-pub fn director_paragraph(
-    repo: &str,
-    issue: u64,
-    stopped: &RunId,
-    sent: &super::director::Sent<'_>,
-    text: &str,
-) -> String {
+pub fn director_paragraph(stopped: &RunId, sent: &super::director::Sent<'_>, text: &str) -> String {
     let who = sent.line(|machine| one_line(machine, NAME_LIMIT));
     format!(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
-        code_block(&instruction_text(text, repo, issue))
+        code_block(&instruction_text(text, None))
     )
 }
 
@@ -480,13 +474,13 @@ pub struct Answered<'a> {
     pub settled: &'a [&'a str],
 }
 
-pub fn answered_paragraph(repo: &str, stopped: &RunId, answered: &Answered<'_>) -> String {
+pub fn answered_paragraph(stopped: &RunId, answered: &Answered<'_>) -> String {
     let quoted = |lines: &[(&str, &str)]| {
         let lines: Vec<String> = lines
             .iter()
             .map(|(id, text)| format!("{id}: {text}"))
             .collect();
-        code_block(&instruction_text(&lines.join("\n"), repo, stopped.issue()))
+        code_block(&instruction_text(&lines.join("\n"), None))
     };
     let mut parts = vec![format!(
         "The factory's Director was unsure about findings on the pull request of the earlier attempt of this issue ({stopped}), {}. An instructor answered there, and every finding below is decided: never dispute one. A change the head already has needs no new commit.",
@@ -607,11 +601,51 @@ pub fn directed_launch(
     )
 }
 
-/// The note that ends feedback cut to fit the body when even its fixed words do not.
-fn feedback_cut_note(pr_url: &str) -> String {
-    format!(
-        "[The factory cut this feedback to fit its message. Read all of it on the pull request {pr_url} and on its issue.]"
-    )
+const FEEDBACK_CUT_STEP: usize = 500;
+
+const FEEDBACK_CUT: &str = "The factory cut this feedback to fit its message.";
+
+fn feedback_that_follows(shown: usize, total: usize) -> Option<String> {
+    match total - shown {
+        0 => None,
+        1 => Some(format!("Item {total} follows in a later message.")),
+        _ => Some(format!(
+            "Items {} to {total} follow in a later message.",
+            shown + 1
+        )),
+    }
+}
+
+fn whole_items_that_fit(blocks: &[String], total: usize, room: usize) -> (String, usize) {
+    let longest_note =
+        format!("\n\n[{FEEDBACK_CUT} Items {total} to {total} follow in a later message.]");
+    let space = room.saturating_sub(longest_note.len());
+    let mut text = blocks[0].clone();
+    let mut shown = 0;
+    for block in &blocks[1..=total] {
+        if text.len() + 2 + block.len() > space {
+            break;
+        }
+        text.push_str("\n\n");
+        text.push_str(block);
+        shown += 1;
+    }
+    if shown > 0 {
+        if let Some(rest) = feedback_that_follows(shown, total) {
+            text.push_str(&format!("\n\n[{FEEDBACK_CUT} {rest}]"));
+        }
+        return (text, shown);
+    }
+    let mut note =
+        format!("\n\n[{FEEDBACK_CUT} The rest of item 1 is missing. Say so in your reply.");
+    if let Some(rest) = feedback_that_follows(1, total) {
+        note.push_str(&format!(" {rest}"));
+    }
+    note.push(']');
+    let first = blocks[..2].join("\n\n");
+    let kept = head_bytes(&first, room.saturating_sub(note.len()));
+    let lines = kept.rfind('\n').map_or(kept, |end| &kept[..end]);
+    (format!("{lines}{note}"), 1)
 }
 
 /// The first message of a feedback round on the pull request at `pr_url`, whose branch is
@@ -630,6 +664,7 @@ pub fn feedback(
     feedback_within(
         BODY_LIMIT, repo, issue, login, branch, pr_url, items, body_path,
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -642,13 +677,13 @@ pub fn reviewed_feedback(
     items: &[Feedback],
     body_path: &str,
     review_gate: bool,
-) -> Message {
+) -> (Message, usize) {
     let line = if review_gate {
         REVIEW_LINE.len() + 1
     } else {
         0
     };
-    let first = feedback_within(
+    let (first, shown) = feedback_within(
         BODY_LIMIT - line,
         repo,
         issue,
@@ -658,7 +693,7 @@ pub fn reviewed_feedback(
         items,
         body_path,
     );
-    reviewed(first, review_gate)
+    (reviewed(first, review_gate), shown)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -671,7 +706,7 @@ fn feedback_within(
     pr_url: &str,
     items: &[Feedback],
     body_path: &str,
-) -> Message {
+) -> (Message, usize) {
     let pr_url = &one_line(pr_url, NAME_LIMIT);
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
@@ -680,11 +715,16 @@ fn feedback_within(
     let room = limit.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
     if text.len() > room {
-        // The text only grows with the limit: the largest limit that fits, by halving the range.
-        let (mut fits, mut over) = (0, INSTRUCTION_LIMIT);
+        let fits_at = |limit| feedback_text_at(pr_url, items, limit).len() <= room;
+        let mut fits = (0..INSTRUCTION_LIMIT)
+            .step_by(FEEDBACK_CUT_STEP)
+            .rev()
+            .find(|limit| fits_at(*limit))
+            .unwrap_or(0);
+        let mut over = fits + FEEDBACK_CUT_STEP;
         while over - fits > 1 {
             let mid = fits + (over - fits) / 2;
-            if feedback_text_at(pr_url, items, mid).len() <= room {
+            if fits_at(mid) {
                 fits = mid;
             } else {
                 over = mid;
@@ -692,12 +732,12 @@ fn feedback_within(
         }
         text = feedback_text_at(pr_url, items, fits);
     }
+    let mut shown = items.len();
     if text.len() > room {
-        let note = feedback_cut_note(pr_url);
-        let kept = head_bytes(&text, room.saturating_sub(note.len() + 2));
-        text = format!("{kept}\n\n{note}");
+        (text, shown) = whole_items_that_fit(&feedback_blocks(pr_url, items, 0), shown, room);
     }
-    Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
+    let first = Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"));
+    (first, shown)
 }
 
 /// The first message of a session relaunched on the pull request at `pr_url`, whose branch is
@@ -874,17 +914,26 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-/// An instructor's comment or issue body, ready to go into the session: line endings
-/// normalised, cut at [`INSTRUCTION_LIMIT`] characters with a last line that says so and where
-/// to read the rest, and cleaned. Unlike session text, an instructor's text is an instruction
-/// for the session, so it is not escaped.
-fn instruction_text(text: &str, repo: &str, issue: u64) -> String {
+fn read_comment(repo: &str, id: u64) -> String {
+    format!("gh api repos/{repo}/issues/comments/{id} --jq .body")
+}
+
+pub fn read_inline_comment(repo: &str, id: u64) -> String {
+    format!("gh api repos/{repo}/pulls/comments/{id} --jq .body")
+}
+
+fn read_issue_body(repo: &str, issue: u64) -> String {
+    format!("gh issue view {issue} --repo {repo} --json body --jq .body")
+}
+
+fn instruction_text(text: &str, full_text: Option<&str>) -> String {
     let text = text.replace("\r\n", "\n");
     let head = head_chars(&text, INSTRUCTION_LIMIT);
     let cut = if head.len() < text.len() {
-        format!(
-            "{head}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters. Read the full text with: gh issue view {issue} --repo {repo} --comments]"
-        )
+        let read = full_text
+            .map(|command| format!(" Read the full text with: {command}"))
+            .unwrap_or_default();
+        format!("{head}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters.{read}]")
     } else {
         text
     };
@@ -898,11 +947,16 @@ fn login_text(login: &str) -> String {
 
 /// What an instructor's comment on the issue looks like inside the session. The text is
 /// trusted as an instruction, unlike session output, but is still cleaned and capped.
-pub fn comment_text(repo: &str, issue: u64, author: &str, body: &str) -> String {
+pub fn comment_text(repo: &str, issue: u64, comment_id: &str, author: &str, body: &str) -> String {
     format!(
         "Forwarded instructor comment on {repo}#{issue} from {}. Apply it at your next step boundary.\n\n{}",
         login_text(author),
-        instruction_text(body, repo, issue)
+        instruction_text(
+            body,
+            digits(comment_id)
+                .map(|id| read_comment(repo, id))
+                .as_deref()
+        )
     )
 }
 
@@ -912,7 +966,7 @@ pub fn body_edit_text(repo: &str, issue: u64, editor: &str, body: &str) -> Strin
     format!(
         "The body of {repo}#{issue} was edited by {}. Go back to your Contract step and work from the new body:\n\n{}",
         login_text(editor),
-        instruction_text(body, repo, issue)
+        instruction_text(body, Some(&read_issue_body(repo, issue)))
     )
 }
 
@@ -1181,6 +1235,7 @@ pub struct InlineComment {
     pub path: String,
     pub line: Option<u64>,
     pub body: String,
+    pub read_with: Option<String>,
 }
 
 /// A piece of instructor feedback as the factory forwards it. `inline_unread` counts a review's
@@ -1192,6 +1247,31 @@ pub struct Feedback {
     pub body: String,
     pub inline: Vec<InlineComment>,
     pub inline_unread: usize,
+    pub read_with: Option<String>,
+}
+
+pub fn feedback_command(
+    repo: &str,
+    issue: u64,
+    pr: u64,
+    kind: &FeedbackKind,
+    id: &str,
+) -> Option<String> {
+    let number = id.split_once(':').and_then(|(_, n)| digits::<u64>(n));
+    match (kind, number) {
+        (FeedbackKind::IssueBody, _) => Some(read_issue_body(repo, issue)),
+        (FeedbackKind::PrComment | FeedbackKind::IssueComment, Some(comment)) => {
+            Some(read_comment(repo, comment))
+        }
+        (FeedbackKind::Review { .. }, Some(review)) => Some(format!(
+            "gh api repos/{repo}/pulls/{pr}/reviews/{review} --jq .body"
+        )),
+        (FeedbackKind::Conflict | FeedbackKind::QueueChecks, _)
+        | (
+            FeedbackKind::PrComment | FeedbackKind::IssueComment | FeedbackKind::Review { .. },
+            None,
+        ) => None,
+    }
 }
 
 /// The words for the kind of a piece of feedback in its block.
@@ -1224,23 +1304,32 @@ pub fn feedback_text(pr_url: &str, items: &[Feedback]) -> String {
 /// [`feedback_text`] with the texts cut together at `limit` characters.
 /// `pr_url` is already one line.
 fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
+    feedback_blocks(pr_url, items, limit).join("\n\n")
+}
+
+fn feedback_blocks(pr_url: &str, items: &[Feedback], limit: usize) -> Vec<String> {
     let mut left = limit;
     let mut cut = false;
-    // `raw` cleaned and fenced, `(none)` when empty, `(cut)` when the budget is spent, else cut
-    // to what is left.
-    let mut budgeted = |raw: &str| -> String {
+    let mut budgeted = |raw: &str, read_with: Option<&String>| -> String {
         let text = sanitize(&trimmed(raw), true);
         if text.is_empty() {
             return "(none)".to_string();
         }
-        if left == 0 {
-            cut = true;
-            return "(cut)".to_string();
+        let head = head_chars(&text, left);
+        left -= head.chars().count();
+        let shown = if head.is_empty() {
+            "(cut)".to_string()
+        } else {
+            code_block(head)
+        };
+        if head.len() == text.len() {
+            return shown;
         }
-        let shown = head_chars(&text, left);
-        cut |= shown.len() < text.len();
-        left -= shown.chars().count();
-        code_block(shown)
+        cut = true;
+        match read_with {
+            Some(command) => format!("{shown}\n[Read all of this text with: {command}]"),
+            None => shown,
+        }
     };
     let total = items.len();
     let mut blocks = vec![format!(
@@ -1252,7 +1341,7 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
             i + 1,
             login_text(&item.author),
             feedback_kind(&item.kind),
-            budgeted(&item.body)
+            budgeted(&item.body, item.read_with.as_ref())
         );
         for comment in &item.inline {
             // Cut with no `…`: the runner's case pins `<path>:<line>` at 200 characters.
@@ -1264,26 +1353,24 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
             };
             block.push_str(&format!(
                 "\nInline comment: {place}\n{}",
-                budgeted(&comment.body)
+                budgeted(&comment.body, comment.read_with.as_ref())
             ));
         }
         match item.inline_unread {
             0 => {}
-            1 => block.push_str(&format!(
-                "\n[1 inline comment of this review was not read by the factory. Read the review on GitHub, on the pull request {pr_url}.]"
-            )),
+            1 => block.push_str("\n[1 inline comment of this review was not read by the factory.]"),
             n => block.push_str(&format!(
-                "\n[{n} inline comments of this review were not read by the factory. Read the review on GitHub, on the pull request {pr_url}.]"
+                "\n[{n} inline comments of this review were not read by the factory.]"
             )),
         }
         blocks.push(block);
     }
     if cut {
         blocks.push(format!(
-            "[The factory cut this feedback at {limit} characters. Read all of it on the pull request {pr_url} and on its issue.]"
+            "[The factory cut this feedback at {limit} characters.]"
         ));
     }
-    blocks.join("\n\n")
+    blocks
 }
 
 /// The comment the factory posts when the send of an edit of the issue body was refused.
@@ -1747,7 +1834,7 @@ mod tests {
         }
 
         fn paragraph(sent: &Sent) -> String {
-            director_paragraph("acme/w", 7, &stopped(), sent, TEXT)
+            director_paragraph(&stopped(), sent, TEXT)
         }
 
         #[test]
@@ -1788,8 +1875,6 @@ mod tests {
         fn an_edited_send_gives_the_persons_text_in_the_fence_after_the_edited_line() {
             let edited = "Use the first option, not the second.";
             let text = director_paragraph(
-                "acme/w",
-                7,
                 &stopped(),
                 &Sent::EditedByPerson {
                     machine: "foundry-w2",
@@ -1810,16 +1895,10 @@ mod tests {
         #[test]
         fn caps_the_text_like_an_instructor_s_comment() {
             let long = "a".repeat(INSTRUCTION_LIMIT + 5);
-            let text = director_paragraph(
-                "acme/w",
-                7,
-                &stopped(),
-                &Sent::Person { machine: "w2" },
-                &long,
-            );
+            let text = director_paragraph(&stopped(), &Sent::Person { machine: "w2" }, &long);
             assert!(
                 text.contains(&format!(
-                    "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters. Read the full text with: gh issue view 7 --repo acme/w --comments]",
+                    "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} characters.]",
                     "a".repeat(INSTRUCTION_LIMIT)
                 )),
                 "{}",
@@ -1999,6 +2078,7 @@ mod tests {
             body: "Also update the docs.".to_string(),
             inline: Vec::new(),
             inline_unread: 0,
+            read_with: None,
         }
     }
 
@@ -3422,7 +3502,7 @@ mod tests {
         const EDIT_HEAD: &str = "The body of rawphp/softfac#11 was edited by tom. Go back to your Contract step and work from the new body:\n\n";
 
         fn comment(body: &str) -> String {
-            comment_text(REPO, 11, "tom", body)
+            comment_text(REPO, 11, "5160447709", "tom", body)
         }
 
         fn edit(body: &str) -> String {
@@ -3435,6 +3515,7 @@ mod tests {
                 comment_text(
                     "rawphp/softfac",
                     11,
+                    "5160447709",
                     "tomkaczocha",
                     "Use serde here.\nThanks."
                 ),
@@ -3471,33 +3552,40 @@ mod tests {
 
         #[test]
         fn over_20000_characters_ends_with_a_line_that_says_where_to_read_the_rest() {
-            let cut = "[The factory cut this text at 20000 characters. Read the full text with: gh issue view 11 --repo rawphp/softfac --comments]";
+            let comment_cut = "[The factory cut this text at 20000 characters. Read the full text with: gh api repos/rawphp/softfac/issues/comments/5160447709 --jq .body]";
+            let edit_cut = "[The factory cut this text at 20000 characters. Read the full text with: gh issue view 11 --repo rawphp/softfac --json body --jq .body]";
             let long = "a".repeat(25_000);
-            assert!(comment(&long).ends_with(&format!("\n\n{}\n{cut}", "a".repeat(20_000))));
+            assert!(
+                comment(&long).ends_with(&format!("\n\n{}\n{comment_cut}", "a".repeat(20_000)))
+            );
             let exact = "b".repeat(20_000);
             assert!(comment(&exact).ends_with(&format!("\n\n{exact}")));
             assert!(!comment(&exact).contains("factory cut"));
             // Characters are counted as code points, not UTF-16 units.
             assert!(
-                edit(&"é".repeat(20_001)).ends_with(&format!("\n\n{}\n{cut}", "é".repeat(20_000)))
+                edit(&"é".repeat(20_001))
+                    .ends_with(&format!("\n\n{}\n{edit_cut}", "é".repeat(20_000)))
             );
             assert!(
                 edit(&"😀".repeat(20_001))
-                    .ends_with(&format!("\n\n{}\n{cut}", "😀".repeat(20_000)))
+                    .ends_with(&format!("\n\n{}\n{edit_cut}", "😀".repeat(20_000)))
             );
             assert!(!edit(&"😀".repeat(20_000)).contains("factory cut"));
             // Another repo and issue name themselves.
-            assert!(comment_text("acme/widgets", 7, "tom", &long).ends_with(
-                "\n[The factory cut this text at 20000 characters. Read the full text with: gh issue view 7 --repo acme/widgets --comments]"
+            assert!(comment_text("acme/widgets", 7, "42", "tom", &long).ends_with(
+                "\n[The factory cut this text at 20000 characters. Read the full text with: gh api repos/acme/widgets/issues/comments/42 --jq .body]"
             ));
         }
 
         #[test]
         fn cleans_a_login_to_one_line_and_cuts_it_at_100_characters_in_both_messages() {
             type Build = fn(&str, u64, &str, &str) -> String;
+            fn forwarded(repo: &str, issue: u64, author: &str, body: &str) -> String {
+                comment_text(repo, issue, "5160447709", author, body)
+            }
             let messages: [(Build, &str, &str); 2] = [
                 (
-                    comment_text,
+                    forwarded,
                     "Forwarded instructor comment on rawphp/softfac#11 from ",
                     ". Apply it at your next step boundary.",
                 ),
@@ -3538,6 +3626,19 @@ mod tests {
         }
     }
 
+    fn items_shown(text: &str) -> usize {
+        text.matches("\n\nFeedback ").count()
+    }
+
+    fn follows_from(text: &str, total: usize) -> usize {
+        let (_, note) = text
+            .rsplit_once("\n\n[The factory cut this feedback to fit its message. Items ")
+            .expect("the closing note");
+        note.strip_suffix(&format!(" to {total} follow in a later message.]"))
+            .and_then(|from| from.parse().ok())
+            .expect("the first item that follows")
+    }
+
     mod feedback_message {
         use super::*;
 
@@ -3550,6 +3651,7 @@ mod tests {
                 body: body.to_string(),
                 inline: Vec::new(),
                 inline_unread: 0,
+                read_with: None,
             }
         }
 
@@ -3571,11 +3673,32 @@ mod tests {
                 path: path.to_string(),
                 line,
                 body: body.to_string(),
+                read_with: None,
             }
         }
 
         fn issue_comment(author: &str, body: &str) -> Feedback {
             entry(author, FeedbackKind::IssueComment, body)
+        }
+
+        #[test]
+        fn a_long_comment_after_many_short_ones_keeps_the_text_that_fits() {
+            let mut items: Vec<Feedback> = (0..620)
+                .map(|n| Feedback {
+                    read_with: Some(read_comment("rawphp/softfac", n)),
+                    ..issue_comment("tom", "Rename this one, please.")
+                })
+                .collect();
+            items.push(issue_comment("tom", &"x".repeat(8_000)));
+            let message = feedback("rawphp/softfac", 10, "rawphp", "b", URL, &items, PATH);
+            let text = body(&message);
+            assert!(text.len() <= BODY_LIMIT, "{}", text.len());
+            assert_eq!(items_shown(text), 621);
+            assert_eq!(text.matches("Rename this one, please.").count(), 620);
+            assert!(
+                text.contains("[The factory cut this feedback at 1"),
+                "{text}"
+            );
         }
 
         #[test]
@@ -3624,8 +3747,7 @@ mod tests {
         }
 
         #[test]
-        fn says_how_many_inline_comments_of_a_review_the_factory_did_not_read_and_where_to_read_them()
-         {
+        fn says_how_many_inline_comments_of_a_review_the_factory_did_not_read() {
             let one = Feedback {
                 inline_unread: 1,
                 ..changes_requested("Please.", vec![inline_comment("src/a.rs", Some(7), "here")])
@@ -3635,8 +3757,12 @@ mod tests {
                 ..changes_requested("Second.", Vec::new())
             };
             let block = feedback_text(URL, &[one, many]);
-            assert!(block.contains("Inline comment: src/a.rs:7\n```text\nhere\n```\n[1 inline comment of this review was not read by the factory. Read the review on GitHub, on the pull request https://github.com/rawphp/softfac/pull/12.]\n\nFeedback 2 of 2"), "{block}");
-            assert!(block.ends_with("[50 inline comments of this review were not read by the factory. Read the review on GitHub, on the pull request https://github.com/rawphp/softfac/pull/12.]"), "{block}");
+            assert!(block.contains("Inline comment: src/a.rs:7\n```text\nhere\n```\n[1 inline comment of this review was not read by the factory.]\n\nFeedback 2 of 2"), "{block}");
+            assert!(
+                block
+                    .ends_with("[50 inline comments of this review were not read by the factory.]"),
+                "{block}"
+            );
             assert!(
                 !feedback_text(URL, &[changes_requested("Fine.", Vec::new())]).contains("not read")
             );
@@ -3716,7 +3842,7 @@ mod tests {
         }
 
         #[test]
-        fn cuts_a_block_over_the_limit_and_says_where_to_read_the_rest() {
+        fn cuts_a_block_over_the_limit_and_says_so() {
             let long = "Z".repeat(INSTRUCTION_LIMIT + 500);
             let block = feedback_text(
                 URL,
@@ -3734,7 +3860,7 @@ mod tests {
             assert!(block.contains("Inline comment: src/a.rs:7\n(cut)"));
             assert!(block.contains("Author: tom\nKind: issue comment\nText:\n(cut)"));
             assert!(block.ends_with(&format!(
-                "\n\n[The factory cut this feedback at {INSTRUCTION_LIMIT} characters. Read all of it on the pull request {URL} and on its issue.]"
+                "\n\n[The factory cut this feedback at {INSTRUCTION_LIMIT} characters.]"
             )));
         }
 
@@ -3782,7 +3908,7 @@ mod tests {
             assert!(kept > 14_000, "{kept} kept");
             assert!(
                 text.ends_with(&format!(
-                    "\n\n[The factory cut this feedback at {kept} characters. Read all of it on the pull request {URL} and on its issue.]"
+                    "\n\n[The factory cut this feedback at {kept} characters.]"
                 )),
                 "the cut note names what was kept"
             );
@@ -3809,9 +3935,81 @@ mod tests {
             assert!(text.starts_with(&opening()), "{}", &text[..80]);
             assert!(text.contains(&format!("\n\n{IDENTITY_WORDS}\n\n{END_WITH_DONE}\n\n")));
             assert!(text.contains("\n\nFeedback 1 of 1000\n"));
-            assert!(text.ends_with(&format!(
-                "\n\n[The factory cut this feedback to fit its message. Read all of it on the pull request {URL} and on its issue.]"
-            )));
+            assert_eq!(follows_from(text, 1000), items_shown(text) + 1);
+        }
+
+        fn round_of(items: &[Feedback], review_gate: bool) -> (String, usize) {
+            let (message, shown) =
+                reviewed_feedback("o/r", 1, "rawphp", "b", URL, items, PATH, review_gate);
+            (body(&message).to_string(), shown)
+        }
+
+        #[test]
+        fn a_round_counts_the_items_its_message_shows() {
+            for review_gate in [false, true] {
+                let (mut all, mut cut) = (0, 0);
+                for made in [1, 2, 40, 200, 390, 900] {
+                    let items = vec![issue_comment(&"l".repeat(100), "x"); made];
+                    let (text, shown) = round_of(&items, review_gate);
+                    assert!(text.len() <= BODY_LIMIT, "{made}: {}", text.len());
+                    assert_eq!(shown, items_shown(&text), "{made}");
+                    if shown == made {
+                        all += 1;
+                        assert!(!text.contains("in a later message"), "{made}");
+                    } else {
+                        cut += 1;
+                    }
+                }
+                assert!(all > 0 && cut > 0, "{all} {cut}");
+            }
+        }
+
+        #[test]
+        fn the_last_item_alone_follows_in_words_for_one() {
+            let short = issue_comment(&"l".repeat(100), "x");
+            let (_, fitting) = round_of(&vec![short.clone(); 900], false);
+            let place = inline_comment(&"p".repeat(200), Some(1), "y");
+            let last = changes_requested("x", vec![place; 2]);
+            let mut seen = 0;
+            for others in fitting - 3..=fitting {
+                let mut items = vec![short.clone(); others];
+                items.push(last.clone());
+                let (text, shown) = round_of(&items, false);
+                if shown == others {
+                    seen += 1;
+                    assert!(
+                        text.ends_with(&format!(
+                            "\n\n[The factory cut this feedback to fit its message. Item {} follows in a later message.]",
+                            others + 1
+                        )),
+                        "{others}"
+                    );
+                }
+            }
+            assert!(seen > 0);
+        }
+
+        #[test]
+        fn an_item_too_long_for_any_message_is_sent_in_part_and_says_so() {
+            let place = inline_comment(&"p".repeat(200), Some(1), "y");
+            let huge = changes_requested("x", vec![place; 600]);
+            for (others, follows) in [
+                (0, ""),
+                (1, " Item 2 follows in a later message."),
+                (2, " Items 2 to 3 follow in a later message."),
+            ] {
+                let mut items = vec![huge.clone()];
+                items.extend(vec![issue_comment("tom", "short"); others]);
+                let (text, shown) = round_of(&items, false);
+                assert_eq!(shown, 1);
+                assert!(text.len() <= BODY_LIMIT, "{}", text.len());
+                assert!(text.len() > BODY_LIMIT - 1_000, "{}", text.len());
+                assert!(
+                    text.ends_with(&format!("\n\n[The factory cut this feedback to fit its message. The rest of item 1 is missing. Say so in your reply.{follows}]")),
+                    "{}",
+                    &text[text.len() - 300..]
+                );
+            }
         }
 
         #[test]
@@ -3832,7 +4030,7 @@ mod tests {
                 let text = body(&message);
                 assert!(text.len() <= BODY_LIMIT, "{}", text.len());
                 assert!(text.starts_with(&opening()));
-                assert!(text.ends_with("and on its issue.]"));
+                assert_eq!(follows_from(text, 300), items_shown(text) + 1);
             }
         }
     }
@@ -4097,6 +4295,7 @@ mod tests {
                 body: "x".to_string(),
                 inline: Vec::new(),
                 inline_unread: 0,
+                read_with: None,
             };
             let mut messages = vec![
                 launch(&repo, issue, "rawphp", None, &path),
@@ -4230,7 +4429,7 @@ mod tests {
                 texts.push(dropped_comment("o/r", 1, "123", reason));
             }
             texts.push(time_limit_reason(60_000, Some(20 * 60_000)));
-            texts.push(comment_text("o/r", 1, "tom", "b"));
+            texts.push(comment_text("o/r", 1, "2", "tom", "b"));
             texts.push(body_edit_text("o/r", 1, "tom", "b"));
             texts.push(failure_text(&CommandFailure {
                 command: "c".to_string(),
@@ -4251,6 +4450,267 @@ mod tests {
             for text in texts {
                 for name in ["Paradev", "paradev", "T3", "this Mac"] {
                     assert!(!text.contains(name), "{name} in {text}");
+                }
+            }
+        }
+
+        mod a_cut_instruction_points_at_no_other_person_s_comment {
+            use super::*;
+            use crate::factory::director::Sent;
+
+            const REPO: &str = "acme/w";
+            const CUT: &str = "[The factory cut this text at 20000 characters.";
+
+            fn long() -> String {
+                "a".repeat(INSTRUCTION_LIMIT + 1)
+            }
+
+            fn stopped() -> RunId {
+                RunId::new(REPO, 7, 1).unwrap()
+            }
+
+            fn answered(url: &str, text: &str) -> String {
+                answered_paragraph(
+                    &stopped(),
+                    &Answered {
+                        url,
+                        fixes: &[("F1", text)],
+                        stands: &[("F2", text)],
+                        settled: &[],
+                    },
+                )
+            }
+
+            #[test]
+            fn a_comment_names_that_one_comment() {
+                let command = format!(
+                    "{CUT} Read the full text with: gh api repos/acme/w/issues/comments/42 --jq .body]"
+                );
+                assert!(asking_comment(REPO, 42, &long()).ends_with(&command));
+                assert!(comment_text(REPO, 7, "42", "tom", &long()).ends_with(&command));
+            }
+
+            #[test]
+            fn an_edited_body_names_the_body_only() {
+                assert!(body_edit_text(REPO, 7, "tom", &long()).ends_with(&format!(
+                "{CUT} Read the full text with: gh issue view 7 --repo acme/w --json body --jq .body]"
+            )));
+            }
+
+            #[test]
+            fn an_id_that_is_not_a_number_gives_no_command() {
+                for id in [
+                    "",
+                    "IC_kwDO",
+                    "42 --comments",
+                    "../../42",
+                    "42;id",
+                    &"9".repeat(30),
+                ] {
+                    let text = comment_text(REPO, 7, id, "tom", &long());
+                    assert!(text.ends_with(&format!("a\n{CUT}]")), "{id}");
+                }
+            }
+
+            #[test]
+            fn the_director_s_text_and_the_answers_name_no_command() {
+                let sent = Sent::Person { machine: "w2" };
+                for text in [
+                    director_paragraph(&stopped(), &sent, &long()),
+                    answered("https://github.com/acme/w/pull/12", &long()),
+                ] {
+                    assert!(text.contains(&format!("a\n{CUT}]")));
+                    assert!(!text.contains("Read the full text with"));
+                }
+            }
+
+            #[test]
+            fn nothing_sent_to_a_session_names_every_comment() {
+                let mut texts: Vec<String> = Vec::new();
+                for message in every_message() {
+                    texts.push(message.line);
+                    texts.extend(message.body);
+                }
+                let sent = Sent::Person { machine: "w2" };
+                for body in ["short", &long()] {
+                    texts.push(comment_text(REPO, 7, "42", "tom", body));
+                    texts.push(body_edit_text(REPO, 7, "tom", body));
+                    texts.push(asking_comment(REPO, 42, body));
+                    texts.extend(resume_first(Some(&asking_comment(REPO, 42, body))).body);
+                    texts.push(director_paragraph(&stopped(), &sent, body));
+                    texts.push(answered("https://github.com/acme/w/pull/12", body));
+                }
+                for items in [vec![cut_review(0)], vec![cut_review(3)], too_many()] {
+                    texts.push(feedback_text(URL, &items));
+                    texts.extend(feedback(REPO, 7, "tom", "b", URL, &items, "/p").body);
+                }
+                assert!(texts.iter().any(|text| text.contains("gh issue view")));
+                assert!(texts.iter().any(|text| text.contains("gh api repos/")));
+                for text in texts {
+                    for whole in [
+                        "--comments",
+                        "Read all of it on",
+                        "on its issue.]",
+                        "Read the review on",
+                    ] {
+                        assert!(!text.contains(whole), "{whole} in {text}");
+                    }
+                }
+            }
+
+            const URL: &str = "https://github.com/acme/w/pull/12";
+            const REVIEW: &str =
+                "[Read all of this text with: gh api repos/acme/w/pulls/12/reviews/11 --jq .body]";
+
+            fn item(kind: FeedbackKind, id: &str, body: &str) -> Feedback {
+                Feedback {
+                    author: "tom".to_string(),
+                    read_with: feedback_command(REPO, 7, 12, &kind, id),
+                    kind,
+                    body: body.to_string(),
+                    inline: Vec::new(),
+                    inline_unread: 0,
+                }
+            }
+
+            fn review(body: &str, inline_unread: usize) -> Feedback {
+                let state = "COMMENTED".to_string();
+                Feedback {
+                    inline_unread,
+                    ..item(FeedbackKind::Review { state }, "review:11", body)
+                }
+            }
+
+            fn cut_review(inline_unread: usize) -> Feedback {
+                review(&long(), inline_unread)
+            }
+
+            fn too_many() -> Vec<Feedback> {
+                (0..1000)
+                    .map(|n| item(FeedbackKind::PrComment, &format!("pr-comment:{n}"), "aa"))
+                    .collect()
+            }
+
+            #[test]
+            fn each_cut_piece_of_feedback_names_that_piece_only() {
+                let comment = "[Read all of this text with: gh api repos/acme/w/issues/comments/42 --jq .body]";
+                for (kind, id, note) in [
+                    (FeedbackKind::PrComment, "pr-comment:42", comment),
+                    (FeedbackKind::IssueComment, "issue-comment:42", comment),
+                    (
+                        FeedbackKind::IssueBody,
+                        "issue-body:2026-10-04T11:00:00Z",
+                        "[Read all of this text with: gh issue view 7 --repo acme/w --json body --jq .body]",
+                    ),
+                ] {
+                    let block = feedback_text(URL, &[item(kind, id, &long())]);
+                    assert!(
+                        block.ends_with(&format!(
+                            "a\n```\n{note}\n\n[The factory cut this feedback at 20000 characters.]"
+                        )),
+                        "{id}"
+                    );
+                }
+                let block = feedback_text(URL, &[cut_review(0)]);
+                assert!(block.contains(&format!("a\n```\n{REVIEW}\n\n")));
+            }
+
+            #[test]
+            fn unread_inline_comments_are_counted_and_no_command_lists_them() {
+                let block = feedback_text(URL, &[review("short", 3)]);
+                assert!(
+                    block.ends_with(
+                        "\n[3 inline comments of this review were not read by the factory.]"
+                    ),
+                    "{block}"
+                );
+                let cut = feedback_text(URL, &[cut_review(3)]);
+                assert_eq!(cut.matches("gh ").count(), 1);
+                assert!(cut.contains(&format!("a\n```\n{REVIEW}\n[3 inline comments")));
+            }
+
+            fn inline(id: Option<u64>, body: &str) -> InlineComment {
+                InlineComment {
+                    path: "a.rs".to_string(),
+                    line: Some(1),
+                    body: body.to_string(),
+                    read_with: id.map(|id| read_inline_comment(REPO, id)),
+                }
+            }
+
+            #[test]
+            fn a_cut_inline_comment_names_that_comment_only() {
+                let mut item = review("short", 0);
+                item.inline = vec![
+                    inline(Some(41), "whole"),
+                    inline(Some(42), &long()),
+                    inline(Some(43), "never shown"),
+                    inline(None, "never shown"),
+                ];
+                let block = feedback_text(URL, &[item]);
+                assert_eq!(block.matches("gh ").count(), 2, "{block}");
+                assert!(block.contains(
+                    "a\n```\n[Read all of this text with: gh api repos/acme/w/pulls/comments/42 --jq .body]\nInline"
+                ));
+                assert!(block.contains(
+                    "(cut)\n[Read all of this text with: gh api repos/acme/w/pulls/comments/43 --jq .body]\nInline comment: a.rs:1\n(cut)\n\n"
+                ));
+            }
+
+            #[test]
+            fn only_the_items_that_were_cut_name_a_command() {
+                let whole = item(FeedbackKind::PrComment, "pr-comment:41", "short");
+                let cut = item(FeedbackKind::PrComment, "pr-comment:42", &long());
+                let after = item(FeedbackKind::PrComment, "pr-comment:43", "never shown");
+                let block = feedback_text(URL, &[whole, cut, after]);
+                assert!(!block.contains("comments/41"));
+                assert!(block.contains("comments/42 --jq .body]"));
+                assert!(block.contains(
+                    "(cut)\n[Read all of this text with: gh api repos/acme/w/issues/comments/43"
+                ));
+            }
+
+            #[test]
+            fn feedback_with_no_number_for_an_id_names_no_command() {
+                let review = FeedbackKind::Review {
+                    state: "COMMENTED".to_string(),
+                };
+                for id in [
+                    "",
+                    "42",
+                    "pr-comment:",
+                    "review:x",
+                    "pr-comment:42 --comments",
+                ] {
+                    for kind in [
+                        &review,
+                        &FeedbackKind::PrComment,
+                        &FeedbackKind::IssueComment,
+                    ] {
+                        assert_eq!(feedback_command(REPO, 7, 12, kind, id), None, "{id}");
+                    }
+                }
+                for kind in [FeedbackKind::Conflict, FeedbackKind::QueueChecks] {
+                    assert_eq!(feedback_command(REPO, 7, 12, &kind, "conflicts:1"), None);
+                }
+            }
+
+            #[test]
+            fn feedback_cut_to_fit_never_ends_in_part_of_a_command() {
+                for login in 1..80 {
+                    let mut items = too_many();
+                    items[0].author = "x".repeat(login);
+                    let text = feedback(REPO, 7, "tom", "b", URL, &items, "/p")
+                        .body
+                        .unwrap();
+                    assert!(text.len() <= BODY_LIMIT);
+                    assert!(text.contains("gh api repos/"));
+                    assert_eq!(follows_from(&text, 1000), items_shown(&text) + 1);
+                    assert_eq!(
+                        text.matches("gh api repos/").count(),
+                        text.matches(" --jq .body]").count(),
+                        "{login}"
+                    );
                 }
             }
         }
@@ -4775,7 +5235,6 @@ mod tests {
 
         fn paragraph(fixes: &[(&str, &str)], stands: &[(&str, &str)], settled: &[&str]) -> String {
             answered_paragraph(
-                "rawphp/softfac",
                 &RunId::new("rawphp/softfac", 8, 1).unwrap(),
                 &Answered {
                     url: "https://github.com/rawphp/softfac/pull/12",

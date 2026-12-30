@@ -14,7 +14,7 @@ Amended again on 2026-12-29 (#2512), after the seat's runs of "C4, one attempt" 
 
 Amended again on 2026-12-29 (#2546), after longer runs with Codex 0.180.0 showed that it tries a dead connection again without a limit, and that one more setting stops it. This replaces the rule for a dead connection in the note above (#2512). A seat's and a build's profile now also turn off Codex's feature `unbounded_connection_retries`, so the first failed attempt is the failed turn for a dead connection too, and nothing counts attempts. The rule for a failed `foreground_compaction` call stays. A manual session does not change. This changes AP12, "Codex's events", "A failed turn", AP21, step 3's failed model call, the tests, "C4, one attempt", issues N and P in the cut, and two risks. Tom approves it by merging its pull request.
 
-Amended on 2026-12-29 (#2500). A Grok council seat is built and closed: `GROK_SEATS_OPEN` is `false`. This changes S7, S8 and Grok's column. [council.md](council.md) CN2 has the seat.
+Amended on 2026-12-29 (#2500). A Grok council seat is built, and Tom opened it on 2026-12-30. This changes S7, S8 and Grok's column. [council.md](council.md) CN2 has the seat.
 
 ## Why
 
@@ -318,7 +318,7 @@ No design follows from this table. It says where each agent stands against the s
 | S9 model list | supported: `agy models` ([reference][ag-ref]) | missing ([reference][gm-ref]) | supported: `grok models` ([contract](../grok-contract.md)) |
 | Runs with no Node | supported: a native binary, run on Linux with no Node on `PATH` ([contract](../antigravity-contract.md)) | missing: the npm package needs Node 20 or later ([package][gm-npm]) | supported: the installer fetches a native binary ([installer][gk-inst]) |
 | API key | supported: `GEMINI_API_KEY` with `modelProvider: "gemini"` ([reference][ag-ref]) | supported: `GEMINI_API_KEY` ([authentication][gm-auth]) | supported: `XAI_API_KEY` ([enterprise][gk-ent]) |
-| **What blocks it** | Nothing for manual sessions, on the runs of 2026-12-27. Its spec has the points under "What a spec must settle" in the [contract](../antigravity-contract.md) to answer. Factory work: S7 and S8 are still `unknown` | It needs Node on the machine. A Google AI Pro, Ultra or free plan no longer works in it: "Free individual access and Google AI Pro / Ultra (Google One) moved to Antigravity CLI" ([README][gm-readme]) | Nothing for manual sessions, on the runs of 2026-12-28. A council seat has its code, and `GROK_SEATS_OPEN` keeps it closed. Builds: S7 is still `unknown`, and a plan may not run factory work (AP-Q3) |
+| **What blocks it** | Nothing for manual sessions, on the runs of 2026-12-27. Its spec has the points under "What a spec must settle" in the [contract](../antigravity-contract.md) to answer. Factory work: S7 and S8 are still `unknown` | It needs Node on the machine. A Google AI Pro, Ultra or free plan no longer works in it: "Free individual access and Google AI Pro / Ultra (Google One) moved to Antigravity CLI" ([README][gm-readme]) | Nothing for manual sessions, on the runs of 2026-12-28. A council seat is open. Builds: S7 is still `unknown`, and a plan may not run factory work (AP-Q3) |
 
 So Antigravity CLI is the closest to the shape for manual sessions, and the only one that takes a Google plan. Phase 4 of onboarding-personas.md waits for its spec.
 
@@ -350,7 +350,7 @@ Read on 2026-12-22. The question for each is whether a subscription may run with
 - [Acceptable Use Policy][xa-aup], effective 2026-08-14, forbids "Accessing the Services through unauthorized automated or non-human means, whether through a bot, script, or otherwise".
 - [Grok Build, enterprise][gk-ent] gives browser sign-in for "Interactive terminals with a browser" and an API key for "Scripts, CI/CD, headless automation".
 
-**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3, and the answer is no.
+**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3: the answer is no for builds and scheduled tasks. A council seat may, by Tom's decision of 2026-12-30, though the terms still do not say.
 
 ## Testing
 
@@ -467,7 +467,7 @@ Made by the build issues, not by this spec. This pull request changes only [READ
 |---|---|---|
 | AP-Q1 | Should factory work ever run on a ChatGPT plan, under OpenAI's exception for trusted private automation? | No. A key is what OpenAI recommends, and the exception needs one job at a time and no public repository. |
 | AP-Q2 | Do Google's words permit `agy` on a personal plan with nobody at the terminal? | Read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. The runs of 2026-12-27 ([antigravity-contract.md](../antigravity-contract.md)) unblocked manual sessions only. Work with nobody at the terminal is still blocked by S7 and S8, as the "What blocks it" row of "Antigravity, Gemini CLI and Grok" says. A session that a person starts can also run with nobody at the terminal, and [antigravity.md](antigravity.md) accepts the unconfirmed reading for those ("What merging this accepts"). |
-| AP-Q3 | May a Grok plan run unattended? The terms do not say. | No. Take an API key only, unless xAI says otherwise in writing. |
+| AP-Q3 | May a Grok plan run unattended? The terms do not say. | No for builds and scheduled tasks: take an API key only, unless xAI says otherwise in writing. A council seat may, by Tom's decision of 2026-12-30, though the terms still do not say. |
 | AP-Q4 | Should Foundry check a key with the vendor when it is added? | No. Foundry calls no model API, and a wrong key shows itself in the first session. |
 | AP-Q5 | Is a typed label good enough to say that two sign-ins are one account? | Yes, for Codex. The other way is to read `auth.json`, which ADR 0112 forbids. A key needs no such answer: its identity is a random id. |
 | AP-Q6 | Should the person's existing `~/.codex` sign-in be listed, as Claude's default login is (A13)? | No. Foundry would write files into it, and one more sign-in is cheap. |

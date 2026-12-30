@@ -1336,7 +1336,7 @@ pub const ANTIGRAVITY_OPEN: bool = true;
 
 pub const GROK_OPEN: bool = true;
 
-pub const GROK_SEATS_OPEN: bool = false;
+pub const GROK_SEATS_OPEN: bool = true;
 
 pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
 
@@ -7640,8 +7640,8 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn no_council_seat_runs_on_grok_yet() {
-            const { assert!(!GROK_SEATS_OPEN) };
+        fn a_council_seat_can_run_on_grok() {
+            const { assert!(GROK_SEATS_OPEN) };
         }
     }
 

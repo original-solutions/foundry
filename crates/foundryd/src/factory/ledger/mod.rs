@@ -876,6 +876,13 @@ pub(crate) mod testing {
                 },
                 r#"{"at":"2026-12-21T09:59:59Z"}"#.into(),
             ),
+            (
+                Event::FeedbackLeft {
+                    items: vec!["review:9".into()],
+                    since_ms: 1_791_108_796_123,
+                },
+                r#"{"items":["review:9"],"since_ms":1791108796123}"#.into(),
+            ),
             (step("review"), r#"{"step":"review"}"#.into()),
             (
                 Event::PrOpened {
@@ -971,6 +978,7 @@ pub(crate) mod testing {
                     n: 1,
                     branch: "t3code/abc".into(),
                     items: vec!["review:11".into(), "issue-comment:42".into()],
+                    left: vec![],
                     message: "The factory forwards new feedback.\nFeedback 1 of 2".into(),
                 },
                 r#"{"n":1,"branch":"t3code/abc","items":["review:11","issue-comment:42"],"message":"The factory forwards new feedback.\nFeedback 1 of 2"}"#.into(),
@@ -1318,10 +1326,9 @@ mod tests {
             assert_eq!(read::runner_line(&held(&store, &id)[0]), line, "{name}");
             seen.insert(name);
         }
-        // Every one of the 34 event types has at least one exact line.
         let all: BTreeSet<String> = FIELDS.iter().map(|(name, _)| (*name).to_owned()).collect();
         assert_eq!(seen, all);
-        assert_eq!(seen.len(), 34);
+        assert_eq!(seen.len(), 35);
     }
 
     #[test]
@@ -2145,6 +2152,7 @@ mod tests {
                     n: 1,
                     branch: "b".into(),
                     items: vec![format!("{}{}", "h", exact)],
+                    left: vec![],
                     message: exact.clone(),
                 },
                 &test_cause(),

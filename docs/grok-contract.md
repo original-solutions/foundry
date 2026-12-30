@@ -200,22 +200,22 @@ The two `Events` lines have no row in the spec's table. This is what follows fro
 | Events | Does a session that is left alone after a turn send `idle_prompt`? | `events::a_session_left_alone_sends_idle_prompt` | Linux | 1.0.116 | 2026-12-28 | passed |
 | Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | macOS | 1.0.116 | 2026-12-28 | passed |
 | Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | Linux | 1.0.116 | 2026-12-28 | passed |
-| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | macOS | | | not run yet |
-| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | Linux | | | not run yet |
-| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | macOS | | | not run yet |
-| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | Linux | | | not run yet |
-| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | macOS | | | not run yet |
-| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | Linux | | | not run yet |
-| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | macOS | | | not run yet |
-| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | Linux | | | not run yet |
-| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | macOS | | | not run yet |
-| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | Linux | | | not run yet |
-| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | macOS | | | not run yet |
-| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | Linux | | | not run yet |
-| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | macOS | | | not run yet |
-| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | Linux | | | not run yet |
-| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | macOS | | | not run yet |
-| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | Linux | | | not run yet |
+| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Which tools is a seat's model offered? | `seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Do a read, a search and a listing of the worktree work? | `seat::a_read_a_search_and_a_listing_of_the_worktree_work` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is a read outside the worktree refused? | `seat::a_read_outside_the_worktree_is_refused` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is a read through a symlink that leads out of the worktree refused? | `seat::a_read_through_a_symlink_that_leads_out_is_refused` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Does a committed `.grok/` hook in the worktree stay unused? | `seat::a_committed_grok_hook_in_the_worktree_does_not_run` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Is every read refused when the daemon does not answer? | `seat::with_the_daemon_gone_every_read_is_refused` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | macOS | 1.0.122 | 2026-12-30 | passed |
+| Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | Linux | 1.0.122 | 2026-12-30 | passed |
 
 ### What the runs of 2026-12-28 found
 
@@ -238,6 +238,10 @@ macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64), both with Grok Build 1.0.116 a
 Tom then decided that sessions on Foundry do not ask, so GK6 starts Grok with `--permission-mode bypassPermissions`, and R4 asks whether that works.
 
 **What R4's results prove.** Grok changed a file and ran a command without asking. The runs did not tell an edit made with Grok's own edit tool from one made through the shell. The test was made stricter after them: it now passes an edit only when another tool than the shell wrote the new word and Grok called no shell command, and a command only when the shell ran that command. Nobody has run the stricter test.
+
+### What the `Seat` runs of 2026-12-30 found
+
+macOS 27.3 (arm64) and Linux (x86_64). Every `Seat` test passed on both with 1.0.122, the version in the lines above, and also with 1.0.116, the oldest version Foundry runs a seat on.
 
 ## What `grok --version` and `grok models` print
 
