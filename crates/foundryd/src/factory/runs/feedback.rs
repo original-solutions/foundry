@@ -307,7 +307,7 @@ use super::{
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
-    InlineComment as ItemInline, is_safe_branch_name,
+    InlineComment as ItemInline, PullRequest, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -385,10 +385,11 @@ fn conflicts_round(
     ctx: &RunContext<'_>,
     events: &[RunEvent],
     round: &Round,
-    head: &str,
+    pull: &PullRequest,
     base: &str,
 ) -> Result<Option<Step>, RunError> {
     if round.items != [CONFLICTS_ITEM]
+        || pull.base_ref != base
         || matches!(why_asked(events), Some(QueueSentBack::Checks { .. }))
     {
         return Ok(None);
@@ -396,7 +397,7 @@ fn conflicts_round(
     match ctx.tracker()?.branch_tip(ctx.repo(), base) {
         Ok(tip) => Ok(Some(Step::ConflictsRound {
             n: round.n,
-            head: head.to_lowercase(),
+            head: pull.head_sha.to_lowercase(),
             base: tip.to_lowercase(),
         })),
         Err(TrackerError::NotFound { .. }) => Ok(None),
@@ -1591,7 +1592,8 @@ fn read_and_decide(
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };
-    let from = conflicts_round(ctx, events, &round, &pull.head_sha, &pull.base_ref)?;
+    let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
+    let from = conflicts_round(ctx, events, &round, pull, base)?;
     if let Some(from) = from {
         note_step(ctx, run, RoundKind::Feedback, &from, "conflicts-round")?;
     }
@@ -5035,6 +5037,21 @@ mod tests {
             let decided_on = format!("resolve-conflicts-from 1 {SHA} {TIP}");
             assert_eq!(records(&world), [cut_off, decided_on.clone()]);
             assert_eq!(just_before_the_decision(&world), Some(decided_on));
+        }
+
+        #[test]
+        fn is_not_recorded_when_the_pull_request_is_on_another_branch_than_the_runs() {
+            for (on, recorded) in [("main", true), ("release-7", false)] {
+                let mut world = asked(World::new(), None);
+                world.rig.config.base = "release-7".into();
+                world.rig.fake.set_tip(REPO, on, TIP);
+                world
+                    .rig
+                    .fake
+                    .set_pull(REPO, pull("OPEN", false, BRANCH, on));
+                assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+                assert_eq!(!records(&world).is_empty(), recorded, "{on}");
+            }
         }
 
         #[test]

@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use foundry_proto::factory::RunEvent;
 
-use super::{Gate, Kind, Log, gate_pass};
+use super::{Gate, Kind, Log, gate_pass, read_progress};
 use crate::factory::config::Review;
 use crate::factory::github::TrackerError;
 use crate::factory::github::read::{Comparison, MAX_COMPARED_FILES};
@@ -32,6 +33,8 @@ struct Merge {
     base: String,
     head: String,
 }
+
+type Comparisons = BTreeMap<(String, String), Option<Rc<Comparison>>>;
 
 fn known<T>(answer: Result<T, TrackerError>) -> Result<Option<T>, RunError> {
     match answer {
@@ -162,6 +165,7 @@ impl Log {
                 *posted == attempt && head.eq_ignore_ascii_case(&carried.head)
             }) {
                 self.posted = None;
+                self.reread_since = None;
             }
         }
     }
@@ -215,7 +219,12 @@ impl Gate<'_, '_> {
         let Some(reviewed) = really_reviewed(&round, self.ctx.config.review) else {
             return Ok(false);
         };
-        if !self.only_resolved(&round, sha)? {
+        if self.ctx.reads().carry_refused(self.run, attempt, sha) {
+            return Ok(false);
+        }
+        let seen = read_progress(&events);
+        if !self.only_resolved(&round, sha, self.base(&seen))? {
+            self.ctx.reads().keep_carry_refused(self.run, attempt, sha);
             return Ok(false);
         }
         self.write(
@@ -230,8 +239,14 @@ impl Gate<'_, '_> {
         Ok(true)
     }
 
-    fn only_resolved(&self, round: &ConflictRound<'_>, sha: &str) -> Result<bool, RunError> {
-        if !self.holds(&round.base, sha)? {
+    fn only_resolved(
+        &self,
+        round: &ConflictRound<'_>,
+        sha: &str,
+        base: &str,
+    ) -> Result<bool, RunError> {
+        let mut read = Comparisons::new();
+        if !self.holds(&mut read, &round.base, sha)? {
             return Ok(false);
         }
         let Some(merges) = self.merges_since(&round.head, sha)? else {
@@ -240,20 +255,20 @@ impl Gate<'_, '_> {
         let Some(newest) = merges.first() else {
             return Ok(true);
         };
-        let Some(tip) = self.base_tip()? else {
+        let Some(tip) = known(self.ctx.tracker()?.branch_tip(self.ctx.repo(), base))? else {
             return Ok(false);
         };
         for merge in &merges {
-            if !(merge.base.eq_ignore_ascii_case(&round.base) || self.holds(&merge.base, &tip)?) {
+            if !self.holds(&mut read, &merge.base, &tip)? {
                 return Ok(false);
             }
         }
         for merge in &merges {
-            if !self.only_joins_its_sides(merge)? {
+            if !self.only_joins_its_sides(&mut read, merge)? {
                 return Ok(false);
             }
         }
-        self.changes_no_link(newest)
+        self.changes_no_link(&mut read, newest)
     }
 
     fn merges_since(&self, reviewed: &str, sha: &str) -> Result<Option<Vec<Merge>>, RunError> {
@@ -279,24 +294,27 @@ impl Gate<'_, '_> {
         Ok(Some(merges))
     }
 
-    fn base_tip(&self) -> Result<Option<String>, RunError> {
-        let tracker = self.ctx.tracker()?;
-        let Some(pull) = tracker.pull_request(self.ctx.repo(), self.pr)? else {
-            return Ok(None);
-        };
-        known(tracker.branch_tip(self.ctx.repo(), &pull.base_ref))
-    }
-
-    fn only_joins_its_sides(&self, merge: &Merge) -> Result<bool, RunError> {
+    fn only_joins_its_sides(
+        &self,
+        read: &mut Comparisons,
+        merge: &Merge,
+    ) -> Result<bool, RunError> {
         let Merge { branch, base, head } = merge;
-        Ok(self.changes_only(base, head, branch)? && self.changes_only(branch, head, base)?)
+        Ok(self.changes_only(read, base, head, branch)?
+            && self.changes_only(read, branch, head, base)?)
     }
 
-    fn changes_only(&self, from: &str, head: &str, side: &str) -> Result<bool, RunError> {
-        let Some(brought) = self.compared(from, head)? else {
+    fn changes_only(
+        &self,
+        read: &mut Comparisons,
+        from: &str,
+        head: &str,
+        side: &str,
+    ) -> Result<bool, RunError> {
+        let Some(brought) = self.compared(read, from, head)? else {
             return Ok(false);
         };
-        let Some(own) = self.compared(from, side)? else {
+        let Some(own) = self.compared(read, from, side)? else {
             return Ok(false);
         };
         Ok(paths(&brought)
@@ -304,8 +322,8 @@ impl Gate<'_, '_> {
             .is_some_and(|(brought, own)| brought.is_subset(&own)))
     }
 
-    fn changes_no_link(&self, merge: &Merge) -> Result<bool, RunError> {
-        let Some(comparison) = self.compared(&merge.base, &merge.head)? else {
+    fn changes_no_link(&self, read: &mut Comparisons, merge: &Merge) -> Result<bool, RunError> {
+        let Some(comparison) = self.compared(read, &merge.base, &merge.head)? else {
             return Ok(false);
         };
         let Some(changed) = paths(&comparison) else {
@@ -320,20 +338,32 @@ impl Gate<'_, '_> {
         Ok(true)
     }
 
-    fn compared(&self, base: &str, head: &str) -> Result<Option<Comparison>, RunError> {
-        known(
+    fn compared(
+        &self,
+        read: &mut Comparisons,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Rc<Comparison>>, RunError> {
+        let pair = (base.to_lowercase(), head.to_lowercase());
+        if let Some(comparison) = read.get(&pair) {
+            return Ok(comparison.clone());
+        }
+        let comparison = known(
             self.ctx
                 .tracker()?
                 .compare_commits(self.ctx.repo(), base, head),
-        )
+        )?
+        .map(Rc::new);
+        read.insert(pair, comparison.clone());
+        Ok(comparison)
     }
 
-    fn holds(&self, commit: &str, head: &str) -> Result<bool, RunError> {
+    fn holds(&self, read: &mut Comparisons, commit: &str, head: &str) -> Result<bool, RunError> {
         if commit.eq_ignore_ascii_case(head) {
             return Ok(true);
         }
         Ok(self
-            .compared(commit, head)?
+            .compared(read, commit, head)?
             .is_some_and(|comparison| comparison.holds_base))
     }
 }

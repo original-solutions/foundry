@@ -1,7 +1,9 @@
 use super::council::{
     BOT, Flow, NEXT, begin, checks, configure, one_small_change, passed, publish,
 };
-use super::gate_sessions::gate_session_in_ci::{PASSING, built_at, gsession, receipt_on};
+use super::gate_sessions::gate_session_in_ci::{
+    PASSING, built_at, gate_machine, gsession, receipt_on,
+};
 use super::review_sessions::review_session::result;
 use super::*;
 use crate::factory::config::Review;
@@ -10,6 +12,7 @@ use crate::factory::github::read::{
     ChangedFile, CheckState, ComparedFile, Comparison, Feedback, FeedbackKind, MAX_COMPARED_FILES,
 };
 use crate::factory::placing::Reserved;
+use crate::factory::runs::RunReads;
 use crate::factory::runs::feedback::{self, FeedbackStep};
 use crate::factory::runs::gating::{gate_pass, reviewed_files};
 use crate::factory::worker::{FileRead, ReviewRead, ReviewState};
@@ -111,6 +114,34 @@ fn launched(flow: &Flow) {
     );
 }
 
+fn recorded_from(flow: &Flow, base: &str) {
+    flow.rig.step(
+        &flow.run,
+        &format!("resolve-conflicts-from 1 {HEAD} {base}"),
+    );
+}
+
+fn decided_by_hand(flow: &Flow, items: &[&str]) {
+    flow.rig.write(
+        &flow.run,
+        Event::FeedbackRelaunching {
+            n: 1,
+            branch: BRANCH.into(),
+            left: vec![],
+            items: items.iter().map(|&item| item.to_owned()).collect(),
+            message: String::new(),
+        },
+    );
+    flow.rig.write(
+        &flow.run,
+        Event::StateChanged {
+            from: State::PrOpen,
+            to: State::Building,
+        },
+    );
+    launched(flow);
+}
+
 fn sent_to_resolve(flow: &Flow) {
     flow.rig.step(&flow.run, "resolve-conflicts-asked");
     decided(flow);
@@ -197,6 +228,19 @@ fn is_asked_for_review(flow: &mut Flow) {
     assert!(!flow.has("review-carried "), "{:#?}", flow.steps());
 }
 
+#[track_caller]
+fn is_carried(mut flow: Flow) {
+    flow.gate_passes();
+    assert_eq!(
+        settles(&mut flow),
+        GateStep::Passed { pr: 12 },
+        "{:#?}",
+        flow.steps()
+    );
+    assert_eq!(flow.count("council-requested "), 1);
+    assert!(flow.has(&format!("review-carried 2 {HEAD} {NEXT}")));
+}
+
 fn feedback_of(id: &str) -> Feedback {
     Feedback {
         id: id.into(),
@@ -268,6 +312,19 @@ mod a_resolved_conflict {
             let pass = gate_pass(&events, review).unwrap();
             assert_eq!((pass.head.as_str(), pass.reviewed), (NEXT, false));
         }
+    }
+
+    #[test]
+    fn is_judged_by_the_base_branch_its_session_was_launched_on() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        assert_eq!(
+            read_progress(&flow.rig.events(&flow.run)).base.as_deref(),
+            Some("main")
+        );
+        flow.rig.config.base = "release-7".into();
+        resolved_to(&mut flow, NEXT);
+        is_carried(flow);
     }
 
     #[test]
@@ -535,12 +592,7 @@ mod a_round_that_did_more {
 
     #[test]
     fn because_an_instructors_words_reached_the_session_is_reviewed() {
-        let words = [
-            Reached::Step("body-edit-forwarded 2126-10-04T11:00:00Z"),
-            Reached::Comment("31"),
-            Reached::Step("send-intent forward-comment 31 1"),
-        ];
-        for reached in words {
+        for reached in WORDS {
             let mut flow = reviewed_by(Review::Council);
             sent_to_resolve(&flow);
             reached.write(&flow);
@@ -583,8 +635,7 @@ mod a_round_that_did_more {
         is_reviewed_again(&mut flow);
     }
 
-    #[test]
-    fn and_words_that_come_after_the_review_was_carried_take_it_back() {
+    fn carried_and_waiting_for_its_checks() -> Flow {
         let mut flow = reviewed_by(Review::Council);
         sent_to_resolve(&flow);
         resolved_to(&mut flow, NEXT);
@@ -593,32 +644,44 @@ mod a_round_that_did_more {
         let step = settles(&mut flow);
         assert!(!matches!(step, GateStep::Passed { .. }), "{step:?}");
         assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
-        flow.rig.write(
-            &flow.run,
-            Event::CommentForwarded {
-                comment_id: "31".into(),
-            },
-        );
-        let before = flow.count("council-requested ");
-        flow.until("council-requested ", before);
-        assert_eq!(flow.count("review-carried "), 1);
+        flow
+    }
+
+    #[test]
+    fn and_words_that_come_after_the_review_was_carried_take_it_back() {
+        for reached in WORDS {
+            let mut flow = carried_and_waiting_for_its_checks();
+            reached.write(&flow);
+            flow.rig.write(
+                &flow.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: super::super::URL12.into(),
+                },
+            );
+            let before = flow.count("council-requested ");
+            flow.until("council-requested ", before);
+            assert_eq!(flow.count("council-requested "), before + 1);
+            assert_eq!(flow.count("review-carried "), 1);
+        }
+    }
+
+    #[test]
+    fn and_the_wait_for_its_checks_starts_again_after_the_review_words_asked_for() {
+        for reached in WORDS {
+            let flow = carried_and_waiting_for_its_checks();
+            flow.rig.step(&flow.run, "checks-rereading 2 1 0");
+            let reread_since = || Log::read(&flow.rig.events(&flow.run)).reread_since;
+            assert!(reread_since().is_some(), "{:#?}", flow.steps());
+            reached.write(&flow);
+            assert_eq!(reread_since(), None);
+        }
     }
 
     #[test]
     fn and_a_check_read_from_before_the_review_does_not_stand_for_one_after_it() {
-        let mut flow = reviewed_by(Review::Council);
-        sent_to_resolve(&flow);
-        resolved_to(&mut flow, NEXT);
-        checks(&flow.rig.fake, NEXT, CheckState::Pending);
-        flow.gate_passes();
-        settles(&mut flow);
-        assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
-        flow.rig.write(
-            &flow.run,
-            Event::CommentForwarded {
-                comment_id: "31".into(),
-            },
-        );
+        let mut flow = carried_and_waiting_for_its_checks();
+        Reached::Comment("31").write(&flow);
         checks(&flow.rig.fake, NEXT, CheckState::Passed);
         let before = flow.count("council-started ");
         flow.until("council-started ", before);
@@ -664,10 +727,7 @@ mod a_round_that_did_more {
     fn whose_record_belongs_to_a_decision_never_made_is_reviewed() {
         for between in [None, Some("round-machine-noted")] {
             let mut flow = reviewed_by(Review::Council);
-            flow.rig.step(
-                &flow.run,
-                &format!("resolve-conflicts-from 1 {HEAD} {BASE_TIP}"),
-            );
+            recorded_from(&flow, BASE_TIP);
             if let Some(step) = between {
                 flow.rig.step(&flow.run, step);
             }
@@ -675,32 +735,23 @@ mod a_round_that_did_more {
                 None => &["resolve-conflicts", "pr-comment:31"],
                 Some(_) => &["resolve-conflicts"],
             };
-            flow.rig.write(
-                &flow.run,
-                Event::FeedbackRelaunching {
-                    n: 1,
-                    branch: BRANCH.into(),
-                    left: vec![],
-                    items: items.iter().map(|&item| item.to_owned()).collect(),
-                    message: String::new(),
-                },
-            );
-            flow.rig.write(
-                &flow.run,
-                Event::StateChanged {
-                    from: State::PrOpen,
-                    to: State::Building,
-                },
-            );
-            launched(&flow);
+            decided_by_hand(&flow, items);
             resolved_to(&mut flow, NEXT);
             is_reviewed_again(&mut flow);
         }
     }
 
+    const WORDS: [Reached; 4] = [
+        Reached::Step("body-edit-forwarded 2126-10-04T11:00:00Z"),
+        Reached::Comment("31"),
+        Reached::Step("send-intent forward-comment 31 1"),
+        Reached::Feedback("pr-comment:31"),
+    ];
+
     enum Reached {
         Step(&'static str),
         Comment(&'static str),
+        Feedback(&'static str),
     }
 
     impl Reached {
@@ -714,6 +765,15 @@ mod a_round_that_did_more {
                     &flow.run,
                     Event::CommentForwarded {
                         comment_id: (*id).into(),
+                    },
+                ),
+                Self::Feedback(id) => flow.rig.write(
+                    &flow.run,
+                    Event::FeedbackForwarding {
+                        n: 1,
+                        run_ordinal: None,
+                        items: vec![(*id).into()],
+                        message: "Please rename it.".into(),
                     },
                 ),
             }
@@ -730,19 +790,6 @@ mod a_head_that_is_not_only_the_resolution {
         shape(&flow);
         flow.pushes(NEXT);
         flow
-    }
-
-    #[track_caller]
-    fn is_carried(mut flow: Flow) {
-        flow.gate_passes();
-        assert_eq!(
-            settles(&mut flow),
-            GateStep::Passed { pr: 12 },
-            "{:#?}",
-            flow.steps()
-        );
-        assert_eq!(flow.count("council-requested "), 1);
-        assert!(flow.has(&format!("review-carried 2 {HEAD} {NEXT}")));
     }
 
     #[test]
@@ -782,6 +829,99 @@ mod a_head_that_is_not_only_the_resolution {
             merged(flow, NEXT, HEAD, STRANGER);
         });
         is_reviewed_again(&mut flow);
+    }
+
+    fn aimed_at_a_strangers_branch(flow: &Flow) {
+        let fake = &flow.rig.fake;
+        fake.put_commit(REPO, STRANGER, &[BASE_TIP]);
+        fake.set_tip(REPO, "strangers", STRANGER);
+        fake.put_file(REPO, ".dw/config.yml", STRANGER, DEFAULT_CONFIG);
+        let mut pull = FakePull::new(12, BRANCH, HEAD).pull;
+        pull.is_draft = false;
+        pull.base_ref = "strangers".into();
+        fake.set_pull(REPO, pull);
+    }
+
+    #[test]
+    fn because_its_pull_request_was_on_another_branch_for_the_round_is_reviewed() {
+        let mut flow = reviewed_by(Review::Council);
+        aimed_at_a_strangers_branch(&flow);
+        sent_to_resolve(&flow);
+        merged(&flow, NEXT, HEAD, STRANGER);
+        flow.pushes(NEXT);
+        is_reviewed_again(&mut flow);
+        assert!(!flow.has("resolve-conflicts-from "), "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn because_its_pull_request_moved_to_another_branch_after_its_gate_passed_is_not_carried() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        assert!(flow.has(&format!("resolve-conflicts-from 1 {HEAD} {BASE_TIP}")));
+        merged(&flow, THIRD, HEAD, BASE_TIP);
+        merged(&flow, NEXT, THIRD, STRANGER);
+        flow.pushes(NEXT);
+        flow.gate_passes();
+        assert!(!flow.has("review-carried "), "{:#?}", flow.steps());
+        aimed_at_a_strangers_branch(&flow);
+        let mut pull = FakePull::new(12, BRANCH, NEXT).pull;
+        pull.base_ref = "strangers".into();
+        flow.rig.fake.set_pull(REPO, pull);
+        flow.gate_is(SessionState::Finished);
+        let step = settles(&mut flow);
+        assert!(!matches!(step, GateStep::Passed { .. }), "{step:?}");
+        assert!(!flow.has("review-carried "), "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn because_the_commit_it_was_asked_to_merge_is_not_on_the_base_branch_is_reviewed() {
+        let mut flow = reviewed_by(Review::Council);
+        aimed_at_a_strangers_branch(&flow);
+        recorded_from(&flow, STRANGER);
+        decided_by_hand(&flow, &["resolve-conflicts"]);
+        merged(&flow, NEXT, HEAD, STRANGER);
+        flow.pushes(NEXT);
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
+    fn because_an_earlier_merge_took_in_a_commit_not_on_the_base_branch_is_reviewed() {
+        for (from, carried) in [(BASE_TIP, true), (STRANGER, false)] {
+            let mut flow = pushed_as(|flow| {
+                flow.rig.fake.put_commit(REPO, STRANGER, &[BASE_TIP]);
+                merged(flow, THIRD, HEAD, from);
+                merged(flow, NEXT, THIRD, BASE_TIP);
+            });
+            if carried {
+                is_carried(flow);
+            } else {
+                is_reviewed_again(&mut flow);
+            }
+        }
+    }
+
+    #[test]
+    fn because_an_earlier_merge_changed_a_file_its_sides_did_not_is_reviewed() {
+        for stray in [None, Some("src/stray.rs")] {
+            let mut flow = pushed_as(|flow| {
+                merged(flow, THIRD, HEAD, BASE_TIP);
+                merged(flow, NEXT, THIRD, BASE_TIP);
+                let and_stray =
+                    |name: &'static str| [Some(name), stray].into_iter().flatten().map(file);
+                changed(flow, BASE_TIP, HEAD, vec![file("src/ours.rs")]);
+                changed(flow, HEAD, BASE_TIP, vec![file("src/theirs.rs")]);
+                changed(flow, BASE_TIP, THIRD, and_stray("src/ours.rs").collect());
+                changed(flow, HEAD, THIRD, and_stray("src/theirs.rs").collect());
+                changed(flow, BASE_TIP, NEXT, and_stray("src/ours.rs").collect());
+                changed(flow, THIRD, NEXT, vec![]);
+                changed(flow, THIRD, BASE_TIP, and_stray("src/ours.rs").collect());
+            });
+            if stray.is_none() {
+                is_carried(flow);
+            } else {
+                is_reviewed_again(&mut flow);
+            }
+        }
     }
 
     #[test]
@@ -985,5 +1125,105 @@ mod a_head_that_is_not_only_the_resolution {
             assert!(flow.has(&format!("review-carried 2 {HEAD} {NEXT}")));
             assert_eq!(flow.count("council-requested "), 1);
         }
+    }
+
+    fn carry_reads(flow: &Flow) -> Vec<(Op, String)> {
+        let mut calls = flow.rig.fake.calls();
+        calls.retain(|(op, _)| matches!(op, Op::CommitShape | Op::CompareCommits | Op::TreeLinks));
+        calls
+    }
+
+    #[test]
+    fn has_each_of_its_comparisons_read_once() {
+        let mut flow = Files::of_a_resolution().pushed();
+        let before = carry_reads(&flow).len();
+        flow.gate_passes();
+        settles(&mut flow);
+        assert!(flow.has("review-carried 2 "), "{:#?}", flow.steps());
+        let mut read = carry_reads(&flow).split_off(before);
+        read.retain(|(op, _)| *op == Op::CompareCommits);
+        let mut once = read.clone();
+        once.sort_by(|(_, one), (_, other)| one.cmp(other));
+        once.dedup();
+        assert_eq!(once.len(), 4, "{read:?}");
+        assert_eq!(read.len(), once.len(), "{read:?}");
+    }
+
+    fn refused_with_no_machine_for_its_council() -> Flow {
+        let mut flow = Files::of_a_resolution().pushed();
+        flow.rig.fake.put_links(REPO, NEXT, Some(&["src/both.rs"]));
+        flow.gate_passes();
+        flow.gate_is(SessionState::Finished);
+        stops_hearing(&mut flow);
+        waits(&flow);
+        flow
+    }
+
+    fn stops_hearing(flow: &mut Flow) {
+        flow.rig.view = built_at(
+            &flow.run,
+            SessionState::Idle,
+            Some((flow.k, SessionState::Finished)),
+            None,
+            flow.turn,
+        )
+        .held(
+            machine(),
+            MachineHeld {
+                unheard: vec![project_id()],
+                ..gate_machine()
+            },
+        )
+        .build();
+    }
+
+    fn waits(flow: &Flow) {
+        let step = flow.go();
+        assert!(
+            matches!(step, GateStep::Waiting { .. }),
+            "{step:?} {:#?}",
+            flow.steps()
+        );
+    }
+
+    #[test]
+    fn is_judged_once_while_its_review_waits_for_a_machine() {
+        let mut flow = refused_with_no_machine_for_its_council();
+        let judged = carry_reads(&flow);
+        assert!(judged.iter().any(|(op, _)| *op == Op::TreeLinks));
+        for _ in 0..3 {
+            waits(&flow);
+        }
+        assert_eq!(carry_reads(&flow), judged);
+        flow.gate_is(SessionState::Finished);
+        is_asked_for_review(&mut flow);
+        assert_eq!(carry_reads(&flow), judged);
+    }
+
+    #[test]
+    fn is_remembered_for_its_own_attempt_and_head_alone() {
+        let flow = reviewed_by(Review::Council);
+        let mut reads = RunReads::default();
+        reads.keep_carry_refused(&flow.run, 2, NEXT);
+        assert!(reads.carry_refused(&flow.run, 2, NEXT));
+        assert!(!reads.carry_refused(&flow.run, 3, NEXT));
+        assert!(!reads.carry_refused(&flow.run, 2, THIRD));
+    }
+
+    #[test]
+    fn does_not_stop_a_later_head_from_being_judged() {
+        let mut flow = refused_with_no_machine_for_its_council();
+        conflicts_again(&mut flow);
+        merged(&flow, THIRD, HEAD, LATER);
+        flow.pushes(THIRD);
+        the_base_moved_to(&flow, LATER);
+        flow.gate_passes();
+        assert_eq!(
+            settles(&mut flow),
+            GateStep::Passed { pr: 12 },
+            "{:#?}",
+            flow.steps()
+        );
+        assert!(flow.has(&format!("review-carried 3 {HEAD} {THIRD}")));
     }
 }
