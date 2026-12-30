@@ -656,9 +656,16 @@ pub fn instructors<G: Tracker + ?Sized>(
     tracker: &G,
     repo: &str,
 ) -> Result<Result<Vec<String>, String>, TrackerError> {
+    Ok(read_default(tracker, repo)?.map(|config| config.instructors))
+}
+
+pub fn read_default<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+) -> Result<Result<ProjectConfig, String>, TrackerError> {
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
-    Ok(read_at(tracker, repo, &branch, &head)?.map(|config| config.instructors))
+    read_at(tracker, repo, &branch, &head)
 }
 
 /// Parse the text of a project's `.dw/config.yml`, reporting every problem found in one pass.

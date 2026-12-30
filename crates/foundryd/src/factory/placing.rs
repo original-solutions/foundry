@@ -32,11 +32,13 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
     DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
-    SANDBOX_SINCE,
+    REVIEW_SETTLES_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{CouncilLens, Limits, SharedSettings};
 
+use crate::factory::config::Review;
+use crate::factory::gate;
 use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
@@ -132,6 +134,7 @@ pub struct For<'a> {
     codex_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
+    settles: bool,
 }
 
 impl<'a> For<'a> {
@@ -144,6 +147,7 @@ impl<'a> For<'a> {
             codex_seats: None,
             antigravity_seats: None,
             codex_build: None,
+            settles: false,
         }
     }
 
@@ -185,6 +189,13 @@ impl<'a> For<'a> {
     pub fn heard_in(self, project: ProjectId) -> Self {
         For {
             heard: Some(project),
+            ..self
+        }
+    }
+
+    pub fn settling(self) -> Self {
+        For {
+            settles: true,
             ..self
         }
     }
@@ -570,6 +581,13 @@ pub enum Need {
 }
 
 impl Need {
+    pub fn of_review(review: Review) -> Need {
+        match review {
+            Review::Council => Need::Council,
+            Review::Off | Review::ReviewGate | Review::Shadow => Need::GateSession,
+        }
+    }
+
     fn keeps_to_allowed_machines(self) -> bool {
         match self {
             Need::Run | Need::Gate | Need::GateSession | Need::Council => true,
@@ -611,6 +629,41 @@ pub fn could_take<'a>(
                 && !who.unheard(view.held(target), need)
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettlesReader {
+    Ready,
+    Away,
+    None,
+}
+
+pub fn settles_reader<'a>(
+    view: &dyn FleetView,
+    who: impl Into<For<'a>>,
+    need: Need,
+) -> SettlesReader {
+    let who = who.into().settling();
+    let allowed = who.allowed(need);
+    let mut away = false;
+    for sample in newest(view.samples()) {
+        let machine = sample.owner;
+        let refused = allowed.is_some_and(|allowed| !allowed.contains(&machine))
+            || not_held(view, machine, &who, need).is_some();
+        if refused {
+            continue;
+        }
+        let target = Target::Machine(machine);
+        if view.online(target) {
+            return SettlesReader::Ready;
+        }
+        away |= !gate::is_gone(view.unreachable_for(target));
+    }
+    if away {
+        SettlesReader::Away
+    } else {
+        SettlesReader::None
+    }
 }
 
 pub fn place_check<'a>(
@@ -1007,6 +1060,9 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
         Need::Run | Need::Gate | Need::Thread { .. } => {}
+    }
+    if who.settles && matches!(need, Need::Gate | Need::GateSession | Need::Council) {
+        why.extend(below(speaks, REVIEW_SETTLES_SINCE, "REVIEW_SETTLES_SINCE"));
     }
     let runs_claude = match need {
         Need::Run | Need::Gate => who.codex_build.is_none(),
@@ -4217,6 +4273,169 @@ mod tests {
                 could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director),
                 vec![mac]
             );
+        }
+    }
+
+    mod reviews_that_owe_settles {
+        use super::*;
+        use crate::factory::worker::FleetViewBuilder;
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::messages::{PROTOCOL, REVIEW_SETTLES_SINCE};
+        use std::time::Duration;
+
+        const REVIEWS: [Need; 3] = [Need::Gate, Need::GateSession, Need::Council];
+
+        fn reviewer() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn known(
+            view: FleetViewBuilder,
+            machine: MachineId,
+            load: f64,
+            speaks: u16,
+        ) -> FleetViewBuilder {
+            view.sample(sample(machine, 0, load))
+                .held(machine, reviewer())
+                .speaks(machine, speaks)
+        }
+
+        fn away(minutes: u64) -> StoreView {
+            let mac = MachineId::random();
+            known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE)
+                .unreachable(mac, Duration::from_secs(minutes * 60))
+                .build()
+        }
+
+        #[test]
+        fn one_online_machine_that_reads_them_is_enough_whatever_the_others_speak() {
+            let (mac, vps, _) = two();
+            let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
+            assert_eq!(
+                settles_reader(&view.build(), LOGIN, Need::GateSession),
+                SettlesReader::None
+            );
+            let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
+            let view = known(view, vps, 0.1, REVIEW_SETTLES_SINCE).online(vps);
+            assert_eq!(
+                settles_reader(&view.build(), LOGIN, Need::GateSession),
+                SettlesReader::Ready
+            );
+        }
+
+        #[test]
+        fn a_reader_just_gone_offline_is_away_until_it_is_taken_as_gone() {
+            for (minutes, reader) in [
+                (0, SettlesReader::Away),
+                (4, SettlesReader::Away),
+                (5, SettlesReader::None),
+                (60, SettlesReader::None),
+            ] {
+                assert_eq!(
+                    settles_reader(&away(minutes), LOGIN, Need::GateSession),
+                    reader,
+                    "{minutes}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_online_machine_that_can_not_read_them_does_not_hide_a_reader_that_is_away() {
+            let (mac, vps, _) = two();
+            let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
+            let view = known(view, vps, 0.1, REVIEW_SETTLES_SINCE)
+                .unreachable(vps, Duration::from_secs(60))
+                .build();
+            assert_eq!(
+                settles_reader(&view, LOGIN, Need::GateSession),
+                SettlesReader::Away
+            );
+        }
+
+        #[test]
+        fn a_machine_that_can_not_take_the_projects_reviews_is_no_reader() {
+            let (mac, vps, mut settings) = two();
+            let project = ProjectId::random();
+            settings.project_factory.insert(
+                project,
+                ProjectFactory {
+                    machines: [vps].into_iter().collect(),
+                    ..Default::default()
+                },
+            );
+            let view = known(StoreView::builder(), mac, 0.1, PROTOCOL)
+                .online(mac)
+                .build();
+            let limited = For::project(LOGIN, &settings, project);
+            assert_eq!(
+                settles_reader(&view, limited, Need::GateSession),
+                SettlesReader::None
+            );
+            assert_eq!(
+                settles_reader(&view, "someone-else", Need::GateSession),
+                SettlesReader::None
+            );
+            let no_review = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .speaks(mac, PROTOCOL)
+                .online(mac)
+                .build();
+            assert_eq!(
+                settles_reader(&no_review, LOGIN, Need::GateSession),
+                SettlesReader::None
+            );
+        }
+
+        #[test]
+        fn a_review_that_owes_them_skips_a_roomier_machine_that_can_not_read_them() {
+            let (mac, vps, settings) = two();
+            let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1).online(mac);
+            let view = known(view, vps, 0.8, REVIEW_SETTLES_SINCE)
+                .online(vps)
+                .build();
+            let placed = |who: For<'_>, need| {
+                place_check(&view, &settings, who, need, &|_| 0, &ForGates::default())
+            };
+            for need in REVIEWS {
+                assert_eq!(placed(LOGIN.into(), need), Ok(mac), "{need:?}");
+                assert_eq!(
+                    placed(For::from(LOGIN).settling(), need),
+                    Ok(vps),
+                    "{need:?}"
+                );
+            }
+            assert_eq!(placed(For::from(LOGIN).settling(), Need::Run), Ok(mac));
+        }
+
+        #[test]
+        fn a_review_that_owes_them_says_what_no_machine_speaks() {
+            let (mac, _, settings) = two();
+            let view = known(StoreView::builder(), mac, 0.1, REVIEW_SETTLES_SINCE - 1)
+                .online(mac)
+                .build();
+            let refused = place_check(
+                &view,
+                &settings,
+                For::from(LOGIN).settling(),
+                Need::GateSession,
+                &|_| 0,
+                &ForGates::default(),
+            )
+            .unwrap_err();
+            let said = refused.reasons.join("; ");
+            assert!(said.contains("REVIEW_SETTLES_SINCE"), "{said}");
+        }
+
+        #[test]
+        fn a_council_is_the_only_review_placed_on_its_own_need() {
+            assert_eq!(Need::of_review(Review::Council), Need::Council);
+            for review in [Review::Off, Review::ReviewGate, Review::Shadow] {
+                assert_eq!(Need::of_review(review), Need::GateSession, "{review:?}");
+            }
         }
     }
 

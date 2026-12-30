@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
@@ -12,13 +12,15 @@ use super::activity::decision_now;
 use super::directing::refusal;
 use super::progress::{Seen, read_progress};
 use super::question::{self, Told};
+use super::ruling::NO_SETTLES_READER;
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, NoPoster, Tracker};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
+use crate::factory::placing::{self, SettlesReader};
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
-use crate::factory::worker::Guard;
+use crate::factory::worker::{Guard, StoreView};
 use crate::factory::{Leases, Watched, config, issue_url, watched};
 use crate::lock::lock;
 use crate::store::Store;
@@ -377,8 +379,8 @@ impl Desk {
         if let Some(why) = refusal(&watched.director, &watched.logins, &[]) {
             return Err(NotPosting::Cannot(why));
         }
-        let instructors = match config::instructors(&*held.tracker, &watched.repo) {
-            Ok(Ok(instructors)) => instructors,
+        let config = match config::read_default(&*held.tracker, &watched.repo) {
+            Ok(Ok(config)) => config,
             Ok(Err(why)) => return Err(NotPosting::Cannot(why)),
             Err(error) => {
                 return Err(NotPosting::Later(format!(
@@ -387,8 +389,15 @@ impl Desk {
                 )));
             }
         };
-        if let Some(why) = refusal(&watched.director, &watched.logins, &instructors) {
+        if let Some(why) = refusal(&watched.director, &watched.logins, &config.instructors) {
             return Err(NotPosting::Cannot(why));
+        }
+        if watched.director.is_empty()
+            && !self
+                .settles_read(watched, config.review)
+                .map_err(NotPosting::Later)?
+        {
+            return Err(NotPosting::Cannot(NO_SETTLES_READER.into()));
         }
         held.tracker.ruling_poster().map_err(|none| match none {
             NoPoster::Never(why) | NoPoster::Missing(why) => NotPosting::Cannot(why),
@@ -401,6 +410,16 @@ impl Desk {
             Err(NotPosting::Cannot(why)) => Some((self.hide)(why)),
             Ok(_) | Err(NotPosting::Later(_)) => None,
         }
+    }
+
+    fn settles_read(&self, watched: &Watched, review: config::Review) -> Result<bool, String> {
+        let store = lock(&self.store);
+        let settings = store.settings().map_err(|error| error.to_string())?;
+        let view = StoreView::read(&store, self.me, BTreeSet::new(), BTreeMap::new())
+            .map_err(|error| error.to_string())?;
+        let who = placing::For::project(&watched.login, &settings, watched.project);
+        let reader = placing::settles_reader(&view, who, placing::Need::of_review(review));
+        Ok(reader != SettlesReader::None)
     }
 
     fn behind(&self) -> Result<Option<String>, String> {
@@ -615,8 +634,9 @@ fn not_accepted(refused: &decision::Refused) -> String {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod the_project_connection {
-    use foundry_proto::factory::ProjectFactory;
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld, ProjectFactory};
     use foundry_proto::ids::ProjectId;
+    use foundry_proto::record::{AnyRecord, MachineSample, Record};
     use foundry_proto::settings::{Project, SharedSettings};
     use tempfile::TempDir;
 
@@ -795,9 +815,39 @@ mod the_project_connection {
         })
     }
 
+    fn reviews(store: &Mutex<Store>, me: MachineId) {
+        let mut store = store.lock().unwrap();
+        let sample = AnyRecord::MachineSample(Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: MachineSample::fixture(),
+        });
+        store.apply(&sample, me).unwrap();
+        let held = FactoryRecord {
+            owner: me,
+            version: 1,
+            body: FactoryBody::Held(MachineHeld {
+                logins: vec![LOGIN.into()],
+                skill: true,
+                review: true,
+                sandbox: Some(true),
+                ..Default::default()
+            }),
+        };
+        store.apply_factory(&held, me).unwrap();
+    }
+
     fn waiting(director: &str) -> Board {
+        waiting_on(director, true)
+    }
+
+    fn waiting_on(director: &str, reviewed: bool) -> Board {
         let (dir, store) = open_store();
         let (me, project) = (MachineId::random(), ProjectId::random());
+        if reviewed {
+            reviews(&store, me);
+        }
         store
             .lock()
             .unwrap()
@@ -876,6 +926,17 @@ mod the_project_connection {
         );
         assert!(text.contains("fix F2: Add the slow test."), "{text}");
         assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:ready"]);
+    }
+
+    #[test]
+    fn a_board_answer_is_not_posted_when_no_machine_would_hand_it_to_the_next_review() {
+        let board = waiting_on("", false);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        let why = shown.cannot_post.expect("the answer was let through");
+        assert!(why.contains("REVIEW_SETTLES_SINCE"), "{why}");
+        assert_eq!(shown.given, None);
+        assert!(board.hub.director_calls().is_empty());
+        assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:stuck"]);
     }
 
     #[test]

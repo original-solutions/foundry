@@ -14,6 +14,7 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
+use crate::factory::placing::{self, SettlesReader};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 use foundry_proto::factory::{RunEvent, RunId};
 use serde::{Deserialize, Serialize};
@@ -224,6 +225,15 @@ fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), 
     }
     if let Some(why) = ruling::refusal(ctx) {
         return Ok(Err(why));
+    }
+    if ctx.settings.project.director.is_empty()
+        && placing::settles_reader(
+            ctx.view,
+            placing::For::any(&ctx.project.fleet_login),
+            placing::Need::of_review(ctx.config.review),
+        ) == SettlesReader::None
+    {
+        return Ok(Err(ruling::NO_SETTLES_READER.into()));
     }
     let poster: Arc<dyn DirectorPoster> = match ctx.tracker()?.ruling_poster() {
         Ok(poster) => poster,

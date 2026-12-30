@@ -97,6 +97,7 @@ pub enum Failure {
     HeadMoved,
     WorkspaceWritten,
     TokenMissing,
+    CannotPost { why: String },
     MachineGone { machine: String },
     StateUnreadable,
     WorkerLost,
@@ -440,6 +441,10 @@ fn failure_words(failure: &Failure) -> String {
         Failure::HeadMoved => "the pull request's head moved while the Director ruled".to_string(),
         Failure::WorkspaceWritten => "the Director's session wrote to its workspace".to_string(),
         Failure::TokenMissing => "the Director's token is missing".to_string(),
+        Failure::CannotPost { why } => format!(
+            "the project names no Director login, and its own connection cannot post: {}",
+            for_github(why)
+        ),
         Failure::MachineGone { machine } => format!(
             "the Director's machine {} was unreachable for {GONE_MINUTES} minutes",
             for_github(machine)
@@ -1113,6 +1118,12 @@ mod tests {
                 (Failure::WorkspaceWritten, "wrote to"),
                 (Failure::TokenMissing, "token is missing"),
                 (
+                    Failure::CannotPost {
+                        why: "no login can post".to_string(),
+                    },
+                    "names no Director login, and its own connection cannot post: no login can post",
+                ),
+                (
                     Failure::MachineGone {
                         machine: "mac-mini".to_string(),
                     },
@@ -1376,6 +1387,9 @@ mod tests {
                 Failure::HeadMoved,
                 Failure::WorkspaceWritten,
                 Failure::TokenMissing,
+                Failure::CannotPost {
+                    why: "no login can post".to_string(),
+                },
                 Failure::MachineGone {
                     machine: "mac-mini".to_string(),
                 },
@@ -1499,6 +1513,7 @@ mod tests {
                     "The Director could not rule: the pull request's head moved while the Director ruled.",
                     "The Director could not rule: the Director's session wrote to its workspace.",
                     "The Director could not rule: the Director's token is missing.",
+                    "The Director could not rule: the project names no Director login, and its own connection cannot post: no login can post.",
                     "The Director could not rule: the Director's machine mac-mini was unreachable for 5 minutes.",
                     "The Director could not rule: the Director's session state could not be read for 6 passes.",
                     "The Director could not rule: the worker restarted and lost the Director's ruling.",

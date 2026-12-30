@@ -2725,12 +2725,13 @@ impl Gate<'_, '_> {
     }
 
     fn session_need(&self) -> placing::Need {
-        match self.ctx.config.review {
-            config::Review::Council => placing::Need::Council,
-            config::Review::Off | config::Review::ReviewGate | config::Review::Shadow => {
-                placing::Need::GateSession
-            }
-        }
+        placing::Need::of_review(self.ctx.config.review)
+    }
+
+    fn owes_settles(&self, k: u32) -> Result<bool, RunError> {
+        Ok(self.ctx.settings.project.director.is_empty()
+            && self.ctx.config.review_gate
+            && !self.settles_owed(k)?.is_empty())
     }
 
     fn queue(
@@ -2798,22 +2799,34 @@ impl Gate<'_, '_> {
         })
     }
 
-    fn place_on(&self, need: placing::Need, name: &str) -> Result<Target, placing::Refused> {
-        self.room
+    fn place_on(
+        &self,
+        need: placing::Need,
+        k: u32,
+    ) -> Result<Result<Target, placing::Refused>, RunError> {
+        let mut who = placing::For::project(
+            &self.ctx.project.fleet_login,
+            self.shared,
+            self.ctx.project.id,
+        )
+        .run_on(self.shared, self.provider);
+        if self.owes_settles(k)?
+            && placing::settles_reader(self.ctx.view, who.clone(), need)
+                != placing::SettlesReader::None
+        {
+            who = who.settling();
+        }
+        Ok(self
+            .room
             .place(
                 self.ctx.view,
                 self.shared,
-                placing::For::project(
-                    &self.ctx.project.fleet_login,
-                    self.shared,
-                    self.ctx.project.id,
-                )
-                .run_on(self.shared, self.provider),
+                who,
                 need,
                 self.run,
-                name,
+                &gate::name(self.run, k),
             )
-            .map(Target::Machine)
+            .map(Target::Machine))
     }
 
     /// The ledger as it stands.
@@ -3292,9 +3305,9 @@ impl Gate<'_, '_> {
             .and_then(|machine| machine.parse::<Target>().ok())
             .filter(|target| matches!(target, Target::Host(_)));
         let target = match hosted.map_or_else(
-            || self.place_on(placing::Need::Gate, &gate::name(self.run, k)),
-            Ok,
-        ) {
+            || self.place_on(placing::Need::Gate, k),
+            |host| Ok(Ok(host)),
+        )? {
             Ok(target) => target,
             Err(refused) => {
                 if refused.waits() {
@@ -3453,7 +3466,7 @@ impl Gate<'_, '_> {
             return Ok(Some(GateStep::Queued));
         }
         let k = log.max_k + 1;
-        let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
+        let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) if refused.waits() => {
                 return self
