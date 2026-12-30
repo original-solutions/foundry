@@ -4,6 +4,7 @@ use foundry_proto::messages::{
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SeatAgent};
 
 use super::*;
+use crate::coordinator::edit_rules::agent_name;
 
 const BELOW_AGENTS: u16 = MULTI_PROVIDER_SEATS_SINCE - 1;
 const GROK_SHUT: u16 = GROK_SEATS_OPEN_SINCE - 1;
@@ -84,10 +85,10 @@ fn taken_at(council: &CouncilSettings) -> u16 {
     ]
     .into_iter()
     .flat_map(|seat| {
-        let agent = seat.agent.as_ref().map(|agent| match agent.provider {
-            Provider::Grok => GROK_SEATS_OPEN_SINCE,
-            _ => MULTI_PROVIDER_SEATS_SINCE,
-        });
+        let agent = seat
+            .agent
+            .as_ref()
+            .map(|agent| needs(agent_name(agent.provider)));
         [agent, seat.codex.as_ref().map(|_| CODEX_SEATS_OPEN_SINCE)]
     })
     .flatten()
@@ -113,16 +114,21 @@ fn stored(council: CouncilSettings) -> SharedSettings {
     SharedSettings { council, ..base() }
 }
 
-fn setting() -> Vec<(Edit, &'static str)> {
+fn setting() -> Vec<(Edit, &'static str, u16)> {
     vec![
-        (set(one(grok())), "Grok"),
-        (set(one(antigravity())), "Antigravity"),
+        (set(one(grok())), "Grok", MULTI_PROVIDER_SEATS_SINCE),
+        (
+            set(one(antigravity())),
+            "Antigravity",
+            MULTI_PROVIDER_SEATS_SINCE,
+        ),
         (
             set(CouncilSettings {
                 correctness: grok(),
                 ..CouncilSettings::default()
             }),
             "Grok",
+            GROK_SEATS_OPEN_SINCE,
         ),
         (
             set(CouncilSettings {
@@ -130,6 +136,7 @@ fn setting() -> Vec<(Edit, &'static str)> {
                 ..one(codex())
             }),
             "Antigravity",
+            MULTI_PROVIDER_SEATS_SINCE,
         ),
     ]
 }
@@ -157,7 +164,7 @@ fn clearing() -> Vec<Edit> {
 
 #[tokio::test]
 async fn a_seat_is_not_set_to_an_agent_while_a_machine_cannot_run_that_seat() {
-    for (edit, agent) in setting() {
+    for (edit, agent, _) in setting() {
         for (other, sentence) in [
             (Some(needs(agent) - 1), older(agent)),
             (Some(BELOW_AGENTS), older(agent)),
@@ -215,14 +222,8 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
         correctness: claude(),
         ..one(grok())
     });
-    let sets = setting().into_iter().zip([
-        MULTI_PROVIDER_SEATS_SINCE,
-        MULTI_PROVIDER_SEATS_SINCE,
-        GROK_SEATS_OPEN_SINCE,
-        MULTI_PROVIDER_SEATS_SINCE,
-    ]);
-    let edits = sets
-        .map(|((edit, agent), since)| (edit, agent, since))
+    let edits = setting()
+        .into_iter()
         .chain([(kept, "Grok", MULTI_PROVIDER_SEATS_SINCE)])
         .chain(
             changing()

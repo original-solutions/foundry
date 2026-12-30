@@ -423,7 +423,7 @@ Under **Antigravity**, each machine has a row:
 
 ### Grok
 
-A Grok plan runs the sessions you start on one machine, and the council seats you set to Grok when they run there. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for a build or a scheduled task. For a council seat it does: it takes the first **Ready** account on that machine, and you cannot choose which.
+A Grok plan runs the sessions you start on one machine, and the council seats you set to Grok when they run there. The account belongs to that machine: to use the same plan on two machines, sign in on each, which makes two accounts. There is no order and no **Disable**, and Foundry never picks a Grok account for a build or a scheduled task. For a council seat it does. When a machine has several **Ready** accounts, it takes one by an internal id, not by the order shown here, and you cannot choose which. So any Grok account on a machine that runs reviews may be used.
 
 **One plan is for one person.** xAI's terms do not let people share an account. Anyone who can open this fleet can start a session on every Grok account in it. So a fleet that several people share must not run Grok on one person's plan. [xAI's terms](../specs/grok.md#xais-terms) says what this rests on.
 
