@@ -175,3 +175,4 @@
 - [173. An Antigravity council seat is held by its hook, its settings and its start](0173-an-antigravity-council-seat-is-held-by-its-hook-its-settings-and-its-start.md)
 - [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
 - [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)
+- [177. The merge queue merges the passed head without testing the combination](0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)

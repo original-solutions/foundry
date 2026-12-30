@@ -10,9 +10,7 @@ use crate::factory::github::read::{
 use crate::factory::github::{FakeGitHub, Tracker};
 use crate::factory::ledger::steps::{Ruled, Ruling};
 use crate::factory::merged_hold::{self, Judged};
-use crate::factory::queue::entry::{
-    Answer, Asked, Candidate, Facts, Mode, Press, judge, project, read,
-};
+use crate::factory::queue::entry::{Answer, Asked, Facts, Mode, Press, judge, project, read};
 use crate::factory::worker::ReviewState;
 
 const PR: u64 = 12;
@@ -118,12 +116,7 @@ fn facts(rig: &Rig, run: &RunId) -> Facts {
 }
 
 fn auto(flow: &Flow) -> Answer {
-    judge(
-        &facts(&flow.rig, &flow.run),
-        Mode::Auto,
-        None,
-        Candidate::None,
-    )
+    judge(&facts(&flow.rig, &flow.run), Mode::Auto, None)
 }
 
 fn out(why: &str) -> Answer {
@@ -191,19 +184,14 @@ fn a_head_review_gate_passed_is_read_with_a_shadow_and_without_one() {
     for review in ["review-gate", "shadow"] {
         on_github(&flow.rig.fake, review);
         let found = facts(&flow.rig, &flow.run);
-        let held = keys(judge(&found, Mode::Auto, None, Candidate::None));
+        let held = keys(judge(&found, Mode::Auto, None));
         assert_eq!(held.len(), 2, "{review}: {held:?}");
         assert!(held[0].starts_with("criterion:"), "{review}: {held:?}");
         assert_eq!(held[1], NO_FILES, "{review}");
     }
     on_file(&flow.rig.fake, "  review: council\n");
     assert_eq!(
-        judge(
-            &facts(&flow.rig, &flow.run),
-            Mode::Auto,
-            None,
-            Candidate::None
-        ),
+        judge(&facts(&flow.rig, &flow.run), Mode::Auto, None),
         out("the project's review has not passed the head")
     );
 }
@@ -340,10 +328,7 @@ fn a_ruling_in_an_earlier_run_of_the_same_pull_request_holds_it() {
         head: HEAD.into(),
         waives: vec![key],
     };
-    assert_eq!(
-        judge(&found, Mode::Auto, Some(&press), Candidate::None),
-        Answer::In
-    );
+    assert_eq!(judge(&found, Mode::Auto, Some(&press)), Answer::In);
 }
 
 #[test]
@@ -419,10 +404,7 @@ fn the_next_pull_request_of_an_issue_an_instructor_edited_after_the_first_merged
         waives: vec![key],
     };
     let found = facts(&flow.rig, &flow.run);
-    assert_eq!(
-        judge(&found, Mode::Auto, Some(&press), Candidate::None),
-        Answer::In
-    );
+    assert_eq!(judge(&found, Mode::Auto, Some(&press)), Answer::In);
 }
 
 #[test]

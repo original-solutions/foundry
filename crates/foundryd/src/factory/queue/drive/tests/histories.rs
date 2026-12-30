@@ -1,9 +1,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+use super::direct::github_says;
 use super::*;
 use crate::factory::council;
 use crate::factory::github::SquashMerge;
 use crate::factory::github::fake::{FakeMerge, Stopped};
+use crate::factory::github::read::Mergeable;
 
 const EVENTS: u32 = 60;
 const CALM_ROUNDS: u32 = 40;
@@ -11,14 +13,11 @@ const OPEN_AT_ONCE: usize = 5;
 const LAST_ATTEMPT: u32 = 5;
 const FIRST: u64 = 12;
 
-const WRITES: [Op; 9] = [
-    Op::MergeIntoQueueRef,
-    Op::CreateQueueRef,
-    Op::DeleteQueueRef,
-    Op::CommitTree,
+const ASKED: [Op; 6] = [
     Op::BranchTip,
+    Op::RefChecks,
     Op::PullToMerge,
-    Op::CommitShape,
+    Op::HasPullLabel,
     Op::SquashMerge,
     Op::CouncilPost,
 ];
@@ -55,10 +54,7 @@ impl Random {
 
 struct Landed {
     commit: String,
-    tested: bool,
     sends: usize,
-    said: bool,
-    read: bool,
 }
 
 struct History {
@@ -70,8 +66,6 @@ struct History {
     by_hand: BTreeSet<u64>,
     ended: BTreeSet<u64>,
     landed: BTreeMap<u64, Landed>,
-    results: BTreeMap<String, &'static str>,
-    passed: BTreeSet<String>,
     made: u64,
     seen: BTreeSet<&'static str>,
 }
@@ -87,8 +81,6 @@ impl History {
             by_hand: BTreeSet::new(),
             ended: BTreeSet::new(),
             landed: BTreeMap::new(),
-            results: BTreeMap::new(),
-            passed: BTreeSet::new(),
             made: 0,
             seen: BTreeSet::new(),
         }
@@ -117,13 +109,6 @@ impl History {
         }
         let pr = FIRST + self.pulls.len() as u64;
         self.queue.ready(pr);
-        if let Some(below) = open.last()
-            && self.random.percent(50)
-        {
-            let fake = &self.queue.rig.fake;
-            fake.stack_reverting_part(REPO, &self.queue.head(pr), &self.queue.head(*below));
-            self.seen.insert("a stacked branch");
-        }
         self.pulls.push(pr);
     }
 
@@ -156,7 +141,7 @@ impl History {
     }
 
     fn github_stumbles(&mut self) {
-        let op = WRITES[self.random.below(WRITES.len())];
+        let op = ASKED[self.random.below(ASKED.len())];
         let fake = &self.queue.rig.fake;
         match self.random.below(6) {
             0 => fake.fail(op, 1),
@@ -164,10 +149,7 @@ impl History {
             2 => fake.stop_before(op),
             3 => fake.stop_after(op),
             4 => fake.lose(Op::SquashMerge, 1),
-            _ => {
-                let silences = 1 + self.random.below(14);
-                fake.fail(Op::MergeIntoQueueRef, silences);
-            }
+            _ => fake.stop_after(Op::SquashMerge),
         }
     }
 
@@ -182,20 +164,6 @@ impl History {
         }
     }
 
-    fn lands_otherwise(&mut self) {
-        let Some(pr) = self.any_open() else { return };
-        let Some((k, ..)) = self.queue.built(pr) else {
-            return;
-        };
-        let tree = self.fresh();
-        let onto = match self.random.percent(70) {
-            true => candidate::landing_branch(pr, k),
-            false => "main".to_owned(),
-        };
-        let fake = &self.queue.rig.fake;
-        fake.put_merge(REPO, &onto, &self.queue.head(pr), FakeMerge::Tree(tree));
-    }
-
     fn presses(&mut self) {
         for pr in self.open() {
             let run = self.queue.run(pr);
@@ -207,68 +175,61 @@ impl History {
                 self.queue.press(pr, &keys);
             }
         }
-        let records = self.queue.rig.ledger.queue_records();
-        records.ask_try_again(project_id()).unwrap();
     }
 
-    fn checks_go_on(&mut self, chance: usize) {
-        for pr in self.open() {
-            let Some((k, commit, ..)) = self.queue.built(pr) else {
-                continue;
-            };
-            if self.results.contains_key(&commit) || !self.random.percent(chance) {
-                continue;
-            }
-            let good = self.calm || self.random.percent(70);
-            let says = if good { "success" } else { "failure" };
-            let branch = candidate::branch(pr, k);
-            self.queue.run_said(&commit, &branch, says);
-            if good {
-                self.passed.insert(commit.clone());
-            }
-            self.results.insert(commit, says);
+    fn conflicts(&mut self) {
+        let Some(pr) = self.any_open() else { return };
+        if self.queue.run(pr).attempt() < LAST_ATTEMPT {
+            let head = self.queue.head(pr);
+            let fake = &self.queue.rig.fake;
+            fake.put_merge(REPO, "main", &head, FakeMerge::Conflict);
+            self.seen.insert("a conflict");
         }
+    }
+
+    fn github_works_it_out(&mut self) {
+        let Some(pr) = self.any_open() else { return };
+        let said = match self.random.percent(50) {
+            true => Mergeable::Unknown,
+            false => Mergeable::Mergeable,
+        };
+        github_says(&self.queue, pr, said);
+    }
+
+    fn main_is_checked(&mut self) {
         let tip = self.queue.rig.fake.branch_tip(REPO, "main").unwrap();
-        let mut landed = self.landed.values();
-        if landed.any(|landed| landed.commit == tip && !landed.read) {
-            return;
-        }
-        let known = self.results.get(&tip);
-        let again = self.calm && known == Some(&"failure");
-        if (known.is_none() || again) && self.random.percent(chance) {
-            let good = self.calm || self.random.percent(85);
-            let says = if good { "success" } else { "failure" };
-            self.queue.main_says(&tip, says);
-            self.results.insert(tip, says);
-        }
+        let says = match self.random.percent(50) {
+            true => "success",
+            false => "failure",
+        };
+        self.queue.main_says(&tip, says);
     }
 
     fn event(&mut self) {
         match self.random.below(100) {
-            0..=17 => self.opens(),
-            18..=24 => self.mends(),
-            25..=27 => self.person_merges(),
-            28..=29 => {
+            0..=24 => self.opens(),
+            25..=34 => self.mends(),
+            35..=37 => self.person_merges(),
+            38..=39 => {
                 let tip = self.fresh();
                 self.queue.main_is_at(&tip);
             }
-            30..=39 => self.github_stumbles(),
-            40..=45 => self.main_moves_at_a_send(),
-            46..=49 => self.lands_otherwise(),
-            50..=55 => self.presses(),
-            56..=59 => {
+            40..=54 => self.github_stumbles(),
+            55..=64 => self.main_moves_at_a_send(),
+            65..=74 => self.conflicts(),
+            75..=84 => self.github_works_it_out(),
+            85..=89 => self.presses(),
+            90..=94 => {
                 let minutes = self.random.below(20) as u64;
                 self.queue.later(minutes * MINUTE);
             }
-            _ => self.checks_go_on(80),
+            _ => self.main_is_checked(),
         }
     }
 
     fn pass(&mut self) {
         self.queue.later(MINUTE);
-        let begun = self.queue.calls(Op::SquashMerge).len();
         let passed = catch_unwind(AssertUnwindSafe(|| self.queue.try_pass()));
-        let answered = matches!(passed, Ok(Ok(_)));
         match passed {
             Ok(Ok(board)) => self.board = board,
             Ok(Err(error)) => assert!(!self.calm, "{error:?}"),
@@ -278,16 +239,8 @@ impl History {
             }
             Err(told) => resume_unwind(told),
         }
-        self.judges_what_landed(begun);
-        for (pr, landed) in &mut self.landed {
-            let untested = format!("#{pr} landed on a commit it was not tested on");
-            let other = format!("Stopped: #{pr} landed with content that was not tested.");
-            let line = self.board.line.as_ref();
-            let line = line.and_then(|line| line.line.as_deref());
-            landed.said |= line == Some(&untested) || line == Some(&other);
-            let steps = self.queue.steps(*pr);
-            landed.read |= answered && steps.iter().any(|step| step.starts_with("merge-recorded"));
-        }
+        assert_eq!(self.queue.refs(), Vec::<String>::new());
+        self.sees_what_landed();
         self.runs_end();
     }
 
@@ -297,42 +250,17 @@ impl History {
         calls.iter().filter(|line| line.starts_with(&sent)).count()
     }
 
-    fn tree(&self, commit: &str) -> String {
-        let fake = &self.queue.rig.fake;
-        fake.quietly(|| fake.commit_shape(REPO, commit).unwrap().tree)
-    }
-
-    fn content(&self, commit: &str) -> (String, String) {
-        let fake = &self.queue.rig.fake;
-        let shape = fake.quietly(|| fake.commit_shape(REPO, commit).unwrap());
-        assert_eq!(shape.parents.len(), 1, "{commit}");
-        (self.tree(&shape.parents[0]), shape.tree)
-    }
-
-    fn passed_as(&self, landed: &str) -> bool {
-        let landed = self.content(landed);
-        self.passed
-            .iter()
-            .any(|commit| self.content(commit) == landed)
-    }
-
-    fn judges_what_landed(&mut self, begun: usize) {
+    fn sees_what_landed(&mut self) {
         for pr in self.open() {
             let Some(commit) = self.queue.landed_as(pr) else {
                 continue;
             };
-            assert!(self.queue.calls(Op::SquashMerge).len() > begun);
+            let sent = self.queue.calls(Op::SquashMerge);
+            let to = format!("{pr} ");
+            let last = sent.iter().rfind(|line| line.starts_with(&to)).unwrap();
+            assert!(last.contains(&self.queue.head(pr)), "#{pr}: {last}");
             let sends = self.sends(pr);
-            self.landed.insert(
-                pr,
-                Landed {
-                    tested: self.passed_as(&commit),
-                    commit,
-                    sends,
-                    said: false,
-                    read: false,
-                },
-            );
+            self.landed.insert(pr, Landed { commit, sends });
             self.seen.insert("a merge by the queue");
         }
     }
@@ -362,29 +290,20 @@ impl History {
 
     fn settles(&mut self) {
         self.calm = true;
-        let fake = &self.queue.rig.fake;
-        fake.forget_faults();
-        fake.forget_merges(REPO);
-        self.results.retain(|_, says| *says == "success");
+        self.queue.rig.fake.forget_faults();
+        for pr in self.open() {
+            github_says(&self.queue, pr, Mergeable::Mergeable);
+        }
         for _ in 0..CALM_ROUNDS {
             self.mends();
-            self.checks_go_on(100);
             self.presses();
             self.pass();
         }
     }
 
-    fn every_merge_was_tested_or_said(&mut self) {
+    fn every_merge_was_sent_once_and_said_once(&mut self) {
         for (pr, landed) in &self.landed {
             let steps = self.queue.rig.steps(&self.queue.run(*pr));
-            assert!(
-                landed.tested || landed.said,
-                "#{pr} landed untested: {steps:#?}"
-            );
-            self.seen.insert(match landed.tested {
-                true => "a merge that was tested",
-                false => "a merge the board says was not tested",
-            });
             if steps.iter().any(|step| step.starts_with("queue-refused")) {
                 self.seen.insert("a refused send");
             }
@@ -397,10 +316,9 @@ impl History {
     }
 
     fn nothing_is_left(&self) {
-        for pr in self.open() {
+        if let Some(pr) = self.open().into_iter().next() {
             let steps = self.queue.steps(pr);
-            let last = self.queue.run(pr).attempt() == LAST_ATTEMPT;
-            assert!(last, "#{pr} is left behind: {steps:#?} {:#?}", self.board);
+            panic!("#{pr} is left behind: {steps:#?} {:#?}", self.board);
         }
     }
 }
@@ -415,26 +333,24 @@ fn lived(seeds: std::ops::Range<u64>) {
             history.pass();
         }
         history.settles();
-        history.every_merge_was_tested_or_said();
+        history.every_merge_was_sent_once_and_said_once();
         history.nothing_is_left();
         seen.append(&mut history.seen);
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         [
+            "a conflict",
             "a mended pull request",
             "a merge by hand",
             "a merge by the queue",
-            "a merge that was tested",
-            "a merge the board says was not tested",
             "a refused send",
-            "a stacked branch",
             "a stop",
         ],
     );
 }
 
-mod every_squash_commit_has_a_tree_that_passed_on_its_parent_or_the_board_says_it_did_not {
+mod every_pull_request_merges_once_at_its_gated_head_and_none_is_left_behind {
     use super::lived;
 
     #[test]

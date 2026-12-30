@@ -1,9 +1,10 @@
 use super::a_council_pass_the_factory_may_merge::council_passed;
 use super::*;
+use crate::factory::github::Tracker;
 use crate::factory::github::fake::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
 use crate::factory::github::read::{
-    BranchRules, ChangedFile, CheckState, CheckStatus, ChecksRule, RefJob, RefRun, RulesetView,
-    RunPull, WorkflowRun,
+    BranchRules, ChangedFile, CheckState, CheckStatus, ChecksRule, Mergeable, RefJob, RefRun,
+    RulesetView, RunPull, WorkflowRun,
 };
 use crate::factory::github::{Commenting, Hiding, Poster, Posting};
 use foundry_proto::factory::{MergeQueue, RunQueueState};
@@ -201,13 +202,6 @@ impl Fleet {
             .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
             .collect()
     }
-
-    fn queue_steps(&self) -> Vec<String> {
-        self.steps()
-            .into_iter()
-            .filter(|step| step.starts_with("queue-"))
-            .collect()
-    }
 }
 
 fn said(calls: Vec<(Op, String)>) -> Vec<String> {
@@ -273,6 +267,13 @@ fn with_the_queue_off_a_pass_makes_the_calls_it_made_before_there_was_a_queue() 
 fn a_pass_puts_the_queues_place_and_line_in_the_status_it_writes() {
     let shown = |queue: MergeQueue, paused: bool| {
         let mut fleet = Fleet::with(queue);
+        let fake = &fleet.fake;
+        let mut pull = fake
+            .quietly(|| fake.pull_request(REPO, PR))
+            .unwrap()
+            .unwrap();
+        pull.mergeable = Mergeable::Unknown;
+        fake.set_pull(REPO, pull);
         fleet.rig.fleet_settings(|factory| factory.paused = paused);
         let report = fleet.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -290,29 +291,28 @@ fn a_pass_puts_the_queues_place_and_line_in_the_status_it_writes() {
 
     let (card, _, _, fleet) = shown(MergeQueue::Auto, false);
     let card = card.unwrap();
-    assert_eq!(card.state, RunQueueState::Testing, "{card:?}");
+    assert_eq!(card.state, RunQueueState::Waiting, "{card:?}");
     assert_eq!((card.head.as_str(), card.place), (SHA, Some(1)));
-    let made: Vec<Op> = fleet.fake.writes().into_iter().map(|(op, _)| op).collect();
-    assert_eq!(
-        made,
-        [
-            Op::CreateQueueRef,
-            Op::MergeIntoQueueRef,
-            Op::CommitTree,
-            Op::CreateQueueRef,
-            Op::DeleteQueueRef
-        ]
-    );
+    assert_eq!(fleet.fake.writes(), []);
 
     let (_, _, line, fleet) = shown(MergeQueue::Auto, true);
     assert_eq!(line.as_deref(), Some("Paused"));
     assert_eq!(fleet.fake.writes(), []);
 }
 
+fn ready() -> Fleet {
+    let fleet = Fleet::with(MergeQueue::Auto);
+    let mut stored = fleet.rig.shared.clone();
+    stored.seq = 1;
+    let kept = fleet.rig.store.lock().unwrap().apply_settings(stored);
+    assert!(kept.unwrap());
+    fleet
+}
+
 #[test]
 fn a_queue_call_github_fails_leaves_the_rest_of_the_pass_as_it_was() {
-    for op in [Op::BranchRules, Op::CreateQueueRef, Op::MergeIntoQueueRef] {
-        let mut fleet = Fleet::with(MergeQueue::Auto);
+    for op in [Op::BranchRules, Op::PullToMerge, Op::SquashMessage] {
+        let mut fleet = ready();
         fleet.fake.fail(op, 1);
         let report = fleet.pass();
         assert_eq!(report.failed, None, "{op:?}: {report:?}");
@@ -323,9 +323,9 @@ fn a_queue_call_github_fails_leaves_the_rest_of_the_pass_as_it_was() {
         );
         let report = fleet.pass();
         assert_eq!(report.failed, None, "{op:?}: {report:?}");
-        let steps = fleet.queue_steps();
+        let steps = fleet.steps();
         assert!(
-            steps.iter().any(|step| step.starts_with("queue-built ")),
+            steps.iter().any(|step| step.starts_with("merge-recorded ")),
             "{op:?}: {steps:?}"
         );
     }
@@ -333,8 +333,8 @@ fn a_queue_call_github_fails_leaves_the_rest_of_the_pass_as_it_was() {
 
 #[test]
 fn a_queue_call_github_is_slow_to_answer_does_not_hold_up_another_projects_pass() {
-    let mut slow = Fleet::with(MergeQueue::Auto);
-    let (mut arrived, release) = slow.fake.hold(Op::MergeIntoQueueRef);
+    let mut slow = ready();
+    let (mut arrived, release) = slow.fake.hold(Op::SquashMerge);
     let mut other = Rig::new();
     other.store = slow.rig.store.clone();
     other.ledger = Ledger::new(
@@ -386,38 +386,6 @@ fn a_queue_call_github_is_slow_to_answer_does_not_hold_up_another_projects_pass(
 mod sending {
     use super::*;
 
-    fn passed() -> Fleet {
-        let mut fleet = Fleet::with(MergeQueue::Auto);
-        let mut stored = fleet.rig.shared.clone();
-        stored.seq = 1;
-        let kept = fleet.rig.store.lock().unwrap().apply_settings(stored);
-        assert!(kept.unwrap());
-        fleet.pass();
-        let steps = fleet.queue_steps();
-        let built = steps.iter().find(|step| step.starts_with("queue-built "));
-        let built = built.unwrap_or_else(|| panic!("nothing was built: {steps:?}"));
-        let commit = built.split(' ').nth(3).unwrap();
-        fleet.fake.put_ref_run(
-            REPO,
-            RefRun {
-                id: 101,
-                workflow_id: 1,
-                event: "push".into(),
-                head_sha: commit.into(),
-                head_branch: Some("foundry-queue/12-1".into()),
-                same_repo: true,
-                status: "completed".into(),
-                html_url: "https://github.com/rawphp/softfac/actions/runs/101".into(),
-            },
-            vec![RefJob {
-                name: "test".into(),
-                status: "completed".into(),
-                conclusion: Some("success".into()),
-            }],
-        );
-        fleet
-    }
-
     fn sends(fleet: &Fleet) -> usize {
         let calls = fleet.fake.calls();
         calls
@@ -435,8 +403,8 @@ mod sending {
     }
 
     #[test]
-    fn a_pass_sends_the_candidate_that_passed_once() {
-        let mut fleet = passed();
+    fn a_pass_sends_the_passed_head_once() {
+        let mut fleet = ready();
         fleet.pass();
         assert_eq!((sends(&fleet), sent_steps(&fleet)), (1, 1));
         let steps = fleet.steps();
@@ -450,7 +418,7 @@ mod sending {
 
     #[test]
     fn a_pass_reads_the_newest_settings_before_it_sends() {
-        let mut fleet = passed();
+        let mut fleet = ready();
         let store = fleet.rig.store.clone();
         fleet.fake.before(Op::BranchRules, move |_| {
             let mut store = store.lock().unwrap();
@@ -504,7 +472,7 @@ mod sending {
     #[test]
     fn a_merge_comment_that_fails_is_tried_once_a_pass_for_six_passes() {
         for off in [false, true] {
-            let mut fleet = passed();
+            let mut fleet = ready();
             fleet.fake.fail(Op::CouncilPost, 50);
             let mut tried = Vec::new();
             for pass in 0..9 {
@@ -522,7 +490,7 @@ mod sending {
 
     #[test]
     fn a_merge_comment_github_takes_on_the_sixth_pass_is_posted_once() {
-        let mut fleet = passed();
+        let mut fleet = ready();
         fleet.fake.fail(Op::CouncilPost, 5);
         for _ in 0..5 {
             posting_pass(&mut fleet);

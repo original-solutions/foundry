@@ -13,6 +13,24 @@ pub(super) fn github_says(queue: &Queue, pr: u64, mergeable: Mergeable) {
     fake.set_pull(REPO, pull);
 }
 
+pub(super) fn that_wait(prs: &[u64]) -> Queue {
+    let queue = Queue::with(prs);
+    for pr in prs {
+        github_says(&queue, *pr, Mergeable::Unknown);
+    }
+    queue
+}
+
+pub(super) fn joins_and_waits(queue: &Queue, pr: u64) {
+    queue.ready(pr);
+    github_says(queue, pr, Mergeable::Unknown);
+}
+
+pub(super) fn a_new_head_waits(queue: &Queue, pr: u64) {
+    queue.next_run_at(pr, &"e".repeat(40));
+    github_says(queue, pr, Mergeable::Unknown);
+}
+
 pub(super) fn landed(queue: &Queue) -> Vec<u64> {
     let known = queue.pulls.borrow().clone();
     known
@@ -21,7 +39,7 @@ pub(super) fn landed(queue: &Queue) -> Vec<u64> {
         .collect()
 }
 
-fn merge_order(queue: &Queue) -> Vec<String> {
+pub(super) fn merge_order(queue: &Queue) -> Vec<String> {
     let sent = queue.calls(Op::SquashMerge);
     sent.iter()
         .filter_map(|line| line.split(' ').next().map(str::to_owned))

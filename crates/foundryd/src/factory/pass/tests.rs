@@ -6829,19 +6829,13 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             }
 
             #[test]
-            fn one_the_queue_sent_back_twice_is_left_for_a_person() {
+            fn one_an_older_build_sent_back_twice_starts_its_round_too() {
                 for mode in MODES {
-                    for holds in [
-                        &["sent-back-twice:4"][..],
-                        &["press", "sent-back-twice:4"],
-                        &["sent-back-twice:4", "ready-not-shown"],
-                    ] {
+                    for holds in [&["sent-back-twice:4"][..], &["press", "sent-back-twice:4"]] {
                         let (mut rig, run) = conflicting_under(mode);
                         queue_shows(&rig, &run, RunQueueState::Person, holds);
-                        for _ in 0..2 {
-                            quiet_pass(&mut rig);
-                            left_for_a_person(&rig, &run, &format!("{mode:?} {holds:?}"));
-                        }
+                        let report = quiet_pass(&mut rig);
+                        started(&rig, &run, &report);
                     }
                 }
             }
