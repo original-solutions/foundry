@@ -345,15 +345,13 @@ impl Gate<'_, '_> {
         kind: Kind,
         pull: &PullRequest,
     ) -> Option<Needed> {
-        let conflict = match kind {
-            Kind::Conflict => true,
+        let needed = match kind {
+            Kind::Conflict | Kind::Checks => true,
             Kind::Review | Kind::Receipt => log.conflict_stands(attempt, pull),
-            Kind::Checks => false,
-            Kind::Command => return None,
+            Kind::Command => false,
         };
-        (conflict || kind == Kind::Checks).then(|| Needed {
+        needed.then(|| Needed {
             base: self.base(seen).to_owned(),
-            must_merge: conflict,
         })
     }
 

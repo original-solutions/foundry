@@ -2109,7 +2109,6 @@ fn base_to_merge(
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     Ok(pull.map(|pull| Needed {
         base: pull.base_ref,
-        must_merge: true,
     }))
 }
 
@@ -2313,15 +2312,18 @@ fn resend_first(
         || base_to_merge(ctx, round, last),
         |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
     )?;
-    Ok(match step {
-        RoundStep::Resent { session } => FeedbackStep::Resent { session },
+    match step {
+        RoundStep::Resent { session } => Ok(FeedbackStep::Resent { session }),
+        RoundStep::Stuck { code, stop } => {
+            let mut at = progress_from(run, CauseStep::Forward, seen, State::Building);
+            stuck(ctx, run, &mut at, code, stop)
+        }
         RoundStep::Taken
         | RoundStep::GivenUp
         | RoundStep::AwaitingWorkspace
         | RoundStep::AwaitingSetup
-        | RoundStep::Started { .. }
-        | RoundStep::Stuck { .. } => FeedbackStep::None,
-    })
+        | RoundStep::Started { .. } => Ok(FeedbackStep::None),
+    }
 }
 
 #[cfg(test)]

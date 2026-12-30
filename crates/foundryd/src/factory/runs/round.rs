@@ -506,9 +506,15 @@ pub(super) fn resend(
         return Ok(RoundStep::Taken);
     }
     let merged = match workspace {
-        Some(workspace) => base_merge::merge(ctx, workspace, needed()?.as_ref())?
-            .ok()
-            .flatten(),
+        Some(workspace) => match base_merge::merge(ctx, workspace, needed()?.as_ref())? {
+            Ok(merged) => merged,
+            Err(stop) => {
+                return Ok(RoundStep::Stuck {
+                    code: StuckCode::SessionStuck,
+                    stop,
+                });
+            }
+        },
         None => None,
     };
     let message = first(merged.as_deref())?;
