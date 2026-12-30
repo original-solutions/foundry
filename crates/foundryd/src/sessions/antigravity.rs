@@ -10,6 +10,7 @@ use crate::git_auth::GH_TOKEN_VAR;
 use crate::workspaces::REVIEW_TOKEN_VAR;
 
 const SSH: &str = "SSH_CONNECTION";
+pub(super) const KEPT: [&str; 2] = ["GEMINI_API_KEY", SSH];
 const SETTINGS: &str = "settings.json";
 const HOOKS: &str = ".agents/hooks.json";
 const LESSONS: &str = "lessons.json";
@@ -42,10 +43,7 @@ impl Launch {
         pair("--add-dir", Some(folder));
         pair("--conversation", self.conversation.clone());
         pair("-i", self.first.clone());
-        let removed: Vec<&str> = codex::REMOVED
-            .into_iter()
-            .chain(["GEMINI_API_KEY", SSH])
-            .collect();
+        let removed: Vec<&str> = codex::REMOVED.into_iter().chain(KEPT).collect();
         claude::without(&removed, argv)
     }
 }
@@ -163,7 +161,8 @@ impl Seat {
         );
         let removed: Vec<&str> = codex::REMOVED
             .into_iter()
-            .chain(["GEMINI_API_KEY", SSH, GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
+            .chain(KEPT)
+            .chain([GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
             .collect();
         claude::without(&removed, argv)
     }

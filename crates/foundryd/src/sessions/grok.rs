@@ -18,7 +18,7 @@ pub const SEAT: &str = "FOUNDRY_SEAT";
 pub const SEAT_CHECK: &str = "x-foundry-check";
 pub const SEAT_CHECKED: &str = "seat";
 
-const HOME: &str = "GROK_HOME";
+pub(crate) const HOME: &str = "GROK_HOME";
 const SET: [(&str, &str); 6] = [
     ("GROK_SHARED_DAEMON", "0"),
     ("GROK_DISABLE_AUTOUPDATER", "1"),
@@ -46,7 +46,7 @@ const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
 const VENDOR: &str = "vendor";
-const GITHUB_TOKENS: [&str; 2] = [
+pub(super) const GITHUB_TOKENS: [&str; 2] = [
     crate::git_auth::GH_TOKEN_VAR,
     crate::workspaces::REVIEW_TOKEN_VAR,
 ];
@@ -124,14 +124,18 @@ pub fn env(home: &Path) -> Vec<(String, String)> {
     set
 }
 
-pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
-    let inherited: Vec<String> = std::env::vars_os()
+pub(super) fn inherited() -> Vec<String> {
+    std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .filter(|name| {
             [HOOK_CONFIG, SEAT].contains(&name.as_str())
                 || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         })
-        .collect();
+        .collect()
+}
+
+pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
+    let inherited = inherited();
     let of_a_seat = set.iter().any(|(set, _)| set == SEAT);
     let removed: BTreeSet<&str> = codex::REMOVED
         .into_iter()

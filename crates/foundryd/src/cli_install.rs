@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+use foundry_proto::factory::Provider;
+
 use crate::claude_auth::CONFIG_DIR_VAR;
 use crate::codex_auth::HOME_VAR;
 
@@ -84,6 +86,55 @@ pub const INSTALLERS: Installers = Installers {
     grok: Installer::new("Grok", "https://x.ai/cli/install.sh", "bash"),
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Latest {
+    pub claude: Cow<'static, str>,
+    pub codex: Cow<'static, str>,
+    pub antigravity: Cow<'static, str>,
+    pub grok: Cow<'static, str>,
+}
+
+pub const LATEST: Latest = Latest {
+    claude: Cow::Borrowed("https://downloads.claude.ai/claude-code-releases/latest"),
+    codex: Cow::Borrowed("https://releases.openai.com/codex/channels/latest"),
+    antigravity: Cow::Borrowed(
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json",
+    ),
+    grok: Cow::Borrowed("https://x.ai/cli/stable"),
+};
+
+impl Latest {
+    pub(crate) fn of(&self, provider: Provider) -> Option<String> {
+        let url = match provider {
+            Provider::Claude => &self.claude,
+            Provider::Codex => &self.codex,
+            Provider::Antigravity => &self.antigravity,
+            Provider::Grok => &self.grok,
+            Provider::Unknown => return None,
+        };
+        let platform = platform(std::env::consts::OS, std::env::consts::ARCH);
+        Some(url.replace("{platform}", &platform))
+    }
+}
+
+fn platform(os: &str, arch: &str) -> String {
+    let os = if os == "macos" { "darwin" } else { os };
+    let arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}_{arch}")
+}
+
+pub(crate) fn update_vars() -> Vec<(&'static str, OsString)> {
+    let bin = std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin"));
+    [("CODEX_NON_INTERACTIVE", OsString::from("1"))]
+        .into_iter()
+        .chain(bin.map(|bin| ("GROK_BIN_DIR", bin.into_os_string())))
+        .collect()
+}
+
 pub(crate) fn path_with_local_bin(
     search: Option<&OsStr>,
     user_home: Option<&OsStr>,
@@ -124,8 +175,58 @@ impl Installers {
 }
 
 #[cfg(test)]
+impl Latest {
+    pub(crate) fn stand_in(url: &str) -> Self {
+        let at = |cli: &str| Cow::Owned(format!("{url}/{cli}"));
+        Self {
+            claude: at("claude"),
+            codex: at("codex"),
+            antigravity: at("antigravity"),
+            grok: at("grok"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_clis_latest_version_is_read_from_its_vendors_own_address() {
+        let of = |provider| LATEST.of(provider);
+        assert_eq!(
+            of(Provider::Claude).as_deref(),
+            Some("https://downloads.claude.ai/claude-code-releases/latest")
+        );
+        assert_eq!(
+            of(Provider::Codex).as_deref(),
+            Some("https://releases.openai.com/codex/channels/latest")
+        );
+        assert_eq!(
+            of(Provider::Antigravity),
+            Some(format!(
+                "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{}.json",
+                platform(std::env::consts::OS, std::env::consts::ARCH)
+            ))
+        );
+        assert_eq!(
+            of(Provider::Grok).as_deref(),
+            Some("https://x.ai/cli/stable")
+        );
+        assert_eq!(of(Provider::Unknown), None);
+    }
+
+    #[test]
+    fn antigravitys_manifest_is_named_for_the_system_and_the_processor() {
+        for (os, arch, named) in [
+            ("linux", "x86_64", "linux_amd64"),
+            ("linux", "aarch64", "linux_arm64"),
+            ("macos", "x86_64", "darwin_amd64"),
+            ("macos", "aarch64", "darwin_arm64"),
+        ] {
+            assert_eq!(platform(os, arch), named);
+        }
+    }
 
     #[test]
     fn each_provider_is_installed_from_its_vendors_own_script() {

@@ -2416,6 +2416,23 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<ProjectId>>"))]
     pub unheard: Vec<ProjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<CliUpdate>>"))]
+    pub cli_updates: Vec<CliUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CliUpdate {
+    pub provider: Provider,
+    pub installed: String,
+    pub latest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3563,6 +3580,7 @@ pub(crate) mod tests {
             hub: None,
             skipped: Vec::new(),
             unheard: Vec::new(),
+            cli_updates: Vec::new(),
         }
     }
 
@@ -4380,6 +4398,7 @@ pub(crate) mod tests {
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
+                cli_updates: Vec::new(),
             }
         );
     }
@@ -8906,5 +8925,60 @@ pub(crate) mod tests {
             let read: CouncilSettleRecord = serde_json::from_str(&later).unwrap();
             assert_eq!(read, settle());
         }
+    }
+}
+
+#[cfg(test)]
+mod cli_updates {
+    use super::tests::held;
+    use super::*;
+
+    #[test]
+    fn a_machine_with_nothing_to_update_writes_no_field_and_a_record_without_it_parses() {
+        let json = serde_json::to_value(held()).unwrap();
+        assert_eq!(json.get("cli_updates"), None);
+        assert_eq!(serde_json::from_value::<MachineHeld>(json).unwrap(), held());
+    }
+
+    #[test]
+    fn an_update_that_only_waits_is_written_as_its_three_words() {
+        let json = serde_json::json!({
+            "provider": "codex",
+            "installed": "0.179.0",
+            "latest": "0.180.0",
+        });
+        let update: CliUpdate = serde_json::from_value(json.clone()).unwrap();
+
+        assert_eq!(
+            update,
+            CliUpdate {
+                provider: Provider::Codex,
+                installed: "0.179.0".into(),
+                latest: "0.180.0".into(),
+                running: false,
+                failed: None,
+            }
+        );
+        assert_eq!(serde_json::to_value(update).unwrap(), json);
+    }
+
+    #[test]
+    fn a_running_and_a_failed_update_survive_the_wire_in_the_machines_record() {
+        let update = |running, failed: Option<&str>| CliUpdate {
+            provider: Provider::Grok,
+            installed: "1.0.116".into(),
+            latest: "1.0.122".into(),
+            running,
+            failed: failed.map(str::to_owned),
+        };
+        let held = MachineHeld {
+            cli_updates: vec![update(true, None), update(false, Some("it failed"))],
+            ..held()
+        };
+        let json = serde_json::to_value(&held).unwrap();
+
+        assert_eq!(json["cli_updates"][0]["running"], true);
+        assert_eq!(json["cli_updates"][1]["failed"], "it failed");
+        assert_eq!(serde_json::from_value::<MachineHeld>(json).unwrap(), held);
     }
 }

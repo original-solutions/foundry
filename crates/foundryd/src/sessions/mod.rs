@@ -2953,6 +2953,36 @@ pub(crate) fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
     }
 }
 
+pub(crate) fn kept_from(provider: Provider) -> Vec<String> {
+    let names: Vec<&str> = match provider {
+        Provider::Claude => [claude::KEY_VAR]
+            .into_iter()
+            .chain(claude::KEY_RIVALS)
+            .chain(claude::AGENTS)
+            .collect(),
+        Provider::Codex => codex::REMOVED.to_vec(),
+        Provider::Antigravity => codex::REMOVED
+            .into_iter()
+            .chain(antigravity::KEPT)
+            .chain(grok::GITHUB_TOKENS)
+            .collect(),
+        Provider::Grok => codex::REMOVED
+            .into_iter()
+            .chain(grok::GITHUB_TOKENS)
+            .collect(),
+        Provider::Unknown => Vec::new(),
+    };
+    let inherited = match provider {
+        Provider::Grok => grok::inherited(),
+        _ => Vec::new(),
+    };
+    names
+        .into_iter()
+        .map(str::to_owned)
+        .chain(inherited)
+        .collect()
+}
+
 pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
     match why {
         Refusal::NotEnrolled => {

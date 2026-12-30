@@ -25,7 +25,8 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
-use crate::cli_install::{INSTALLERS, Installers, path_with_local_bin};
+use crate::cli_install::{INSTALLERS, Installers, LATEST, Latest, path_with_local_bin};
+use crate::cli_update::CliUpdates;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
@@ -53,7 +54,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode};
+use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -351,6 +352,7 @@ pub(crate) struct Seams {
     pub agy: Option<Vec<String>>,
     pub grok: Option<Vec<String>>,
     pub installers: Option<Installers>,
+    pub latest: Option<Latest>,
     pub grok_open: Option<bool>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
@@ -403,6 +405,7 @@ fn node_config(
         clock: daemon_clock(),
         sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
+            latest: Some(LATEST),
             tailscale: Some(tailscale_cli()),
             github: Some(Arc::new(UreqHttp::github())),
             ..Seams::default()
@@ -698,6 +701,22 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         },
     )
     .with_installers(seams.installers.unwrap_or(INSTALLERS));
+    let cli_updates = CliUpdates::new(
+        [
+            (Provider::Claude, claude.clone()),
+            (Provider::Codex, codex.clone()),
+            (Provider::Antigravity, agy.clone()),
+            (Provider::Grok, grok.clone()),
+        ],
+        seams.latest,
+        {
+            let store = store.clone();
+            move || match crate::lock::lock(&store).settings() {
+                Ok(settings) => crate::sessions::claude::machine_name(&settings, me),
+                Err(_) => "this machine".to_owned(),
+            }
+        },
+    );
     let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
@@ -819,7 +838,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
-    let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
+    let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe)
+        .merge(api::cli_update::bare(&api, cli_updates.clone()));
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_issues: conversation::Issues = {
@@ -954,6 +974,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 codex,
                 agy_watch,
                 grok,
+                cli_updates,
                 home.clone(),
                 freshness.clone(),
             )),
@@ -2789,6 +2810,126 @@ chmod 755 "$bin/grok"
                 let home = other.path();
                 let node = built_with(home, home.join("foundry-holder"), None, seams).await;
                 assert_eq!(node.sign_ins.installers(), Some(&named));
+            }
+        }
+
+        mod an_agent_clis_update {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            use axum::routing::get;
+            use foundry_proto::factory::{CliUpdate, MachineHeld, Provider};
+
+            use super::*;
+            use crate::accounts::antigravity_sign_in::until;
+
+            #[test]
+            fn is_looked_for_at_the_vendors_own_addresses() {
+                let config = node_config(
+                    "/x".into(),
+                    PORT,
+                    shared_store(secrets::MemorySecrets::default()),
+                    "/x/foundryd".into(),
+                    |name| (name == "HOME").then(|| "/home/x".into()),
+                )
+                .unwrap();
+                assert_eq!(config.seams.latest, Some(LATEST));
+            }
+
+            #[tokio::test]
+            async fn is_offered_in_the_record_run_by_the_route_and_gone_once_it_is_installed() {
+                let vendor = Router::new().route(
+                    "/codex",
+                    get(|| async { r#"{"tag_name":"rust-v0.180.0"}"# }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let vendor =
+                    tokio::spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                make_home(&home.join("data")).unwrap();
+                let codex = home.join("codex");
+                let installed = home.join("installed");
+                std::fs::write(&installed, "0.179.0").unwrap();
+                std::fs::write(
+                    &codex,
+                    format!(
+                        "#!/bin/sh\ncase \"$1\" in\n\
+                         --version) echo \"codex-cli $(cat {0})\" ;;\n\
+                         update) printf 0.180.0 > {0} ;;\n\
+                         *) exit 1 ;;\nesac\n",
+                        installed.display()
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let seams = Seams {
+                    claude: Some(vec!["false".into()]),
+                    codex: Some(vec![codex.display().to_string()]),
+                    agy: Some(vec![home.join("no-agy").display().to_string()]),
+                    grok: Some(vec![home.join("no-grok").display().to_string()]),
+                    latest: Some(Latest::stand_in(&url)),
+                    ..Seams::default()
+                };
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+                let holds = |ready: &dyn Fn(&MachineHeld) -> bool| {
+                    let held = node.store.lock().unwrap().held(node.me).unwrap();
+                    held.is_some_and(|held| ready(&held))
+                };
+                let runs = |held: &MachineHeld, version: &str| {
+                    matches!(held.agents.as_slice(), [agent]
+                        if agent.provider == Provider::Codex
+                            && agent.version.as_deref() == Some(version))
+                };
+                let offer = CliUpdate {
+                    provider: Provider::Codex,
+                    installed: "0.179.0".to_owned(),
+                    latest: "0.180.0".to_owned(),
+                    running: false,
+                    failed: None,
+                };
+                until("the update is offered", || {
+                    holds(&|held| {
+                        held.cli_updates == std::slice::from_ref(&offer) && runs(held, "0.179.0")
+                    })
+                })
+                .await;
+
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = node
+                    .app
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                let server = tokio::spawn(async move { axum::serve(listener, app).await });
+                let route = format!("http://{addr}/api/machines/{}/cli-update", node.me);
+                let answer = tokio::task::spawn_blocking(move || {
+                    let mut answer = ureq::post(route)
+                        .header("host", format!("localhost:{PORT}"))
+                        .header("content-type", "application/json")
+                        .send(r#"{"provider":"codex"}"#)
+                        .unwrap();
+                    let body = answer.body_mut().read_to_string().unwrap();
+                    (answer.status().as_u16(), body)
+                })
+                .await
+                .unwrap();
+                server.abort();
+                assert_eq!(answer, (202, String::new()));
+
+                until("the update is installed", || {
+                    holds(&|held| held.cli_updates.is_empty() && runs(held, "0.180.0"))
+                })
+                .await;
+                watch.abort();
+                vendor.abort();
             }
         }
 

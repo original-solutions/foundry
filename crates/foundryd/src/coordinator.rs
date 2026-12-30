@@ -4501,6 +4501,7 @@ mod tests {
                         hub: None,
                         skipped: Vec::new(),
                         unheard: Vec::new(),
+                        cli_updates: Vec::new(),
                         notify_webhook: None,
                     }),
                 },
