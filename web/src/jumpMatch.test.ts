@@ -40,9 +40,71 @@ describe("marks", () => {
     expect(marks("billing-api", ["bill", "lling", "-api"])).toEqual([{ text: "billing-api", hit: true }]);
   });
 
+  it("keeps the whole of a word's mark when another word sits inside it", () => {
+    expect(marks("billing", ["billing", "ill"])).toEqual([{ text: "billing", hit: true }]);
+    expect(marks("billing", ["ill", "billing"])).toEqual([{ text: "billing", hit: true }]);
+  });
+
   it("leaves the text whole when nothing typed is in it", () => {
     expect(marks("fix login", [])).toEqual([{ text: "fix login", hit: false }]);
     expect(marks("fix login", ["zzz"])).toEqual([{ text: "fix login", hit: false }]);
+  });
+
+  it("marks the letters as written when one before them grows in lower case", () => {
+    expect(marks("İ X", ["x"])).toEqual([
+      { text: "İ ", hit: false },
+      { text: "X", hit: true },
+    ]);
+    expect(marks("aİb", ["i"])).toEqual([
+      { text: "a", hit: false },
+      { text: "İ", hit: true },
+      { text: "b", hit: false },
+    ]);
+    expect(marks("aİb", ["\u0307"])).toEqual(marks("aİb", ["i"]));
+  });
+
+  it("keeps a character written as two units whole, before a match or in one", () => {
+    expect(marks("🚀 Fix 🚀", ["fix"])).toEqual([
+      { text: "🚀 ", hit: false },
+      { text: "Fix", hit: true },
+      { text: " 🚀", hit: false },
+    ]);
+    expect(marks("a🚀b", ["\ud83d"])).toEqual([
+      { text: "a", hit: false },
+      { text: "🚀", hit: true },
+      { text: "b", hit: false },
+    ]);
+  });
+
+  it("matches a word-final sigma as the search does", () => {
+    expect(marks("ΟΔΟΣ", typed("ΟΔΟΣ"))).toEqual([{ text: "ΟΔΟΣ", hit: true }]);
+  });
+
+  it("marks matches of one word that overlap, and reads its characters as text", () => {
+    expect(marks("aaaa", ["aaa"])).toEqual([{ text: "aaaa", hit: true }]);
+    expect(marks("a.b axb", ["a.b"])).toEqual([
+      { text: "a.b", hit: true },
+      { text: " axb", hit: false },
+    ]);
+  });
+
+  it("passes over an empty word, and gives an empty text as one unmarked piece", () => {
+    expect(marks("fix", [""])).toEqual([{ text: "fix", hit: false }]);
+    expect(marks("fix it", ["", "it"])).toEqual([
+      { text: "fix ", hit: false },
+      { text: "it", hit: true },
+    ]);
+    expect(marks("", ["", "a"])).toEqual([{ text: "", hit: false }]);
+  });
+
+  it.each([
+    ["İİ x İ X", ["x", "i"]],
+    ["🚀İ🚀X🚀", ["x", "🚀"]],
+    ["Fix fix FIX", ["fix", "fix", "ix f"]],
+  ])("gives back the text it was given, with no empty mark: %s", (text, words) => {
+    const pieces = marks(text, words);
+    expect(pieces.map((p) => p.text).join("")).toBe(text);
+    expect(pieces.filter((p) => p.text === "" || /\p{Surrogate}/u.test(p.text))).toEqual([]);
   });
 });
 
@@ -52,6 +114,31 @@ describe("clip", () => {
     expect(clip(reason, ["webhooks"])).toBe("…tests/webhooks_test.rs::retries_after_503 timed out");
     expect(clip(reason, ["gate"])).toBe(reason);
     expect(clip("billing-api", ["zzz"])).toBe("billing-api");
+  });
+
+  it("starts near the earliest of several words, in whatever order they were typed", () => {
+    const reason = "Stuck · The gate failed 3 times: tests/webhooks_test.rs::retries_after_503 timed out";
+    expect(clip(reason, ["webhooks", "gate"])).toBe(reason);
+    expect(clip(reason, ["gate", "webhooks"])).toBe(reason);
+  });
+
+  it("counts the place of a word in the letters as written", () => {
+    const grown = clip(`${"İ".repeat(25)} X y`, ["x"]);
+    expect(grown).toBe("…X y");
+    expect(marks(grown, ["x"])).toEqual([
+      { text: "…", hit: false },
+      { text: "X", hit: true },
+      { text: " y", hit: false },
+    ]);
+    const near = `${"İ".repeat(23)} X y`;
+    expect(clip(near, ["x"])).toBe(near);
+    expect(clip(`${"İ".repeat(24)} X y`, ["x"])).toBe("…X y");
+  });
+
+  it("passes over an empty word", () => {
+    const value = `${"a".repeat(30)} x`;
+    expect(clip(value, ["", "x"])).toBe("…x");
+    expect(clip(value, [""])).toBe(value);
   });
 });
 
