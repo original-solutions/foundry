@@ -18,6 +18,7 @@
 //! helper set for the machine ([`isolated`]).
 
 mod build;
+mod codex;
 mod failover;
 mod github;
 mod ruling;
@@ -276,14 +277,16 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-export GIT_AUTHOR_NAME=agent GIT_AUTHOR_EMAIL=agent@foundry.invalid
-export GIT_COMMITTER_NAME=agent GIT_COMMITTER_EMAIL=agent@foundry.invalid
-MARKS=$marks
 agent() {
   steps=$(mktemp "$scripts/steps.XXXXXX")
   printf '%s\n' "$1" > "$steps"
   "$agent_bin" --script "$steps" --settings "$settings" --model "$model"
 }
+"#;
+
+const SHIM_RUNS: &str = r#"export GIT_AUTHOR_NAME=agent GIT_AUTHOR_EMAIL=agent@foundry.invalid
+export GIT_COMMITTER_NAME=agent GIT_COMMITTER_EMAIL=agent@foundry.invalid
+MARKS=$marks
 commit() {
   printf '%s\n' "$2" > "$1" && git add -- "$1" && git commit -q -m "$3"
 }
@@ -300,6 +303,10 @@ done
 agent '- hook: {event: SessionStart}
 - wait_input'
 "#;
+
+fn shim(agent: &str) -> String {
+    format!("{agent}{SHIM_RUNS}")
+}
 
 /// A secret store in memory.
 #[derive(Default)]
@@ -699,6 +706,7 @@ pub struct Options {
     pub known_secrets: Vec<String>,
     pub gateway: Option<Arc<Gateway>>,
     pub persona: Option<Persona>,
+    pub codex: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -791,6 +799,7 @@ impl Default for Options {
             known_secrets: Vec::new(),
             gateway: None,
             persona: None,
+            codex: false,
         }
     }
 }
@@ -1110,9 +1119,15 @@ impl Harness {
                 None,
                 watching.clone().map(|w| w as Arc<dyn Vims>),
                 options.persona.filter(|_| builds),
+                options.codex && builds,
             )
             .await;
-            write_held(daemon, i == 0 || builds, builds && !on_vims);
+            write_held_with(
+                daemon,
+                i == 0 || builds,
+                builds && !on_vims,
+                options.codex && builds,
+            );
             daemon.write(sample(0));
             machines.push(machine);
         }
@@ -1389,6 +1404,10 @@ fn all(daemon: &Daemon) -> Vec<AnyRecord> {
 /// Writes `daemon`'s [`MachineHeld`]: the project's login when it holds its `token`, and the
 /// skill when it `builds`.
 fn write_held(daemon: &Daemon, token: bool, builds: bool) {
+    write_held_with(daemon, token, builds, false);
+}
+
+fn write_held_with(daemon: &Daemon, token: bool, builds: bool, codex: bool) {
     let mut store = lock(&daemon.store);
     let version = store.own_next_factory_version().unwrap();
     let record = FactoryRecord {
@@ -1402,6 +1421,7 @@ fn write_held(daemon: &Daemon, token: bool, builds: bool) {
             },
             skill: builds,
             sandbox: Some(true),
+            agents: codex.then(codex::held).into_iter().collect(),
             ..Default::default()
         }),
     };
@@ -1429,7 +1449,7 @@ impl Machine {
         vims: Option<Arc<dyn Vims>>,
     ) -> Machine {
         Self::launch(
-            daemon, secrets, scripts, marks, github, clock, sent, earlier, vims, None,
+            daemon, secrets, scripts, marks, github, clock, sent, earlier, vims, None, false,
         )
         .await
     }
@@ -1446,6 +1466,7 @@ impl Machine {
         earlier: Option<(TempDir, TempDir)>,
         vims: Option<Arc<dyn Vims>>,
         persona: Option<Persona>,
+        codex: bool,
     ) -> Machine {
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
         let restarted = earlier.is_some();
@@ -1461,7 +1482,7 @@ impl Machine {
         let claude: Vec<String> = [
             "sh".into(),
             "-c".into(),
-            SHIM.into(),
+            shim(SHIM),
             "sh".into(),
             agent.display().to_string(),
             scripts.display().to_string(),
@@ -1493,10 +1514,18 @@ impl Machine {
                 terminals.clone(),
                 data.path(),
                 sessions::Config {
-                    codex: vec!["codex".into()],
+                    codex: if codex {
+                        codex::command(&agent, scripts, marks)
+                    } else {
+                        vec!["codex".into()]
+                    },
                     agy: vec!["agy".into()],
                     grok: vec!["grok".into()],
-                    foundryd: "foundryd".into(),
+                    foundryd: if codex {
+                        built("foundryd")
+                    } else {
+                        "foundryd".into()
+                    },
                     claude,
                     claude_json: home.path().join(".claude.json"),
                     hook_port: hooks.local_addr().unwrap().port(),
@@ -1509,6 +1538,10 @@ impl Machine {
             )
             .with_secrets(held),
         );
+        if codex {
+            sessions.login().hold(me, store.clone(), None);
+            codex::sign_in(me, &store, &secrets, home.path());
+        }
         if let Some(persona) = persona {
             sessions.login().hold(
                 me,

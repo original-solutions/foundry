@@ -35,7 +35,7 @@ fn builds_and_opens(pr: u64) -> String {
 }
 
 /// Waits until the workspaces named `name` are all archived and their sessions all ended.
-async fn gone(h: &Harness, name: &str) {
+pub(super) async fn gone(h: &Harness, name: &str) {
     eprintln!("fleet: waiting for {name} to be gone");
     until(
         WAIT,
@@ -54,7 +54,7 @@ async fn gone(h: &Harness, name: &str) {
 }
 
 /// The events of attempt 1 of `issue` named `name`.
-fn named(h: &Harness, issue: u64, name: &str) -> Vec<serde_json::Value> {
+pub(super) fn named(h: &Harness, issue: u64, name: &str) -> Vec<serde_json::Value> {
     h.events(issue, 1)
         .into_iter()
         .filter(|e| e.event == name)

@@ -52,7 +52,7 @@ use tokio::task::JoinHandle;
 use super::build::{template, turn_result};
 use super::{
     FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
-    built, config, git, isolated, live, write_held,
+    built, config, git, isolated, live, shim, write_held,
 };
 use crate::sync::Whole;
 use crate::{lock, until};
@@ -403,6 +403,7 @@ impl Rig {
             gateway: None,
             known_secrets: Vec::new(),
             persona: None,
+            codex: false,
         })
         .await;
         let over = Arc::new(AtomicBool::new(false));
@@ -689,7 +690,7 @@ async fn rig_machine(
     let claude: Vec<String> = vec![
         "sh".into(),
         "-c".into(),
-        SHIM.into(),
+        shim(SHIM),
         "sh".into(),
         agent.display().to_string(),
         h.scripts.display().to_string(),
