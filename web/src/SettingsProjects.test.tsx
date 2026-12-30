@@ -1277,7 +1277,7 @@ describe("SettingsProjects: the list and the defaults", () => {
   it("sums up the projects, marks each setting a ring when it follows the default and a chip when it overrides it, and explains both", async () => {
     await show({ factory: { p1: both.p1, p2: { ...both.p2, priority: "high" } } });
     expect(screen.getByRole("heading", { name: "2 projects" })).toBeDefined();
-    expect(screen.getByText("1 use every default · 1 has overrides")).toBeDefined();
+    expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
     expect(screen.getByText("Select a project to edit its settings.")).toBeDefined();
     expect(rings("demo")).toBe(4);
     expect(rings("foundry")).toBe(3);
@@ -1314,7 +1314,7 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").value).toBe("ops");
     expect(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").value).toBe("false");
     expect(screen.getByLabelText<HTMLSelectElement>("Priority for all projects").value).toBe("low");
-    expect(screen.getByText("1 use every default · 1 has overrides")).toBeDefined();
+    expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
     await go("demo");
     expect(within(block("demo")).getByText("3 overrides · 2 inherited settings")).toBeDefined();
     expect(shown("demo", "Priority")).toBe("normal");

@@ -1231,7 +1231,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         <>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
             <h3 className="text-[20px] font-semibold text-(--set-text)">{`${projects.length} ${projects.length === 1 ? "project" : "projects"}`}</h3>
-            {context && <span className="text-sm text-(--set-muted)">{`${projects.length - overridden} use every default · ${overridden} ${overridden === 1 ? "has overrides" : "have overrides"}`}</span>}
+            {context && <span className="text-sm text-(--set-muted)">{`${projects.length - overridden} ${projects.length - overridden === 1 ? "uses" : "use"} every default · ${overridden} ${overridden === 1 ? "has overrides" : "have overrides"}`}</span>}
             <span className="ml-auto flex items-center gap-3 max-sm:ml-0 max-sm:w-full">
               <span className="text-sm text-(--set-muted)">Default GitHub login</span>
               <span className="w-64 min-w-0 max-sm:flex-1">{defaultControl("login", "Default GitHub login")}</span>

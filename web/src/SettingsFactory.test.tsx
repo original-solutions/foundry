@@ -267,6 +267,15 @@ describe("SettingsFactory", () => {
     expect(control("Feedback minutes").value).toBe("10");
   });
 
+  it.each([
+    ["Feedback minutes", "Check PRs for feedback every 5 min → empty"],
+    ["Poll seconds", "Look for issues every 30 s → empty"],
+  ])("lists a cleared %s as empty in the bar", async (name, line) => {
+    await show();
+    type(name, "");
+    expect(within(bar()!).getByText(line)).toBeDefined();
+  });
+
   it("lands on a number's field, not on its Lower button", async () => {
     mockFetch(json(200, overview()));
     await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#max_runs");

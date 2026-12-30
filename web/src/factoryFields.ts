@@ -92,7 +92,8 @@ export interface FactoryField extends Field<FactoryTexts> {
   also?: string;
 }
 
-const inMinutes = (v: unknown) => `${Number(v) / 60} min`;
+const blankOr = (show: (v: unknown) => string) => (v: unknown) => (String(v).trim() === "" ? "" : show(v));
+const inMinutes = blankOr((v) => `${Number(v) / 60} min`);
 
 export const everyFactoryField: FactoryField[] = [
   { key: "paused", label: "Claim new issues", help: "Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
@@ -112,7 +113,7 @@ export const everyFactoryField: FactoryField[] = [
     group: "pool",
     also: "when the model pool is spent",
   },
-  { key: "poll_seconds", label: "Look for issues every", name: "Poll seconds", help: `From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, unit: "s", show: (v) => `${String(v)} s`, group: "timing", also: "poll interval" },
+  { key: "poll_seconds", label: "Look for issues every", name: "Poll seconds", help: `From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, unit: "s", show: blankOr((v) => `${String(v)} s`), group: "timing", also: "poll interval" },
   { key: "feedback_seconds", label: "Check PRs for feedback every", name: "Feedback minutes", help: "How long it waits between looks at a pull request.", numeric: true, step: 60, unit: "min", scale: 60, show: inMinutes, group: "timing", also: "feedback interval" },
 ];
 

@@ -766,16 +766,6 @@ pub(crate) fn fill_unnamed(
     if keeps.effort {
         effort.clone_into(&mut factory.effort);
     }
-    if keeps.follows {
-        factory.follows = held
-            .project_factory
-            .get(project)
-            .map(|held| held.follows)
-            .unwrap_or_default();
-    }
-    if let Some(defaults) = defaults_of(held) {
-        *factory = factory.clone().followed(defaults);
-    }
     if keeps.director {
         factory.director = held_director(held, project).to_owned();
     }
@@ -792,6 +782,12 @@ pub(crate) fn fill_unnamed(
             Some(logins) => factory.logins = logins.clone(),
             None => factory.logins.truncate(1),
         }
+    }
+    if keeps.follows {
+        factory.follows = follows_kept(held, project, factory);
+    }
+    if let Some(defaults) = defaults_of(held) {
+        *factory = factory.clone().followed(defaults);
     }
 }
 

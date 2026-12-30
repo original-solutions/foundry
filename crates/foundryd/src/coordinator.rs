@@ -12043,6 +12043,63 @@ mod tests {
             assert_eq!(kept.follows, Follows::ALL);
         }
 
+        async fn edited_leaving_follows_out(sent: ProjectFactory) -> ProjectFactory {
+            let p = on_github(7, "p");
+            let (_dir, coordinator) = alone_with(std::slice::from_ref(&p));
+            let leaving_follows_out = Edit::SetProjectFactory {
+                project: p.id,
+                factory: sent,
+                fields: Vec::new(),
+                keeps: KeptFactory {
+                    follows: true,
+                    ..KeptFactory::default()
+                },
+            };
+            for edit in [
+                set_defaults(defaults("bot", true, Priority::High)),
+                edit_of(&p, factory(&["bot"], true, Priority::High, Follows::ALL)),
+                leaving_follows_out,
+            ] {
+                coordinator
+                    .edit_from(None, Instant::now(), EditId::random(), edit)
+                    .await
+                    .unwrap();
+            }
+            factory_of(&coordinator.held().await.unwrap(), &p)
+        }
+
+        #[tokio::test]
+        async fn an_edit_that_leaves_follows_out_and_changes_a_followed_value_keeps_it_and_turns_that_flag_off()
+         {
+            let changed = edited_leaving_follows_out(factory(
+                &["ops"],
+                true,
+                Priority::High,
+                Follows::default(),
+            ))
+            .await;
+            assert_eq!(
+                changed,
+                factory(
+                    &["ops"],
+                    true,
+                    Priority::High,
+                    Follows {
+                        login: false,
+                        ..Follows::ALL
+                    }
+                )
+            );
+            let same = edited_leaving_follows_out(factory(
+                &["bot"],
+                true,
+                Priority::High,
+                Follows::default(),
+            ))
+            .await;
+            assert_eq!(same.follows, Follows::ALL);
+        }
+
         fn refusal_text(acting: MachineId, speaks: u16) -> String {
             format!(
                 "cannot pass the project defaults on to {acting}, the acting coordinator, which \
