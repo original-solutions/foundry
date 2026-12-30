@@ -550,13 +550,14 @@ pub fn place_claim<'a>(
     avoid: &[MachineId],
 ) -> Result<Target, Refused> {
     let who = who.into();
+    let limits = settings.limits_in_effect();
     let machine = reserved.choose(view, settings, |on, for_gates| {
         pick(
             view,
             settings,
             &who,
             on,
-            &settings.limits,
+            &limits,
             kept,
             avoid,
             for_gates,
@@ -615,10 +616,10 @@ impl Need {
 
 pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
     let no_sessions = settings
-        .limits
-        .iter()
+        .limits_in_effect()
+        .into_iter()
         .filter(|(_, limits)| limits.max_sessions == 0)
-        .map(|(machine, _)| *machine);
+        .map(|(machine, _)| machine);
     settings.paused.iter().copied().chain(no_sessions).collect()
 }
 
@@ -713,10 +714,9 @@ fn place_avoiding(
     avoid: &[MachineId],
 ) -> Result<MachineId, Refused> {
     let limits = settings
-        .limits
-        .iter()
-        .map(|(machine, limits)| {
-            let mut limits = limits.clone();
+        .limits_in_effect()
+        .into_iter()
+        .map(|(machine, mut limits)| {
             if !matches!(
                 need,
                 Need::GateSession
@@ -730,7 +730,7 @@ fn place_avoiding(
             {
                 limits.max_sessions = u32::MAX;
             }
-            (*machine, limits)
+            (machine, limits)
         })
         .collect();
     pick(view, settings, who, on, &limits, &[], avoid, kept, need)

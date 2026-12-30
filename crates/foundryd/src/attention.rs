@@ -396,6 +396,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     };
 
     let work = FactoryWork::of(fleet, factory, &on);
+    let limits = fleet.settings.limits_in_effect();
     for record in &fleet.records {
         match record {
             AnyRecord::Session(r) if !r.deleted && !work.session(&r.body) => {
@@ -469,7 +470,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             }
             AnyRecord::MachineSample(r) if !r.deleted => {
                 let name = fleet.name(r.owner);
-                if let Some(limits) = fleet.settings.limits.get(&r.owner) {
+                if let Some(limits) = limits.get(&r.owner) {
                     for reason in over_limits(r, limits) {
                         if matches!(reason.over, Over::Disk { .. }) {
                             items.push(fleet.item_detailed(
@@ -600,6 +601,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Director => "the Director setting".to_owned(),
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
+            SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
                 match named {

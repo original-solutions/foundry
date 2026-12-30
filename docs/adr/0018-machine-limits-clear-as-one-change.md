@@ -8,10 +8,10 @@ The daemon takes three blank limit boxes as clearing the limits, and one blank b
 
 ## Decision
 
-Three blank boxes show "No limit". A blank box beside a set limit also shows "No limit". A refusal of Clear limits shows on every limit row.
+A machine's blank limit follows the fleet's, as [decision 186](0186-a-machine-with-no-limit-of-its-own-follows-the-fleets.md) says, and its row reads "Inherited". Three blank limits send one clear, shown as one change to "fleet defaults". A refusal of the clear shows on every limit row.
 
 ## Code
 
-- `web/src/SettingsMachine.tsx`: `Shared`
+- `web/src/SettingsMachine.tsx`: `Limits`
 - `web/src/SettingsMachine.tsx`: `limitKeys`
-- `web/src/SettingsMachine.tsx`: `blankIsNone`
+- `web/src/SettingsMachine.tsx`: `blankIsDefault`

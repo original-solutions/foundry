@@ -39,29 +39,39 @@ function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings
   return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />, extra.path);
 }
 
-const field = (label: string) => screen.getAllByLabelText<HTMLInputElement>(label).find((el) => el.tagName === "INPUT")!;
+const shown = (label: string) => screen.queryAllByLabelText<HTMLInputElement>(label).find((el) => el.tagName === "INPUT");
+const field = (label: string) => {
+  if (!shown(label)) fireEvent.click(screen.getByRole("button", { name: label === "Name" ? /^Rename / : `Override ${label}` }));
+  return shown(label)!;
+};
+const name = () => shown("Name")?.value ?? screen.getAllByRole("heading", { level: 3 })[0].textContent;
 const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-const row = (label: string) => field(label).closest("[data-row]") as HTMLElement;
+const row = (label: string) => (label === "Name" ? field(label).closest("header")! : screen.getByRole("group", { name: label }));
+const inherits = (label: string) => row(label).textContent?.includes("Inherited") === true && shown(label) === undefined;
+const reset = () => screen.getByRole<HTMLButtonElement>("button", { name: "Reset to fleet defaults" });
+const PAUSED_AT_0 = "Paused at 0: no new runs, review rounds or rulings start here. Gates still come, unless you turn off Take new work.";
+const limitLabels = ["Max sessions", "Max load per core", "Min free disk (GB)"];
 
 describe("SettingsMachine", () => {
-  it("shows its sections in order: new work, the update, the shared settings, then Remove", async () => {
+  it("shows its sections in order: the machine, the update, what runs there, then what it keeps", async () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(["New work", "Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
+    expect(headings).toEqual(["laptop", "Update", "On this machine", "Kept on this machine"]);
   });
 
   it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
     const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true, notify_webhook: false };
     await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
-    expect(screen.getByLabelText("New gateway key")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Replace gateway key" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
     expect(screen.queryByLabelText("New Vims token")).toBeNull();
     expect(screen.getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
   });
 
   it("fills the name and limits from the settings, the disk in gigabytes, with no review bar until an edit", async () => {
     await show(OTHER);
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(field("Max sessions").value).toBe("4");
     expect(field("Max load per core").value).toBe("1.5");
     expect(field("Min free disk (GB)").value).toBe("20");
@@ -85,7 +95,7 @@ describe("SettingsMachine", () => {
       { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
       { url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 6, max_load_per_core: 1.5, min_free_disk_gb: 4.35 } },
     ]);
-    expect(field("Name").value).toBe("desk");
+    expect(name()).toBe("desk");
   });
 
   it("sends the stored disk limit exactly when its field is left alone", async () => {
@@ -112,17 +122,12 @@ describe("SettingsMachine", () => {
 
   it("says in Max sessions' help that 0 pauses the machine", async () => {
     await show(OTHER);
-    expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
+    expect(row("Max sessions").title).toContain("0 pauses the machine: placement starts no new runs there.");
   });
 
-  it("says Paused (Max sessions 0) beside the limits, that every gate still comes and the switch stops it, and how to resume, for a machine whose session limit is 0", async () => {
+  it("says beside Max sessions that 0 pauses the machine, that gates still come and what stops them", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
-    const shared = screen.getByRole("region", { name: "In the shared settings" });
-    expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
-    expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn off Take new work. To resume, set Max sessions back to what it was, or clear the limits.");
-    const note = within(shared).getByText("Paused (Max sessions 0)").parentElement?.textContent;
-    expect(note).not.toContain("review_gate on");
-    expect(note).not.toContain("Max load per core");
+    expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
@@ -130,36 +135,38 @@ describe("SettingsMachine", () => {
     expect(screen.queryByText("Paused")).toBeNull();
   });
 
-  it("shows Clear limits as one change to none, and sends it to the clear route", async () => {
+  it("shows a reset as one change to the fleet defaults, and sends it to the clear route", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    fireEvent.click(reset());
     expect(bar()?.textContent).toContain("1 change");
-    expect(bar()?.textContent).toContain("Limits At most 4 sessions · load 1.5 per core · 20 GB disk free → none");
+    expect(bar()?.textContent).toContain("Limits At most 4 sessions · load 1.5 per core · 20 GB disk free → fleet defaults");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits/clear`, method: "POST", body: undefined }]);
   });
 
-  it("offers no Clear limits for a machine with none", async () => {
+  it("offers no a reset for a machine with none", async () => {
     await show(ME);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
+    expect(reset().disabled).toBe(true);
   });
 
-  it("says a blank limit is no limit, in the field", async () => {
+  it("inherits every limit on a machine with none of its own, and says none where the fleet has none", async () => {
     await show(ME);
-    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
+    for (const label of limitLabels) {
+      expect(inherits(label)).toBe(true);
+      expect(row(label).textContent).toContain("Fleet default none");
+    }
   });
 
-  it("says no limit in a limit emptied beside two set ones, and nothing in the two that hold values", async () => {
+  it("keeps the control of a limit emptied while typing, and inherits all three after a reset", async () => {
     await show(OTHER);
     type("Max load per core", "");
-    expect(field("Max load per core").placeholder).toBe("No limit");
-    for (const label of ["Max sessions", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
-    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
+    expect(shown("Max load per core")?.placeholder).toBe("none");
+    fireEvent.click(reset());
+    for (const label of limitLabels) expect(inherits(label)).toBe(true);
   });
 
   it("saves Max sessions 0 alone on a machine with no limits, sending the other two blank", async () => {
@@ -167,27 +174,23 @@ describe("SettingsMachine", () => {
     await show(ME);
 
     type("Max sessions", "0");
-    expect(field("Max load per core").placeholder).toBe("No limit");
-    expect(field("Min free disk (GB)").placeholder).toBe("No limit");
+    expect(inherits("Max load per core")).toBe(true);
+    expect(inherits("Min free disk (GB)")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: null, min_free_disk_gb: null } }]);
   });
 
-  it("shows a limit stored at its no-limit value as a blank box that says No limit", async () => {
+  it("inherits a limit stored at its no-limit value beside one that is set", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } } });
     expect(field("Max sessions").value).toBe("0");
-    expect(field("Max sessions").placeholder).toBe("");
-    for (const label of ["Max load per core", "Min free disk (GB)"]) {
-      expect(field(label).value).toBe("");
-      expect(field(label).placeholder).toBe("No limit");
-    }
-    expect(screen.getByText("Paused (Max sessions 0)")).toBeDefined();
+    for (const label of ["Max load per core", "Min free disk (GB)"]) expect(inherits(label)).toBe(true);
+    expect(screen.getByText(PAUSED_AT_0)).toBeDefined();
     expect(bar()).toBeNull();
   });
 
-  it("reads a limit saved at its no-limit value back as a blank box that says No limit", async () => {
+  it("inherits a limit once it is saved at its no-limit value", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
 
@@ -196,8 +199,7 @@ describe("SettingsMachine", () => {
 
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: 0 } }]);
-    expect(field("Min free disk (GB)").value).toBe("");
-    expect(field("Min free disk (GB)").placeholder).toBe("No limit");
+    expect(inherits("Min free disk (GB)")).toBe(true);
     expect(field("Max sessions").value).toBe("4");
   });
 
@@ -211,16 +213,16 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain("set at least one limit, or clear the limits"));
     expect(bar()?.textContent).toContain("1 change");
     expect(field("Min free disk (GB)").value).toBe("0");
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(false);
+    expect(reset().disabled).toBe(false);
   });
 
   it("Discard puts the saved values back", async () => {
     await show(OTHER);
     type("Name", "desk");
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    fireEvent.click(reset());
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(bar()).toBeNull();
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(field("Max sessions").value).toBe("4");
   });
 
@@ -302,10 +304,14 @@ describe("SettingsMachine", () => {
     expect(bar()?.textContent).toContain("Max load per core 1.5 → 2");
   });
 
-  it("puts no range on the limit inputs, only their step", async () => {
+  it("steps a limit up and down from its value, and takes a fraction the step does not reach", async () => {
     await show(OTHER);
-    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).hasAttribute("min")).toBe(false);
-    expect(field("Max sessions").getAttribute("step")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Raise Max sessions" }));
+    expect(field("Max sessions").value).toBe("5");
+    fireEvent.click(screen.getByRole("button", { name: "Lower Max load per core" }));
+    expect(field("Max load per core").value).toBe("1.0");
+    type("Max load per core", "1.25");
+    expect(field("Max load per core").value).toBe("1.25");
   });
 
   it("counts a name typed with spaces around the one it has as no change", async () => {
@@ -354,7 +360,7 @@ describe("SettingsMachine", () => {
       fireEvent.click(screen.getByRole("link", { name: "Away" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(path()).toBe(`/settings/machines/${OTHER}`);
-      expect(field("Name").value).toBe("desk");
+      expect(name()).toBe("desk");
 
       confirm.mockReturnValue(true);
       fireEvent.click(screen.getByRole("link", { name: "Away" }));
@@ -372,13 +378,13 @@ describe("SettingsMachine", () => {
     });
   });
 
-  it("locks the name, limits and Clear limits, and offers no Remove, for a machine the machine list does not hold", async () => {
+  it("locks the name, limits and a reset, and offers no Remove, for a machine the machine list does not hold", async () => {
     const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] });
     await show(OTHER, { given });
     expect(screen.getByText(/does not hold this machine yet/)).toBeDefined();
-    expect(field("Name").disabled).toBe(true);
-    expect(field("Max sessions").disabled).toBe(true);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Rename/ })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Override Max sessions" }).disabled).toBe(true);
+    expect(reset().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Remove from fleet" })).toBeNull();
   });
 
@@ -413,7 +419,7 @@ describe("SettingsMachine", () => {
     type("Name", "desk");
     change({ limits: { [OTHER]: { max_sessions: 9, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } });
     expect(field("Max sessions").value).toBe("9");
-    expect(field("Name").value).toBe("desk");
+    expect(name()).toBe("desk");
     expect(bar()?.textContent).toContain("1 change");
   });
 
@@ -439,11 +445,11 @@ describe("SettingsMachine", () => {
     type("Name", "desk");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect(field("Name").value).toBe("desk");
+    expect(name()).toBe("desk");
     change(renamed("desk"));
-    expect(field("Name").value).toBe("desk");
+    expect(name()).toBe("desk");
     change({ ...renamed("den"), seq: 3 });
-    expect(field("Name").value).toBe("den");
+    expect(name()).toBe("den");
     expect(bar()).toBeNull();
   });
 
@@ -461,11 +467,11 @@ describe("SettingsMachine", () => {
     expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.05, min_free_disk_gb: 20 } }]);
   });
 
-  it("shows a refused Clear limits on the limit rows when the rename went through", async () => {
+  it("shows a refused a reset on the limit rows when the rename went through", async () => {
     mockFetch(new Response(null, { status: 204 }), json(503, { error: "the coordinator is not reachable" }));
     await show(OTHER);
     type("Name", "desk");
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    fireEvent.click(reset());
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(row("Max sessions").textContent).toContain("the coordinator is not reachable"));
     expect(bar()?.textContent).toContain("1 change");
@@ -474,14 +480,14 @@ describe("SettingsMachine", () => {
     expect(row("Max load per core").textContent).not.toContain("the coordinator is not reachable");
   });
 
-  it("saves a rename and Clear limits together with one request each", async () => {
+  it("saves a rename and a reset together with one request each", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await show(OTHER);
     type("Name", "desk");
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    fireEvent.click(reset());
     expect(bar()?.textContent).toContain("2 changes");
     expect(bar()?.textContent).toContain("Name laptop → desk");
-    expect(bar()?.textContent).toMatch(/Limits .* → none/);
+    expect(bar()?.textContent).toMatch(/Limits .* → fleet defaults/);
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([
@@ -490,10 +496,10 @@ describe("SettingsMachine", () => {
     ]);
   });
 
-  it("asks for a fresh look, sending nothing, when the limits changed elsewhere under a Clear limits", async () => {
+  it("asks for a fresh look, sending nothing, when the limits changed elsewhere under a a reset", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const change = await live();
-    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    fireEvent.click(reset());
     change({ limits: { [OTHER]: { max_sessions: 9, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } });
     expect(bar()?.textContent).toContain("changed elsewhere");
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
@@ -512,7 +518,7 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "desk2");
     await act(async () => out[0].answer(new Response(null, { status: 204 })));
-    expect(field("Name").value).toBe("desk2");
+    expect(name()).toBe("desk2");
     expect(bar()?.textContent).toContain("1 change");
     expect(bar()?.textContent).not.toContain("changed elsewhere");
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
@@ -560,7 +566,7 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "laptop");
     await act(async () => out[0].answer(new Response(null, { status: 204 })));
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(bar()?.textContent).toContain("Name desk → laptop");
   });
 
@@ -572,7 +578,7 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     for (const typed of ["des", "de", "", "l", "laptop"]) type("Name", typed);
     await act(async () => out[0].answer(new Response(null, { status: 204 })));
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(bar()?.textContent).toContain("Name desk → laptop");
   });
 
@@ -596,10 +602,10 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "laptop");
     await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(bar()).toBeNull();
     change(renamed("den"));
-    expect(field("Name").value).toBe("den");
+    expect(name()).toBe("den");
     expect(bar()).toBeNull();
   });
 
@@ -621,7 +627,7 @@ describe("SettingsMachine", () => {
     expect(bar()?.textContent).toContain("Max sessions 4 → 6");
 
     change(renamed("den"));
-    expect(field("Name").value).toBe("den");
+    expect(name()).toBe("den");
     expect(listed("Name")).toBeNull();
     expect(bar()?.textContent).toContain("Max sessions 4 → 6");
   });
@@ -637,7 +643,7 @@ describe("SettingsMachine", () => {
     await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
 
     change({ ...renamed("loft"), seq: 3 });
-    expect(field("Name").value).toBe("loft");
+    expect(name()).toBe("loft");
     expect(bar()).toBeNull();
   });
 
@@ -651,7 +657,7 @@ describe("SettingsMachine", () => {
     change(renamed("den"));
     await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
 
-    expect(field("Name").value).toBe("laptop");
+    expect(name()).toBe("laptop");
     expect(bar()?.textContent).toContain("Name den → laptop");
   });
 
@@ -798,7 +804,7 @@ describe("SettingsMachine", () => {
       const open = await both(OTHER);
       type("Name", "desk");
       open(ME);
-      expect(field("Name").value).toBe("studio");
+      expect(name()).toBe("studio");
       expect(bar()).toBeNull();
     });
 
@@ -896,10 +902,10 @@ describe("SettingsMachine", () => {
     });
   });
 
-  it("says an unknown id is not in the fleet, with a link to Settings → Machines", async () => {
+  it("says an unknown id is not in the fleet, with a link to all machines", async () => {
     await show("nope");
     expect(screen.getByText("No machine nope in this fleet")).toBeDefined();
-    expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "All machines" }).getAttribute("href")).toBe("/settings/machines");
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
@@ -965,7 +971,7 @@ describe("SettingsMachine", () => {
       expect(found.length).toBe(4);
       for (const setting of found) {
         const view = await show(OTHER, { ...online, path: setting.href });
-        await waitFor(() => expect(document.activeElement).toBe(field(setting.label)));
+        await waitFor(() => expect(document.activeElement).toBe(shown(setting.label)));
         view.unmount();
       }
     });
@@ -977,7 +983,7 @@ describe("SettingsMachine", () => {
       await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway key")));
       expect(scrolled).toHaveBeenCalledTimes(1);
       fireEvent.change(field("Name"), { target: { value: "desk" } });
-      expect(field("Name").value).toBe("desk");
+      expect(name()).toBe("desk");
       expect(scrolled).toHaveBeenCalledTimes(1);
       view.unmount();
     });
@@ -1007,19 +1013,59 @@ describe("SettingsMachine", () => {
   });
 });
 
-describe("machine limits and defaults", () => {
-  it("keeps Clear limits and shows no default line and no Use default", async () => {
-    await show(OTHER);
-    expect(screen.getByRole("button", { name: "Clear limits" })).toBeDefined();
-    expect(screen.queryByText(/Default:/)).toBeNull();
-    expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
+describe("fleet defaults", () => {
+  const defaults = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 50_000_000_000 };
+  const oneOwn = { ...limited, fleet_limits: defaults, limits: { [OTHER]: { max_sessions: 3, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } };
+
+  it("shows each fleet default beside the machine's own value, and counts the overrides", async () => {
+    await show(OTHER, { given: oneOwn });
+    expect(row("Max sessions").textContent).toContain("Fleet default 2");
+    expect(field("Max sessions").value).toBe("3");
+    expect(row("Max load per core").textContent).toContain("Fleet default 2.0");
+    expect(row("Min free disk (GB)").textContent).toContain("Fleet default 50 GB");
+    expect(inherits("Max load per core")).toBe(true);
+    expect(screen.getByText("1 override")).toBeDefined();
+  });
+
+  it("starts an override at the fleet's value and sends it beside the ones still inherited", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(ME, { given: { ...oneOwn, limits: {} } });
+    fireEvent.click(screen.getByRole("button", { name: "Override Max load per core" }));
+    expect(field("Max load per core").value).toBe("2.0");
+    fireEvent.click(screen.getByRole("button", { name: "Raise Max load per core" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: null, max_load_per_core: 2.5, min_free_disk_gb: null } }]);
+  });
+
+  it("puts one limit back on the fleet's default with Use default, clearing the last override", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER, { given: oneOwn });
+    fireEvent.click(screen.getByRole("button", { name: "Use default for Max sessions" }));
+    expect(inherits("Max sessions")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits/clear`, method: "POST", body: undefined }]);
+  });
+
+  it("refuses an override that would read back as the fleet's default, and sends nothing", async () => {
+    const calls = mockFetch();
+    await show(OTHER, { given: oneOwn });
+    type("Min free disk (GB)", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain("laptop cannot turn this fleet limit off. Set a value, or use the default."));
+    expect(calls).toEqual([]);
+  });
+
+  it("says a machine is paused when the fleet's own limit is 0", async () => {
+    await show(ME, { given: { ...limited, limits: {}, fleet_limits: { ...defaults, max_sessions: 0 } } });
+    expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
   });
 });
 
 describe("machine pause", () => {
   const taking = () => screen.getByRole<HTMLInputElement>("switch", { name: "Take new work" });
-  const section = () => screen.getByRole("region", { name: "New work" });
-  const greenDot = (word: HTMLElement) => word.querySelector("[aria-hidden]")?.className.includes("bg-(--set-ok)") === true;
+  const section = () => screen.getByRole("group", { name: "New work" });
   const paused = { ...limited, paused: [OTHER] };
 
   describe("landing from the jump palette", () => {
@@ -1040,50 +1086,46 @@ describe("machine pause", () => {
       expect(found?.label).toBe("Take new work");
       await show(OTHER, { path: found!.href });
       await waitFor(() => expect(document.activeElement).toBe(taking()));
-      const target = taking().closest("[data-row]");
+      const target = section();
       expect(scrolled.mock.contexts).toEqual([target]);
       expect(lit.mock.contexts).toEqual([target]);
     });
   });
 
-  it("puts the Take new work switch, under New work, at the top of the page, before Update", async () => {
-    await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
-    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings.slice(0, 2)).toEqual(["New work", "Update"]);
-    expect(section().contains(taking())).toBe(true);
+  it("puts the Take new work switch in the machine's own header", async () => {
+    await show(OTHER);
+    expect(within(screen.getByRole("region", { name: "laptop" })).getByRole("switch", { name: "Take new work" })).toBe(taking());
   });
 
-  it("is on, with Taking work and the green dot beside it, for a machine with no pause recorded", async () => {
+  it("is on, with Taking work beside it, for a machine with no pause recorded", async () => {
     await show(OTHER);
     expect(taking().checked).toBe(true);
     const word = within(section()).getByText("Taking work");
-    expect(greenDot(word)).toBe(true);
     expect(word.className).not.toContain("text-(--set-warn)");
     expect(within(section()).queryByText("Paused")).toBeNull();
   });
 
-  it("is off, with an amber Paused and no dot beside it, for a paused machine, and leaves its limits as they are", async () => {
+  it("is off, with an amber Paused beside it, for a paused machine, and leaves its limits as they are", async () => {
     await show(OTHER, { given: paused });
     expect(taking().checked).toBe(false);
     const word = within(section()).getByText("Paused");
     expect(word.className).toContain("text-(--set-warn)");
-    expect(greenDot(word)).toBe(false);
     expect(within(section()).queryByText("Taking work")).toBeNull();
     expect(field("Max sessions").value).toBe("4");
-    expect(screen.queryByText("Paused (Max sessions 0)")).toBeNull();
+    expect(screen.queryByText(PAUSED_AT_0)).toBeNull();
   });
 
-  it("reflects only the pause: Max sessions 0 leaves the switch on at Taking work and says Paused (Max sessions 0) beside the limits", async () => {
+  it("reflects only the pause: Max sessions 0 leaves the switch on at Taking work and says it is paused at 0 beside the limits", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     expect(taking().checked).toBe(true);
     expect(within(section()).getByText("Taking work")).toBeDefined();
-    expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
+    expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
   });
 
-  it("says Paused (Max sessions 0) beside the limits whatever the switch says", async () => {
+  it("says it is paused at 0 beside the limits whatever the switch says", async () => {
     await show(OTHER, { given: { ...paused, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     expect(taking().checked).toBe(false);
-    expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
+    expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
   });
 
   it("saves the pause the moment the switch is turned off, showing it off while the call is out, with no review bar, and reads Paused once it is taken", async () => {
@@ -1131,9 +1173,9 @@ describe("machine pause", () => {
     expect(within(section()).getByText("Taking work")).toBeDefined();
   });
 
-  it("says on the pause row what a paused machine takes and keeps", async () => {
+  it("says on the switch what a paused machine takes and keeps", async () => {
     await show(OTHER);
-    const text = section().textContent;
+    const text = section().title;
     expect(text).toContain("A paused laptop takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.");
     expect(text).not.toContain("does not act");
     expect(text).not.toContain("Max load per core");
@@ -1274,7 +1316,7 @@ describe("machine pause", () => {
       cleanup();
       await show(OTHER, { given: { ...limited, machines: limited.machines.filter((m) => m.id !== OTHER) }, held: { [OTHER]: waiting } });
       expect(screen.getByRole("heading", { name: OTHER })).toBeDefined();
-      expect(screen.getByRole("region", { name: "New work" })).toBeDefined();
+      expect(screen.getByRole("group", { name: "New work" })).toBeDefined();
       expect(screen.queryByRole("region", { name: "Update" })).toBeNull();
     });
 

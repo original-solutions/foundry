@@ -75,8 +75,8 @@ interface Option {
   label: string;
 }
 
-const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
-const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
+export const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
+export const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
 
 const defaultControl = `flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`;
 

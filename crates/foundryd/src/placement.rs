@@ -224,7 +224,13 @@ pub(crate) fn why_not(
         .machine_sample(machine)?
         .filter(|sample| !sample.deleted);
     let why = match newest {
-        Some(sample) => passed_over(&sample, &settings.limits, online, &settings.paused, None),
+        Some(sample) => passed_over(
+            &sample,
+            &settings.limits_in_effect(),
+            online,
+            &settings.paused,
+            None,
+        ),
         None if !online.contains(&machine) => Some(Why::Offline),
         None if settings.paused.contains(&machine) => Some(Why::Paused),
         None => None,
@@ -290,7 +296,7 @@ pub struct Preview {
 }
 
 fn preview(me: MachineId, view: &View) -> Preview {
-    let limits = &view.settings.limits;
+    let limits = &view.settings.limits_in_effect();
     let paused = &view.settings.paused;
     let pick = place(&view.samples, limits, &view.online, paused, None).ok();
     let mut room: BTreeMap<MachineId, Room> = view
@@ -716,7 +722,7 @@ impl Queue {
             });
         match place(
             &candidates,
-            &view.settings.limits,
+            &view.settings.limits_in_effect(),
             &view.online,
             &view.settings.paused,
             skill,
@@ -800,7 +806,7 @@ impl Queue {
         let view = self.view(api).await?;
         let over: Vec<Over> = match (
             view.samples.iter().find(|s| s.owner == machine),
-            view.settings.limits.get(&machine),
+            view.settings.limits_in_effect().get(&machine),
         ) {
             (Some(sample), Some(limits)) => over_limits(sample, limits)
                 .into_iter()

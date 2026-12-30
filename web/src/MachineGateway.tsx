@@ -17,7 +17,7 @@ const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed"; storing?: boolean } | null;
 
-function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
+export function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
   const gateway = held?.gateway;
   if (!gateway) return undefined;
   if (gateway.url !== undefined) return gateway.url;
@@ -122,7 +122,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   const shown = result?.tone === "ok" && (!known || result.storing !== on) ? null : result;
 
   return (
-    <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] flex-col items-start pt-6 font-flow">
+    <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] max-w-full flex-col items-start pt-6 font-flow">
       <div className={`${row} h-[59.5px] flex-col gap-0.5 pb-2`}>
         <h3 id={id} className="text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">
           Model gateway

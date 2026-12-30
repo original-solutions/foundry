@@ -1,0 +1,45 @@
+import { screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { emptyState, fleet, type FleetState } from "./fleet";
+import { MachineNow, workOn } from "./MachineNow";
+import { factoryStatus, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
+import { renderApp } from "./test-utils";
+
+const RUN = "acme__shop__162__1";
+const HELD = "acme__shop__170__1";
+const records = [
+  workspace(ME, "w1", "run 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"),
+  workspace(ME, "w3", "by hand"), terminal(ME, "t3", "w3"), session(ME, "s3", "w3", "t3"),
+];
+const status = factoryStatus("p1", { [RUN]: ["w1"] }, { [HELD]: { kind: "stuck", machine: ME, title: "Fix the cart" } });
+status.p1.runs[0] = { ...status.p1.runs[0], title: "Add a till", sessions: ["s1"], minutes_used: 30, limits_minutes: 120 };
+const state: FleetState = { ...emptyState, synced: true, settings: settings(), records, factory: status };
+const studio = fleet(records, state.settings, {}, [ME]).find((m) => m.id === ME)!;
+
+describe("what runs on a machine", () => {
+  it("lists factory runs, then held runs, then sessions no run claims, each once", () => {
+    expect(workOn(state, studio).map(({ what, title, terminal: open, aside, used, held }) => ({ what, title, open, aside, used, held }))).toEqual([
+      { what: "#162", title: "Add a till", open: "t1", aside: "30m", used: 0.25, held: undefined },
+      { what: "#170", title: "Fix the cart", open: undefined, aside: "stuck", used: 1, held: true },
+      { what: "by hand", title: expect.any(String), open: "t3", aside: undefined, used: undefined, held: undefined },
+    ]);
+  });
+
+  it("leaves out what another machine runs", () => {
+    expect(workOn(state, { ...studio, id: OTHER, workspaces: [] })).toEqual([]);
+  });
+
+  it("links a run to its terminal and counts sessions against the limit", async () => {
+    await renderApp(<MachineNow state={state} machine={studio} limits={{ max_sessions: 3, max_load_per_core: 2, min_free_disk: 0 }} running={2} />);
+    const card = screen.getByRole("region", { name: "On this machine" });
+    expect(card.textContent).toContain("2 / 3");
+    expect(within(card).getByRole("link", { name: "Add a till" }).getAttribute("href")).toBe("/terminals/t1");
+  });
+
+  it("says when nothing runs, and shows no limit where there is none", async () => {
+    await renderApp(<MachineNow state={{ ...state, factory: {} }} machine={{ ...studio, workspaces: [] }} limits={undefined} running={0} />);
+    const card = screen.getByRole("region", { name: "On this machine" });
+    expect(card.textContent).toContain("Nothing is running here.");
+    expect(card.textContent).not.toContain("/");
+  });
+});

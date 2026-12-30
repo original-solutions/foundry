@@ -70,7 +70,7 @@ test("a machine paused from its page reads Paused on the machines board with its
   const app = process.env.FOUNDRY_E2E_URL;
 
   await page.goto(`${app}/settings/machines/${W2}`);
-  const work = page.getByRole("region", { name: "New work", exact: true });
+  const work = page.getByRole("group", { name: "New work", exact: true });
   const toggle = work.getByRole("switch", { name: "Take new work", exact: true });
   await expect(work.getByText("Taking work", { exact: true })).toBeVisible();
   await expect(toggle).toBeChecked();
