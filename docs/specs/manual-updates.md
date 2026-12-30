@@ -127,7 +127,7 @@ What the record says: `MachineHeld.cli_updates` has an entry for a CLI only whil
 
 The machine runs the command it already runs that CLI with, with `update` added, so an install made with Homebrew or npm goes through its own package manager. The command reads nothing from a person, is stopped after 10 minutes, and gets neither an account's folder nor the names the daemon keeps from that provider's sessions. Updates of two CLIs can run at the same time. The daemon does not restart, and no session or terminal ends.
 
-An install of a Foundry release restarts the daemon, so the two never run together. While an agent CLI's update runs, `POST /api/machines/{id}/update` is `409`, as [Installing](#installing) says, and once that install has begun no update starts until the daemon is back. A daemon that is stopped in any other way first ends the update's whole process group, so no command is left running that nothing reads the end of.
+An install of a Foundry release restarts the daemon, so the two never run together. While an agent CLI's update runs, `POST /api/machines/{id}/update` is `409`, as [Installing](#installing) says, and once that install has begun no update starts until the daemon is back. A daemon that is asked to stop, by SIGTERM or SIGINT, ends the update's whole process group on its way out. A daemon that is killed or crashes cannot: the command can go on running, and the next daemon knows nothing of it and offers the update again beside it.
 
 When the command ends, the installed version is read again at once. If it reached the latest, the entry is gone. If the CLI is gone, or its version stays unreadable until the machine gives up on it, the update is over and there is no entry until a version is read again. Otherwise `failed` is one of these, with the CLI's own command and name, until the next update of it starts or another installed version of it is read:
 
@@ -135,7 +135,8 @@ When the command ends, the installed version is read again at once. If it reache
 |---|---|
 | `` `codex update` failed. Run it on <machine> to see why. `` | The command failed |
 | `` `codex update` did not finish within 10 minutes. `` | It was stopped |
-| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not reach the latest, for example when Homebrew is behind the vendor |
+| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not change, for example when Homebrew is behind the vendor |
+| `` `codex update` ran, and Codex is now <installed>, but the latest is <latest>. `` | It succeeded and the version moved, but not to the latest |
 
 What the command prints is never in the record, a log line or an answer.
 
