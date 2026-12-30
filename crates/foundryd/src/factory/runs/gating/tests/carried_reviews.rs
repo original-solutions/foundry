@@ -414,6 +414,20 @@ mod a_round_that_did_more {
     }
 
     #[test]
+    fn because_its_turn_was_started_again_after_a_stop_is_reviewed() {
+        let mut flow = reviewed_by(Review::Council);
+        sent_to_resolve(&flow);
+        for (from, to) in [
+            (State::Building, State::Stuck),
+            (State::Stuck, State::Building),
+        ] {
+            flow.rig.write(&flow.run, Event::StateChanged { from, to });
+        }
+        resolved_to(&mut flow, NEXT);
+        is_reviewed_again(&mut flow);
+    }
+
+    #[test]
     fn on_a_head_that_had_not_passed_its_review_is_reviewed() {
         let mut flow = begin(Review::Off);
         assert_eq!(settles(&mut flow), GateStep::Passed { pr: 12 });
