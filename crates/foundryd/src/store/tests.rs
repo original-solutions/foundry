@@ -5866,3 +5866,69 @@ mod thread_revision {
         assert_eq!(revisions(&store).0, before);
     }
 }
+
+mod raise_own_versions {
+    use super::*;
+
+    fn next_versions(store: &mut Store) -> (u64, u64) {
+        (
+            store.own_next_version().unwrap(),
+            store.own_next_factory_version().unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_next_versions_follow_the_numbers_raised_to_across_a_reopen() {
+        let (dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(next_versions(&mut store), (501, 701));
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(next_versions(&mut store), (502, 702));
+    }
+
+    #[test]
+    fn a_raise_moves_the_very_next_versions_of_the_open_store() {
+        let (_dir, mut store) = open();
+        assert_eq!(next_versions(&mut store), (1, 1));
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        assert_eq!(next_versions(&mut store), (501, 701));
+    }
+
+    #[test]
+    fn a_number_at_or_below_a_counter_leaves_it() {
+        let (_dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        for (records, factory) in [(500, 700), (499, 699), (0, 0)] {
+            assert!(!store.raise_own_versions(records, factory).unwrap());
+        }
+        assert_eq!(next_versions(&mut store), (501, 701));
+    }
+
+    #[test]
+    fn one_counter_rises_when_only_its_number_is_higher() {
+        let (_dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        assert!(store.raise_own_versions(600, 10).unwrap());
+        assert_eq!(next_versions(&mut store), (601, 701));
+        assert!(store.raise_own_versions(10, 800).unwrap());
+        assert_eq!(next_versions(&mut store), (602, 801));
+    }
+
+    #[test]
+    fn a_raise_that_moves_neither_counter_writes_nothing() {
+        let (_dir, mut store) = open();
+        let unwritten = store.revision().unwrap();
+        assert!(!store.raise_own_versions(0, 0).unwrap());
+        assert_eq!(store.revision().unwrap(), unwritten);
+
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        let raised = store.revision().unwrap();
+        assert_ne!(raised, unwritten);
+        assert!(!store.raise_own_versions(500, 700).unwrap());
+        assert!(!store.raise_own_versions(3, 4).unwrap());
+        assert_eq!(store.revision().unwrap(), raised);
+    }
+}
