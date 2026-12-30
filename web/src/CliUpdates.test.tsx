@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineHeld, UiMessage } from "./api";
-import { CliUpdates, forgetCliUpdates, MachineCliUpdates, UNSEEN_FOR } from "./CliUpdates";
+import { CliUpdates, forgetCliUpdates, MachineCliUpdates } from "./CliUpdates";
 import { applyBatch, emptyState, fleet } from "./fleet";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json } from "./test-utils";
@@ -63,6 +63,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   forgetCliUpdates();
 });
+
+const failedCodex = () => holding({ ...codex, failed: "npm exited 1" });
+const snapshot = (held: Held): UiMessage => ({ type: "state", protocol: 1, records: [], settings: two, online: [ME, OTHER], held });
+const changed = (held: MachineHeld): UiMessage => ({ type: "held", protocol: 1, machine: ME, held });
+const ranAndFailed = [changed(holding({ ...codex, running: true })), changed(failedCodex())];
 
 describe("CliUpdates", () => {
   describe("the rows", () => {
@@ -334,12 +339,8 @@ describe("CliUpdates", () => {
   });
 
   describe("a retry that fails in the same words as the try before", () => {
-    const failed = () => holding({ ...codex, failed: "npm exited 1" });
-    const snapshot = (held: Held): UiMessage => ({ type: "state", protocol: 1, records: [], settings: two, online: [ME, OTHER], held });
-    const changed = (held: MachineHeld): UiMessage => ({ type: "held", protocol: 1, machine: ME, held });
-
     function connected() {
-      let state = applyBatch(emptyState, [snapshot({ [ME]: failed() })]);
+      let state = applyBatch(emptyState, [snapshot({ [ME]: failedCodex() })]);
       const view = show(state.held);
       return (...messages: UiMessage[]) => {
         state = applyBatch(state, messages);
@@ -359,16 +360,21 @@ describe("CliUpdates", () => {
       expect(box("studio Codex")?.disabled).toBe(true);
     };
 
-    it("shows the failure, ready to send again, when the page reconnects after missing the run", async () => {
+    it("keeps Updating… across a reconnect that brings the same entry, until a run is seen", async () => {
       const receive = connected();
       press();
       await answer(0, started());
+      receive(snapshot({ [ME]: failedCodex() }));
       readsUpdating();
-      receive(snapshot({ [ME]: failed() }));
+      receive(changed({ ...failedCodex(), skill: false }));
+      readsUpdating();
+      receive(...ranAndFailed);
       readsFailed();
       press();
       expect(calls).toHaveLength(2);
       await answer(1, started());
+      readsUpdating();
+      receive(snapshot({ [ME]: failedCodex() }));
       readsUpdating();
     });
 
@@ -376,7 +382,7 @@ describe("CliUpdates", () => {
       const receive = connected();
       press();
       await answer(0, started());
-      receive(changed(holding({ ...codex, running: true })), changed(failed()), changed({ ...failed(), skill: false }));
+      receive(...ranAndFailed, changed({ ...failedCodex(), skill: false }));
       readsFailed();
     });
 
@@ -384,83 +390,44 @@ describe("CliUpdates", () => {
       const receive = connected();
       press();
       await answer(0, started());
-      receive(changed({ ...failed(), skill: false }));
+      receive(changed({ ...failedCodex(), skill: false }));
       readsUpdating();
       receive(changed(holding({ ...codex, failed: "npm exited 1" }, { ...grok, running: true })), changed(holding({ ...codex, failed: "npm exited 1" }, grok)));
       readsUpdating();
       receive(changed(holding({ ...codex, running: true })));
-      receive(changed(failed()));
+      receive(changed(failedCodex()));
       readsFailed();
     });
 
     const waits = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
 
-    it("shows it when no message follows the 202, once a run would have been seen", async () => {
+    it("keeps Updating… however long no message follows the 202", async () => {
       vi.useFakeTimers();
       const receive = connected();
       press();
-      await waits(UNSEEN_FOR);
-      expect(row("studio Codex").textContent).toContain("Sending…");
       await answer(0, started());
-      await waits(UNSEEN_FOR - 1);
+      await waits(3_600_000);
       readsUpdating();
-      await waits(1);
-      readsFailed();
       receive(changed(holding({ ...codex, running: true })));
-      readsUpdating();
-      receive(changed(failed()));
+      receive(changed(failedCodex()));
       readsFailed();
-    });
-
-    it("does not let an earlier call's wait end a later one's", async () => {
-      vi.useFakeTimers();
-      const receive = connected();
-      press();
-      await answer(0, started());
-      receive(snapshot({ [ME]: failed() }));
-      await waits(UNSEEN_FOR - 1);
-      press();
-      await answer(1, started());
-      await waits(UNSEEN_FOR - 1);
-      readsUpdating();
-      await waits(1);
-      readsFailed();
-    });
-
-    it("keeps Not sent however long the page waits", async () => {
-      vi.useFakeTimers();
-      connected();
-      press();
-      await answer(0, json(503, { error: "studio is not connected" }));
-      await waits(UNSEEN_FOR);
-      expect(row("studio Codex").textContent).toContain("Not sent: studio is not connected");
-      expect(row("studio Codex").textContent).not.toContain("npm exited 1");
-    });
-
-    it("keeps Updating… on a first try, whose every end changes the entry", async () => {
-      vi.useFakeTimers();
-      show({ [ME]: holding(codex) });
-      press();
-      await answer(0, started());
-      await waits(UNSEEN_FOR);
-      readsUpdating();
     });
 
     it("keeps Sending… across a reconnect until the call answers", async () => {
       const receive = connected();
       press();
-      receive(snapshot({ [ME]: failed() }));
+      receive(snapshot({ [ME]: failedCodex() }));
       expect(row("studio Codex").textContent).toContain("Sending…");
       expect(sendButton()?.disabled).toBe(true);
       await answer(0, started());
-      readsFailed();
+      readsUpdating();
     });
 
     it("keeps Not sent across a reconnect", async () => {
       const receive = connected();
       press();
       await answer(0, json(503, { error: "studio is not connected" }));
-      receive(snapshot({ [ME]: failed() }));
+      receive(snapshot({ [ME]: failedCodex() }));
       expect(row("studio Codex").textContent).toContain("Not sent: studio is not connected");
       expect(row("studio Codex").textContent).not.toContain("npm exited 1");
     });
@@ -490,15 +457,15 @@ describe("CliUpdates", () => {
     });
 
     it("shows a failure recorded while the page was away, in the same words as the one before the call", async () => {
-      const before = { [ME]: holding({ ...codex, failed: "npm exited 1" }) };
-      const view = show(before);
+      const state = applyBatch(emptyState, [snapshot({ [ME]: failedCodex() })]);
+      const view = show(state.held);
       press();
       await answer(0, started());
       view.unmount();
-      const same = show(before);
+      const same = show(state.held);
       expect(row("studio Codex").textContent).toContain("Updating…");
       same.unmount();
-      show({ [ME]: holding({ ...codex, failed: "npm exited 1" }) });
+      show(applyBatch(state, ranAndFailed).held);
       expect(row("studio Codex").textContent).toContain("npm exited 1");
       expect(sendButton()?.disabled).toBe(false);
     });
@@ -520,14 +487,13 @@ describe("CliUpdates", () => {
     });
 
     it("still shows that failure when another machine's page was open in between", async () => {
-      const failed = () => holding({ ...codex, failed: "npm exited 1" });
-      const before = { [ME]: failed(), [OTHER]: holding(grok) };
-      const mine = pageOf(ME, before);
+      const before = applyBatch(emptyState, [snapshot({ [ME]: failedCodex(), [OTHER]: holding(grok) })]);
+      const mine = pageOf(ME, before.held);
       fireEvent.click(screen.getByRole("button", { name: "Update Codex" }));
       await answer(0, started());
       mine.unmount();
-      pageOf(OTHER, before).unmount();
-      pageOf(ME, { ...before, [ME]: failed() });
+      pageOf(OTHER, before.held).unmount();
+      pageOf(ME, applyBatch(before, ranAndFailed).held);
       expect(screen.getByRole("listitem", { name: "studio Codex" }).textContent).toContain("npm exited 1");
     });
   });
