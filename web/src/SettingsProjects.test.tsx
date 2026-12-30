@@ -1360,6 +1360,22 @@ describe("SettingsProjects: the list and the defaults", () => {
     });
   });
 
+  it.each([
+    ["Priority", "high", { priority: "high", follows: { login: true, on: true, priority: false } }],
+    ["GitHub login", "ops", { logins: ["ops"], follows: { login: false, on: true, priority: true } }],
+    ["Factory", "false", { paused: true, follows: { login: true, on: false, priority: true } }],
+  ])("keeps a project's %s picked before the defaults were set as its own when they are set before the save", async (setting, value, wanted) => {
+    const calls = mockFetch(json(200, { factory: both.p1 }));
+    await show({ factory: both }, "demo");
+    choose("demo", setting, value);
+    act(() => setGiven({ fleetFactory: seeded(), factory: { ...both, p1: { ...both.p1, follows: following } } }));
+    expect(shown("demo", setting)).toBe(value);
+    expect(within(settingRow("demo", setting)).queryByText("Inherited")).toBeNull();
+    fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(calls[0].body).toMatchObject(wanted);
+  });
+
   it("reads the defaults the fleet holds once it has them, and follows them in each project", async () => {
     await show({ fleetFactory: seeded({ login: "ops", on: false, priority: "low" }), factory: { p1: { ...both.p1, follows: { login: false, on: false, priority: false } }, p2: { ...off, logins: ["ops"], login: "ops", priority: "low", follows: following } } });
     expect(screen.getByLabelText<HTMLSelectElement>("Default GitHub login").value).toBe("ops");
@@ -1470,6 +1486,29 @@ describe("SettingsProjects: the list and the defaults", () => {
       await waitFor(() => expect(sent()).toHaveLength(3));
       expect(sent().map((c) => c.url)).toEqual([DEMO, FLEET, DEMO]);
       for (const at of [0, 2]) expect(sent()[at].body).toMatchObject({ logins: ["bot"], priority: "low", follows: { login: false, on: true, priority: false } });
+    });
+
+    it("keeps an override that equals the new default in the bar when its second save is refused, and saves it on the next try", async () => {
+      const answers = [json(200, { factory: { ...both.p1, priority: "low", follows: { login: false, on: true, priority: false } } }), json(503, { error: "no answer in time" })];
+      const { daemon, save, sent } = await drafting(
+        () => {
+          press("demo", "Priority", "Override");
+          choose("demo", "Priority", "low");
+          press("demo", "GitHub login", "Override");
+        },
+        {},
+        { [`POST ${FLEET}`]: () => json(200, { settings: seeded({ priority: "low", login: "ops" }) }), [`POST ${DEMO}`]: () => answers.shift()! },
+        "ops",
+      );
+      await waitFor(() => expect(within(settingRow("demo", "Priority")).getByText("no answer in time")).toBeDefined());
+      expect(within(bar()!).getAllByRole("listitem")).toHaveLength(1);
+      expect(bar()!.textContent).toContain("demo priority follows All projects → its own");
+      expect(within(settingRow("demo", "GitHub login")).queryByText("Inherited")).toBeNull();
+      daemon.answer(`POST ${DEMO}`, () => json(200, { factory: { ...both.p1, priority: "low", follows: { login: false, on: true, priority: false } } }));
+      save();
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(sent().map((c) => c.url)).toEqual([DEMO, FLEET, DEMO, DEMO]);
+      expect(sent()[3].body).toMatchObject({ follows: { on: true, priority: false } });
     });
 
     it("sends a project with an override of each kind once when it is refused", async () => {

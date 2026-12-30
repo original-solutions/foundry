@@ -517,7 +517,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const values: Values = { ...draft.values };
   for (const p of projects) {
     const saved = savedOf(p.id);
-    if (!saved || keyVims(p.id) in edits) continue;
+    if (!saved) continue;
+    for (const setting of FOLLOWED) {
+      const [key, flag] = [settingKey[setting](p.id), keyFollows(p.id, setting)];
+      if (now[flag] === true && !(flag in edits) && key in edits && edits[key] !== now[key]) values[flag] = false;
+    }
+    if (keyVims(p.id) in edits) continue;
     if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
   }
   const changes = diff(trimmed(now), trimmed(values), fields);
@@ -642,11 +647,12 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       for (const step of steps) if (!(await step())) break;
       return outcome;
     };
-    const overrides = (p: Project, equalsNew: boolean) =>
-      FOLLOWED.some((setting) => {
+    const overriding = (p: Project, equalsNew: boolean) =>
+      FOLLOWED.filter((setting) => {
         const flag = keyFollows(p.id, setting);
         return isChanged(fleetKeyOf[setting]) && isChanged(flag) && values[flag] === false && (valueOf(p.id, setting) === String(values[fleetKeyOf[setting]])) === equalsNew;
       });
+    const overrides = (p: Project, equalsNew: boolean) => overriding(p, equalsNew).length > 0;
     const saveAll = async (these: Project[]) => Promise.all(these.map(async (p) => ({ p, result: await saveOne(p) })));
     const before = await saveAll(changed.filter((p) => overrides(p, false)));
     const heldUp = before.find(({ result }) => result.refusal && !result.factory);
@@ -673,6 +679,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         Object.assign(landed, flatHost(p.id, result.host));
       }
     });
+    for (const { p, result } of after) {
+      const first = kept[p.id];
+      if (!first || !result.refusal || result.factory || fleetSaved.refusal) continue;
+      const taken = overriding(p, true);
+      kept[p.id] = { ...first, follows: { ...first.follows!, ...Object.fromEntries(taken.map((setting) => [setting, true])) } };
+      for (const setting of taken) {
+        delete landed[keyFollows(p.id, setting)];
+        delete landed[settingKey[setting](p.id)];
+      }
+    }
     setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));

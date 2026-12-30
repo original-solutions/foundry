@@ -1356,19 +1356,26 @@ impl Coordinator {
         edit
     }
 
-    pub async fn seed_project_defaults(&self) -> Result<bool, StoreError> {
+    pub async fn keep_project_defaults(&self) -> Result<bool, StoreError> {
         let held = self.held().await?;
-        if defaults_of(&held).is_some() {
-            return Ok(true);
-        }
+        let seeded = defaults_of(&held).is_some();
         let online = self.peers.online();
-        if acting(&held.priority, &online) != self.me
-            || !self.caught_up(&held, &online)
-            || !not_heard_who_may_have_seeded(&held, self.me, &lock(&self.taken)).is_empty()
-        {
-            return Ok(false);
+        if acting(&held.priority, &online) != self.me || !self.caught_up(&held, &online) {
+            return Ok(seeded);
         }
         let me = self.me;
+        if seeded {
+            return on_store(&self.store, move |store| {
+                if let Some(followed) = normalized(&store.settings()?, me) {
+                    store.apply_settings(followed)?;
+                }
+                Ok(true)
+            })
+            .await;
+        }
+        if !not_heard_who_may_have_seeded(&held, self.me, &lock(&self.taken)).is_empty() {
+            return Ok(false);
+        }
         on_store(&self.store, move |store| {
             let held = store.settings()?;
             if defaults_of(&held).is_none() {
@@ -2038,7 +2045,7 @@ impl CreateMemory {
     }
 }
 
-pub const SEED_EVERY: Duration = Duration::from_secs(60);
+pub const KEEP_DEFAULTS_EVERY: Duration = Duration::from_secs(60);
 
 fn not_heard_who_may_have_seeded(
     held: &SharedSettings,
@@ -2051,15 +2058,11 @@ fn not_heard_who_may_have_seeded(
         .collect()
 }
 
-pub async fn seed_project_defaults(coordinator: Arc<Coordinator>) {
+pub async fn keep_project_defaults(coordinator: Arc<Coordinator>) {
     loop {
-        tokio::time::sleep(SEED_EVERY).await;
-        match coordinator.seed_project_defaults().await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!("coordinator: the project defaults were not seeded: {error}")
-            }
+        tokio::time::sleep(KEEP_DEFAULTS_EVERY).await;
+        if let Err(error) = coordinator.keep_project_defaults().await {
+            tracing::warn!("coordinator: the project defaults were not kept: {error}");
         }
     }
 }
@@ -11475,15 +11478,15 @@ mod tests {
             assert!(refused.is_empty(), "{refused:?}");
             assert_eq!(model_of(&lost), pair("", ""));
             for out in [
-                with_copy(&lost, PROJECT_MODEL_SINCE, at_a.clone()),
-                with_copy(&at_a, PROJECT_MODEL_SINCE, lost.clone()),
+                with_copy(&lost, PROJECT_DEFAULTS_SINCE, at_a.clone()),
+                with_copy(&at_a, PROJECT_DEFAULTS_SINCE, lost.clone()),
             ] {
                 assert_eq!(model_of(&out), pair("sonnet", "low"));
             }
             let cleared = numbered(&at_a, &edit_of(on("", "")), id(A));
             for out in [
-                with_copy(&cleared, PROJECT_MODEL_SINCE, at_a.clone()),
-                with_copy(&at_a, PROJECT_MODEL_SINCE, cleared.clone()),
+                with_copy(&cleared, PROJECT_DEFAULTS_SINCE, at_a.clone()),
+                with_copy(&at_a, PROJECT_DEFAULTS_SINCE, cleared.clone()),
             ] {
                 assert_eq!(model_of(&out), pair("", ""));
             }
@@ -11904,13 +11907,13 @@ mod tests {
         #[tokio::test]
         async fn seeding_runs_once() {
             let (_dir, coordinator) = alone_with(&[on_github(1, "a")]);
-            assert!(coordinator.seed_project_defaults().await.unwrap());
+            assert!(coordinator.keep_project_defaults().await.unwrap());
             let first = coordinator.held().await.unwrap();
             assert_eq!(
                 defaults_of(&first),
                 Some(&defaults("", false, Priority::Normal))
             );
-            assert!(coordinator.seed_project_defaults().await.unwrap());
+            assert!(coordinator.keep_project_defaults().await.unwrap());
             assert_eq!(coordinator.held().await.unwrap().seq, first.seq);
         }
 
@@ -11998,24 +12001,22 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn the_seeding_loop_waits_for_a_machine_that_may_have_seeded_and_ends_once_it_seeds()
-        {
+        async fn the_seeding_loop_waits_for_a_machine_that_may_have_seeded() {
             let (_dir, coordinator) = alone();
             let peer = id(B);
             lock(&coordinator.store)
                 .apply_settings(unseeded_after_a_change_by(peer))
                 .unwrap();
-            let seeding = tokio::spawn(super::super::seed_project_defaults(Arc::clone(
+            let seeding = tokio::spawn(super::super::keep_project_defaults(Arc::clone(
                 &coordinator,
             )));
-            tokio::time::sleep(SEED_EVERY * 3 + STEP).await;
+            tokio::time::sleep(KEEP_DEFAULTS_EVERY * 3 + STEP).await;
             assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
-            assert!(!seeding.is_finished());
 
             lock(&coordinator.taken).insert(peer, Instant::now());
-            tokio::time::sleep(SEED_EVERY * 2).await;
+            tokio::time::sleep(KEEP_DEFAULTS_EVERY * 2).await;
             assert!(defaults_of(&coordinator.held().await.unwrap()).is_some());
-            assert!(seeding.is_finished());
+            seeding.abort();
         }
 
         #[tokio::test(start_paused = true)]
@@ -12024,7 +12025,7 @@ mod tests {
             let mut held = unseeded_after_a_change_by(id(B));
             held.machines.clear();
             lock(&coordinator.store).apply_settings(held).unwrap();
-            assert!(coordinator.seed_project_defaults().await.unwrap());
+            assert!(coordinator.keep_project_defaults().await.unwrap());
         }
 
         #[test]
@@ -12333,6 +12334,7 @@ mod tests {
             for factory in copy.project_factory.values_mut() {
                 factory.follows = Follows::default();
             }
+            copy.own_stamps.clear();
             copy
         }
 
@@ -12529,7 +12531,6 @@ mod tests {
                 factory.model.clear();
                 factory.effort.clear();
             }
-            older.own_cleared.clear();
             let mut sent = factory_of(&older, p);
             sent.director = "boss".into();
             numbered(&older, &edit_of(p, sent), id(B))
@@ -12622,7 +12623,7 @@ mod tests {
                     for (first, second) in [(&held, newer), (newer, &held)] {
                         let met = with_copy(first, PROJECT_DEFAULTS_SINCE, second.clone());
                         assert_eq!(&factory_of(&met, &p), wanted, "from {was:?}");
-                        assert_eq!(met.own_cleared, newer.own_cleared);
+                        assert_eq!(met.own_stamps, newer.own_stamps);
                     }
                 }
                 let set_again = numbered(&later, &edit_of(&p, was.clone()), id(A));
@@ -12638,28 +12639,107 @@ mod tests {
             }
         }
 
+        fn met_all_round(copies: &[SharedSettings]) -> Vec<SharedSettings> {
+            let mut met = copies.to_vec();
+            for _ in copies {
+                for to in 0..met.len() {
+                    for from in 0..met.len() {
+                        met[to] = with_copy(&met[to], PROJECT_DEFAULTS_SINCE, met[from].clone());
+                    }
+                }
+            }
+            met
+        }
+
+        fn in_any_order(copies: &[SharedSettings; 3]) -> Vec<Vec<SharedSettings>> {
+            [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .into_iter()
+            .map(|order| order.into_iter().map(|at| copies[at].clone()).collect())
+            .collect()
+        }
+
         #[test]
-        fn own_settings_an_edit_made_without_seeing_them_are_not_brought_back() {
+        fn a_model_set_beside_an_edit_that_did_not_see_it_is_kept_on_every_machine() {
             let p = on_github(7, "p");
-            let held = held_with(
-                &[(
-                    p.clone(),
-                    factory(&["bot"], true, Priority::High, Follows::ALL),
-                )],
-                defaults("bot", true, Priority::High),
-            );
+            let held = one_follower(&p);
             let mut own = factory_of(&held, &p);
             own.model = "haiku".into();
-            let ours = numbered(&held, &edit_of(&p, own), id(B));
-            let mut unaware = factory_of(&held, &p);
-            unaware.director = "boss".into();
-            let theirs = numbered(&held, &edit_of(&p, unaware.clone()), id(A));
-            let met = with_copy(&ours, PROJECT_DEFAULTS_SINCE, theirs);
-            assert_eq!(factory_of(&met, &p), unaware);
-            assert!(
-                met.overwritten
-                    .contains_key(&SettingKey::ProjectFactory(p.id))
+            let set = numbered(&held, &edit_of(&p, own.clone()), id(B));
+            for by in [A, 9] {
+                let mut unaware = factory_of(&held, &p);
+                unaware.director = "boss".into();
+                let newer = numbered(&held, &edit_of(&p, unaware.clone()), id(by));
+                let both = ProjectFactory {
+                    director: "boss".into(),
+                    ..own.clone()
+                };
+                let key = StampKey::Setting(SettingKey::ProjectFactory(p.id));
+                let wins = newer.stamps[&key] > set.stamps[&key];
+                for copies in in_any_order(&[newer, set.clone(), set.clone()]) {
+                    for met in met_all_round(&copies) {
+                        let wanted = if wins { &both } else { &own };
+                        assert_eq!(&factory_of(&met, &p), wanted, "{by}");
+                        let key = SettingKey::ProjectFactory(p.id);
+                        assert!(met.overwritten.contains_key(&key));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_model_a_person_cleared_stays_cleared_when_an_older_build_drops_that_it_was() {
+            let p = on_github(7, "p");
+            let own = ProjectFactory {
+                model: "haiku".into(),
+                ..factory(&["bot"], true, Priority::High, Follows::ALL)
+            };
+            let asleep = held_with(
+                &[(p.clone(), own.clone())],
+                defaults("bot", true, Priority::High),
             );
+            let now = ProjectFactory {
+                model: String::new(),
+                follows: priority_only(),
+                ..own
+            };
+            let cleared = numbered(&asleep, &edit_of(&p, now.clone()), id(A));
+            let upgraded = director_changed_by_an_older_build(&cleared, &p);
+            for copies in in_any_order(&[asleep, cleared, upgraded]) {
+                for met in met_all_round(&copies) {
+                    let wanted = ProjectFactory {
+                        director: "boss".into(),
+                        ..now.clone()
+                    };
+                    assert_eq!(factory_of(&met, &p), wanted);
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_takes_over_puts_followers_back_to_the_defaults_with_no_copy_or_edit()
+         {
+            let p = on_github(7, "p");
+            let (_dir, coordinator) = alone();
+            let mut held = one_follower(&p);
+            held.project_factory.get_mut(&p.id).unwrap().logins = vec!["x".into()];
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            let keeping = tokio::spawn(super::super::keep_project_defaults(Arc::clone(
+                &coordinator,
+            )));
+            tokio::time::sleep(KEEP_DEFAULTS_EVERY + STEP).await;
+            let after = coordinator.held().await.unwrap();
+            assert_eq!(factory_of(&after, &p).logins, ["bot"]);
+            assert_eq!(factory_of(&after, &p).follows, Follows::ALL);
+            tokio::time::sleep(KEEP_DEFAULTS_EVERY * 2).await;
+            assert_eq!(coordinator.held().await.unwrap(), after);
+            assert!(!keeping.is_finished());
         }
 
         #[tokio::test]
@@ -12912,7 +12992,7 @@ mod tests {
             };
             let seeding = tokio::spawn({
                 let coordinator = Arc::clone(&coordinator);
-                async move { coordinator.seed_project_defaults().await }
+                async move { coordinator.keep_project_defaults().await }
             });
             tokio::time::sleep(STEP * 2).await;
             assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
@@ -12932,7 +13012,7 @@ mod tests {
                 .await
                 .unwrap();
             if !seeding.await.unwrap().unwrap() {
-                assert!(coordinator.seed_project_defaults().await.unwrap());
+                assert!(coordinator.keep_project_defaults().await.unwrap());
             }
             let after = coordinator.held().await.unwrap();
             assert!(defaults_of(&after).is_some());
@@ -12943,7 +13023,7 @@ mod tests {
         #[tokio::test]
         async fn a_machine_that_does_not_act_seeds_nothing_and_renumbers_no_follower() {
             let (_dir, coordinator, acting, mut there) = acting_peer(PROJECT_DEFAULTS_SINCE).await;
-            assert!(!coordinator.seed_project_defaults().await.unwrap());
+            assert!(!coordinator.keep_project_defaults().await.unwrap());
             assert_eq!(defaults_of(&coordinator.held().await.unwrap()), None);
             assert!(sent_edits(&mut there).is_empty());
 
@@ -12961,6 +13041,7 @@ mod tests {
                 .take_settings(acting, PROJECT_DEFAULTS_SINCE, theirs)
                 .await
                 .unwrap();
+            assert!(coordinator.keep_project_defaults().await.unwrap());
             let after = coordinator.held().await.unwrap();
             assert_eq!(factory_of(&after, &portal()).follows, priority_only());
             assert_eq!(factory_of(&after, &portal()).priority, Priority::Normal);

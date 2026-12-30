@@ -1,4 +1,4 @@
-import type { ComponentProps, SelectHTMLAttributes } from "react";
+import type { ComponentProps, InputHTMLAttributes, SelectHTMLAttributes } from "react";
 import { ChevronIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
 
@@ -9,7 +9,7 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
   override: { box: "border-(--set-accent-text)/50 bg-(--set-accent-wash) font-medium text-(--set-accent-text)", chevron: "text-(--set-accent-text)" },
 };
 
-export const settingBox = (tone: Tone = "plain") => `h-10 w-full rounded-lg border text-sm ${LOOK[tone].box}`;
+const settingBox = (tone: Tone = "plain") => `h-10 w-full rounded-lg border text-sm ${LOOK[tone].box}`;
 
 export function SettingPick({ tone = "plain", className = "", children, ...pick }: ComponentProps<"button"> & { tone?: Tone }) {
   return (
@@ -18,6 +18,10 @@ export function SettingPick({ tone = "plain", className = "", children, ...pick 
       <ChevronIcon className={`shrink-0 ${LOOK[tone].chevron}`} />
     </button>
   );
+}
+
+export function SettingInput(input: Omit<InputHTMLAttributes<HTMLInputElement>, "className">) {
+  return <input autoComplete="off" spellCheck={false} {...input} className={`${settingBox()} px-3 font-mono disabled:opacity-50`} />;
 }
 
 export function SettingEffort({ tone = "plain", className = "", ...effort }: Omit<ComponentProps<typeof EffortPicker>, "chevron"> & { tone?: Tone }) {

@@ -673,7 +673,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
-    tokio::spawn(crate::coordinator::seed_project_defaults(
+    tokio::spawn(crate::coordinator::keep_project_defaults(
         coordinator.clone(),
     ));
     {
@@ -2687,7 +2687,7 @@ chmod 755 "$bin/grok"
             assert!(!seeded());
             tokio::time::pause();
             for _ in 0..5 {
-                tokio::time::sleep(crate::coordinator::SEED_EVERY).await;
+                tokio::time::sleep(crate::coordinator::KEEP_DEFAULTS_EVERY).await;
                 if seeded() {
                     break;
                 }

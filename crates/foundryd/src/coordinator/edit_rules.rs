@@ -24,7 +24,7 @@ use crate::factory::config::DirectorRefusal;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
-use crate::factory::{github_repo, on_github_https};
+use crate::factory::{Missing, github_repo};
 use crate::store::{Store, StoreError};
 
 use super::merge::{defaults_of, follows_next, still_followed};
@@ -899,12 +899,13 @@ fn defaults_refusal(
         if followed == following {
             continue;
         }
-        let why = if followed.on && !stored.on && !on_github_https(&project.repo) {
+        let missing = Missing::to_be_on(&project.repo, &followed.logins, stored.on);
+        let why = if followed.on && missing.repo {
             Some(
                 "would have its factory turned on, and its repo is not an HTTPS GitHub URL"
                     .to_owned(),
             )
-        } else if followed.on && followed.logins.is_empty() {
+        } else if followed.on && missing.login {
             Some("would have its factory on with no login".to_owned())
         } else if !followed.director.is_empty()
             && crate::secrets::lists_login(&followed.logins, &followed.director)
@@ -942,7 +943,10 @@ fn taken_default_refusal(
     if !factory.on {
         return None;
     }
-    if factory.logins.is_empty() && takes_default_login(sent, factory) {
+    let was_on = held.project_factory.get(project).is_some_and(|was| was.on);
+    let repo = &held.project(*project)?.repo;
+    let missing = Missing::to_be_on(repo, &factory.logins, was_on);
+    if missing.login && takes_default_login(sent, factory) {
         return Some(Refusal::of(
             "the edit was not made: the project follows the default login, which is blank, and \
              its factory cannot be on with no login"
@@ -950,11 +954,7 @@ fn taken_default_refusal(
             Some(field::LOGINS),
         ));
     }
-    let was_on = held.project_factory.get(project).is_some_and(|was| was.on);
-    let on_github = held
-        .project(*project)
-        .is_none_or(|project| on_github_https(&project.repo));
-    (factory.follows.on && !sent.on && !was_on && !on_github).then(|| {
+    (factory.follows.on && !sent.on && missing.repo).then(|| {
         Refusal::of(
             "the edit was not made: the project follows the default that turns its factory on, \
              and its repo is not an HTTPS GitHub URL"

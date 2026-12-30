@@ -46,7 +46,7 @@ pub struct SharedSettings {
         any(test, feature = "ts"),
         ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
     )]
-    pub own_cleared: BTreeMap<ProjectId, Stamp>,
+    pub own_stamps: BTreeMap<ProjectId, Stamp>,
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -1096,7 +1096,7 @@ impl SharedSettings {
                 self.factory = None;
                 self.pool_stamp = Stamp::NONE;
                 self.project_factory.clear();
-                self.own_cleared.clear();
+                self.own_stamps.clear();
             }
             Family::Host => {
                 self.host.clear();
@@ -3062,7 +3062,7 @@ pub(crate) mod tests {
             factory: None,
             pool_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
-            own_cleared: BTreeMap::new(),
+            own_stamps: BTreeMap::new(),
             factory_seen: Box::default(),
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),

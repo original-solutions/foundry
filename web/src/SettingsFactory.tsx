@@ -4,7 +4,7 @@ import { InfoIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
-import { SettingPick, SettingSelect, settingBox } from "./SettingSelect";
+import { SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { ClaimBanner, Segmented, Stepper, UsageBar } from "./FactoryDial";
 import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexSent, everyFactoryField, factoryFields, factoryTexts, POOL_OPTIONS, reportedModels, type AgentChoice, type CodexTexts, type FactoryField, type FactoryGroup, type FactoryTexts } from "./factoryFields";
 import { CODEX_OPEN, EFFORTS } from "./generated/limits";
@@ -64,7 +64,7 @@ export function CodexControl({ part, id, values, models, onChange }: { part: key
     );
   }
   if (part === "codex_model" && models.length === 0) {
-    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={`${settingBox()} px-3 font-mono`} />;
+    return <SettingInput id={id} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} />;
   }
   const offered = part === "codex_model" ? models.map((m) => m.model) : codexEfforts(models, values.codex_model);
   const pick = (picked: string) => {

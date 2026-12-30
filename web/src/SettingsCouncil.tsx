@@ -12,7 +12,7 @@ import { ModelPicker } from "./ModelPicker";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { SettingEffort, SettingPick, SettingSelect, settingBox } from "./SettingSelect";
+import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
 import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, onSeat, seatAgent, seatAgents, seatsChooseAgent, spotOn, type CouncilKey, type CouncilPart, type CouncilTexts } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
@@ -194,7 +194,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
       const value = values[`${lens}_${part}`] ?? "";
       const pick = (model: string) => setAgent(lens, { [part]: model });
       if (offered.length > 0) return <OfferedSelect id={control} value={value} offered={offered} unset={CHOOSE_MODEL} onPick={pick} />;
-      return <input id={control} autoComplete="off" spellCheck={false} value={value} onChange={(e) => pick(e.target.value)} className={`${settingBox()} px-3 font-mono`} />;
+      return <SettingInput id={control} value={value} onChange={(e) => pick(e.target.value)} />;
     });
 
   return (
