@@ -155,6 +155,20 @@ fn success(answer: &Answer) -> bool {
     (200..300).contains(&answer.status)
 }
 
+fn accepted(answer: &Answer) -> Result<(), WorkerError> {
+    if success(answer) {
+        Ok(())
+    } else {
+        Err(WorkerError::Failed(reason(answer)))
+    }
+}
+
+fn decoded<T: serde::de::DeserializeOwned>(answer: &Answer, what: &str) -> Result<T, WorkerError> {
+    accepted(answer)?;
+    serde_json::from_slice(&answer.body)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not {what}: {e}")))
+}
+
 fn json(answer: &Answer) -> Result<Value, WorkerError> {
     serde_json::from_slice(&answer.body)
         .map_err(|e| WorkerError::Failed(format!("the machine's answer is not JSON: {e}")))
@@ -503,14 +517,6 @@ fn review_state_request(workspace: WorkspaceId, commit: &str) -> Request {
     }
 }
 
-fn review_started(answer: &Answer) -> Result<(), WorkerError> {
-    if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
-    }
-}
-
 fn arbiter_start_request(workspace: WorkspaceId, start: &RulingStart) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/factory/arbiter"),
@@ -533,29 +539,11 @@ fn arbiter_stop_request(workspace: WorkspaceId) -> Request {
 }
 
 fn arbiter_stop_read(answer: &Answer) -> Result<RulingStop, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    serde_json::from_slice::<RulingStopRead>(&answer.body)
-        .map(|read| read.stop)
-        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a ruling stop: {e}")))
-}
-
-fn arbiter_started(answer: &Answer) -> Result<(), WorkerError> {
-    if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
-    }
+    decoded::<RulingStopRead>(answer, "a ruling stop").map(|read| read.stop)
 }
 
 fn arbiter_state_read(answer: &Answer) -> Result<RulingRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    let read = serde_json::from_slice::<RulingRead>(&answer.body).map_err(|e| {
-        WorkerError::Failed(format!("the machine's answer is not a ruling state: {e}"))
-    })?;
+    let read = decoded::<RulingRead>(answer, "a ruling state")?;
     Ok(RulingRead {
         result: read.result.map(|result| crate::secrets::redact(&result)),
         transcript: read.transcript.map(|path| crate::secrets::redact(&path)),
@@ -584,25 +572,8 @@ fn council_stop_request(workspace: WorkspaceId) -> Request {
     }
 }
 
-fn council_answered(answer: &Answer) -> Result<(), WorkerError> {
-    if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
-    }
-}
-
 fn council_state_read(answer: &Answer) -> Result<CouncilReviewRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    serde_json::from_slice::<CouncilReviewRead>(&answer.body)
-        .map(CouncilReviewRead::redacted)
-        .map_err(|e| {
-            WorkerError::Failed(format!(
-                "the machine's answer is not a council review state: {e}"
-            ))
-        })
+    decoded(answer, "a council review state").map(CouncilReviewRead::redacted)
 }
 
 fn director_start_request(workspace: WorkspaceId, start: &DirectorStart) -> Request {
@@ -619,21 +590,8 @@ fn director_state_request(workspace: WorkspaceId, run: &str, commit: &str) -> Re
     }
 }
 
-fn director_started(answer: &Answer) -> Result<(), WorkerError> {
-    if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
-    }
-}
-
 fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    let read = serde_json::from_slice::<DirectorRead>(&answer.body).map_err(|e| {
-        WorkerError::Failed(format!("the machine's answer is not a director state: {e}"))
-    })?;
+    let read = decoded::<DirectorRead>(answer, "a director state")?;
     let state = match read.state {
         DirectorState::Done { result } => DirectorState::Done {
             result: match result {
@@ -695,23 +653,8 @@ fn release_manager_stop_request(workspace: WorkspaceId) -> Request {
     }
 }
 
-fn release_manager_answered(answer: &Answer) -> Result<(), WorkerError> {
-    if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
-    }
-}
-
 fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    let read = serde_json::from_slice::<ReleaseManagerRead>(&answer.body).map_err(|e| {
-        WorkerError::Failed(format!(
-            "the machine's answer is not a release manager state: {e}"
-        ))
-    })?;
+    let read = decoded::<ReleaseManagerRead>(answer, "a release manager state")?;
     let state = match read.state {
         ReleaseManagerState::Done { result } => ReleaseManagerState::Done {
             result: match result {
@@ -738,12 +681,7 @@ fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, Wor
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    let read = serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
-        WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
-    })?;
+    let read = decoded::<ReviewRead>(answer, "a review state")?;
     let shown = |why: String| -> String {
         crate::secrets::redact(&why)
             .chars()
@@ -758,11 +696,7 @@ fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
 }
 
 fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
-    if !success(answer) {
-        return Err(WorkerError::Failed(reason(answer)));
-    }
-    serde_json::from_slice(&answer.body)
-        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a file read: {e}")))
+    decoded(answer, "a file read")
 }
 
 fn end_request(workspace: WorkspaceId) -> Request {
@@ -971,7 +905,7 @@ impl Worker for FleetWorker {
 
     fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
         let answer = self.answered(review_start_request(workspace, &start))?;
-        review_started(&answer)
+        accepted(&answer)
     }
 
     fn review_state(
@@ -985,7 +919,7 @@ impl Worker for FleetWorker {
 
     fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
         let answer = self.answered(arbiter_start_request(workspace, &start))?;
-        arbiter_started(&answer)
+        accepted(&answer)
     }
 
     fn arbiter_state(
@@ -1008,7 +942,7 @@ impl Worker for FleetWorker {
         start: CouncilReviewStart,
     ) -> Result<(), WorkerError> {
         let answer = self.answered(council_start_request(workspace, &start))?;
-        council_answered(&answer)
+        accepted(&answer)
     }
 
     fn council_state(
@@ -1023,7 +957,7 @@ impl Worker for FleetWorker {
 
     fn stop_council(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let answer = self.answered(council_stop_request(workspace))?;
-        council_answered(&answer)
+        accepted(&answer)
     }
 
     fn start_director(
@@ -1032,7 +966,7 @@ impl Worker for FleetWorker {
         start: DirectorStart,
     ) -> Result<(), WorkerError> {
         let answer = self.answered(director_start_request(workspace, &start))?;
-        director_started(&answer)
+        accepted(&answer)
     }
 
     fn director_state(
@@ -1051,7 +985,7 @@ impl Worker for FleetWorker {
         start: ReleaseManagerStart,
     ) -> Result<(), WorkerError> {
         let answer = self.answered(release_manager_start_request(workspace, &start))?;
-        release_manager_answered(&answer)
+        accepted(&answer)
     }
 
     fn release_manager_state(
@@ -1065,7 +999,7 @@ impl Worker for FleetWorker {
 
     fn stop_release_manager(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let answer = self.answered(release_manager_stop_request(workspace))?;
-        release_manager_answered(&answer)
+        accepted(&answer)
     }
 
     fn start_gate_session(
@@ -2215,9 +2149,9 @@ mod tests {
 
         #[test]
         fn a_started_round_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
-            assert_eq!(review_started(&answer(202, "")), Ok(()));
+            assert_eq!(accepted(&answer(202, "")), Ok(()));
             assert_eq!(
-                review_started(&answer(409, r#"{"error":"a session runs"}"#)),
+                accepted(&answer(409, r#"{"error":"a session runs"}"#)),
                 Err(WorkerError::Failed("a session runs".into()))
             );
         }
@@ -2424,14 +2358,14 @@ mod tests {
 
         #[test]
         fn a_started_ruling_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
-            assert_eq!(arbiter_started(&answer(202, "")), Ok(()));
+            assert_eq!(accepted(&answer(202, "")), Ok(()));
             assert_eq!(
-                arbiter_started(&answer(404, r#"{"error":"no workspace here"}"#)),
+                accepted(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
             let stopped = serde_json::json!({ "error": crate::factory::arbiter::RULING_STOPPED });
             assert_eq!(
-                arbiter_started(&answer(409, &stopped.to_string())),
+                accepted(&answer(409, &stopped.to_string())),
                 Err(WorkerError::Failed(
                     crate::factory::arbiter::RULING_STOPPED.into()
                 ))
@@ -2598,10 +2532,10 @@ mod tests {
 
         #[test]
         fn a_started_or_stopped_council_is_a_2xx_and_any_other_answer_is_the_owners_words() {
-            assert_eq!(council_answered(&answer(202, "")), Ok(()));
-            assert_eq!(council_answered(&answer(204, "")), Ok(()));
+            assert_eq!(accepted(&answer(202, "")), Ok(()));
+            assert_eq!(accepted(&answer(204, "")), Ok(()));
             assert_eq!(
-                council_answered(&answer(404, r#"{"error":"no workspace here"}"#)),
+                accepted(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
         }
@@ -2732,9 +2666,9 @@ mod tests {
 
         #[test]
         fn a_started_or_stopped_session_is_a_2xx_and_any_other_answer_is_the_owners_words() {
-            assert_eq!(release_manager_answered(&answer(202, "")), Ok(()));
+            assert_eq!(accepted(&answer(202, "")), Ok(()));
             assert_eq!(
-                release_manager_answered(&answer(404, r#"{"error":"no workspace here"}"#)),
+                accepted(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
         }
@@ -2842,9 +2776,9 @@ mod tests {
 
         #[test]
         fn a_started_director_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
-            assert_eq!(director_started(&answer(202, "")), Ok(()));
+            assert_eq!(accepted(&answer(202, "")), Ok(()));
             assert_eq!(
-                director_started(&answer(404, r#"{"error":"no workspace here"}"#)),
+                accepted(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
         }
