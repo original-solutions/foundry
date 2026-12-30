@@ -22,13 +22,14 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     AccountRecord, AgentCan, AgentHeld, AgentHeldModel, CODEX_OPEN, CODEX_SHUT, ClaudeCode,
-    FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider,
-    SessionKeys,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
 use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
+use crate::cli_update::{CliUpdates, Seen};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
@@ -588,6 +589,7 @@ pub(crate) async fn run(
     codex: Vec<String>,
     agy: AntigravityWatch,
     grok: Vec<String>,
+    updates: CliUpdates,
     data: PathBuf,
     freshness: Arc<Freshness>,
 ) {
@@ -612,6 +614,7 @@ pub(crate) async fn run(
         codex,
         agy,
         grok,
+        updates,
         Some(data),
         Some(builds),
         crate::clock::system(),
@@ -641,6 +644,7 @@ pub(crate) async fn run_with(
     codex: Vec<String>,
     mut agy: AntigravityWatch,
     grok: Vec<String>,
+    updates: CliUpdates,
     data: Option<PathBuf>,
     builds: Option<ReadBuildSources>,
     clock: Arc<dyn Clock>,
@@ -717,6 +721,24 @@ pub(crate) async fn run_with(
         grok.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
+        let noted = updates.note(
+            checked,
+            [
+                (Provider::Claude, claude_read.seen(reading.is_some())),
+                (Provider::Codex, codex.read.seen(codex.running.is_some())),
+                (Provider::Antigravity, agy.read.seen(agy.running.is_some())),
+                (Provider::Grok, grok.read.seen(grok.running.is_some())),
+            ],
+        );
+        for provider in noted.read_again {
+            match provider {
+                Provider::Claude => claude_read.next_at = None,
+                Provider::Codex => codex.read.next_at = None,
+                Provider::Antigravity => agy.read.next_at = None,
+                Provider::Grok => grok.read.next_at = None,
+                Provider::Unknown => {}
+            }
+        }
         let able = sandbox.able.as_ref().copied().map_err(Unable::said);
         // No `last` makes the check write whatever it finds.
         let (store, secrets, install, keys, watch, link, probed) = (
@@ -787,6 +809,7 @@ pub(crate) async fn run_with(
                     Some(claude_code),
                     agents,
                     unread,
+                    noted.updates,
                     freshness.as_deref(),
                 )
             });
@@ -839,6 +862,7 @@ pub(crate) async fn run_with(
             && !agy.finished()
             && !agy.asked()
             && !grok.finished()
+            && !updates.woken()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -918,6 +942,7 @@ fn check(
     claude: Option<ClaudeCode>,
     agents: Vec<AgentHeld>,
     unread_agents: Vec<Provider>,
+    cli_updates: Vec<CliUpdate>,
     freshness: Option<&Freshness>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
@@ -1006,7 +1031,7 @@ fn check(
         session_keys,
         claude,
         unheard,
-        cli_updates: Vec::new(),
+        cli_updates,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -1242,6 +1267,15 @@ impl<T: Kept> CliRead<T> {
         self.binary = binary;
     }
 
+    fn seen(&self, reading: bool) -> Seen {
+        Seen {
+            version: self.known.as_ref().map(Kept::version),
+            reading,
+            unread: self.unable.is_some(),
+            asked: self.next_at.is_none(),
+        }
+    }
+
     fn due(&self, now: Duration, binary: &Option<Binary>) -> bool {
         self.next_at.is_none_or(|next| now >= next) || self.binary != *binary
     }
@@ -1473,6 +1507,7 @@ pub(crate) mod tests {
             codex,
             AntigravityWatch::new(Vec::new(), Arc::default()),
             Vec::new(),
+            CliUpdates::none(),
             Some(dir.path().to_path_buf()),
             Some(build_sources(dir.path())),
             clock.clone(),
@@ -1858,6 +1893,7 @@ pub(crate) mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1876,6 +1912,7 @@ pub(crate) mod tests {
             None,
             Some(first.clone()),
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             None,
@@ -1936,6 +1973,7 @@ pub(crate) mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1992,6 +2030,7 @@ pub(crate) mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -2020,6 +2059,7 @@ pub(crate) mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -2043,6 +2083,7 @@ pub(crate) mod tests {
                 None,
                 Some(first.clone()),
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -2077,6 +2118,7 @@ pub(crate) mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .is_err()
@@ -2103,6 +2145,7 @@ pub(crate) mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -2124,6 +2167,7 @@ pub(crate) mod tests {
             None,
             Some(first),
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             None,
@@ -2226,6 +2270,7 @@ pub(crate) mod tests {
             Vec::new(),
             AntigravityWatch::new(Vec::new(), Arc::default()),
             Vec::new(),
+            CliUpdates::none(),
             None,
             None,
             clock.clone(),
@@ -2319,6 +2364,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             None,
@@ -2797,6 +2843,7 @@ pub(crate) mod tests {
                     None,
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                     Some(&self.freshness),
                 )
                 .unwrap();
@@ -2948,6 +2995,7 @@ pub(crate) mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -3000,6 +3048,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     None,
@@ -3059,6 +3108,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -3201,6 +3251,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
                 Vec::new(),
+                CliUpdates::none(),
                 None,
                 None,
                 clock.clone(),
@@ -3246,6 +3297,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
                 Vec::new(),
+                CliUpdates::none(),
                 None,
                 None,
                 Arc::new(FakeClock::new()),
@@ -3868,6 +3920,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     AntigravityWatch::new(agy, changed),
                     Vec::new(),
+                    CliUpdates::none(),
                     None,
                     None,
                     clock.clone(),
@@ -4282,6 +4335,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     AntigravityWatch::new(Vec::new(), Arc::default()),
                     vec![dir.path().join("grok").display().to_string()],
+                    CliUpdates::none(),
                     Some(dir.path().join("data")),
                     None,
                     clock.clone(),
@@ -5112,6 +5166,7 @@ pub(crate) mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -5266,6 +5321,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     AntigravityWatch::new(Vec::new(), Arc::default()),
                     Vec::new(),
+                    CliUpdates::none(),
                     None,
                     None,
                     self.clock.clone(),
@@ -5354,6 +5410,7 @@ pub(crate) mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -5431,6 +5488,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     None,
@@ -6037,6 +6095,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 None,

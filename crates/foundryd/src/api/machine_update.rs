@@ -38,6 +38,7 @@ use foundry_proto::ids::MachineId;
 use serde::Deserialize;
 
 use super::{Api, ApiError, carry, error, parse_id};
+use crate::cli_update::{CliUpdates, Hold};
 use crate::sync::call::{CARRIED, STOP_AFTER, STOP_WITHIN, Stop};
 use crate::update::{self, InstallError};
 
@@ -49,6 +50,7 @@ struct Held {
     running: String,
     exe: PathBuf,
     stop: Stop,
+    updates: Option<CliUpdates>,
     /// How long after an install the daemon stops anyway: [`STOP_WITHIN`].
     within: Duration,
 }
@@ -65,16 +67,24 @@ pub fn router(api: Api, home: PathBuf, stop: Stop) -> Router {
 /// [`router`] for a daemon that runs the program `exe`, so a fleet test, whose daemons share
 /// one process, can serve a machine whose install is accepted.
 pub fn router_running(api: Api, home: PathBuf, stop: Stop, exe: PathBuf) -> Router {
-    bare(api.clone(), home, stop, exe).layer(middleware::from_fn_with_state(api, carry::carry))
+    bare(api.clone(), home, stop, exe, None)
+        .layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
-pub(crate) fn bare(api: Api, home: PathBuf, stop: Stop, exe: PathBuf) -> Router {
+pub(crate) fn bare(
+    api: Api,
+    home: PathBuf,
+    stop: Stop,
+    exe: PathBuf,
+    updates: Option<CliUpdates>,
+) -> Router {
     routes(Held {
         me: api.peers.me(),
         home,
         running: env!("CARGO_PKG_VERSION").to_owned(),
         exe,
         stop,
+        updates,
         within: STOP_WITHIN,
     })
 }
@@ -84,6 +94,22 @@ fn routes(held: Held) -> Router {
     Router::new()
         .route("/api/machines/{id}/update", post(install))
         .with_state(Arc::new(held))
+}
+
+enum Refused {
+    Updating(String),
+    Install(InstallError),
+}
+
+fn install_held(held: &Held, tag: &str) -> Result<Option<Hold>, Refused> {
+    let hold = held
+        .updates
+        .as_ref()
+        .map(CliUpdates::hold)
+        .transpose()
+        .map_err(Refused::Updating)?;
+    update::install_ready(&held.home, tag, &held.running, &held.exe).map_err(Refused::Install)?;
+    Ok(hold)
 }
 
 /// The body the route takes.
@@ -117,13 +143,17 @@ async fn install(
         async move {
             let installed = tokio::task::spawn_blocking({
                 let held = held.clone();
-                move || update::install_ready(&held.home, &tag, &held.running, &held.exe)
+                move || install_held(&held, &tag)
             })
             .await;
-            if matches!(installed, Ok(Ok(()))) {
-                held.stop.fire_within(held.within);
-            }
-            installed
+            installed.map(|installed| {
+                installed.map(|hold| {
+                    if let Some(hold) = hold {
+                        hold.keep();
+                    }
+                    held.stop.fire_within(held.within);
+                })
+            })
         }
     });
     let installed = installing.await.flatten();
@@ -136,11 +166,12 @@ async fn install(
                 Ok((StatusCode::ACCEPTED, stops_once_written(held.stop.clone())).into_response())
             }
         }
-        Ok(Err(InstallError::NotReady { ready, reason })) => {
+        Ok(Err(Refused::Updating(reason))) => Ok(error(StatusCode::LOCKED, reason)),
+        Ok(Err(Refused::Install(InstallError::NotReady { ready, reason }))) => {
             let body = serde_json::json!({ "error": reason, "ready": ready });
             Ok((StatusCode::CONFLICT, Json(body)).into_response())
         }
-        Ok(Err(InstallError::Failed(failed))) => {
+        Ok(Err(Refused::Install(InstallError::Failed(failed)))) => {
             tracing::warn!("api: the ready release was not installed: {failed}");
             Ok(error(StatusCode::INTERNAL_SERVER_ERROR, failed.to_string()))
         }
@@ -230,6 +261,15 @@ mod tests {
 
     impl Served {
         async fn new(home: &Path, exe: PathBuf, within: Duration) -> Self {
+            Self::beside(home, exe, within, None).await
+        }
+
+        async fn beside(
+            home: &Path,
+            exe: PathBuf,
+            within: Duration,
+            updates: Option<CliUpdates>,
+        ) -> Self {
             let me = MachineId::random();
             let stops = Arc::new(AtomicUsize::new(0));
             let counting = stops.clone();
@@ -244,6 +284,7 @@ mod tests {
                 running: "0.1.0".to_owned(),
                 exe,
                 stop,
+                updates,
                 within,
             })
             .layer(axum::middleware::map_response(move |response: Response| {
@@ -321,6 +362,50 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(600);
     const BRIEF: Duration = Duration::from_millis(300);
+
+    mod beside_an_agent_clis_update {
+        use foundry_proto::factory::Provider;
+
+        use super::*;
+        use crate::cli_update::tests::{held, it_ends, one_under_way};
+
+        #[tokio::test]
+        async fn the_install_is_423_until_it_ends_and_no_other_update_starts_after_it() {
+            let (home, exe) = ready_home(READY);
+            let scratch = tempfile::tempdir().unwrap();
+            let (updates, go) = one_under_way(scratch.path()).await;
+            let served = Served::beside(home.path(), exe, BRIEF, Some(updates.clone())).await;
+            let before = snapshot(home.path());
+            let body = r#"{"tag":"v0.2.0"}"#;
+
+            for carried in [false, true] {
+                let (status, asked, text) = served.post(served.me, body, carried).await;
+                assert_eq!((status, asked), (423, false), "{text}");
+                let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(
+                    answer,
+                    serde_json::json!({
+                        "error": "Codex is being updated on this machine. \
+                                  Install the release once that has ended.",
+                    })
+                );
+            }
+            assert_eq!(snapshot(home.path()), before);
+            tokio::time::sleep(BRIEF * 2).await;
+            assert_eq!(served.stops(), 0);
+
+            it_ends(&updates, &go).await;
+            let (status, _, text) = served.post(served.me, r#"{"tag":"v0.3.0"}"#, false).await;
+            assert_eq!(status, 409, "{text}");
+            assert!(!held(&updates), "a refused install holds nothing back");
+
+            let (status, _, text) = served.post(served.me, body, false).await;
+            assert_eq!(status, 202, "{text}");
+            assert!(served.stopped(1, LONG).await);
+            assert!(held(&updates), "an accepted install holds updates back");
+            assert!(updates.start(Provider::Codex).await.is_err());
+        }
+    }
 
     #[tokio::test]
     async fn a_body_with_no_tag_string_is_400_and_changes_and_stops_nothing() {

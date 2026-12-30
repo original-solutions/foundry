@@ -10,11 +10,20 @@ use crate::git_auth::GH_TOKEN_VAR;
 use crate::workspaces::REVIEW_TOKEN_VAR;
 
 const SSH: &str = "SSH_CONNECTION";
+const KEPT: [&str; 2] = ["GEMINI_API_KEY", SSH];
 const SETTINGS: &str = "settings.json";
 const HOOKS: &str = ".agents/hooks.json";
 const LESSONS: &str = "lessons.json";
 const PROMPT: &str = "prompt.md";
 const PRE_INVOCATION: &str = "PreInvocation";
+
+pub(super) fn kept_from_a_seat() -> Vec<&'static str> {
+    codex::REMOVED
+        .into_iter()
+        .chain(KEPT)
+        .chain([GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
+        .collect()
+}
 
 pub struct Launch {
     pub folder: PathBuf,
@@ -42,10 +51,7 @@ impl Launch {
         pair("--add-dir", Some(folder));
         pair("--conversation", self.conversation.clone());
         pair("-i", self.first.clone());
-        let removed: Vec<&str> = codex::REMOVED
-            .into_iter()
-            .chain(["GEMINI_API_KEY", SSH])
-            .collect();
+        let removed: Vec<&str> = codex::REMOVED.into_iter().chain(KEPT).collect();
         claude::without(&removed, argv)
     }
 }
@@ -161,11 +167,7 @@ impl Seat {
                 .iter()
                 .flat_map(|first| ["-i".into(), first.clone()]),
         );
-        let removed: Vec<&str> = codex::REMOVED
-            .into_iter()
-            .chain(["GEMINI_API_KEY", SSH, GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
-            .collect();
-        claude::without(&removed, argv)
+        claude::without(&kept_from_a_seat(), argv)
     }
 }
 
