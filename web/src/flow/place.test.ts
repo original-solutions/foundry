@@ -5,6 +5,7 @@ import type { RunQueue } from "../generated/wire";
 import { fleet, withFactory } from "../fleet";
 import { runDead } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
+import { todosOf } from "./asks";
 import { COLUMNS, type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable, topBlocker, unlocks, upNextGroups } from "./place";
 
 const SETTINGS = settings({
@@ -659,6 +660,72 @@ describe("placement", () => {
     it("puts a working manual card with an open pull request in Building", () => {
       expect(card(build({ records: manualWith("working"), prs: { w1: shipping("open") } }), "w1").column).toBe("building");
     });
+  });
+
+  describe("a factory workspace no run lists", () => {
+    const left = (state?: SessionState, name = "fac/12-1"): AnyRecord[] => [workspace(ME, "w1", name), ...(state ? [session(ME, "s1", "w1", "t1", state)] : [])];
+    const prs = { w1: shipping("open") };
+
+    it.each(["idle", "finished", "unreachable"] as SessionState[])("is in Need you with a %s session and an open pull request", (state) => {
+      const found = card(build({ records: left(state), prs }), "w1");
+      expect(found).toMatchObject({ kind: "manual", column: "need", reasons: ["workspace_idle:w1"] });
+    });
+
+    it.each(["starting", "working"] as SessionState[])("is in Building with a %s session and an open pull request, and in Need you, not Ready for merge, once that session finishes", (state) => {
+      const columns = [state, "finished" as const].map((now) => card(build({ records: left(now), prs }), "w1").column);
+      expect(columns).toEqual(["building", "need"]);
+    });
+
+    it("is off the board with no session and an open pull request", () => {
+      const board = build({ records: left(), prs });
+      expect(all(board)).toEqual([]);
+      expect(board.offBoard).toEqual(["w1"]);
+    });
+
+    it("is off the board, not in Ready for merge, once its idle reason is dismissed", () => {
+      const board = build({ records: left("idle"), prs, dismissed: ["workspace_idle:w1"] });
+      expect(all(board)).toEqual([]);
+      expect(board.offBoard).toEqual(["w1"]);
+      expect(board.dismissed?.map((c) => [c.key, c.reasons])).toEqual([["w1", ["workspace_idle:w1"]]]);
+    });
+
+    it.each(["fac/12-1-r1", "fac/12-1-g1", "fac/12-1-s1"])("is in Need you when it is named %s", (name) => {
+      expect(card(build({ records: left("idle", name), prs }), "w1").column).toBe("need");
+    });
+
+    it("says in Need you that its pull request is still open", () => {
+      expect(todosOf(card(build({ records: left("idle"), prs }), "w1"))).toEqual(["No run lists this factory workspace; its pull request is still open."]);
+    });
+
+    it.each([
+      ["a draft", shipping("open", true)],
+      ["closed", shipping("closed")],
+      ["not read yet", "pending" as const],
+    ])("says in Need you that no pull request is ready for review when its own is %s", (_name, read) => {
+      expect(todosOf(card(build({ records: left("idle"), prs: { w1: read } }), "w1"))).toEqual(["Nothing runs here, and no pull request is ready for review."]);
+    });
+
+    it("keeps its pull request link", () => {
+      expect(card(build({ records: left("idle"), prs }), "w1").prUrl).toBe("https://github.com/o/r/pull/5");
+    });
+
+    it("is off the board when its pull request merged with nothing unpushed", () => {
+      expect(build({ records: left("finished"), prs: { w1: shipping("merged") } }).offBoard).toEqual(["w1"]);
+    });
+
+    it.each(["fac/release-manager", "factory notes", "fac/notes"])("does not include a workspace named %s, which stays in Ready for merge", (name) => {
+      expect(card(build({ records: left("idle", name), prs }), "w1").column).toBe("merge");
+    });
+  });
+
+  it("puts a stuck run resumed in place on one card, in Need you, with its open pull request", () => {
+    const records = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "finished")];
+    const held = heldUp({ run: "o__r__12__2", kind: "stuck", workspaces: ["w1"], pr_url: "https://github.com/o/r/pull/5" });
+    const board = build({ records, statuses: statuses(status("p1", { held_up: [held] })), prs: { w1: shipping("open") } });
+    expect(all(board).map((c) => c.key)).toEqual(["o__r__12__2"]);
+    expect(keys(board, "need")).toEqual(["o__r__12__2"]);
+    expect(keys(board, "merge")).toEqual([]);
+    expect(card(board, "o__r__12__2").workspaces.map((w) => w.workspace.id)).toEqual(["w1"]);
   });
 
   it("puts a manual card whose only session finished with unpushed work in Need you", () => {

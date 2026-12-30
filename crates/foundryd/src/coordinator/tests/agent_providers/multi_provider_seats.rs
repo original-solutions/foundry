@@ -1,4 +1,6 @@
-use foundry_proto::messages::{CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE};
+use foundry_proto::messages::{
+    CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+};
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SeatAgent};
 
 use super::*;
@@ -66,6 +68,21 @@ fn one(seat: CouncilSeat) -> CouncilSettings {
     }
 }
 
+fn taken_at(council: &CouncilSettings) -> u16 {
+    if council.intent.codex.is_some() {
+        CODEX_SEATS_OPEN_SINCE
+    } else {
+        MULTI_PROVIDER_SEATS_SINCE
+    }
+}
+
+fn taken_from(edit: &Edit) -> u16 {
+    match edit {
+        Edit::SetCouncil { settings } => taken_at(settings),
+        other => panic!("{other:?} saves no council"),
+    }
+}
+
 fn stored(council: CouncilSettings) -> SharedSettings {
     SharedSettings { council, ..base() }
 }
@@ -129,10 +146,8 @@ async fn a_seat_is_not_set_to_an_agent_while_a_machine_cannot_run_that_seat() {
             }
             assert_eq!(coordinator.held().await.unwrap(), before);
         }
-        let (_dir, coordinator) = acting_here(
-            stored(CouncilSettings::default()),
-            Some(MULTI_PROVIDER_SEATS_SINCE),
-        );
+        let (_dir, coordinator) =
+            acting_here(stored(CouncilSettings::default()), Some(taken_from(&edit)));
         made(&coordinator, None, edit.clone()).await.unwrap();
         assert_eq!(set(coordinator.held().await.unwrap().council), edit);
     }
@@ -189,7 +204,7 @@ async fn a_save_that_sets_or_keeps_an_agent_goes_only_where_the_seat_can_be_read
                 assert_eq!(said(Err(error)), older(agent), "{edit:?}");
             }
         }
-        lock(&coordinator.speaks).insert(id(B), MULTI_PROVIDER_SEATS_SINCE);
+        lock(&coordinator.speaks).insert(id(B), taken_from(&edit));
         assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
     }
     lock(&coordinator.speaks).insert(id(B), BELOW);
@@ -217,8 +232,9 @@ async fn a_machine_below_is_not_listed_while_a_seat_has_an_agent() {
             let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
             assert!(!lists(&coordinator, protocol).await, "{council:?}");
         }
+        let needs = taken_at(&council);
         let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
-        assert!(lists(&coordinator, Some(MULTI_PROVIDER_SEATS_SINCE)).await);
+        assert!(lists(&coordinator, Some(needs)).await);
     }
     let (_dir, coordinator) = acting_here(stored(one(claude())), Some(BELOW));
     assert!(lists(&coordinator, Some(BELOW)).await);
