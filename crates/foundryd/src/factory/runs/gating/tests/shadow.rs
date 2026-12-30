@@ -2216,6 +2216,34 @@ mod reopening {
     }
 
     #[test]
+    fn an_older_shadows_new_words_are_kept_when_a_newer_one_saved_the_findings_settle() {
+        let mut side = with_c1_closed();
+        asked_for(&mut side, MOVED);
+        side.starts();
+        let older = side.live.remove(0);
+        asked_for(&mut side, LATER);
+        side.starts();
+        let at = side.flow.after_now();
+        side.flow.says("tom", "User", at, "settle c1: intended");
+        side.reads(passed());
+        let saved = side
+            .flow
+            .steps()
+            .into_iter()
+            .rev()
+            .find_map(|step| match Step::parse(&step) {
+                Step::CouncilSaved { settled, .. } => Some(settled),
+                _ => None,
+            });
+        assert_eq!(saved.unwrap()[0].id, "c1");
+        side.live = vec![older];
+        side.reads(says_of_c1("another fault"));
+        assert_eq!(open_in_the_record(&side), ["c2"]);
+        assert_eq!(kept_words(&side)[1].1, "another fault");
+        assert!(side.comments().pop().unwrap().contains("another fault"));
+    }
+
+    #[test]
     fn what_turn_one_said_under_a_closed_id_is_kept_when_the_last_turn_only_lists_it() {
         use super::super::council::{after_turn_one, found, holds, verdict};
         let mut side = with_c1_closed();

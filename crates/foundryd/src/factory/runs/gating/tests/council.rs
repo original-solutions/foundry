@@ -2547,6 +2547,44 @@ mod reopening {
     }
 
     #[test]
+    fn a_secret_in_what_turn_one_said_under_a_closed_id_is_hidden_before_it_is_kept() {
+        let mut flow = with_c1_closed();
+        let fake = flow.rig.fake.clone();
+        flow.rig.tracker = Hiding::new(
+            fake.clone(),
+            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+        )
+        .with_poster(poster())
+        .with_council_poster(fake.council_posting());
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let quiet = || verdict(false, Vec::new(), &["c2"]);
+        let one = verdict(
+            false,
+            vec![found("c1", "the key hunter2 is logged")],
+            &["c2"],
+        );
+        let last = verdict(false, Vec::new(), &["c1", "c2"]);
+        let next = sent_back_then_started(
+            &mut flow,
+            after_turn_one(
+                [quiet(), one, quiet()],
+                done_with([quiet(), last, quiet()], false),
+            ),
+        );
+        assert_eq!(
+            held(&next)[2],
+            (
+                "c3",
+                "the key [hidden] is logged",
+                CouncilFindingState::Open
+            )
+        );
+        for said in flow.steps().iter().chain(&flow.comments()) {
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+    }
+
+    #[test]
     fn new_words_take_no_id_that_turn_one_gave_and_the_last_turn_dropped() {
         let mut flow = with_c1_closed();
         started_at(&mut flow, COUNCIL_REOPENS_SINCE);

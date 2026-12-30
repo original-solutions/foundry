@@ -3786,6 +3786,30 @@ mod tests {
         }
 
         #[test]
+        fn a_settle_a_newer_review_saved_keeps_new_words_only_of_an_id_that_was_closed() {
+            for (settled, new) in [("c3", vec![("c5", NEXT, Some(9), "again")]), ("c1", vec![])] {
+                let (_dir, ledger, record) = held();
+                let line = format!("FINDING: {settled} | src/b.rs:9 | again");
+                let lines: &[&str] = &[&line, "STILL-OPEN: c2"];
+                let holds: &[&str] = &["STILL-OPEN: c2"];
+                let completed = ended(&record, [lines, holds, holds]);
+                write(&ledger, &attempt(1), &[saved(4, &["c2"], &[], &[settled])]);
+                let now = read(&ledger, CouncilKind::Review);
+                assert_eq!(now.get(settled).unwrap().state, State::Settled);
+                let steps = complete(&now, &completed);
+                assert_eq!(new_ones(&steps), new, "{settled}");
+                let after = now.after(&steps);
+                assert_eq!(after.get(settled).unwrap().state, State::Settled);
+                let (saved, before) = steps.split_last().unwrap();
+                write(&ledger, &attempt(1), before);
+                assert_eq!(
+                    complete(&read(&ledger, CouncilKind::Review), &completed),
+                    std::slice::from_ref(saved)
+                );
+            }
+        }
+
+        #[test]
         fn new_words_on_two_closed_ids_are_two_findings_written_once_each() {
             let (_dir, ledger) = open_ledger();
             write(
