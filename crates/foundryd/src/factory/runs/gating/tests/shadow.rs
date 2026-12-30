@@ -1923,16 +1923,23 @@ mod with_the_merge_queue_on {
     }
 
     #[test]
-    fn a_secret_in_a_finding_is_hidden() {
+    fn a_secret_in_a_seats_model_or_a_findings_site_or_text_is_hidden() {
         let mut side = with_queue(MergeQueue::Press);
         told::hides_hunter2(&mut side);
         let CouncilReviewRead::Done(mut done) = finds(&["c1"]) else {
             panic!("not done");
         };
-        done.seats[0].verdicts[0].findings[0].text = "the fault prints hunter2".into();
+        done.seats[0].model = "opus-hunter2".into();
+        let found = &mut done.seats[0].verdicts[0].findings[0];
+        found.site.as_mut().unwrap().path = "src/hunter2.rs".into();
+        found.text = "the fault prints hunter2".into();
         side.reads(CouncilReviewRead::Done(done));
         let comment = side.only_comment();
-        assert!(comment.contains("the fault prints [hidden]"), "{comment}");
+        assert!(comment.contains("(model opus-[hidden])"), "{comment}");
+        assert!(
+            comment.contains("| src/[hidden].rs:4 | the fault prints [hidden]"),
+            "{comment}"
+        );
         assert!(!comment.contains("hunter2"), "{comment}");
     }
 }
