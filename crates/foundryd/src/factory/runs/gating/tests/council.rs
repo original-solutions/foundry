@@ -2470,6 +2470,35 @@ mod reopening {
         assert!(next.closed.is_empty());
         assert_eq!(next.next_free, 3);
     }
+
+    #[test]
+    fn what_a_seat_newly_says_under_a_closed_id_is_posted_and_in_the_next_start() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let seat = || verdict(false, vec![found("c1", "another fault")], &["c2"]);
+        flow.rig
+            .worker
+            .on_council_state(Ok(done_with([seat(), seat(), seat()], false)));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        let posted = flow.comments().pop().unwrap();
+        let open = posted.split_once("Open findings:\n").unwrap().1;
+        for text in ["the c1 fault", "the c2 fault", "another fault"] {
+            assert!(open.contains(text), "{posted}");
+        }
+
+        flow.pushes(LATER);
+        let next = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open),
+                ("c3", "another fault", CouncilFindingState::Open)
+            ]
+        );
+        assert_eq!(next.next_free, 4);
+    }
 }
 
 mod unreadable_secrets {

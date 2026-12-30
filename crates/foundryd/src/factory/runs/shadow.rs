@@ -840,6 +840,9 @@ impl Driver<'_, '_> {
                 base: given
                     .as_ref()
                     .map_or_else(String::new, |given| given.base.clone()),
+                given_open: given
+                    .as_ref()
+                    .map_or_else(Vec::new, |given| given.open.clone()),
                 passed_in_turn_one: done.clean_pass,
                 seats: verdicts,
             },

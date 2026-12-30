@@ -882,6 +882,7 @@ pub struct Completed {
     pub review: u32,
     pub head: String,
     pub base: String,
+    pub given_open: Vec<String>,
     pub passed_in_turn_one: bool,
     pub seats: Vec<Verdict>,
 }
@@ -2912,6 +2913,7 @@ mod tests {
                     review: 1,
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
+                    given_open: first.open(),
                     passed_in_turn_one: false,
                     seats: turn,
                 },
@@ -2944,6 +2946,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
+                    given_open: second.open(),
                     passed_in_turn_one: false,
                     seats: turn,
                 },
@@ -3027,6 +3030,7 @@ mod tests {
                     review: 2,
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
+                    given_open: record.open(),
                     passed_in_turn_one: true,
                     seats: vec![verdict(Vec::new(), Some(&[]))],
                 },
@@ -3076,6 +3080,7 @@ mod tests {
                 review,
                 head: NEXT.to_owned(),
                 base: BASE.to_owned(),
+                given_open: Vec::new(),
                 passed_in_turn_one,
                 seats,
             }
@@ -3372,7 +3377,7 @@ mod tests {
         fn saving_a_named_closed_id_opens_the_finding_it_was() {
             let named_by: [&[&str]; 2] = [
                 &["STILL-OPEN: c3"],
-                &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"],
+                &["FINDING: c3 | - | three", "STILL-OPEN: none"],
             ];
             for lines in named_by {
                 let (_dir, ledger, record) = held();
@@ -3388,6 +3393,7 @@ mod tests {
                         review: 3,
                         head: NEXT.to_owned(),
                         base: BASE.to_owned(),
+                        given_open: record.open(),
                         passed_in_turn_one: false,
                         seats: vec![quiet.clone(), seat, quiet],
                     },
@@ -3413,6 +3419,146 @@ mod tests {
                 assert_eq!(after.open(), owned(&["c3"]));
                 assert_eq!(after.get("c4").unwrap().state, State::Settled);
             }
+        }
+
+        fn ended(record: &Record, blocks: [&[&str]; 3]) -> Completed {
+            let ids = Ids::new(record, &owned(&["c5"]));
+            Completed {
+                review: 3,
+                head: NEXT.to_owned(),
+                base: BASE.to_owned(),
+                given_open: owned(&["c1", "c2"]),
+                passed_in_turn_one: false,
+                seats: blocks
+                    .iter()
+                    .map(|lines| parse(&says("no", lines), &ids).unwrap())
+                    .collect(),
+            }
+        }
+
+        fn new_ones(steps: &[Step]) -> Vec<(&str, &str, Option<u32>, &str)> {
+            steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::CouncilFinding {
+                        id,
+                        head,
+                        site,
+                        text,
+                        ..
+                    } => Some((
+                        id.as_str(),
+                        head.as_str(),
+                        site.as_ref().map(|site| site.line),
+                        text.as_str(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn new_words_on_a_closed_id_are_kept_as_a_finding_of_their_own() {
+            let (_dir, ledger, record) = held();
+            let holds: &[&str] = &["STILL-OPEN: c1"];
+            let steps = complete(
+                &record,
+                &ended(
+                    &record,
+                    [
+                        holds,
+                        &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"],
+                        holds,
+                    ],
+                ),
+            );
+            assert_eq!(new_ones(&steps), [("c5", NEXT, Some(9), "said again")]);
+            write(&ledger, &attempt(1), &steps);
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.open(), owned(&["c1", "c3", "c5"]));
+            assert_eq!(
+                after.get("c3"),
+                Some(&Held {
+                    state: State::Open,
+                    ..record.get("c3").unwrap().clone()
+                })
+            );
+        }
+
+        #[test]
+        fn new_words_are_kept_when_another_seat_only_lists_the_closed_id() {
+            let (_dir, _ledger, record) = held();
+            let lists: &[&str] = &["STILL-OPEN: c3"];
+            let repeats: &[&str] = &["FINDING: c3 | - | three", "STILL-OPEN: none"];
+            let says_more: &[&str] = &["FINDING: c3 | src/b.rs:9 | more", "STILL-OPEN: none"];
+            let steps = complete(&record, &ended(&record, [lists, repeats, says_more]));
+            assert_eq!(new_ones(&steps), [("c5", NEXT, Some(9), "more")]);
+        }
+
+        #[test]
+        fn one_closed_id_gives_one_new_finding_numbered_after_what_the_seats_raised() {
+            let (_dir, _ledger, record) = held();
+            let steps = complete(
+                &record,
+                &ended(
+                    &record,
+                    [
+                        &["FINDING: c3 | src/b.rs:9 | first", "STILL-OPEN: none"],
+                        &["FINDING: c5 | src/c.rs:2 | raised", "STILL-OPEN: none"],
+                        &["FINDING: c3 | src/b.rs:8 | second", "STILL-OPEN: none"],
+                    ],
+                ),
+            );
+            assert_eq!(
+                new_ones(&steps),
+                [
+                    ("c5", NEXT, Some(2), "raised"),
+                    ("c6", NEXT, Some(9), "first")
+                ]
+            );
+        }
+
+        #[test]
+        fn a_review_saved_again_after_a_crash_writes_the_new_finding_once() {
+            let (_dir, ledger, record) = held();
+            let holds: &[&str] = &["STILL-OPEN: c1"];
+            let blocks: [&[&str]; 3] = [
+                holds,
+                &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"],
+                holds,
+            ];
+            let completed = ended(&record, blocks);
+            let steps = complete(&record, &completed);
+            write(&ledger, &attempt(1), &steps[..1]);
+
+            let again = complete(&read(&ledger, CouncilKind::Review), &completed);
+            assert_eq!(again, steps[1..]);
+        }
+
+        #[test]
+        fn words_on_an_id_the_review_was_given_open_are_not_a_new_finding() {
+            let (_dir, _ledger, record) = held();
+            let says_c3: &[&str] = &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"];
+            let steps = complete(
+                &record,
+                &Completed {
+                    given_open: owned(&["c1", "c2", "c3"]),
+                    ..ended(&record, [says_c3, says_c3, says_c3])
+                },
+            );
+            assert!(new_ones(&steps).is_empty(), "{steps:?}");
+        }
+
+        #[test]
+        fn a_finding_line_with_an_id_it_may_not_name_says_which_it_may() {
+            let why = malformed(
+                &says("no", &["FINDING: c9 | - | t", "STILL-OPEN: none"]),
+                &ids(),
+            );
+            assert_eq!(
+                why,
+                "c9 is not an open or closed finding of this pull request, nor one turn 1 gave"
+            );
         }
     }
 
@@ -3458,6 +3604,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
+                    given_open: record.open(),
                     passed_in_turn_one: true,
                     seats: vec![verdict(Vec::new(), Some(still_open))],
                 },
@@ -3803,6 +3950,7 @@ mod tests {
                     review: 2,
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
+                    given_open: record.open(),
                     passed_in_turn_one: false,
                     seats: vec![verdict(Vec::new(), Some(&["c1"]))],
                 },

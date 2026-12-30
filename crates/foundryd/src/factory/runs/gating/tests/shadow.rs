@@ -1994,6 +1994,7 @@ mod reopening {
     use foundry_proto::messages::COUNCIL_REOPENS_SINCE;
 
     const LATER: &str = "0000000000000000000000000000000000000004";
+    const LAST: &str = "0000000000000000000000000000000000000005";
 
     fn with_c1_closed() -> Side {
         let mut side = Side::running();
@@ -2126,6 +2127,58 @@ mod reopening {
             side.reads(super::super::council::holds(&["c1"]));
             assert_eq!(open_in_the_record(&side), ["c1"], "restarts: {restarts}");
         }
+    }
+
+    fn says_of_c1(text: &str) -> CouncilReviewRead {
+        use super::super::council::{done_with, found, verdict};
+        let seat = || verdict(false, vec![found("c1", text)], &[]);
+        done_with([seat(), seat(), seat()], false)
+    }
+
+    #[test]
+    fn an_older_shadow_that_ends_last_leaves_closed_what_newer_ones_reopened_and_closed() {
+        for (read, open) in [
+            (super::super::council::holds(&["c1"]), Vec::new()),
+            (says_of_c1("another fault"), vec!["c2"]),
+        ] {
+            let mut side = with_c1_closed();
+            asked_for(&mut side, MOVED);
+            side.starts();
+            let older = side.live.remove(0);
+            asked_for(&mut side, LATER);
+            side.starts();
+            side.reads(super::super::council::holds(&["c1"]));
+            assert_eq!(open_in_the_record(&side), ["c1"]);
+            side.live.clear();
+            asked_for(&mut side, LAST);
+            side.starts();
+            side.reads(passed());
+            assert!(open_in_the_record(&side).is_empty());
+            side.live = vec![older];
+            side.reads(read);
+            assert_eq!(open_in_the_record(&side), open);
+        }
+    }
+
+    #[test]
+    fn an_older_shadow_given_a_finding_open_raises_no_other_once_a_newer_one_closed_it() {
+        let mut side = Side::running();
+        side.flow.rig.config.limits.gate_retries = 9;
+        side.reads(finds(&["c1"]));
+        side.live.clear();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let older = side.live.remove(0);
+        asked_for(&mut side, MOVED);
+        side.starts();
+        side.reads(passed());
+        assert!(open_in_the_record(&side).is_empty());
+        side.live = vec![older];
+        side.reads(says_of_c1("another fault"));
+        assert!(open_in_the_record(&side).is_empty());
+        assert_eq!(side.flow.count("council-finding "), 1);
     }
 }
 

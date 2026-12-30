@@ -3267,6 +3267,7 @@ mod tests {
                     review: 2,
                     head: start.head,
                     base: start.base,
+                    given_open: before.open(),
                     passed_in_turn_one: done.clean_pass,
                     seats: last_verdicts(&done),
                 },
