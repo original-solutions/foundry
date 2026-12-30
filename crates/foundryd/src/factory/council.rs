@@ -2592,10 +2592,10 @@ mod tests {
         }
 
         #[test]
-        fn an_unknown_closed_or_settled_id_is_malformed_and_an_open_or_given_one_parses() {
+        fn an_unknown_or_settled_id_is_malformed_and_an_open_or_given_one_parses() {
             let (_dir, _ledger, record) = held();
             let ids = Ids::new(&record, &owned(&["c5", "c6"]));
-            for id in ["c9", "c3", "c4", "c0"] {
+            for id in ["c9", "c4", "c0"] {
                 let message = block(&[
                     "COUNCIL-READY: no",
                     "WIN: high",
@@ -2627,12 +2627,12 @@ mod tests {
         }
 
         #[test]
-        fn a_settled_or_closed_id_given_in_turn_one_is_still_not_allowed() {
+        fn a_settled_id_given_in_turn_one_is_still_not_allowed_and_a_closed_one_is() {
             let (_dir, _ledger, record) = held();
             let ids = Ids::new(&record, &owned(&["c3", "c4", "c5"]));
             assert!(ids.allows("c1"));
             assert!(ids.allows("c5"));
-            assert!(!ids.allows("c3"));
+            assert!(ids.allows("c3"));
             assert!(!ids.allows("c4"));
             assert!(!ids.allows("c7"));
         }
@@ -2677,8 +2677,6 @@ mod tests {
                 "STILL-OPEN: c1, none",
                 "STILL-OPEN: c1, c1",
                 "STILL-OPEN: c1, C1",
-                "STILL-OPEN: c3",
-                "STILL-OPEN: c4",
                 "STILL-OPEN: c5",
                 "STILL-OPEN: c9",
                 "STILL-OPEN: c1,,c2",
@@ -3148,7 +3146,7 @@ mod tests {
             assert_eq!(after.get("c3").unwrap().head, HEAD);
             assert_eq!(after.get("c2").unwrap().state, State::Closed);
             assert_eq!(after.get("c5").unwrap().state, State::Open);
-            assert!(!Ids::new(&after, &[]).allows("c2"));
+            assert!(Ids::new(&after, &[]).allows("c2"));
         }
 
         #[test]
@@ -3229,6 +3227,169 @@ mod tests {
                 saved_of(&steps),
                 Step::CouncilSaved { clean: false, .. }
             ));
+        }
+    }
+
+    mod reopening {
+        use super::*;
+
+        fn says(ready: &str, lines: &[&str]) -> String {
+            let ready = format!("COUNCIL-READY: {ready}");
+            let mut all = vec![ready.as_str(), "WIN: high", "RISK: low"];
+            all.extend(lines);
+            block(&all)
+        }
+
+        fn ids() -> Ids {
+            let (_dir, _ledger, record) = held();
+            Ids::new(&record, &owned(&["c5"]))
+        }
+
+        #[test]
+        fn a_closed_id_on_either_line_is_kept_and_the_verdict_is_not_ready() {
+            for ready in ["yes", "no"] {
+                let still = parse(&says(ready, &["STILL-OPEN: C3, c1"]), &ids()).unwrap();
+                assert_eq!(still.still_open, Some(owned(&["c3", "c1"])));
+                assert!(!still.ready);
+
+                let found = parse(
+                    &says(ready, &["FINDING: c3 | - | it is back", "STILL-OPEN: none"]),
+                    &ids(),
+                )
+                .unwrap();
+                assert_eq!(found.findings[0].id, FindingId::Known("c3".to_owned()));
+                assert!(!found.ready);
+            }
+        }
+
+        #[test]
+        fn a_closed_id_turn_one_gave_again_may_still_stand_on_a_still_open_line() {
+            let (_dir, _ledger, record) = held();
+            let ids = Ids::new(&record, &owned(&["c3"]));
+            let got = parse(&says("no", &["STILL-OPEN: c3"]), &ids).unwrap();
+            assert_eq!(got.still_open, Some(owned(&["c3"])));
+        }
+
+        #[test]
+        fn closed_findings_alone_do_not_ask_for_a_still_open_line() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[raised("c1", "one"), saved(1, &[], &["c1"], &[])],
+            );
+            let ids = Ids::new(&read(&ledger, CouncilKind::Review), &[]);
+            assert!(parse(&says("yes", &[]), &ids).unwrap().ready);
+        }
+
+        #[test]
+        fn a_settled_id_on_a_still_open_line_is_left_out() {
+            let got = parse(&says("no", &["STILL-OPEN: c4, c1"]), &ids()).unwrap();
+            assert_eq!(got.still_open, Some(owned(&["c1"])));
+            assert!(!got.ready);
+        }
+
+        #[test]
+        fn a_yes_whose_still_open_names_only_settled_ids_is_ready() {
+            let got = parse(&says("yes", &["STILL-OPEN: c4"]), &ids()).unwrap();
+            assert_eq!(got.still_open, Some(Vec::new()));
+            assert!(got.ready);
+        }
+
+        #[test]
+        fn a_no_that_names_only_settled_ids_is_a_no_with_no_finding() {
+            let settled_only = malformed(&says("no", &["STILL-OPEN: c4"]), &ids());
+            let nothing = malformed(&says("no", &["STILL-OPEN: none"]), &ids());
+            assert_eq!(settled_only, nothing);
+        }
+
+        #[test]
+        fn the_rest_of_a_still_open_line_is_still_malformed() {
+            for (line, names) in [
+                ("STILL-OPEN: c9", "STILL-OPEN names c9"),
+                ("STILL-OPEN: c5", "STILL-OPEN names c5"),
+                ("STILL-OPEN: c3, c3", "STILL-OPEN names c3 twice"),
+                ("STILL-OPEN: c4, C4", "STILL-OPEN names c4 twice"),
+                ("STILL-OPEN: c4, c1, c4", "STILL-OPEN names c4 twice"),
+                ("STILL-OPEN: c3, none", "none beside an id"),
+                ("STILL-OPEN: c4, none", "none beside an id"),
+                ("STILL-OPEN: none, c4", "none beside an id"),
+            ] {
+                for ready in ["yes", "no"] {
+                    let why = malformed(&says(ready, &[line]), &ids());
+                    assert!(why.contains(names), "{line}: {why}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_number_no_finding_took_is_malformed_even_below_the_next_free_one() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "one"),
+                    raised("c8", "eight"),
+                    saved(1, &["c1"], &["c8"], &[]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            assert_eq!(record.next_free(), 9);
+            let ids = Ids::new(&record, &[]);
+            malformed(&says("no", &["STILL-OPEN: c5"]), &ids);
+            malformed(
+                &says("no", &["FINDING: c5 | - | t", "STILL-OPEN: none"]),
+                &ids,
+            );
+            assert!(parse(&says("no", &["STILL-OPEN: c8"]), &ids).is_ok());
+        }
+
+        #[test]
+        fn saving_a_named_closed_id_opens_the_finding_it_was() {
+            let named_by: [&[&str]; 2] = [
+                &["STILL-OPEN: c3"],
+                &["FINDING: c3 | src/b.rs:9 | said again", "STILL-OPEN: none"],
+            ];
+            for lines in named_by {
+                let (_dir, ledger, record) = held();
+                let before = record.get("c3").unwrap().clone();
+                assert_eq!(before.state, State::Closed);
+                let seat = parse(&says("no", lines), &Ids::new(&record, &[])).unwrap();
+                let quiet =
+                    parse(&says("yes", &["STILL-OPEN: none"]), &Ids::new(&record, &[])).unwrap();
+
+                let steps = complete(
+                    &record,
+                    &Completed {
+                        review: 3,
+                        head: NEXT.to_owned(),
+                        base: BASE.to_owned(),
+                        passed_in_turn_one: false,
+                        seats: vec![quiet.clone(), seat, quiet],
+                    },
+                );
+                assert!(
+                    matches!(
+                        &steps[..],
+                        [Step::CouncilSaved { open, closed, clean: false, .. }]
+                            if *open == owned(&["c3"]) && *closed == owned(&["c1", "c2"])
+                    ),
+                    "{steps:?}"
+                );
+                write(&ledger, &attempt(1), &steps);
+
+                let after = read(&ledger, CouncilKind::Review);
+                let now = after.get("c3").unwrap();
+                assert_eq!(now.state, State::Open);
+                assert_eq!(
+                    (&now.id, &now.text, &now.head),
+                    (&before.id, &before.text, &before.head)
+                );
+                assert_eq!(now.site, before.site);
+                assert_eq!(after.open(), owned(&["c3"]));
+                assert_eq!(after.get("c4").unwrap().state, State::Settled);
+            }
         }
     }
 
