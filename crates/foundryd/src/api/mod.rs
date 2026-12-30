@@ -170,6 +170,7 @@ use carry::acting_elsewhere;
 pub use carry::carries;
 pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
+pub mod cli_update;
 mod council_review;
 pub mod council_settings;
 mod diff_facts;

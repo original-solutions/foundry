@@ -95,9 +95,52 @@ A sample from a peer on an older release has neither. The UI shows its version a
 
 - The carry layer sends it to machine `{id}`. A machine that is not in the list, is offline, whose link is down or whose link is below protocol 6 is `503` and names the cause, and nothing was sent to it. One whose link went down after the call was sent is `504`, as for every carried route, and the install may have happened.
 - On the machine, the handler acts only when `{id}` is its own id. It takes the updater's lock and re-reads the state. It answers `409` with `{"error": "...", "ready": "v0.9.2"}`, or `"ready": null`, and changes nothing apart from clearing a trial `current` does not name, when any of these holds: the tag is not the ready tag (as counted above), the tag is not above the running version, the tag is the refused one, the daemon does not run from `<home>/current`, `current` does not name the running version, or a trial is on (as defined above). `ready` in the body is the tag `update_ready` would report, or `null`.
+- While an [agent CLI's update](#agent-clis) runs there, it answers `423` with `{"error": "..."}`, whatever the tag, and changes nothing. This is not a `409`, because the ready tag has not changed: the same install is taken once that update has ended.
 - Otherwise, in this order: it saves the trial with the running version as `previous`, clears the ready tag in the same write, and clears `refused` only when the installed tag is above the refused one. Then it points `current` at the new version. This is the order `commit_version` uses today, so a crash between the two writes never starts a version with no trial.
 - If pointing `current` fails, it writes the state back as it was before, answers `500` with the error, and the daemon keeps running.
 - Once both writes succeed it answers `202`. The daemon stops only after that answer has left, whether it went to a browser or as the answer of a carried call on the peer link, and stops anyway 5 seconds after the writes if it could not be sent. The service starts the new version, and the trial and rollback run as they do now.
+
+### Agent CLIs
+
+Each machine also checks whether a newer version of each agent CLI installed on it is out, and updates one when a person asks. U1 holds here too: the check installs nothing.
+
+What is checked:
+
+- A machine reads the latest version of a CLI when it first knows which version of it is installed, and then once an hour. It makes no request for a CLI that is not installed. The addresses are constants (`LATEST` in `cli_install.rs`), and no setting, environment variable or message names another ([ADR 176](../adr/0176-each-agent-cli-updates-itself-when-a-person-asks.md)):
+
+| CLI | Address | Answer |
+|---|---|---|
+| Claude Code | `https://downloads.claude.ai/claude-code-releases/latest` | The version, as plain text |
+| Codex | `https://releases.openai.com/codex/channels/latest` | JSON, `tag_name` is `rust-v<version>` |
+| Antigravity | `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<arch>.json` | JSON, `version`. `<os>` is `linux` or `darwin`, `<arch>` is `amd64` or `arm64` |
+| Grok | `https://x.ai/cli/stable` | The version, as plain text |
+
+- A read that fails, takes more than 10 seconds, or answers something that is not a version keeps the last known latest version. It logs one warning each time the cause changes, and is tried again at the next hourly check. The four reads do not wait for each other, and the rest of the machine's record does not wait for them.
+
+What the record says: `MachineHeld.cli_updates` has an entry for a CLI only while the latest version is above the installed one, compared as numbers, or while its update runs. `{"provider":"codex","installed":"0.179.0","latest":"0.180.0"}` has an update to offer. `running: true` is there from the `202` until the installed version has been read again, so also for an update that ends at once, and `failed` says why the last one did not reach the latest version. The field is left out when it is empty.
+
+`POST /api/machines/{id}/cli-update` with `{"provider":"codex"}`:
+
+- The carry layer sends it to machine `{id}`. It needs `CLI_UPDATE_SINCE`: a machine below it is `503`, and nothing was sent to it. `503` and `504` are as for every carried route.
+- `202`, with no body: the update started, and the record says how it goes.
+- `409 {"error":"..."}`: that CLI has no update to install there, its update is already running, or the machine is installing a Foundry release. Nothing was started.
+- `400`: the body cannot be read.
+
+The machine runs the command it already runs that CLI with, with `update` added, so an install made with Homebrew or npm goes through its own package manager. The command reads nothing from a person, is stopped after 10 minutes, and gets neither an account's folder nor the names the daemon keeps from that provider's sessions. Updates of two CLIs can run at the same time. The daemon does not restart, and no session or terminal ends.
+
+An install of a Foundry release restarts the daemon, so the two never run together. While an agent CLI's update runs, `POST /api/machines/{id}/update` is `423`, as [Installing](#installing) says, and once that install has begun no update starts until the daemon is back. A daemon that is asked to stop, by SIGTERM or SIGINT, ends the update's whole process group on its way out. A daemon that is killed or crashes cannot: the command can go on running, and the next daemon knows nothing of it and offers the update again beside it.
+
+When the command ends, the installed version is read again at once. If it reached the latest, the entry is gone. If the CLI is gone, or its version stays unreadable until the machine gives up on it, the update is over and there is no entry until a version is read again. Otherwise `failed` is one of these, with the CLI's own command and name, until the next update of it starts or another installed version of it is read:
+
+| `failed` | When |
+|---|---|
+| `` `codex update` failed. Run it on <machine> to see why. `` | The command failed |
+| `` `codex update` did not finish within 10 minutes. `` | It was stopped |
+| `` `codex update` ran, and Codex is still <installed>. `` | It succeeded, but the version did not reach the latest, for example when Homebrew is behind the vendor. `<installed>` is the version read after the command, so an update that moved the CLI part of the way uses the same sentence with the version it moved to |
+
+What the command prints is never in the record, a log line or an answer.
+
+Out: installing a CLI a machine lacks (a sign-in does that), choosing a version, going back to one, updating on its own, and the CLIs inside a Vims workspace.
 
 ### The UI
 
@@ -115,7 +158,7 @@ Each row keeps its machine, its tag and its call's answer until the checklist is
 | Sent, outcome unknown | The call answered `504`, or the connection dropped after it was sent. The row follows the records from here, and nothing is sent again on its own |
 | Not sent | The call answered `503`, with the reason given |
 | Already changed | The call answered `409`. The row shows the error text and the tag now ready, if any |
-| Failed | Any other answer, with its error text |
+| Failed | Any other answer, with its error text. A `423` is one: its text names the agent CLI being updated there and says to install the release once that has ended |
 
 When the serving machine restarts on a new version, the page reconnects and reloads with the new bundle as it does today, which closes the checklist. By then every other call has answered. The Machines view then shows what each machine runs.
 
