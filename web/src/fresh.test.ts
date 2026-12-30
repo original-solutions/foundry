@@ -58,26 +58,31 @@ describe("reloadIfStale", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["the daemon does not answer", (answer: Promise<Response>) => answer],
-    ["the answer never finishes", async (answer: Promise<Response>) => ({ ok: true, text: async () => (await answer).text() }) as Response],
-  ])("stays after 5 seconds when %s, and a late answer does not reload", async (_, read) => {
+  it("waits as long as the answer takes when it is given no signal", async () => {
     vi.useFakeTimers();
     loadedFrom("/assets/index-old.js");
-    let answer!: (response: Response) => void;
-    const late = new Promise<Response>((resolve) => (answer = resolve));
-    vi.stubGlobal("fetch", vi.fn(() => read(late)));
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(new Response(page("/assets/index-new.js"), { status: 200 })), 60_000))));
     const reload = vi.fn();
-    const settled = vi.fn();
-    void reloadIfStale(reload).then(settled);
+    const stale = reloadIfStale(reload);
 
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(settled).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+    await vi.advanceTimersByTimeAsync(60_000);
 
-    answer(new Response(page("/assets/index-new.js"), { status: 200 }));
-    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await stale).toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("ends its request and stays when its signal aborts", async () => {
+    loadedFrom("/assets/index-old.js");
+    const read = vi.fn((_: string, { signal }: RequestInit) => new Promise<Response>((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason))));
+    vi.stubGlobal("fetch", read);
+    const reload = vi.fn();
+    const stop = new AbortController();
+    const stale = reloadIfStale(reload, stop.signal);
+    expect(read).toHaveBeenCalledWith("/", { cache: "no-store", signal: stop.signal });
+
+    stop.abort();
+
+    expect(await stale).toBe(false);
     expect(reload).not.toHaveBeenCalled();
   });
 });

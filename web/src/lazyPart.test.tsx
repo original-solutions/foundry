@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -94,7 +95,7 @@ describe("lazyPart", () => {
     await reject(gone());
     rerender(inBoundary(<Part name="Grace" />));
 
-    expect(reloadIfStale).toHaveBeenCalledExactlyOnceWith();
+    expect(reloadIfStale).toHaveBeenCalledOnce();
     expect(container.innerHTML).toBe("");
     expect(load).toHaveBeenCalledOnce();
   });
@@ -125,6 +126,42 @@ describe("lazyPart", () => {
     expect(await screen.findByText("Hello Ada")).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it("gives the error to the boundary after 5 seconds when the daemon does not answer, and ends the question", async () => {
+    vi.useFakeTimers();
+    let asked: AbortSignal | undefined;
+    vi.mocked(reloadIfStale).mockImplementation((_, signal) => {
+      asked = signal;
+      return new Promise((resolve) => signal?.addEventListener("abort", () => resolve(false)));
+    });
+    const { load, reject } = pending();
+    const Part = lazyPart(load);
+    render(inBoundary(<Part name="Ada" />));
+    await reject(gone());
+
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(asked?.aborted).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("alert").textContent).toContain("Failed to fetch dynamically imported module");
+    expect(asked?.aborted).toBe(true);
+  });
+
+  it("draws the part when another load brings it while it asks", async () => {
+    let answer!: (reloading: boolean) => void;
+    vi.mocked(reloadIfStale).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const load = vi.fn<() => Promise<Greeting>>().mockRejectedValueOnce(gone()).mockResolvedValue(Hello);
+    const Part = lazyPart(load);
+    render(inBoundary(<Part name="Ada" />));
+    await vi.waitFor(() => expect(reloadIfStale).toHaveBeenCalledOnce());
+
+    await Part.preload();
+    await act(async () => answer(false));
+
+    expect(screen.getByText("Hello Ada")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("does not ask to reload for a part that was left before its load failed", async () => {
