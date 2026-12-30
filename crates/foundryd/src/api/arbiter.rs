@@ -671,6 +671,7 @@ mod tests {
     use futures::future::BoxFuture;
     use uuid::Uuid;
 
+    use super::super::session_job::{SessionHost, Unprepared};
     use super::*;
     use crate::factory::arbiter::{BODY_PATH, PATCH_PATH, TIME_LIMIT};
     use crate::factory::messages::Message;
@@ -765,7 +766,7 @@ mod tests {
         }
     }
 
-    impl ArbiterHost for Host {
+    impl SessionHost<Arbiter> for Host {
         fn prepare(
             &self,
             _workspace: WorkspaceId,
@@ -859,7 +860,8 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut rulings = Rulings::new(host.clone());
+        let shared: Arc<dyn SessionHost<Arbiter>> = host.clone();
+        let mut rulings = Rulings::new(shared);
         rulings.gh = gh;
         rulings.look_every = Duration::from_millis(5);
         Rig {

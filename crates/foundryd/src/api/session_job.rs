@@ -501,7 +501,7 @@ mod shared_host_and_result {
 
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
-    use super::{Kind, LiveHost, Look, look_at, write_result};
+    use super::{Kind, LiveHost, Look, SessionHost as _, look_at, write_result};
     use crate::factory::messages::Message;
     use crate::sessions::factory::ArbiterStart;
     use crate::sessions::{SessionError, Sessions};
@@ -650,7 +650,7 @@ mod shared_host_and_result {
         let (host, id) = live(dir.path(), Arc::new(Refuses));
         let worktree = host.workspaces.worktree(id).await.unwrap();
 
-        let prepared = host.prepare_files(id, ()).await;
+        let prepared = host.prepare(id, ()).await;
 
         let unprepared = prepared.expect_err("files that cannot be written leave it unprepared");
         assert_eq!(unprepared.worktree, Some(worktree));
@@ -666,7 +666,7 @@ mod shared_host_and_result {
         let (host, id) = live(dir.path(), kind.clone());
         let (start, message) = first();
 
-        let started = host.open_session(id, start, message, stopped).await;
+        let started = host.start(id, start, message, stopped).await;
 
         assert_eq!(started, Err(STOPPED.to_owned()));
         assert!(kind.opened.lock().unwrap().is_some());
@@ -681,7 +681,7 @@ mod shared_host_and_result {
         let (start, message) = first();
 
         let started = host
-            .open_session(id, start, message, Arc::new(AtomicBool::new(true)))
+            .start(id, start, message, Arc::new(AtomicBool::new(true)))
             .await;
 
         assert_eq!(started, Err(STOPPED.to_owned()));
@@ -697,7 +697,7 @@ mod shared_host_and_result {
         let (start, message) = first();
 
         let started = host
-            .open_session(id, start, message, Arc::new(AtomicBool::new(false)))
+            .start(id, start, message, Arc::new(AtomicBool::new(false)))
             .await;
 
         assert_eq!(started.ok(), *kind.opened.lock().unwrap());
@@ -744,7 +744,7 @@ mod shared_host_and_result {
         let dir = tempfile::tempdir().unwrap();
         let (host, _) = live(dir.path(), Arc::new(Opens::default()));
 
-        assert_eq!(host.look_session(SessionId::random()).await, Look::Gone);
+        assert_eq!(host.look(SessionId::random()).await, Look::Gone);
     }
 
     #[tokio::test]

@@ -5501,14 +5501,14 @@ mod arbiter {
         elsewhere: std::path::PathBuf,
     }
 
-    impl crate::api::arbiter::ArbiterHost for Arc<Held> {
+    impl crate::api::session_job::SessionHost<crate::api::arbiter::Arbiter> for Arc<Held> {
         fn prepare(
             &self,
             _: WorkspaceId,
             _: crate::api::arbiter::Files,
         ) -> futures::future::BoxFuture<
             'static,
-            Result<std::path::PathBuf, crate::api::arbiter::Unprepared>,
+            Result<std::path::PathBuf, crate::api::session_job::Unprepared>,
         > {
             let held = self.clone();
             Box::pin(async move {
@@ -5530,7 +5530,7 @@ mod arbiter {
         fn look(
             &self,
             _: SessionId,
-        ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
+        ) -> futures::future::BoxFuture<'static, crate::api::session_job::Look> {
             Box::pin(futures::future::pending())
         }
 

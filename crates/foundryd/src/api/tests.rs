@@ -6884,8 +6884,8 @@ mod review_session {
 mod arbiter_host {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::arbiter::{Arbiter, ArbiterHost as _};
-    use super::super::session_job::Look;
+    use super::super::arbiter::Arbiter;
+    use super::super::session_job::{Look, SessionHost as _};
     use super::*;
 
     type LiveHost = super::super::session_job::LiveHost<Arbiter>;
