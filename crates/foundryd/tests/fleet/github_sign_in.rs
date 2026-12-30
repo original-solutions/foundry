@@ -1,6 +1,5 @@
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
@@ -15,6 +14,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+use crate::test_holders::{built, close_holders};
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -54,21 +54,6 @@ impl Http for Github {
     }
 }
 
-fn holder() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("foundry-holder");
-    assert!(
-        path.exists(),
-        "{} is not built: run `cargo test --workspace`",
-        path.display()
-    );
-    path
-}
-
 struct Served {
     addr: SocketAddr,
     data: TempDir,
@@ -77,16 +62,8 @@ struct Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        use std::io::Write as _;
         self.server.abort();
-        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals").join("held")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
-            }
-        }
+        close_holders(&self.data, "terminals/held");
     }
 }
 
@@ -100,7 +77,12 @@ impl Served {
         std::fs::write(&gh, STUB.replace("TOKEN", TOKEN)).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
-        let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
+        let terminals = Arc::new(Terminals::new(
+            me,
+            store.clone(),
+            data.path(),
+            built("foundry-holder"),
+        ));
         let workspaces = Arc::new(Workspaces::new(
             me,
             store.clone(),

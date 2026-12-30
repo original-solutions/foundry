@@ -117,8 +117,8 @@ impl<K: Kind + Default> LiveHost<K> {
     }
 }
 
-impl<K: Kind> LiveHost<K> {
-    pub(super) fn prepare_files(
+impl<K: Kind> SessionHost<K> for LiveHost<K> {
+    fn prepare(
         &self,
         workspace: WorkspaceId,
         files: K::Files,
@@ -146,7 +146,7 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn open_session(
+    fn start(
         &self,
         workspace: WorkspaceId,
         start: ArbiterStart,
@@ -179,7 +179,7 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn look_session(&self, session: SessionId) -> BoxFuture<'static, Look> {
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             look_at(
@@ -195,49 +195,17 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
-    pub(super) fn transcript_of(&self, session: SessionId) -> Option<String> {
+    fn transcript(&self, session: SessionId) -> Option<String> {
         self.sessions.transcript(session)
     }
 
-    pub(super) fn end_sessions(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             if let Err(error) = sessions.end_factory(workspace).await {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::NOT_ENDED);
             }
         })
-    }
-}
-
-impl<K: Kind> SessionHost<K> for LiveHost<K> {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: K::Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        self.prepare_files(workspace, files)
-    }
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>> {
-        self.open_session(workspace, start, first, stopped)
-    }
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        self.look_session(session)
-    }
-
-    fn transcript(&self, session: SessionId) -> Option<String> {
-        self.transcript_of(session)
-    }
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        self.end_sessions(workspace)
     }
 }
 
@@ -501,7 +469,7 @@ mod shared_host_and_result {
 
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
-    use super::{Kind, LiveHost, Look, look_at, write_result};
+    use super::{Kind, LiveHost, Look, SessionHost as _, look_at, write_result};
     use crate::factory::messages::Message;
     use crate::sessions::factory::ArbiterStart;
     use crate::sessions::{SessionError, Sessions};
@@ -650,7 +618,7 @@ mod shared_host_and_result {
         let (host, id) = live(dir.path(), Arc::new(Refuses));
         let worktree = host.workspaces.worktree(id).await.unwrap();
 
-        let prepared = host.prepare_files(id, ()).await;
+        let prepared = host.prepare(id, ()).await;
 
         let unprepared = prepared.expect_err("files that cannot be written leave it unprepared");
         assert_eq!(unprepared.worktree, Some(worktree));
@@ -666,7 +634,7 @@ mod shared_host_and_result {
         let (host, id) = live(dir.path(), kind.clone());
         let (start, message) = first();
 
-        let started = host.open_session(id, start, message, stopped).await;
+        let started = host.start(id, start, message, stopped).await;
 
         assert_eq!(started, Err(STOPPED.to_owned()));
         assert!(kind.opened.lock().unwrap().is_some());
@@ -681,7 +649,7 @@ mod shared_host_and_result {
         let (start, message) = first();
 
         let started = host
-            .open_session(id, start, message, Arc::new(AtomicBool::new(true)))
+            .start(id, start, message, Arc::new(AtomicBool::new(true)))
             .await;
 
         assert_eq!(started, Err(STOPPED.to_owned()));
@@ -697,7 +665,7 @@ mod shared_host_and_result {
         let (start, message) = first();
 
         let started = host
-            .open_session(id, start, message, Arc::new(AtomicBool::new(false)))
+            .start(id, start, message, Arc::new(AtomicBool::new(false)))
             .await;
 
         assert_eq!(started.ok(), *kind.opened.lock().unwrap());
@@ -744,7 +712,34 @@ mod shared_host_and_result {
         let dir = tempfile::tempdir().unwrap();
         let (host, _) = live(dir.path(), Arc::new(Opens::default()));
 
-        assert_eq!(host.look_session(SessionId::random()).await, Look::Gone);
+        assert_eq!(host.look(SessionId::random()).await, Look::Gone);
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_again_has_the_transcript_it_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionId::random();
+        let kept = dir.path().join("sessions").join(session.to_string());
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("factory"), "director\nconversation\n").unwrap();
+        std::fs::write(kept.join("transcript"), "/t/kept.jsonl").unwrap();
+        let (host, _) = live(dir.path(), Arc::new(Opens::default()));
+
+        host.sessions.adopt().await;
+
+        assert_eq!(host.transcript(session).as_deref(), Some("/t/kept.jsonl"));
+        assert_eq!(host.transcript(SessionId::random()), None);
+    }
+
+    #[tokio::test]
+    async fn an_end_ends_the_sessions_of_its_own_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, id) = live(dir.path(), Arc::new(Opens::default()));
+
+        host.end(id).await;
+
+        assert_eq!(host.sessions.factory_ends(id), 1);
+        assert_eq!(host.sessions.factory_ends(WorkspaceId::random()), 0);
     }
 
     #[tokio::test]
