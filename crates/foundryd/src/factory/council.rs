@@ -3824,6 +3824,57 @@ mod tests {
         }
 
         #[test]
+        fn a_shadow_was_given_closed_what_was_closed_when_that_run_last_asked_for_it() {
+            let (_dir, ledger) = open_ledger();
+            let of_the_shadow = |id: &str| Step::CouncilFinding {
+                pr: PR,
+                kind: CouncilKind::Shadow,
+                id: id.to_owned(),
+                head: HEAD.to_owned(),
+                site: None,
+                text: "text".to_owned(),
+            };
+            let saved_as = |review: u32, open: &[&str], closed: &[&str]| Step::CouncilSaved {
+                pr: PR,
+                kind: CouncilKind::Shadow,
+                review,
+                head: HEAD.to_owned(),
+                base: BASE.to_owned(),
+                clean: false,
+                open: owned(open),
+                closed: owned(closed),
+                settled: Vec::new(),
+            };
+            let asked = |k: u32| Step::CouncilShadowAsked {
+                k,
+                workspace: "ws".to_owned(),
+                base: BASE.to_owned(),
+                given: Vec::new(),
+                machine: None,
+            };
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    of_the_shadow("c1"),
+                    of_the_shadow("c2"),
+                    of_the_shadow("c3"),
+                    saved_as(1, &["c2", "c3"], &["c1"]),
+                    asked(2),
+                    saved_as(3, &["c3"], &["c2"]),
+                    asked(4),
+                ],
+            );
+            write(&ledger, &attempt(2), &[saved_as(1, &[], &["c3"]), asked(2)]);
+            let history = ledger.council_history(REPO, ISSUE).unwrap();
+            let given = |n: u32, k: u32| closed_when_shadow_asked(&history, &attempt(n), PR, k);
+            assert_eq!(given(1, 2), ["c1"]);
+            assert_eq!(given(1, 4), ["c1", "c2"]);
+            assert_eq!(given(2, 2), ["c1", "c2", "c3"]);
+            assert!(given(1, 9).is_empty());
+        }
+
+        #[test]
         fn new_words_on_two_closed_ids_are_two_findings_written_once_each() {
             let (_dir, ledger) = open_ledger();
             write(
