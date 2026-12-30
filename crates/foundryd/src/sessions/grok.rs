@@ -46,7 +46,7 @@ const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
 const VENDOR: &str = "vendor";
-pub(super) const GITHUB_TOKENS: [&str; 2] = [
+const GITHUB_TOKENS: [&str; 2] = [
     crate::git_auth::GH_TOKEN_VAR,
     crate::workspaces::REVIEW_TOKEN_VAR,
 ];
@@ -124,7 +124,7 @@ pub fn env(home: &Path) -> Vec<(String, String)> {
     set
 }
 
-pub(super) fn inherited() -> Vec<String> {
+fn inherited() -> Vec<String> {
     std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .filter(|name| {
@@ -134,16 +134,24 @@ pub(super) fn inherited() -> Vec<String> {
         .collect()
 }
 
-pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
-    let inherited = inherited();
-    let of_a_seat = set.iter().any(|(set, _)| set == SEAT);
-    let removed: BTreeSet<&str> = codex::REMOVED
+pub(super) fn kept(from_a_seat: bool) -> BTreeSet<String> {
+    codex::REMOVED
         .into_iter()
-        .chain(GITHUB_TOKENS.into_iter().filter(|_| of_a_seat))
-        .chain(inherited.iter().map(String::as_str))
+        .chain(GITHUB_TOKENS.into_iter().filter(|_| from_a_seat))
+        .map(str::to_owned)
+        .chain(inherited())
+        .collect()
+}
+
+pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
+    let of_a_seat = set.iter().any(|(set, _)| set == SEAT);
+    let kept = kept(of_a_seat);
+    let removed: Vec<&str> = kept
+        .iter()
+        .map(String::as_str)
         .filter(|name| set.iter().all(|(set, _)| set != name))
         .collect();
-    claude::without(&Vec::from_iter(removed), argv)
+    claude::without(&removed, argv)
 }
 
 pub fn write_seat_hooks(home: &Path) -> Result<(), SessionError> {

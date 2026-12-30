@@ -2954,33 +2954,18 @@ pub(crate) fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
 }
 
 pub(crate) fn kept_from(provider: Provider) -> Vec<String> {
-    let names: Vec<&str> = match provider {
+    let names = match provider {
         Provider::Claude => [claude::KEY_VAR]
             .into_iter()
             .chain(claude::KEY_RIVALS)
             .chain(claude::AGENTS)
             .collect(),
         Provider::Codex => codex::REMOVED.to_vec(),
-        Provider::Antigravity => codex::REMOVED
-            .into_iter()
-            .chain(antigravity::KEPT)
-            .chain(grok::GITHUB_TOKENS)
-            .collect(),
-        Provider::Grok => codex::REMOVED
-            .into_iter()
-            .chain(grok::GITHUB_TOKENS)
-            .collect(),
+        Provider::Antigravity => antigravity::kept_from_a_seat(),
+        Provider::Grok => return grok::kept(true).into_iter().collect(),
         Provider::Unknown => Vec::new(),
     };
-    let inherited = match provider {
-        Provider::Grok => grok::inherited(),
-        _ => Vec::new(),
-    };
-    names
-        .into_iter()
-        .map(str::to_owned)
-        .chain(inherited)
-        .collect()
+    names.into_iter().map(str::to_owned).collect()
 }
 
 pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
@@ -3762,6 +3747,119 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
     Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+#[cfg(test)]
+mod names_an_update_drops {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn dropped_by(argv: &[String]) -> BTreeSet<String> {
+        assert_eq!(argv[0], "/usr/bin/env");
+        argv[1..]
+            .chunks(2)
+            .take_while(|pair| pair[0] == "-u")
+            .map(|pair| pair[1].clone())
+            .collect()
+    }
+
+    fn dropped_by_an_update(provider: Provider) -> BTreeSet<String> {
+        kept_from(provider).into_iter().collect()
+    }
+
+    fn cli() -> Vec<String> {
+        vec!["cli".into()]
+    }
+
+    #[test]
+    fn are_the_names_a_claude_session_drops_and_the_key_it_is_given() {
+        let launch = claude::Launch {
+            settings: "/session/settings.json".into(),
+            skips_permissions: false,
+            gateway: None,
+            account: None,
+            provider_key: Some("a-key".into()),
+            lessons: None,
+            stage: None,
+            conversation: None,
+            effort: None,
+        };
+        let build = FactoryLaunch {
+            provider: Provider::Claude,
+            id: SessionId::random(),
+            mark: factory::Mark {
+                owner: factory::MarkOwner::Director,
+                kind: None,
+            },
+            effort: "high".into(),
+            env: Vec::new(),
+            generation: 0,
+            first_body: None,
+            comment: None,
+            args: factory::FactoryArgs::Local,
+            hub: None,
+            run: None,
+            suite_elsewhere: false,
+        };
+        let (argv, env) = launch.command(&cli(), "opus", Some(&build));
+        let mut names = dropped_by(&argv);
+        names.extend(env.into_iter().map(|(name, _)| name));
+        assert_eq!(names, dropped_by_an_update(Provider::Claude));
+    }
+
+    #[test]
+    fn are_the_names_a_codex_session_drops() {
+        let launch = codex::Launch {
+            id: SessionId::random(),
+            model: "gpt".into(),
+            conversation: None,
+            first: None,
+            account: codex::Account {
+                account: SessionAccount {
+                    identity: foundry_proto::factory::IdentityKey::new("org", "a@example.com"),
+                    directory: "/accounts/a".into(),
+                },
+                key: None,
+            },
+            start_in: None,
+        };
+        assert_eq!(
+            dropped_by(&launch.argv(&cli())),
+            dropped_by_an_update(Provider::Codex)
+        );
+    }
+
+    #[test]
+    fn are_the_names_an_antigravity_seat_drops_and_hold_every_one_a_session_does() {
+        let update = dropped_by_an_update(Provider::Antigravity);
+        let seat = antigravity::Seat {
+            folder: "/session".into(),
+            messages: "/session/messages".into(),
+            worktree: "/worktree".into(),
+            model: "gemini".into(),
+            first: None,
+            ssh: false,
+        };
+        assert_eq!(dropped_by(&seat.argv(&cli())), update);
+        let session = antigravity::Launch {
+            folder: "/session".into(),
+            model: None,
+            conversation: None,
+            first: None,
+            ssh: false,
+        };
+        assert!(dropped_by(&session.argv(&cli())).is_subset(&update));
+    }
+
+    #[test]
+    fn are_the_names_a_grok_seat_drops_and_hold_every_one_a_session_does() {
+        let mut update = dropped_by_an_update(Provider::Grok);
+        assert!(dropped_by(&grok::wrapped(cli(), &[])).is_subset(&update));
+        let set = [(grok::SEAT.to_owned(), "seat".to_owned())];
+        update.remove(grok::SEAT);
+        assert_eq!(dropped_by(&grok::wrapped(cli(), &set)), update);
+    }
 }
 
 #[cfg(test)]
