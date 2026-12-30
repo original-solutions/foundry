@@ -917,7 +917,12 @@ impl Gate<'_, '_> {
             if let Some(step) = self.waits_to_hear(fleet_machine(target)?)? {
                 return Ok(step);
             }
-            let issue_body = self.attempt_issue_body()?;
+            let comments = ctx.instructor_comments(self.issue)?;
+            let issue_body = if comments.comments.is_empty() {
+                self.attempt_issue_body()?
+            } else {
+                ctx.tracker()?.issue(ctx.repo(), self.issue)?.body
+            };
             if !self.has_the_criteria(&issue_body, &req.criteria)? {
                 return self.session_lost(req, CRITERIA_CHANGED);
             }
@@ -929,7 +934,13 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH, &req.criteria, &issue_body, runs),
+                messages::gate_session_first(
+                    BODY_PATH,
+                    &req.criteria,
+                    &issue_body,
+                    &comments,
+                    runs,
+                ),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
