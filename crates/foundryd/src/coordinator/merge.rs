@@ -146,12 +146,12 @@ pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
         let Some(factory) = factory_of(&project.id).filter(|factory| factory.enabled()) else {
             continue;
         };
-        let mut listed: Vec<&String> = Vec::new();
+        let mut listed: Vec<String> = Vec::new();
         for login in &factory.logins {
-            if listed.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+            if crate::secrets::lists_login(&listed, login) {
                 continue;
             }
-            listed.push(login);
+            listed.push(login.clone());
             match counted
                 .iter_mut()
                 .find(|(seen, _)| seen.eq_ignore_ascii_case(login))
@@ -456,10 +456,24 @@ pub(super) fn with_copy_among(
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
         for side in [held, &copy] {
+            restore_machines(&mut merged, side);
             restore_dropped(&mut merged, side, speak);
         }
     }
     (merged, refused)
+}
+
+fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.machines.is_empty()
+        {
+            kept.machines.clone_from(&factory.machines);
+        }
+    }
 }
 
 fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u16) {
@@ -469,13 +483,7 @@ fn restore_dropped(merged: &mut SharedSettings, side: &SharedSettings, speak: u1
         let Some(kept) = merged.project_factory.get_mut(project) else {
             continue;
         };
-        if !same_change {
-            continue;
-        }
-        if kept.machines.is_empty() {
-            kept.machines.clone_from(&factory.machines);
-        }
-        if speak < PROJECT_MODEL_SINCE {
+        if !same_change || speak < PROJECT_MODEL_SINCE {
             continue;
         }
         if kept.model.is_empty() {

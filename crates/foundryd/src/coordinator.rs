@@ -10842,6 +10842,8 @@ mod tests {
                     fields: Vec::new(),
                     keeps: KeptFactory {
                         machines: forwarded,
+                        model: forwarded,
+                        effort: forwarded,
                         ..KeptFactory::default()
                     },
                 };
@@ -11027,6 +11029,8 @@ mod tests {
                 fields: Vec::new(),
                 keeps: KeptFactory {
                     machines: true,
+                    model: true,
+                    effort: true,
                     ..KeptFactory::default()
                 },
             };
@@ -12556,6 +12560,8 @@ mod tests {
             let both = KeptFactory {
                 machines: true,
                 director: true,
+                model: true,
+                effort: true,
                 ..KeptFactory::default()
             };
             assert_eq!(edits, [keeping(both, paused(now.clone()))]);

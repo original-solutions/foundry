@@ -844,10 +844,7 @@ fn defaults_refusal(
         } else if followed.on && followed.logins.is_empty() {
             Some("would have its factory on with no login".to_owned())
         } else if !followed.director.is_empty()
-            && followed
-                .logins
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(&followed.director))
+            && crate::secrets::lists_login(&followed.logins, &followed.director)
         {
             Some(format!(
                 "would have its Director login {} as a factory login",
