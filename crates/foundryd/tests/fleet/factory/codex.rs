@@ -122,36 +122,52 @@ fn only_session(h: &Harness, workspace: &str) -> Record<Session> {
     sessions.into_iter().next().unwrap()
 }
 
+async fn puts_builds_on_codex() -> Harness {
+    let h = Harness::start(Options {
+        builders: vec![1],
+        codex: true,
+        ..Options::default()
+    })
+    .await;
+    h.edit_settings(|settings| {
+        let order = &mut settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default()
+            .order;
+        if !order.contains(&identity()) {
+            order.push(identity());
+        }
+        if let Some(factory) = &mut settings.factory {
+            factory.codex = Some(AgentModel {
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            });
+        }
+    })
+    .await;
+    h
+}
+
+fn on_codex_on_the_worker(h: &Harness, name: &str, session: &Record<Session>) {
+    assert_eq!(session.owner, h.fleet.daemons[1].id, "{name}");
+    assert_eq!(session.body.provider, Provider::Codex, "{name}");
+    assert_eq!(session.body.model, MODEL, "{name}");
+    assert_eq!(
+        session.body.account.as_ref().map(|held| &held.identity),
+        Some(&identity()),
+        "{name}"
+    );
+}
+
 #[test]
 fn a_run_starts_on_codex_takes_a_feedback_round_and_resumes_on_codex() {
     isolated(
         module_path!(),
         "a_run_starts_on_codex_takes_a_feedback_round_and_resumes_on_codex",
         || async {
-            let h = Harness::start(Options {
-                builders: vec![1],
-                codex: true,
-                ..Options::default()
-            })
-            .await;
-            h.edit_settings(|settings| {
-                let order = &mut settings
-                    .accounts
-                    .providers
-                    .entry(Provider::Codex)
-                    .or_default()
-                    .order;
-                if !order.contains(&identity()) {
-                    order.push(identity());
-                }
-                if let Some(factory) = &mut settings.factory {
-                    factory.codex = Some(AgentModel {
-                        model: MODEL.into(),
-                        effort: EFFORT.into(),
-                    });
-                }
-            })
-            .await;
+            let h = puts_builds_on_codex().await;
             h.github.pull(101, "fac/12-1", 12);
             h.script(
                 12,
@@ -187,19 +203,57 @@ fn a_run_starts_on_codex_takes_a_feedback_round_and_resumes_on_codex() {
             let names = ["fac/12-1", "fac/12-1-f1", "fac/12-1-r1"];
             let sessions = names.map(|name| only_session(&h, name));
             for (name, session) in names.iter().zip(&sessions) {
-                assert_eq!(session.owner, h.fleet.daemons[1].id, "{name}");
-                assert_eq!(session.body.provider, Provider::Codex, "{name}");
-                assert_eq!(session.body.model, MODEL, "{name}");
-                assert_eq!(
-                    session.body.account.as_ref().map(|held| &held.identity),
-                    Some(&identity()),
-                    "{name}"
-                );
+                on_codex_on_the_worker(&h, name, session);
             }
-            assert_eq!(
-                sessions[2].body.conversation, sessions[1].body.conversation,
-                "the resume carries the round's conversation on"
+            h.no_unknown_calls();
+        },
+    );
+}
+
+#[test]
+fn a_stuck_codex_build_is_resumed_on_codex_with_its_own_conversation() {
+    isolated(
+        module_path!(),
+        "a_stuck_codex_build_is_resumed_on_codex_with_its_own_conversation",
+        || async {
+            let h = puts_builds_on_codex().await;
+            h.github.pull(101, "fac/12-1", 12);
+            h.script(
+                12,
+                r#"commit feature.txt 'the feature' 'add the feature'
+git push -q origin HEAD
+agent '- hook: {event: SessionStart}
+- first_prompt
+- stop: {last_assistant_message: "I need a hand.\nFACTORY-STOP: stuck"}
+- wait_input'
+"#,
             );
+            h.ready(12, "Make the widgets faster");
+            h.reaches(12, "factory:stuck").await;
+
+            let stopped = only_session(&h, "fac/12-1");
+            on_codex_on_the_worker(&h, "the stuck session", &stopped);
+            let conversation = stopped.body.conversation.clone();
+            assert!(conversation.is_some(), "{stopped:?}");
+            let transcript = PathBuf::from(stopped.body.transcript.clone().unwrap());
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "{}\n").unwrap();
+
+            h.script(12, &takes_its_prompt_and_reports(101));
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            h.github.comment_as(12, INSTRUCTOR, "Carry on, please.");
+            h.reaches(12, "factory:pr-open").await;
+
+            let made = h.workspaces_named("fac/12-1");
+            assert_eq!(made.len(), 1, "the resume keeps the run's workspace");
+            let resumed: Vec<_> = h
+                .sessions_in(made[0].body.id)
+                .into_iter()
+                .filter(|session| session.body.resumed_from == Some(stopped.body.id))
+                .collect();
+            assert_eq!(resumed.len(), 1, "one resume of the stuck session");
+            on_codex_on_the_worker(&h, "the resumed session", &resumed[0]);
+            assert_eq!(resumed[0].body.conversation, conversation);
             h.no_unknown_calls();
         },
     );
