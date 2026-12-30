@@ -159,13 +159,13 @@ While `host:<project>` is on, an edit of `factory:<project>` that leaves its `on
 
 ### Settings → Projects
 
-The project's table row:
+The project's own page, opened from the list ([P3-settings.md](P3-settings.md), Projects):
 
-- **Factory**: one switch, "On" or "Off". Its label stays "Factory for <project>". Its help reads "Build this project's labelled issues. Off stops new claims. Runs already going carry on." It reads and writes as "The shape" says.
+- **Factory**: one setting, "Enabled" or "Disabled", with the label "Factory for <project>" ([P3-settings.md](P3-settings.md), Projects). It reads and writes as "The shape" says.
 - **Claims**: the column, its help and its "Paused"/"Claiming" switch go.
 - The review bar lists a change of the Factory switch once, as "{name} factory", and never as "{name} pause claims".
 
-The Vims block, shown when the row is opened:
+The Vims block, on the same page:
 
 - The "Host" readout row, its help and its text "Both switches are on, so the project is idle until one is turned off. Turn one off." go.
 - The "Vims" row becomes **Overflow to Vims**: a switch that reads "On" or "Off", labelled "Overflow to Vims for <project>". Its help reads "When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on." It reads and writes as "The shape" says. The review bar lists its change as "{name} overflow to vims".

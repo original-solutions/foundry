@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
-    AgentModel, FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory,
-    ProjectHost, ProjectQueue, Provider,
+    AgentModel, FactorySettings, Follows, HostKind, HostSettings, IdentityKey, Priority,
+    ProjectFactory, ProjectHost, ProjectQueue, Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -35,12 +35,24 @@ pub struct SharedSettings {
     #[serde(default, skip_serializing_if = "Stamp::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
     pub pool_stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub defaults_stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub defaults_origin: Stamp,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
         ts(optional, as = "Option<BTreeMap<ProjectId, ProjectFactory>>")
     )]
     pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
+    )]
+    pub own_stamps: BTreeMap<ProjectId, Stamp>,
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -1193,7 +1205,10 @@ impl SharedSettings {
             Family::Factory => {
                 self.factory = None;
                 self.pool_stamp = Stamp::NONE;
+                self.defaults_stamp = Stamp::NONE;
+                self.defaults_origin = Stamp::NONE;
                 self.project_factory.clear();
+                self.own_stamps.clear();
             }
             Family::Host => {
                 self.host.clear();
@@ -1755,6 +1770,12 @@ pub struct KeptFactory {
     pub priority: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub logins: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub model: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub effort: bool,
+    #[serde(default, skip_serializing_if = "Follows::is_none")]
+    pub follows: Follows,
 }
 
 impl KeptFactory {
@@ -3152,7 +3173,10 @@ pub(crate) mod tests {
             numbered: [(EditId::random(), Stamp { seq: 42, by: mac })].into(),
             factory: None,
             pool_stamp: Stamp::NONE,
+            defaults_stamp: Stamp::NONE,
+            defaults_origin: Stamp::NONE,
             project_factory: BTreeMap::new(),
+            own_stamps: BTreeMap::new(),
             factory_seen: Box::default(),
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),
@@ -3709,6 +3733,7 @@ pub(crate) mod tests {
 
     pub(crate) fn factory_settings() -> FactorySettings {
         FactorySettings {
+            project_defaults: None,
             codex: None,
             paused: true,
             poll_seconds: 15,
@@ -3778,6 +3803,7 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             FactorySettings {
+                project_defaults: None,
                 codex: None,
                 paused: false,
                 poll_seconds: 30,
@@ -9387,6 +9413,44 @@ pub(crate) mod tests {
         }
     }
 
+    mod project_defaults_stamps {
+        use super::*;
+
+        #[test]
+        fn the_stamps_of_the_defaults_and_of_a_projects_own_settings_cross_the_wire() {
+            let mut settings = settings();
+            let (project, by) = (settings.projects[0].id, settings.machines[0].id);
+            settings.defaults_stamp = Stamp { seq: 50, by };
+            settings.defaults_origin = Stamp { seq: 49, by };
+            settings.own_stamps.insert(project, Stamp { seq: 48, by });
+            let json = serde_json::to_value(&settings).unwrap();
+            let at = |seq: u64| serde_json::to_value(Stamp { seq, by }).unwrap();
+            assert_eq!(json["defaults_stamp"], at(50));
+            assert_eq!(json["defaults_origin"], at(49));
+            assert_eq!(
+                json["own_stamps"],
+                serde_json::json!({ project.to_string(): at(48) })
+            );
+            assert_eq!(
+                serde_json::from_value::<SharedSettings>(json).unwrap(),
+                settings
+            );
+        }
+
+        #[test]
+        fn settings_without_them_read_as_none_and_write_no_key() {
+            let settings = settings();
+            let json = serde_json::to_value(&settings).unwrap();
+            for key in ["defaults_stamp", "defaults_origin", "own_stamps"] {
+                assert!(json.get(key).is_none(), "{key}: {json}");
+            }
+            assert_eq!(
+                serde_json::from_value::<SharedSettings>(json).unwrap(),
+                settings
+            );
+        }
+    }
+
     mod set_machine_protocol {
         use super::*;
         use crate::messages::{HOST_SESSIONS_SINCE, PROTOCOL, PeerMessage, RELAY_TURNS_SINCE};
@@ -10205,6 +10269,20 @@ pub(crate) mod tests {
         for (keeps, said) in [
             (
                 KeptFactory {
+                    model: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"model": true}),
+            ),
+            (
+                KeptFactory {
+                    effort: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"effort": true}),
+            ),
+            (
+                KeptFactory {
                     machines: true,
                     ..KeptFactory::default()
                 },
@@ -10230,6 +10308,17 @@ pub(crate) mod tests {
                     ..KeptFactory::default()
                 },
                 serde_json::json!({"logins": true}),
+            ),
+            (
+                KeptFactory {
+                    follows: Follows {
+                        login: true,
+                        on: false,
+                        priority: true,
+                    },
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"follows": {"login": true, "on": false, "priority": true}}),
             ),
         ] {
             let edit = saves(keeps);

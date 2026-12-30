@@ -319,6 +319,7 @@ fn build_heavy_fleet(
             })
             .collect(),
         factory: Some(FactorySettings {
+            project_defaults: None,
             codex: None,
             paused: false,
             poll_seconds: 30,
@@ -336,6 +337,7 @@ fn build_heavy_fleet(
             settings.project_factory.insert(
                 *pid,
                 ProjectFactory {
+                    follows: Default::default(),
                     on: true,
                     logins: vec!["bot0".to_owned()],
                     paused: false,
@@ -346,6 +348,8 @@ fn build_heavy_fleet(
                     legacy_login: false,
                     merge_queue: MergeQueue::Off,
                     release_manager: true,
+                    model: String::new(),
+                    effort: String::new(),
                 },
             );
         }
@@ -1323,6 +1327,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             repo: remote.to_str().unwrap().to_owned(),
         }],
         factory: Some(FactorySettings {
+            project_defaults: None,
             codex: None,
             paused: false,
             poll_seconds: 30,
@@ -1338,6 +1343,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
     settings.project_factory.insert(
         pid,
         ProjectFactory {
+            follows: Default::default(),
             on: true,
             logins: vec!["bot0".to_owned()],
             paused: false,
@@ -1348,6 +1354,8 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            model: String::new(),
+            effort: String::new(),
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

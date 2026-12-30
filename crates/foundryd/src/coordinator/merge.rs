@@ -1,10 +1,14 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{PoolMode, ProjectFactory, ProjectQueue, Provider};
+use foundry_proto::factory::{
+    FactorySettings, Follows, PoolMode, Priority, ProjectDefaults, ProjectFactory, ProjectQueue,
+    Provider,
+};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -12,6 +16,9 @@ use foundry_proto::settings::{
     StampKey,
 };
 use serde::Serialize;
+
+use crate::factory::UnmetToBeOn;
+use crate::secrets::same_logins;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -69,6 +76,26 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         next.seen_mut(Family::Queue).insert(me, seq);
     }
     forget_dismissed(held, &mut next, edit, me, seq);
+    let at = Stamp { seq, by: me };
+    if defaults_of(&next).is_some() && defaults_of(&next) != defaults_of(held) {
+        next.defaults_stamp = at;
+    }
+    if defaults_of(&next).is_some() && defaults_of(held).is_none() {
+        next.defaults_origin = at;
+    }
+    let followed = follow_equal(held, &mut next, at)
+        | follow_new(held, &mut next, edit, at)
+        | normalize(&mut next, at);
+    if followed {
+        *next.seen_mut(Family::Factory) = family_seen(held, Family::Factory);
+        next.seen_mut(Family::Factory).insert(me, seq);
+    }
+    for (project, factory) in &next.project_factory {
+        let was = held.project_factory.get(project);
+        if own(factory) != was.map(own).unwrap_or_default() {
+            next.own_stamps.insert(*project, at);
+        }
+    }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family().filter(|_| !queue_alone) {
         *next.seen_mut(family) = family_seen(held, family);
@@ -76,6 +103,272 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+fn own(factory: &ProjectFactory) -> (&str, &str, Follows) {
+    (&factory.model, &factory.effort, factory.follows)
+}
+
+fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactory {
+    let (theirs, unchanged) = (factory.follows, still_followed(newer, &factory));
+    let kept = ProjectFactory {
+        model: newer.model.clone(),
+        effort: newer.effort.clone(),
+        follows: Follows {
+            login: unchanged.login || (newer.follows.login && theirs.login),
+            on: unchanged.on || (newer.follows.on && theirs.on),
+            priority: unchanged.priority || (newer.follows.priority && theirs.priority),
+        },
+        priority: match theirs.priority && !newer.follows.priority {
+            true => newer.priority,
+            false => factory.priority,
+        },
+        ..factory
+    };
+    let mut switched = kept.clone();
+    if theirs.on && !newer.follows.on {
+        (switched.on, switched.paused) = (newer.on, newer.paused);
+    }
+    let mut chosen = switched.clone();
+    if theirs.login && (!newer.follows.login || kept.logins.is_empty()) {
+        chosen.logins.clone_from(&newer.logins);
+    }
+    [chosen, switched]
+        .into_iter()
+        .find(|factory| can_hold(factory, None, true))
+        .unwrap_or(kept)
+}
+
+fn with_lost_flags(
+    kept: ProjectFactory,
+    other: &ProjectFactory,
+    chosen: &ProjectDefaults,
+) -> ProjectFactory {
+    let flagged = ProjectFactory {
+        follows: other.follows,
+        ..kept.clone()
+    };
+    let lost = still_followed(&flagged, &flagged.clone().followed(chosen));
+    ProjectFactory {
+        follows: Follows {
+            login: kept.follows.login || lost.login,
+            on: kept.follows.on || lost.on,
+            priority: kept.follows.priority || lost.priority,
+        },
+        ..kept
+    }
+}
+
+fn can_hold(factory: &ProjectFactory, repo: Option<&str>, was_on: bool) -> bool {
+    let known = repo.unwrap_or_default();
+    let unmet = UnmetToBeOn::to_be_on(known, &factory.logins, was_on || repo.is_none());
+    !(factory.on && (unmet.repo || unmet.login))
+        && !crate::secrets::lists_login(&factory.logins, &factory.director)
+}
+
+fn take_defaults(
+    repo: Option<&str>,
+    factory: &ProjectFactory,
+    defaults: &ProjectDefaults,
+) -> ProjectFactory {
+    let sound = |now: &ProjectFactory| can_hold(now, repo, factory.on);
+    [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .map(|(login, on)| {
+            let follows = Follows {
+                login: factory.follows.login && login,
+                on: factory.follows.on && on,
+                ..factory.follows
+            };
+            ProjectFactory {
+                follows,
+                ..factory.clone()
+            }
+            .followed(defaults)
+        })
+        .find(sound)
+        .unwrap_or_else(|| factory.clone().followed(defaults))
+}
+
+pub(crate) fn defaults_of(settings: &SharedSettings) -> Option<&ProjectDefaults> {
+    settings
+        .factory
+        .as_ref()
+        .and_then(|factory| factory.project_defaults.as_ref())
+}
+
+fn put_factory(next: &mut SharedSettings, project: ProjectId, factory: ProjectFactory, at: Stamp) {
+    put(
+        next,
+        &StampKey::Setting(SettingKey::ProjectFactory(project)),
+        Some(Value::Setting(SettingValue::ProjectFactory(factory))),
+        at,
+    );
+}
+
+pub(crate) fn normalize(next: &mut SharedSettings, at: Stamp) -> bool {
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    let changed: Vec<(ProjectId, ProjectFactory)> = next
+        .project_factory
+        .iter()
+        .filter(|(_, factory)| factory.follows.any())
+        .filter_map(|(project, factory)| {
+            let repo = next.project(*project).map(|project| project.repo.as_str());
+            let followed = take_defaults(repo, factory, &defaults);
+            (followed != *factory).then_some((*project, followed))
+        })
+        .collect();
+    let any = !changed.is_empty();
+    for (project, factory) in changed {
+        let was = next.project_factory.get(&project).map(|was| was.follows);
+        if was != Some(factory.follows) {
+            next.own_stamps.insert(project, at);
+        }
+        put_factory(next, project, factory, at);
+    }
+    any
+}
+
+pub(crate) fn normalized(held: &SharedSettings, me: MachineId) -> Option<SharedSettings> {
+    let seq = held.seq.saturating_add(1);
+    let mut next = held.clone();
+    if !normalize(&mut next, Stamp { seq, by: me }) {
+        return None;
+    }
+    next.seen_mut(Family::Factory).insert(me, seq);
+    next.seen.insert(me, seq);
+    next.seq = seq;
+    Some(next)
+}
+
+pub(crate) fn seeded(held: &SharedSettings, me: MachineId) -> SharedSettings {
+    let settings = FactorySettings {
+        project_defaults: Some(seeded_defaults(held)),
+        ..held.factory.clone().unwrap_or_default()
+    };
+    let mut next = numbered(held, &Edit::SetFactory { settings }, me);
+    let key = StampKey::Setting(SettingKey::Factory);
+    match held.stamps.get(&key) {
+        Some(at) => next.stamps.insert(key, *at),
+        None => next.stamps.remove(&key),
+    };
+    next.pool_stamp = held.pool_stamp;
+    next.defaults_stamp = held.defaults_stamp;
+    next
+}
+
+pub(crate) fn seeded_defaults(held: &SharedSettings) -> ProjectDefaults {
+    let factory_of = |project: &ProjectId| held.project_factory.get(project);
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for project in &held.projects {
+        let Some(factory) = factory_of(&project.id).filter(|factory| factory.enabled()) else {
+            continue;
+        };
+        let mut listed: Vec<String> = Vec::new();
+        for login in &factory.logins {
+            if crate::secrets::lists_login(&listed, login) {
+                continue;
+            }
+            listed.push(login.clone());
+            match counted
+                .iter_mut()
+                .find(|(seen, _)| seen.eq_ignore_ascii_case(login))
+            {
+                Some((_, count)) => *count += 1,
+                None => counted.push((login.clone(), 1)),
+            }
+        }
+    }
+    let most = counted.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    let login = counted
+        .into_iter()
+        .find(|(_, count)| *count == most)
+        .map(|(login, _)| login)
+        .unwrap_or_default();
+    let enabled = held
+        .projects
+        .iter()
+        .filter(|project| factory_of(&project.id).is_some_and(ProjectFactory::enabled))
+        .count();
+    ProjectDefaults {
+        login,
+        on: enabled > 0 && enabled * 2 >= held.projects.len(),
+        priority: Priority::Normal,
+    }
+}
+
+pub(super) fn still_followed(stored: &ProjectFactory, now: &ProjectFactory) -> Follows {
+    Follows {
+        login: stored.follows.login && same_logins(&now.logins, &stored.logins),
+        on: stored.follows.on && now.enabled() == stored.enabled(),
+        priority: stored.follows.priority && now.priority == stored.priority,
+    }
+}
+
+pub(crate) fn follows_next(
+    was: Option<&ProjectDefaults>,
+    defaults: &ProjectDefaults,
+    factory: &ProjectFactory,
+) -> Follows {
+    let login_changed = was.is_none_or(|was| !was.login.eq_ignore_ascii_case(&defaults.login));
+    let on_changed = was.is_none_or(|was| was.on != defaults.on);
+    let priority_changed = was.is_none_or(|was| was.priority != defaults.priority);
+    let takes_login = match factory.logins.as_slice() {
+        [] => defaults.login.is_empty() || !factory.director.eq_ignore_ascii_case(&defaults.login),
+        [login] => login.eq_ignore_ascii_case(&defaults.login),
+        _ => false,
+    };
+    let held = was.map_or_else(Follows::default, |_| factory.follows);
+    Follows {
+        login: held.login || (login_changed && takes_login),
+        on: held.on || (on_changed && factory.enabled() == defaults.on),
+        priority: held.priority || (priority_changed && factory.priority == defaults.priority),
+    }
+}
+
+fn follow_equal(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) -> bool {
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    if defaults_of(held) == Some(&defaults) {
+        return false;
+    }
+    let mut any = false;
+    for project in next.projects.clone() {
+        let factory = next
+            .project_factory
+            .get(&project.id)
+            .cloned()
+            .unwrap_or_default();
+        let follows = follows_next(defaults_of(held), &defaults, &factory);
+        if follows == factory.follows {
+            continue;
+        }
+        any = true;
+        put_factory(next, project.id, ProjectFactory { follows, ..factory }, at);
+    }
+    any
+}
+
+fn follow_new(held: &SharedSettings, next: &mut SharedSettings, edit: &Edit, at: Stamp) -> bool {
+    let Edit::SetProject { project } = edit else {
+        return false;
+    };
+    if held.project(project.id).is_some() || next.project_factory.contains_key(&project.id) {
+        return false;
+    }
+    let Some(defaults) = defaults_of(next).cloned() else {
+        return false;
+    };
+    let fresh = ProjectFactory {
+        follows: Follows::ALL,
+        ..ProjectFactory::default()
+    };
+    let factory = take_defaults(Some(&project.repo), &fresh, &defaults);
+    put_factory(next, project.id, factory, at);
+    true
 }
 
 fn forget_dismissed(
@@ -234,6 +527,7 @@ pub(super) fn with_copy_among(
             speaks,
             DIRECTOR_SETTINGS_SINCE,
             false,
+            false,
             |theirs, ours| theirs.director.clone_from(&ours.director),
         ));
     }
@@ -248,8 +542,47 @@ pub(super) fn with_copy_among(
             speaks,
             ALLOWED_MACHINES_SINCE,
             none_held,
+            false,
             |theirs, ours| theirs.machines.clone_from(&ours.machines),
         ));
+    }
+    if speak < PROJECT_MODEL_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.model.is_empty() && factory.effort.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            PROJECT_MODEL_SINCE,
+            none_held,
+            false,
+            |theirs, ours| {
+                theirs.model.clone_from(&ours.model);
+                theirs.effort.clone_from(&ours.effort);
+            },
+        ));
+    }
+    if speak < PROJECT_DEFAULTS_SINCE {
+        let none_held = defaults_of(held).is_none()
+            && held
+                .project_factory
+                .values()
+                .all(|factory| !factory.follows.any());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            PROJECT_DEFAULTS_SINCE,
+            none_held,
+            true,
+            |theirs, ours| theirs.follows = ours.follows,
+        ));
+        copy.own_stamps.clone_from(&held.own_stamps);
+        copy.defaults_stamp = held.defaults_stamp;
+        copy.defaults_origin = held.defaults_origin;
+        unfollow_what_was_changed(held, &mut copy);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -263,8 +596,9 @@ pub(super) fn with_copy_among(
     keep_keys(held, &mut copy);
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
-        restore_machines(&mut merged, held);
-        restore_machines(&mut merged, &copy);
+        for side in [held, &copy] {
+            restore_machines(&mut merged, side);
+        }
     }
     (merged, refused)
 }
@@ -298,6 +632,23 @@ fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
     });
 }
 
+type OverwrittenSide<'a> = (&'a mut Option<SettingValue>, Option<&'a SettingValue>);
+
+fn overwritten_sides<'a>(
+    held: &'a SharedSettings,
+    key: &SettingKey,
+    theirs: &'a mut Overwritten,
+) -> [OverwrittenSide<'a>; 2] {
+    let ours = held
+        .overwritten
+        .get(key)
+        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+    [
+        (&mut theirs.kept, ours.and_then(|ours| ours.kept.as_ref())),
+        (&mut theirs.lost, ours.and_then(|ours| ours.lost.as_ref())),
+    ]
+}
+
 fn keep_in_schedules(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -316,16 +667,9 @@ fn keep_in_schedules(
             limit_stamp: Stamp::NONE,
             ..schedule.clone()
         });
-        let ours = held
-            .overwritten
-            .get(key)
-            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        for (theirs, ours) in [
-            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-        ] {
+        for (theirs, ours) in overwritten_sides(held, key, theirs) {
             let ours = match ours {
-                Some(Some(SettingValue::Schedule(ours))) => Some(ours),
+                Some(SettingValue::Schedule(ours)) => Some(ours),
                 _ => guess.as_ref(),
             };
             if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
@@ -381,28 +725,51 @@ pub(super) fn known(settings: &SharedSettings, provider: Provider, entry: &Retur
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
-    let pool = pool_of(held);
-    if let (Some(theirs), Some(pool)) = (copy.factory.as_mut(), pool) {
-        theirs.pool = pool;
-    }
     copy.pool_stamp = held.pool_stamp;
+    keep_in_fleet(held, copy, |theirs, ours| theirs.pool = ours.pool);
+}
+
+fn keep_in_fleet(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    keep: impl Fn(&mut FactorySettings, &FactorySettings),
+) {
+    let Some(live) = held.factory.as_ref() else {
+        return;
+    };
+    if let Some(theirs) = copy.factory.as_mut() {
+        keep(theirs, live);
+    }
     let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
         return;
     };
-    let ours = held
-        .overwritten
-        .get(&SettingKey::Factory)
-        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-    for (theirs, ours) in [
-        (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-        (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-    ] {
-        let pool = match ours {
-            Some(Some(SettingValue::Factory(ours))) => Some(ours.pool),
-            _ => pool,
+    for (theirs, ours) in overwritten_sides(held, &SettingKey::Factory, theirs) {
+        let ours = match ours {
+            Some(SettingValue::Factory(ours)) => ours,
+            _ => live,
         };
-        if let (Some(SettingValue::Factory(theirs)), Some(pool)) = (theirs, pool) {
-            theirs.pool = pool;
+        if let Some(SettingValue::Factory(theirs)) = theirs {
+            keep(theirs, ours);
+        }
+    }
+}
+
+fn unfollow_what_was_changed(held: &SharedSettings, copy: &mut SharedSettings) {
+    let seen = family_seen(copy, Family::Factory);
+    for (project, theirs) in &mut copy.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let was = stamp(held, &key);
+        let at = copy.stamps.get(&key).copied().unwrap_or(Stamp::NONE);
+        let Some(ours) = held.project_factory.get(project) else {
+            continue;
+        };
+        if at <= was || !covers(&seen, was) {
+            continue;
+        }
+        let follows = still_followed(ours, theirs);
+        if follows != theirs.follows {
+            theirs.follows = follows;
+            copy.own_stamps.insert(*project, at);
         }
     }
 }
@@ -413,14 +780,10 @@ fn keep_in_factories(
     speaks: &BTreeMap<MachineId, u16>,
     since: u16,
     unheard_is_older: bool,
+    fleet_defaults: bool,
     keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
-    let held_at = |project: &ProjectId| {
-        stamp(
-            held,
-            &StampKey::Setting(SettingKey::ProjectFactory(*project)),
-        )
-    };
+    let held_at = |key: SettingKey| stamp(held, &StampKey::Setting(key));
     let held_seen = family_seen(held, Family::Factory);
     let field_known = |by: &MachineId, seq: u64| {
         speaks
@@ -430,8 +793,10 @@ fn keep_in_factories(
     };
     let copy_seen = family_seen(copy, Family::Factory);
     let covered = copy_seen.iter().all(|(by, seq)| field_known(by, *seq));
+    let taken =
+        |key: SettingKey, at: Stamp| at <= held_at(key) || (covered && field_known(&at.by, at.seq));
     let kept = |project: &ProjectId, at: Stamp| {
-        (at <= held_at(project) || (covered && field_known(&at.by, at.seq))).then(|| {
+        taken(SettingKey::ProjectFactory(*project), at).then(|| {
             held.project_factory
                 .get(project)
                 .cloned()
@@ -440,6 +805,15 @@ fn keep_in_factories(
     };
     let mut refused = BTreeSet::new();
     let stamps = copy.stamps.clone();
+    if fleet_defaults {
+        let at = stamp(copy, &StampKey::Setting(SettingKey::Factory));
+        if !taken(SettingKey::Factory, at) {
+            refused.insert(SettingKey::Factory);
+        }
+        keep_in_fleet(held, copy, |theirs, ours| {
+            theirs.project_defaults.clone_from(&ours.project_defaults);
+        });
+    }
     let at = |project: &ProjectId| {
         stamps
             .get(&StampKey::Setting(SettingKey::ProjectFactory(*project)))
@@ -458,26 +832,12 @@ fn keep_in_factories(
         let SettingKey::ProjectFactory(project) = key else {
             continue;
         };
-        let ours = held
-            .overwritten
-            .get(key)
-            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        let lost_stamp = theirs.lost_stamp;
-        for (theirs, ours, guess) in [
-            (
-                &mut theirs.kept,
-                ours.map(|ours| &ours.kept),
-                kept(project, at(project)),
-            ),
-            (
-                &mut theirs.lost,
-                ours.map(|ours| &ours.lost),
-                kept(project, lost_stamp),
-            ),
-        ] {
+        let stamps = [at(project), theirs.lost_stamp];
+        for ((theirs, ours), stamp) in overwritten_sides(held, key, theirs).into_iter().zip(stamps)
+        {
             let ours = match ours {
-                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.clone()),
-                _ => guess,
+                Some(SettingValue::ProjectFactory(ours)) => Some(ours.clone()),
+                _ => kept(project, stamp),
             };
             match (theirs, ours) {
                 (Some(SettingValue::ProjectFactory(theirs)), Some(ours)) => {
@@ -545,6 +905,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         SettingKey::Factory => {
             copy.factory.clone_from(&held.factory);
             copy.pool_stamp = held.pool_stamp;
+            copy.defaults_stamp = held.defaults_stamp;
+            copy.defaults_origin = held.defaults_origin;
         }
         SettingKey::ProjectFactory(project) => match held.project_factory.get(project) {
             Some(ours) => {
@@ -699,6 +1061,16 @@ fn pooled(value: Option<Value>, pool: Option<PoolMode>) -> Option<Value> {
     }
 }
 
+fn defaulted(value: Option<Value>, defaults: Option<&ProjectDefaults>) -> Option<Value> {
+    match (value, defaults) {
+        (Some(Value::Setting(SettingValue::Factory(mut factory))), Some(defaults)) => {
+            factory.project_defaults = Some(defaults.clone());
+            Some(Value::Setting(SettingValue::Factory(factory)))
+        }
+        (value, _) => value,
+    }
+}
+
 fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     if other.limit_stamp > kept.limit_stamp {
         let earlier = kept.clone();
@@ -728,8 +1100,20 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         pool_of(first)
     };
     let (a, b) = (first, second);
+    let defaults_stamp = a.defaults_stamp.max(b.defaults_stamp);
+    let defaults = [a, b]
+        .into_iter()
+        .filter_map(|side| defaults_of(side).map(|defaults| (side, defaults)))
+        .max_by_key(|(side, defaults)| {
+            let text = serde_json::to_string(defaults).unwrap_or_default();
+            (side.defaults_stamp, text, side.defaults_origin)
+        });
+    let defaults_origin = defaults.map_or(Stamp::NONE, |(side, _)| side.defaults_origin);
+    let defaults = defaults.map(|(_, defaults)| defaults);
     let mut out = SharedSettings {
         pool_stamp,
+        defaults_stamp,
+        defaults_origin,
         ..SharedSettings::default()
     };
     let mut conflicts = Vec::new();
@@ -776,21 +1160,40 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let a_holds = match (ra, rb, sa.cmp(&sb)) {
             (true, false, _) => true,
             (false, true, _) => false,
-            (_, _, std::cmp::Ordering::Greater) => true,
-            (_, _, std::cmp::Ordering::Less) => false,
-            (_, _, std::cmp::Ordering::Equal) => va == vb || rank(&va) >= rank(&vb),
+            (_, _, Ordering::Greater) => true,
+            (_, _, Ordering::Less) => false,
+            (_, _, Ordering::Equal) => va == vb || rank(&va) >= rank(&vb),
         };
         let (held, lost, stamp, lost_stamp) = if a_holds {
             (va, vb, sa, sb)
         } else {
             (vb, va, sb, sa)
         };
-        let held = pooled(held, pool);
+        let held = defaulted(pooled(held, pool), defaults);
         let lost_pool_stamp = if a_holds { b.pool_stamp } else { a.pool_stamp };
         let mut lost = if lost_pool_stamp == lost_stamp {
             lost
         } else {
             pooled(lost, pool)
+        };
+        let held = match (key, held, &lost) {
+            (
+                StampKey::Setting(SettingKey::ProjectFactory(project)),
+                Some(Value::Setting(SettingValue::ProjectFactory(kept))),
+                Some(Value::Setting(SettingValue::ProjectFactory(other))),
+            ) => {
+                let (kept_at, other_at) = match a_holds {
+                    true => (a.own_stamps.get(project), b.own_stamps.get(project)),
+                    false => (b.own_stamps.get(project), a.own_stamps.get(project)),
+                };
+                let kept = match (other_at.cmp(&kept_at), defaults) {
+                    (Ordering::Greater, _) => with_own_of(other, kept),
+                    (Ordering::Equal, Some(chosen)) => with_lost_flags(kept, other, chosen),
+                    _ => kept,
+                };
+                Some(Value::Setting(SettingValue::ProjectFactory(kept)))
+            }
+            (_, held, _) => held,
         };
         let (seen_a, seen_b) = seen(key.setting());
         let (seen_held, seen_lost) = if a_holds {
@@ -798,6 +1201,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (seen_b, seen_a)
         };
+        let lost_defaults = if a_holds { b } else { a }.defaults_stamp;
+        if covers(seen_held, lost_defaults) {
+            lost = defaulted(lost, defaults);
+        }
         let (held, alike) = match (held, &mut lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
@@ -870,6 +1277,17 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             });
         }
     }
+    for (project, at) in a.own_stamps.iter().chain(&b.own_stamps) {
+        let held = out.own_stamps.entry(*project).or_insert(*at);
+        *held = (*held).max(*at);
+    }
+    if let Some(chosen) = defaults
+        && a.defaults_origin != b.defaults_origin
+    {
+        for factory in out.project_factory.values_mut() {
+            factory.follows = still_followed(factory, &factory.clone().followed(chosen));
+        }
+    }
     out.numbered = a.numbered.clone();
     for (id, stamp) in &b.numbered {
         keep_higher(&mut out.numbered, *id, *stamp);
@@ -934,7 +1352,10 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         numbered,
         factory,
         pool_stamp,
+        defaults_stamp,
+        defaults_origin,
         project_factory,
+        own_stamps,
         factory_seen: _,
         host,
         project_host,
@@ -972,7 +1393,10 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && numbered == &b.numbered
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
+        && defaults_stamp == &b.defaults_stamp
+        && defaults_origin == &b.defaults_origin
         && project_factory == &b.project_factory
+        && own_stamps == &b.own_stamps
         && host == &b.host
         && project_host == &b.project_host
         && schedules == &b.schedules
@@ -1123,7 +1547,10 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         numbered: _,
         factory,
         pool_stamp: _,
+        defaults_stamp: _,
+        defaults_origin: _,
         project_factory,
+        own_stamps: _,
         factory_seen: _,
         host,
         project_host,
@@ -1567,7 +1994,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 23] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 26] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -1612,6 +2039,11 @@ mod settings_comparison_tests {
         }),
         ("factory", |s| s.factory = Some(FactorySettings::default())),
         ("pool_stamp", |s| s.pool_stamp = stamped(1)),
+        ("defaults_stamp", |s| s.defaults_stamp = stamped(1)),
+        ("defaults_origin", |s| s.defaults_origin = stamped(1)),
+        ("own_stamps", |s| {
+            s.own_stamps.insert(ProjectId::random(), stamped(1));
+        }),
         ("project_factory", |s| {
             s.project_factory
                 .insert(ProjectId::random(), ProjectFactory::default());

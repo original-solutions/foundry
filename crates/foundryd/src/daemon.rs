@@ -1120,6 +1120,12 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("the sign-in reconcile", Box::pin(sign_in_reconcile)),
+        (
+            "the project defaults",
+            Box::pin(crate::coordinator::keep_project_defaults(
+                coordinator.clone(),
+            )),
+        ),
     ];
     Ok(Node {
         me,
@@ -2665,6 +2671,46 @@ chmod 755 "$bin/grok"
             build(config(home)).await.unwrap()
         }
 
+        #[tokio::test]
+        async fn a_built_nodes_project_defaults_service_seeds_them() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir(home.path().join("data")).unwrap();
+            let mut node = built(home.path()).await;
+            {
+                let mut store = node.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects = vec![foundry_proto::settings::Project {
+                    id: ProjectId::random(),
+                    name: "p".into(),
+                    repo: "https://github.com/acme/p.git".into(),
+                }];
+                store.apply_settings(held).unwrap();
+            }
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the project defaults")
+                .unwrap();
+            let (_, keeping) = node.services.swap_remove(at);
+            let task = tokio::spawn(keeping);
+            let seeded = || {
+                let held = node.store.lock().unwrap().settings().unwrap();
+                held.factory
+                    .is_some_and(|factory| factory.project_defaults.is_some())
+            };
+            assert!(!seeded());
+            tokio::time::pause();
+            for _ in 0..5 {
+                tokio::time::sleep(crate::coordinator::KEEP_DEFAULTS_EVERY).await;
+                if seeded() {
+                    break;
+                }
+            }
+            task.abort();
+            assert!(seeded());
+        }
+
         async fn built_with(
             home: &Path,
             holder: PathBuf,
@@ -3731,6 +3777,7 @@ chmod 755 "$bin/grok"
                     "the lessons queue",
                     "the lessons appender",
                     "the sign-in reconcile",
+                    "the project defaults",
                 ]
             );
         }

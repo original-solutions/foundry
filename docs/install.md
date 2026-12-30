@@ -293,7 +293,7 @@ Then name the machine's default login:
 foundryd github default <login>
 ```
 
-The default is read once, when a project's factory is turned on while this machine is the acting coordinator. It becomes that project's login. Set it on every machine that can be coordinator.
+This machine's default is read once, when a project's factory is turned on with no login named while this machine is the acting coordinator. It becomes that project's login, unless the project follows a **Default GitHub login** set in **Settings → Projects**: it then takes that one ([Turn a project's factory on](#turn-a-projects-factory-on)). Set the machine's default on every machine that can be coordinator.
 
 A token is kept only on the machine that holds it. One pasted into the Settings page passes through the machine serving the page on its way there. One from **Sign in with GitHub** is made on the machine that keeps it, and does not pass through the machine serving the page. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
@@ -342,7 +342,7 @@ Other branches are not held: a build session could push to any of them with the 
 
 The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), `review_rounds` (10), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; `review-gate` and `shadow` run a review-gate round after the gate and `council` runs a council review, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. With both set, the factory merges a pull request on its own only when every condition of [council.md](specs/council.md) CN8 holds, as [The factory](guide/factory.md#let-the-factory-merge) describes. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
 
-In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name GitHub logins, type them in the box beside the switch and click **Save logins**. Left blank, the project takes the acting coordinator's default login. Turning the switch off again pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
+In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name GitHub logins, type them in the box beside the switch and click **Save logins**. Left blank, the project takes the one it follows in **Settings → Projects**, **Default GitHub login**. When that is blank, or the project has a login of its own instead of following it, it takes the acting coordinator's default login. Turning the switch off again pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and neither default is set.
 
 A project that is on acts as its login, so every later edit that keeps it on names the login. The UI sends the saved login for you.
 
@@ -359,14 +359,14 @@ curl -s -X POST http://127.0.0.1:7433/api/projects/<project id>/factory \
   -H 'Content-Type: application/json' -d '{"on": true, "paused": false}'
 ```
 
-With no login named, the project takes the acting coordinator's default login. Add `"logins": ["<login>", …]` to name logins in order. An older client's `"login": "<login>"` still works, but not beside `logins`. The answer is `{"factory": {...}}` with the login it took. A `422` says why it refused. To pause its claims:
+With no login named, the project takes the one it follows in **Settings → Projects**, **Default GitHub login**. When that is blank, or the project has a login of its own instead of following it, it takes the acting coordinator's default login. Add `"logins": ["<login>", …]` to name logins in order. An older client's `"login": "<login>"` still works, but not beside `logins`. The answer is `{"factory": {...}}` with the login it took. A `422` says why it refused. To pause its claims:
 
 ```sh
 curl -s -X POST http://127.0.0.1:7433/api/projects/<project id>/factory \
   -H 'Content-Type: application/json' -d '{"on": true, "paused": true, "logins": ["<login>"]}'
 ```
 
-To turn it off, send `{"on": false, "paused": false}`. Use the port you gave `install` if it is not 7433.
+To turn it off, send `{"on": false, "paused": false}`. A project that follows the default login keeps it. A project with logins of its own loses them unless you send them too, so the next turn-on takes the acting coordinator's default login. Use the port you gave `install` if it is not 7433.
 
 ### Move a repo from the runner to Foundry
 

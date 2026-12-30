@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactorySettings } from "./api";
 import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
-import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
+import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
 import { setTheme } from "./theme";
 
@@ -49,20 +49,20 @@ describe("settingsToFind", () => {
     const all = settingsToFind({ ...base, factory });
     expect(all.filter((s) => s.where === "Factory").map((s) => [s.label, s.value])).toEqual([
       ["Claim new issues", "on"],
-      ["When the model pool is spent", "Hold back issues without priority:high"],
       ["Model", "sonnet"],
       ["Effort", "medium"],
       ["Runs at once", "4"],
       ["Gates at once", "3"],
-      ["Poll interval", "45"],
-      ["Feedback interval", "900"],
+      ["Hold back", "Issues without priority:high"],
+      ["Look for issues every", "45 s"],
+      ["Check PRs for feedback every", "15 min"],
     ]);
-    expect(named(all, "Poll interval")?.href).toBe("/settings/factory#poll_seconds");
-    expect(named(all, "Poll interval")?.help).toContain("How often it looks for issues to claim");
+    expect(named(all, "Look for issues every")?.href).toBe("/settings/factory#poll_seconds");
+    expect(named(all, "Look for issues every")?.help).toBe(`From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`);
   });
 
   it("still lists the factory fields, without values, before the factory settings are known", () => {
-    const poll = named(settingsToFind(base), "Poll interval");
+    const poll = named(settingsToFind(base), "Look for issues every");
     expect(poll).toBeDefined();
     expect(poll?.value).toBeUndefined();
   });
@@ -334,7 +334,7 @@ describe("Codex in the settings search", () => {
       .map((s) => [s.label, s.value, s.href.split("#")[1]]);
 
   it("lists nothing new while both switches are shut, and reads no new spot", () => {
-    expect(listed("Factory", { factory: { ...factory, codex } }).map(([, , key]) => key)).toEqual(["paused", "pool", "model", "effort", "max_runs", "max_gates", "poll_seconds", "feedback_seconds"]);
+    expect(listed("Factory", { factory: { ...factory, codex } }).map(([, , key]) => key)).toEqual(["paused", "model", "effort", "max_runs", "max_gates", "pool", "poll_seconds", "feedback_seconds"]);
     expect(listed("Council", { council }).map(([, , key]) => key)).toEqual(["correctness_model", "correctness_effort", "shipping_risk_model", "shipping_risk_effort", "intent_model", "intent_effort"]);
     expect(spotOn("factory")("agent")).toBeUndefined();
     expect(spotOn("council")("intent_agent")).toBeUndefined();
@@ -353,13 +353,13 @@ describe("Codex in the settings search", () => {
     });
 
     it("lists the build agent, and the Codex model and effort only while builds are on Codex", () => {
-      expect(listed("Factory", { factory }).slice(2, 6)).toEqual([
+      expect(listed("Factory", { factory }).slice(1, 5)).toEqual([
         ["Model", "sonnet", "model"],
         ["Effort", "medium", "effort"],
         ["Build agent", "Claude", "agent"],
         ["Runs at once", "4", "max_runs"],
       ]);
-      expect(listed("Factory", { factory: { ...factory, codex } }).slice(4, 7)).toEqual([
+      expect(listed("Factory", { factory: { ...factory, codex } }).slice(3, 6)).toEqual([
         ["Build agent", "Codex", "agent"],
         ["Codex model", "gpt-5.6-sol", "codex_model"],
         ["Codex effort", "high", "codex_effort"],

@@ -2556,6 +2556,43 @@ pub struct FactorySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub codex: Option<AgentModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub project_defaults: Option<ProjectDefaults>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct ProjectDefaults {
+    pub login: String,
+    pub on: bool,
+    pub priority: Priority,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Follows {
+    pub login: bool,
+    pub on: bool,
+    pub priority: bool,
+}
+
+impl Follows {
+    pub const ALL: Self = Self {
+        login: true,
+        on: true,
+        priority: true,
+    };
+
+    pub fn any(self) -> bool {
+        self.login || self.on || self.priority
+    }
+
+    pub(crate) fn is_none(&self) -> bool {
+        !self.any()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2646,6 +2683,7 @@ impl Default for FactorySettings {
             effort: "high".into(),
             pool: PoolMode::Ignore,
             codex: None,
+            project_defaults: None,
         }
     }
 }
@@ -2720,6 +2758,9 @@ pub struct ProjectFactory {
     pub machines: BTreeSet<MachineId>,
     pub merge_queue: MergeQueue,
     pub release_manager: bool,
+    pub model: String,
+    pub effort: String,
+    pub follows: Follows,
     pub legacy_login: bool,
 }
 
@@ -2741,6 +2782,9 @@ impl PartialEq for ProjectFactory {
             machines,
             merge_queue,
             release_manager,
+            model,
+            effort,
+            follows,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2752,6 +2796,9 @@ impl PartialEq for ProjectFactory {
             && *machines == other.machines
             && *merge_queue == other.merge_queue
             && *release_manager == other.release_manager
+            && *model == other.model
+            && *effort == other.effort
+            && *follows == other.follows
     }
 }
 
@@ -2795,6 +2842,29 @@ impl ProjectFactory {
     pub fn allowed_machines(&self) -> Option<&BTreeSet<MachineId>> {
         Some(&self.machines).filter(|machines| !machines.is_empty())
     }
+
+    pub fn enabled(&self) -> bool {
+        self.on && !self.paused
+    }
+
+    pub fn followed(mut self, defaults: &ProjectDefaults) -> Self {
+        if self.follows.login {
+            self.logins = Some(defaults.login.clone())
+                .filter(|login| !login.is_empty())
+                .into_iter()
+                .collect();
+        }
+        if self.follows.on {
+            if defaults.on {
+                self.on = true;
+            }
+            self.paused = !defaults.on;
+        }
+        if self.follows.priority {
+            self.priority = defaults.priority;
+        }
+        self
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -2810,6 +2880,9 @@ struct ProjectFactoryRead {
     machines: BTreeSet<MachineId>,
     merge_queue: MergeQueue,
     release_manager: Option<bool>,
+    model: String,
+    effort: String,
+    follows: Follows,
 }
 
 #[derive(Serialize)]
@@ -2841,6 +2914,15 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     release_manager: Option<bool>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    model: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    effort: &'a str,
+    #[serde(skip_serializing_if = "Follows::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Follows>"))]
+    follows: Follows,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -2864,6 +2946,9 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             machines: read.machines,
             merge_queue: read.merge_queue,
             release_manager: read.release_manager.unwrap_or(true),
+            model: read.model,
+            effort: read.effort,
+            follows: read.follows,
             legacy_login: false,
         }
     }
@@ -2897,6 +2982,9 @@ impl Serialize for ProjectFactory {
             machines: &self.machines,
             merge_queue: self.merge_queue,
             release_manager: (!self.release_manager).then_some(false),
+            model: &self.model,
+            effort: &self.effort,
+            follows: self.follows,
         }
         .serialize(serializer)
     }
@@ -5418,6 +5506,9 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            model: String::new(),
+            effort: String::new(),
+            follows: Follows::default(),
         };
         assert_eq!(setting.with_legacy_login(), setting);
         assert_eq!(setting, setting.with_legacy_login());
@@ -5436,6 +5527,9 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            model: String::new(),
+            effort: String::new(),
+            follows: Follows::default(),
         };
         let changed = [
             ProjectFactory {
@@ -5636,6 +5730,173 @@ pub(crate) mod tests {
         fn a_project_setting_differing_only_in_its_allowed_machines_is_unequal() {
             assert_ne!(limited(&[1]), limited(&[]));
             assert_ne!(limited(&[1]).with_legacy_login(), limited(&[2]));
+        }
+    }
+
+    mod project_model {
+        use super::*;
+
+        fn set(model: &str, effort: &str) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                model: model.into(),
+                effort: effort.into(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        #[test]
+        fn a_project_setting_carries_its_own_model_and_effort_and_reads_them_back() {
+            let setting = set("sonnet", "low");
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(json["model"], "sonnet");
+            assert_eq!(json["effort"], "low");
+            assert_round_trip(&setting);
+            for alone in [set("sonnet", ""), set("", "max")] {
+                assert_round_trip(&alone);
+            }
+            let effort_only = serde_json::to_value(set("", "max")).unwrap();
+            assert!(effort_only.get("model").is_none(), "{effort_only}");
+            assert_eq!(effort_only["effort"], "max");
+        }
+
+        #[test]
+        fn a_project_setting_on_the_fleets_model_writes_no_field_and_reads_an_absent_one_as_the_fleets()
+         {
+            let json = serde_json::to_value(set("", "")).unwrap();
+            assert!(json.get("model").is_none(), "{json}");
+            assert!(json.get("effort").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
+            assert_eq!((read.model.as_str(), read.effort.as_str()), ("", ""));
+            assert_eq!(read, set("", ""));
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_its_model_or_effort_is_unequal() {
+            assert_ne!(set("sonnet", ""), set("", ""));
+            assert_ne!(set("", "low"), set("", ""));
+            assert_ne!(set("sonnet", "").with_legacy_login(), set("opus", ""));
+        }
+    }
+
+    mod project_defaults {
+        use super::*;
+
+        fn defaults(login: &str, on: bool, priority: Priority) -> ProjectDefaults {
+            ProjectDefaults {
+                login: login.into(),
+                on,
+                priority,
+            }
+        }
+
+        fn following(login: bool, on: bool, priority: bool) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                logins: vec!["old-bot".into(), "second".into()],
+                priority: Priority::Low,
+                follows: Follows {
+                    login,
+                    on,
+                    priority,
+                },
+                ..ProjectFactory::default()
+            }
+        }
+
+        #[test]
+        fn fleet_settings_without_project_defaults_write_no_field_and_read_an_absent_one_as_none() {
+            let json = serde_json::to_value(FactorySettings::default()).unwrap();
+            assert!(json.get("project_defaults").is_none(), "{json}");
+            let read: FactorySettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read.project_defaults, None);
+        }
+
+        #[test]
+        fn fleet_settings_carry_their_project_defaults_and_read_them_back() {
+            let settings = FactorySettings {
+                project_defaults: Some(defaults("softfac-bot", false, Priority::High)),
+                ..FactorySettings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["project_defaults"],
+                serde_json::json!({"login": "softfac-bot", "on": false, "priority": "high"})
+            );
+            assert_round_trip(&settings);
+        }
+
+        #[test]
+        fn a_project_setting_that_follows_nothing_writes_no_field_and_reads_an_absent_one_as_nothing()
+         {
+            let json = serde_json::to_value(following(false, false, false)).unwrap();
+            assert!(json.get("follows").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":false,"logins":[],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
+            assert_eq!(read.follows, Follows::default());
+        }
+
+        #[test]
+        fn a_project_setting_carries_what_it_follows_and_reads_it_back() {
+            let setting = following(true, false, true);
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(
+                json["follows"],
+                serde_json::json!({"login": true, "on": false, "priority": true})
+            );
+            assert_round_trip(&setting);
+            assert_ne!(setting, following(true, false, false));
+        }
+
+        #[test]
+        fn a_follower_takes_each_default_it_follows_and_keeps_the_rest() {
+            let held = defaults("softfac-bot", true, Priority::High);
+            let all = following(true, true, true).followed(&held);
+            assert_eq!(all.logins, vec!["softfac-bot".to_owned()]);
+            assert_eq!(all.priority, Priority::High);
+            assert!(all.on && !all.paused);
+            let none = following(false, false, false);
+            assert_eq!(none.clone().followed(&held), none);
+            let login = following(true, false, false).followed(&held);
+            assert_eq!(login.logins, vec!["softfac-bot".to_owned()]);
+            assert_eq!(login.priority, Priority::Low);
+        }
+
+        #[test]
+        fn a_follower_of_a_disabled_default_is_paused_and_keeps_its_switch() {
+            let off = defaults("", false, Priority::Normal);
+            let followed = following(true, true, false).followed(&off);
+            assert!(followed.on && followed.paused);
+            assert!(followed.logins.is_empty());
+            let paused_on = ProjectFactory {
+                paused: true,
+                ..following(false, true, false)
+            };
+            let enabled = paused_on.followed(&defaults("", true, Priority::Normal));
+            assert!(enabled.on && !enabled.paused);
+        }
+
+        #[test]
+        fn a_projects_factory_reads_enabled_only_when_on_and_not_paused() {
+            let on = ProjectFactory {
+                on: true,
+                ..ProjectFactory::default()
+            };
+            assert!(on.enabled());
+            assert!(
+                !ProjectFactory {
+                    paused: true,
+                    ..on.clone()
+                }
+                .enabled()
+            );
+            assert!(!ProjectFactory::default().enabled());
         }
     }
 

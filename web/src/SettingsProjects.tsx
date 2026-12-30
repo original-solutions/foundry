@@ -1,150 +1,132 @@
-import { useMutation, useMutationState, useQuery, useQueryClient, type MutationState } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
-import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import { ApiError, get, post, refused as refusedBy, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
+import { Fragment, useEffect, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
+import { factoryOverview, get, post, refused as refusedBy, type FactoryStatus, type UnendedRun, type Project, type ProjectFactory, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { PrLink } from "./FactoryMark";
 import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
-import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
-import { machineName, type MachineView } from "./fleet";
+import { factoryKey, prNumber, runParts, useProjectFactory } from "./factory";
+import type { MachineView } from "./fleet";
 import { DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
 import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, MergeQueueGate } from "./generated/rest";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
-import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
+import { readFactory, type Shown } from "./factoryReadout";
+import { ModelPicker } from "./ModelPicker";
+import { ChevronIcon, InfoIcon } from "./accountIcons";
+import { MoreIcon } from "./icons";
+import { button, dangerButton, field, inlineField, largeButton, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
+import { projectSpot, readProject } from "./landing";
+import { ProjectFace } from "./ProjectFace";
 import { localTimes } from "./localTimes";
-import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
-import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { actingCoordinator, settingAccess } from "./settingAccess";
-import { LockedReason } from "./SettingsFactory";
+import { addProject, newId, useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
+import { type AllowedChoice, allowedChoices, allowedLine, COLUMNS, fleetKeyOf, followed, followValue, type HostView, joinIds, keyDirector, keyGate, keyMachines, keyMergeQueue, keyReleaseManager, keyTemplate, keyVims, MERGE_QUEUES, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
+import { keyFollows, keyOn } from "./projectSavePlan";
+import { ReviewBar } from "./ReviewBar";
+import { LockedReason, UseDefault } from "./SettingsFactory";
+import { TodoLine } from "./SettingsFactoryStatus";
+import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
+import { BranchIcon } from "./SplitTasks";
+import { rightNow } from "./slots";
 import { Switch } from "./Switch";
+import { useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
 
-type Values = Record<string, boolean | string>;
+const ON_OPTIONS = [
+  { value: "true", label: "Enabled" },
+  { value: "false", label: "Disabled" },
+];
 
-const keyOn = (id: string) => `${id}:on`;
-const keyLogins = (id: string) => `${id}:logins`;
-const keyPriority = (id: string) => `${id}:priority`;
-const keyDirector = (id: string) => `${id}:director`;
-const keyMachines = (id: string) => `${id}:machines`;
-const keyMergeQueue = (id: string) => `${id}:merge_queue`;
-const keyReleaseManager = (id: string) => `${id}:release_manager`;
-const keyVims = (id: string) => `${id}:vims`;
-const keyTemplate = (id: string) => `${id}:template`;
-const keyGate = (id: string) => `${id}:gate`;
+const withValue = (offered: readonly string[], value: string) => [...offered, ...(value && !offered.includes(value) ? [value] : [])].map((v) => ({ value: v, label: v }));
 
-const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string> = { gate: keyGate, template: keyTemplate, fleet: keyOn, vims: keyVims, paused: keyVims };
+const loginChoices = (held: readonly string[], value: string) => (value === "" ? [{ value: "", label: "None" }, ...withValue(held, value)] : withValue(held, value));
 
-interface ProjectRefusal extends Refusal {
-  vimsLogin?: true;
-  runs?: UnendedRun[];
+function heldLogins(held: PageProps["state"]["held"], machines: MachineView[]): string[] {
+  const listed = new Set(machines.map((m) => m.id));
+  return [...new Set(Object.entries(held).flatMap(([id, h]) => (listed.has(id) ? h.logins : [])))].sort();
 }
-
-const queueKeys = (id: string) => [keyMergeQueue(id), keyReleaseManager(id)];
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), ...queueKeys(id)];
-const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
-
-interface HostView {
-  on: boolean;
-  paused: boolean;
-  login: string;
-  template: string;
-  gate_template: string;
-}
-const hostView = (h: ProjectHost | undefined): HostView => ({ on: h?.on === true, paused: h?.paused === true, login: h?.login ?? "", template: h?.template ?? "", gate_template: h?.gate_template ?? "" });
 
 const HELP = {
-  factory: "Build this project's labelled issues. Off stops new claims. Runs already going carry on.",
-  priority: "A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.",
-  logins:
-    "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   director:
     "Only for rulings on review-gate findings: the GitHub login the Director posts them under. Answers and retries need no login. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.",
   machines: "Only these machines build this project and run its gate. When none of them can take an issue, it waits, and it does not overflow to Vims. A run already going keeps its machine.",
 };
+const rail = "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-(--set-accent-text)/40";
+const rowButton = `${largeButton} w-40 @max-xl:w-auto`;
+
+function ResetIcon() {
+  return (
+    <svg aria-hidden width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="shrink-0 text-(--set-muted)">
+      <path d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5" />
+    </svg>
+  );
+}
+
+const branchIcon = <BranchIcon className="size-3.5 shrink-0 text-(--set-accent-text)" />;
+
+function StackIcon() {
+  return (
+    <svg aria-hidden width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="text-(--set-accent-text)">
+      <path d="M10 2.5 17.5 6.5 10 10.5 2.5 6.5Z" />
+      <path d="m2.5 10 7.5 4 7.5-4" />
+      <path d="m2.5 13.5 7.5 4 7.5-4" />
+    </svg>
+  );
+}
+
+function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
+  if (shown === "")
+    return <span aria-hidden className="relative z-10 inline-block size-4 rounded-full border-2 border-(--set-accent-text) bg-(--set-card)" />;
+  return (
+    <span className={`relative z-10 inline-flex items-center gap-1.5 rounded-md border bg-(--set-card) px-2.5 py-1.5 text-[13px] ${plain ? "border-(--set-border) text-(--set-text)" : "border-(--set-accent-text)/50 font-semibold text-(--set-accent-text)"}`}>
+      {!plain && branchIcon}
+      <span className="min-w-0 break-words">{shown}</span>
+    </span>
+  );
+}
+
+function statusWords(status: FactoryStatus | undefined): { line: string; busy: boolean } {
+  if (!status) return { line: "no status yet", busy: false };
+  const { building, gates, waiting, blocked } = rightNow([status]);
+  const counted: [number, string][] = [
+    [building, "building"],
+    [gates, "in the gate"],
+    [waiting, "ready"],
+    [blocked, "blocked"],
+  ];
+  const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
+  if (parts.length > 0) return { line: parts.join(" · "), busy: building + gates > 0 };
+  return { line: status.idle ? "idle" : "nothing ready", busy: false };
+}
+
+function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
+  if (on === undefined) return null;
+  const problem = shown?.facts.problems.find((pr) => pr.todo.act && pr.line);
+  const { line, busy } = unread ? { line: unread, busy: false } : statusWords(status);
+  const [dot, words, tone] = problem ? ["bg-(--set-err)", problem.line ?? "", "text-(--set-err)"] : !on ? ["bg-(--set-dim)", "factory off", "text-(--set-muted)"] : [busy ? "bg-(--set-accent-text)" : "bg-(--set-dim)", line, "text-(--set-muted)"];
+  return (
+    <p id={id} className={`mt-1 flex min-w-0 items-baseline gap-2 pl-0.5 text-[13px] ${tone}`}>
+      <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${dot}`} />
+      <span className="truncate" title={words}>
+        {words}
+      </span>
+    </p>
+  );
+}
+
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
-const headCell = "px-3 py-2 font-medium";
-const childRow = "bg-neutral-950 text-xs text-neutral-300";
-const childCell = "px-3 py-1.5 align-top";
-const treeCell = "border-l border-neutral-700 py-1.5 pr-3 pl-4 align-top";
-
-const PRIORITIES: { value: Priority; label: string }[] = [
-  { value: "high", label: "High" },
-  { value: "normal", label: "Normal" },
-  { value: "low", label: "Low" },
-];
-
-const MERGE_QUEUES: { value: MergeQueue; label: string }[] = [
-  { value: "off", label: "Off" },
-  { value: "press", label: "When I press" },
-  { value: "auto", label: "Automatic" },
-];
-
-const joinIds = (ids: string[]) => [...ids].sort().join(" ");
-const splitIds = (value: boolean | string | undefined) => (typeof value === "string" ? value.split(" ").filter((id) => id !== "") : []);
-
-type AllowedChoice = { id: string; label: string };
-
-function allowedChoices(machines: MachineView[], ids: string[], name: (id: string) => string): AllowedChoice[] {
-  const listed = machines.filter((m) => m.listed);
-  const left = [...new Set(ids)].filter((id) => !listed.some((m) => m.id === id));
-  return [...listed.map((m) => ({ id: m.id, label: m.name })), ...left.map((id) => ({ id, label: `${name(id)} (no longer in the fleet)` }))];
-}
-
-function allowedLine(machines: MachineView[], value: boolean | string | undefined, name: (id: string) => string): string {
-  const ids = splitIds(value);
-  if (ids.length === 0) return "Any machine";
-  return allowedChoices(machines, ids, name)
-    .filter((choice) => ids.includes(choice.id))
-    .map((choice) => choice.label)
-    .join(", ");
-}
-
-function flat(id: string, f: ProjectFactory): Values {
-  return {
-    [keyOn(id)]: factoryReads(f),
-    [keyLogins(id)]: showLogins(f.logins),
-    [keyPriority(id)]: f.priority ?? "normal",
-    [keyDirector(id)]: f.director ?? "",
-    [keyMergeQueue(id)]: f.merge_queue ?? "off",
-    [keyReleaseManager(id)]: f.release_manager ?? true,
-    [keyMachines(id)]: joinIds(f.machines ?? []),
-  };
-}
-
-function flatHost(id: string, h: HostView): Values {
-  return { [keyVims(id)]: overflowReads(h) || (h.on ? "paused" : false), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
-}
-
-function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (value: boolean | string) => string): Field<Values>[] {
-  const onOff = (v: boolean | string) => (v ? "on" : "off");
-  return projects.flatMap((p) => [
-    { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
-    { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
-    { key: keyDirector(p.id), label: `${p.name} director`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
-    { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
-    { key: keyMachines(p.id), label: `${p.name} allowed machines`, show: allowed },
-    { key: keyMergeQueue(p.id), label: `${p.name} merge queue`, show: (v: boolean | string) => MERGE_QUEUES.find((o) => o.value === v)?.label ?? String(v) },
-    { key: keyReleaseManager(p.id), label: `${p.name} Release Manager orders the queue`, show: onOff },
-    ...(vimsIds.has(p.id)
-      ? [
-          { key: keyVims(p.id), label: `${p.name} overflow to vims`, show: (v: boolean | string) => (v === "paused" ? "paused" : onOff(v)) },
-          { key: keyTemplate(p.id), label: `${p.name} vims template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
-          { key: keyGate(p.id), label: `${p.name} vims gate template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
-        ]
-      : []),
-  ]);
-}
+const childRow = "text-xs text-(--set-text) @max-3xl:flex @max-3xl:flex-wrap @max-3xl:gap-x-3 @max-3xl:px-4 @max-3xl:py-2.5";
+const childCell = "px-3 py-1.5 align-top @max-3xl:p-0 @max-3xl:empty:hidden";
+const treeCell = "border-l border-(--set-border) py-1.5 pr-3 pl-4 align-top @max-3xl:w-full @max-3xl:border-l-0 @max-3xl:p-0 @max-3xl:pb-1";
 
 function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
   return ids.map((id, i) => (
     <Fragment key={id}>
       {i > 0 && ", "}
-      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-sky-300 hover:underline">
+      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-(--set-accent-text) hover:underline">
         {machines.find((m) => m.id === id)?.name ?? id}
       </Link>
     </Fragment>
@@ -152,8 +134,6 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
 }
 
 const heldPlace = (machine: string, name: (id: string) => string) => integrationOf(machine)?.label ?? name(machine);
-
-const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");
 
 type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
 
@@ -172,17 +152,17 @@ function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name
 function UnendedRuns({ runs }: { runs: Unended[] }) {
   return (
     <>
-      <ul aria-label="Runs that have not ended" className="mt-2 space-y-1.5 text-xs text-neutral-300">
+      <ul aria-label="Runs that have not ended" className="mt-2 space-y-1.5 text-xs text-(--set-text)">
         {runs.map((run) => (
           <li key={run.run} className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {run.parts ? <Issue number={run.parts.issue} repo={run.parts} /> : <span>{run.run}</span>}
-            <span className="text-sky-300">{run.step}</span>
+            <span className="text-(--set-accent-text)">{run.step}</span>
             {run.place}
             {run.pr && run.number !== undefined && <PrLink url={run.pr} number={run.number} />}
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-neutral-400">{DRAIN_GUIDANCE}</p>
+      <p className="mt-2 text-xs text-(--set-muted)">{DRAIN_GUIDANCE}</p>
     </>
   );
 }
@@ -198,14 +178,14 @@ function CoverageLine({ login, state, machines, readByActing = false }: { login:
   }
   if (machines.length > 0 && found.holding.length === machines.length) {
     return (
-      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-amber-300" : "text-neutral-400"}`}>
+      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-(--set-warn)" : "text-(--set-muted)"}`}>
         held on {machines.length}/{machines.length} machines
       </p>
     );
   }
   if (found.none) {
     return (
-      <p data-testid="coverage" className="mt-1 text-xs text-amber-300">
+      <p data-testid="coverage" className="mt-1 text-xs text-(--set-warn)">
         No online machine reports holding this login.
       </p>
     );
@@ -220,7 +200,7 @@ function CoverageParts({ login, machines, holding, missing, unknown, acting }: {
     ["unknown on", unknown],
   ];
   return (
-    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-amber-300" : "text-neutral-400"}`}>
+    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-(--set-warn)" : "text-(--set-muted)"}`}>
       {login.trim()}
       {parts
         .filter(([, ids]) => ids.length > 0)
@@ -245,10 +225,11 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const context = useProjectFactory();
   const drafts = useComposerDrafts();
   const [adding, setAdding] = useState(false);
+  const navigate = useNavigate();
   return (
     <Page
       title="Projects"
-      intro="A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it."
+      intro="Set defaults for every project here, and override one where it needs something different. A project is a repo and a name, shared by every machine."
       action={
         <Modal
           open={adding}
@@ -266,6 +247,7 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
             onAdded={(projectId) => {
               setAdding(false);
               drafts.pickProject(projectId);
+              void navigate({ to: ".", search: (s) => s, hash: projectSpot(projectId) });
             }}
             className="mt-4"
           >
@@ -276,529 +258,593 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
         </Modal>
       }
     >
-      {projects.length === 0 && <p className="text-neutral-500">No projects yet.</p>}
+      {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
       <Blocks projects={projects} context={context} state={state} machines={machines} here={here} />
     </Page>
   );
 };
 
-function Blocks({ projects, context, state, machines, here }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[]; here: string | undefined }) {
-  const acting = actingCoordinator(machines, here);
-  const factoryAccess = settingAccess("factory", acting, state.protocols, state.protocol);
-  const hostAccess = settingAccess("host", acting, state.protocols, state.protocol);
-  const factoryReason = factoryAccess.editable ? undefined : factoryAccess.reason;
-  const hostReason = hostAccess.editable ? undefined : hostAccess.reason;
-  const client = useQueryClient();
-  const id = useId();
-  const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
-  const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
-  const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
+function Blocks(props: ProjectsDraftProps) {
+  const { projects, context, state, machines } = props;
+  const draft = useProjectsDraft(props);
+  const { fleetRefusal, nameOf, seeded, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
   const removal = useRemoval();
   const renaming = useRenaming();
-  const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const nameOf = machineName(machines, state.settings);
-  const vimsIds = new Set(projects.filter((p) => onGithub(p.repo)).map((p) => p.id));
-  const hostOf = (projectId: string): HostView | undefined => {
-    if (!vimsIds.has(projectId)) return undefined;
-    const kept = answeredHost[projectId];
-    return kept && kept.seq === state.settings.seq ? kept.value : hostView(state.settings.project_host?.[projectId]);
-  };
+  const navigate = useNavigate();
+  const selected = readProject(useLocation({ select: (l) => l.hash }))?.mark;
+  const setSelected = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
+  const heading = useRef<HTMLHeadingElement>(null);
+  const last = useRef(selected);
+  const { data: overview, isError: unreadable } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
+  const unread = overview ? undefined : unreadable ? "status could not be read" : "reading status…";
+  const reading = readFactory(overview, state.factory, state.settings, nameOf);
+  const shownBy = (p: Project) => reading.shown.find((r) => r.entry.id === p.id);
+  const logins = heldLogins(state.held, machines);
+  const selectedProject = projects.find((p) => projectSpot(p.id) === selected);
+  useEffect(() => {
+    const was = last.current;
+    if (was === selected) return;
+    last.current = selected;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    if (selectedProject) heading.current?.focus();
+    else document.querySelector<HTMLElement>(`[data-opens="${CSS.escape(was ?? "")}"]`)?.focus();
+  }, [selected, selectedProject]);
 
-  if (context && Object.entries(answered).some(([pid, a]) => !stillKept(a, context[pid] ?? FACTORY_OFF))) {
-    setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => stillKept(kept, context[pid] ?? FACTORY_OFF))));
-  }
-
-  const savedOf = (projectId: string): ProjectFactory | undefined => {
-    if (!context) return undefined;
-    const held = context[projectId] ?? FACTORY_OFF;
-    const kept = answered[projectId];
-    return kept && stillKept(kept, held) ? kept.value : held;
-  };
-
-  const fields = fieldsOf(projects, vimsIds, (value) => allowedLine(machines, value, nameOf));
-  const now: Values = {};
-  for (const p of projects) {
-    const saved = savedOf(p.id);
-    if (saved) Object.assign(now, flat(p.id, saved));
-    const savedHost = hostOf(p.id);
-    if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
-  }
-  const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
-  const vimsKeys = new Set(projects.map((p) => keyVims(p.id)));
-  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
-  const draft = useReviewDraft(
-    now,
-    (a, b) => diff(a, b, fields),
-    (key, value) => value !== undefined && ((vimsKeys.has(key) && value === false && now[key] === "paused") || diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0),
-  );
-  const { edits, moved, look, send } = draft;
-  const values: Values = { ...draft.values };
-  for (const p of projects) {
-    const saved = savedOf(p.id);
-    if (!saved || keyVims(p.id) in edits) continue;
-    if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
-  }
-  const changes = diff(trimmed(now), trimmed(values), fields);
-  const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
-  useLeaveGuard(changes.length > 0);
-
-  const set = (projectId: string, key: string, value: boolean | string) => {
-    if (!factoryAccess.editable && factoryKeys(projectId).includes(key)) return;
-    if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
-    setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
-    draft.set({ [key]: value });
-  };
-
-  const discard = () => {
-    draft.discard();
-    setRefused({});
-  };
-
-  const save = async (): Promise<Refusal[]> => {
-    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
-    const sent = { ...edits };
-    const land = send(changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)]).filter((key) => key in sent));
-    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
-    const saveOne = async (p: Project): Promise<Outcome> => {
-      const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
-      const factoryChanged = touched(factoryKeys(p.id));
-      const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
-      const storedHost = hostOf(p.id) ?? hostView(undefined);
-      const vimsEdited = touched([keyVims(p.id)]);
-      const hostChanged = touched(hostKeys(p.id));
-      const outcome: Outcome = {};
-      const lockedKey = (keys: string[]) => keys.find((key) => key in sent) ?? keys[0];
-      if (factoryChanged && !factoryAccess.editable) return { refusal: { key: lockedKey(factoryKeys(p.id)), message: factoryAccess.reason } };
-      if (hostChanged && !hostAccess.editable) return { refusal: { key: lockedKey(hostKeys(p.id)), message: hostAccess.reason } };
-      const sendFactory = async (): Promise<boolean> => {
-        try {
-          outcome.factory = await saveProjectFactory(
-            p.id,
-            {
-              ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
-              logins: parseLogins(String(values[keyLogins(p.id)])),
-              ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
-              ...(touched([keyMergeQueue(p.id)]) ? { merge_queue: String(values[keyMergeQueue(p.id)]) as MergeQueue } : {}),
-              ...(touched([keyReleaseManager(p.id)]) ? { release_manager: values[keyReleaseManager(p.id)] === true } : {}),
-              ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
-            },
-            changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
-            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]) },
-          );
-          return true;
-        } catch (e) {
-          const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
-          const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager, machines: keyMachines }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
-          outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
-          return false;
-        }
-      };
-      const sendHost = async (): Promise<boolean> => {
-        try {
-          const answer = hostView(
-            await saveProjectHost(p.id, { ...(vimsEdited ? overflowSwitch(values[keyVims(p.id)] === true) : { on: storedHost.on, paused: storedHost.paused }), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
-          );
-          outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
-          return true;
-        } catch (e) {
-          const message = e instanceof Error ? withoutMachine(e.message) : "The Vims setting was not saved.";
-          const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
-          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message, runs: e instanceof ApiError ? e.runs : undefined };
-          return false;
-        }
-      };
-      const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
-      if (vimsEdited && values[keyVims(p.id)] === false) steps.reverse();
-      for (const step of steps) if (!(await step())) break;
-      return outcome;
-    };
-    const results = await Promise.all(changed.map(saveOne));
-    const refusals: Refusal[] = [];
-    const nextRefused: Record<string, ProjectRefusal> = {};
-    const kept: Record<string, ProjectFactory> = {};
-    const keptHost: Record<string, HostView> = {};
-    const landed: Values = {};
-    results.forEach((result, i) => {
-      const p = changed[i];
-      if (result.refusal) {
-        nextRefused[p.id] = result.refusal;
-        refusals.push(result.refusal);
-      }
-      if (result.factory) {
-        kept[p.id] = result.factory;
-        Object.assign(landed, flat(p.id, result.factory));
-      }
-      if (result.host) {
-        keptHost[p.id] = result.host;
-        Object.assign(landed, flatHost(p.id, result.host));
-      }
-    });
-    setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
-    const prior = answered;
-    setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
-    setRefused((r) => ({ ...r, ...nextRefused }));
-    land(landed);
-    if (Object.keys(kept).length > 0) void client.invalidateQueries({ queryKey: factoryKey });
-    return refusals;
-  };
-
-  const toggle = (projectId: string) =>
-    setOpen((o) => {
-      const next = new Set(o);
-      if (next.has(projectId)) next.delete(projectId);
-      else next.add(projectId);
-      return next;
-    });
+  const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} chosen={chosen === true} compact={chosen !== undefined} onPick={() => setSelected(p.id)} shown={shownBy(p)} status={state.factory?.[p.id]} unread={unread} draft={draft} />;
 
   return (
     <>
-      {projects.length > 0 && (
+      {projects.length > 0 && !selectedProject && (
         <>
-          <div className="mt-4 overflow-x-auto rounded-lg border border-neutral-800">
-            <table className="w-full min-w-[44rem] table-fixed border-collapse text-left text-sm">
-              <colgroup>
-                <col className="w-9" />
-                <col />
-                <col className="w-24" />
-                <col className="w-24" />
-                <col />
-                <col />
-                <col className="w-28" />
-              </colgroup>
-              <thead className="text-xs text-neutral-400">
-                <tr className="border-b border-neutral-800">
-                  <td />
-                  <th scope="col" className={headCell}>
-                    Project
-                  </th>
-                  <th scope="col" title={HELP.factory} className={headCell}>
-                    Factory
-                  </th>
-                  <th scope="col" title={HELP.priority} className={headCell}>
-                    Priority
-                  </th>
-                  <th scope="col" title={HELP.logins} className={headCell}>
-                    GitHub logins
-                  </th>
-                  <th scope="col" title={HELP.director} className={headCell}>
-                    Director
-                  </th>
-                  <td />
-                </tr>
-              </thead>
-              {projects.map((p) => {
-                const saved = savedOf(p.id);
-                const savedHost = hostOf(p.id);
-                const note = refused[p.id];
-                const status = state.factory?.[p.id];
-                const unended = note?.runs ? unendedRuns(note.runs, status, nameOf) : [];
-                const listRuns = unended.length > 0;
-                const isChanged = (key: string) => changes.some((c) => c.key === key);
-                const isStale = (key: string) => stale.includes(key);
-                const shown = (key: string) => {
-                  const v = now[key];
-                  return fields.find((f) => f.key === key)?.show?.(v) ?? String(v);
-                };
-                const noteFor = (key: string) => {
-                  const refusal = note?.key === key ? note.message : undefined;
-                  if (!refusal && !isStale(key)) return undefined;
-                  return (
-                    <p className={`mt-1 text-xs ${refusal ? "text-red-400" : "text-amber-300"}`}>
-                      {refusal ?? `This changed elsewhere, to ${shown(key)}, since you edited it.`}
-                    </p>
-                  );
-                };
-                const cell = (key: string, control: ReactNode, extra?: ReactNode) => {
-                  const mark = changeMark({ changed: isChanged(key), stale: isStale(key) });
-                  return (
-                    <td {...mark.attributes} className={`px-3 py-2.5 align-top ${mark.className}`}>
-                      {control}
-                      {noteFor(key)}
-                      {extra}
-                    </td>
-                  );
-                };
-                const inside = [keyMachines(p.id), ...hostKeys(p.id), ...queueKeys(p.id)];
-                const forced = inside.some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && inside.includes(note.key));
-                const isOpen = forced || open.has(p.id);
-                const on = Boolean(values[keyOn(p.id)]);
-                const overflow = values[keyVims(p.id)] === true;
-                const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
-                const idle = status?.idle;
-                return (
-                  <tbody key={p.id} id={`project-${p.id}`} aria-label={p.name} className="border-b border-neutral-800 last:border-b-0">
-                    <tr
-                      onClick={(e) => {
-                        if (!(e.target instanceof Element) || !e.currentTarget.contains(e.target)) return;
-                        if (forced || e.target.closest("button,a,input,select,textarea,label")) return;
-                        toggle(p.id);
-                      }}
-                      className={`cursor-pointer ${isOpen ? "bg-neutral-900/70" : "hover:bg-neutral-900/40"}`}
-                    >
-                      <td className="px-2 py-2.5 align-top">
-                        <button type="button" aria-expanded={isOpen} aria-label={`Runs for ${p.name}`} disabled={forced} onClick={() => toggle(p.id)} className="w-5 rounded text-neutral-400 hover:text-neutral-100 disabled:opacity-50">
-                          {isOpen ? "⌄" : "›"}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2.5 align-top">
-                        <p className="truncate font-medium text-neutral-100" title={p.name}>
-                          {p.name}
-                        </p>
-                        <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
-                          {p.repo}
-                        </p>
-                        {saved && <LockedReason reason={factoryReason} />}
-                        <RemoveRefusal project={p} removal={removal} />
-                        <RenameRefusal project={p} renaming={renaming} />
-                        {note && note.key === undefined && !note.vimsLogin && (
-                          <p role="alert" className="mt-1 text-xs text-red-400">
-                            {note.message}
-                          </p>
-                        )}
-                      </td>
-                      {saved ? (
-                        <>
-                          {cell(
-                            keyOn(p.id),
-                            <Switch id={`${id}-${p.id}-on`} label={`Factory for ${p.name}`} checked={on} disabled={!factoryAccess.editable} onChange={(next) => set(p.id, keyOn(p.id), next)} />,
-                          )}
-                          {cell(
-                            keyPriority(p.id),
-                            <select
-                              id={`${id}-${p.id}-priority`}
-                              aria-label={`Priority for ${p.name}`}
-                              value={String(values[keyPriority(p.id)])}
-                              disabled={!factoryAccess.editable}
-                              onChange={(e) => set(p.id, keyPriority(p.id), e.target.value)}
-                              className={`${inlineField} font-sans text-xs`}
-                            >
-                              {PRIORITIES.map((o) => (
-                                <option key={o.value} value={o.value}>
-                                  {o.label}
-                                </option>
-                              ))}
-                            </select>,
-                          )}
-                          {cell(
-                            keyLogins(p.id),
-                            <input
-                              id={`${id}-${p.id}-login`}
-                              aria-label={`GitHub logins for ${p.name}`}
-                              autoComplete="off"
-                              spellCheck={false}
-                              placeholder="default login"
-                              value={String(values[keyLogins(p.id)])}
-                              disabled={!factoryAccess.editable}
-                              onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
-                              className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
-                            />,
-                            saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />),
-                          )}
-                          {cell(
-                            keyDirector(p.id),
-                            <input
-                              id={`${id}-${p.id}-director`}
-                              aria-label={`Director login for ${p.name}`}
-                              autoComplete="off"
-                              spellCheck={false}
-                              value={String(values[keyDirector(p.id)])}
-                              disabled={!factoryAccess.editable}
-                              onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
-                              className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
-                            />,
-                            saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />,
-                          )}
-                        </>
-                      ) : (
-                        <td colSpan={4} className="px-3 py-2.5 align-top text-xs text-neutral-500">
-                          The factory setting shows once the daemon&apos;s settings arrive.
-                        </td>
-                      )}
-                      <td className="px-2 py-2.5 text-right align-top">
-                        <Popover.Root
-                          modal={false}
-                          onOpenChange={(opened) => {
-                            if (!opened) return;
-                            removal.setConfirming(null);
-                            renaming.setRenaming(null);
-                          }}
-                        >
-                          <Popover.Trigger aria-label={`More for ${p.name}`} className={button}>
-                            …
-                          </Popover.Trigger>
-                          <Popover.Portal>
-                            <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
-                              {renaming.renaming === p.id ? (
-                                <RenameForm project={p} renaming={renaming} />
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      renaming.rename.reset();
-                                      removal.setConfirming(null);
-                                      renaming.setRenaming(p.id);
-                                    }}
-                                    disabled={renaming.rename.isPending}
-                                    aria-label={`Rename ${p.name}`}
-                                    className={button}
-                                  >
-                                    Rename
-                                  </button>
-                                  <div className="flex gap-1.5">
-                                    <RemoveButtons project={p} removal={removal} />
-                                  </div>
-                                </>
-                              )}
-                            </Popover.Content>
-                          </Popover.Portal>
-                        </Popover.Root>
-                      </td>
-                    </tr>
-                    {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}
-                    {isOpen && saved && (
-                      <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
-                          <Row
-                            label="Allowed machines"
-                            help={HELP.machines}
-                            changed={isChanged(keyMachines(p.id))}
-                            stale={isStale(keyMachines(p.id))}
-                            note={
-                              <>
-                                {noteFor(keyMachines(p.id))}
-                                <LockedReason reason={factoryReason} />
-                              </>
-                            }
-                          >
-                            <AllowedMachines
-                              label={`Allowed machines for ${p.name}`}
-                              choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
-                              chosen={splitIds(values[keyMachines(p.id)])}
-                              line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
-                              disabled={!factoryAccess.editable}
-                              onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
-                            />
-                          </Row>
-                        </td>
-                      </tr>
-                    )}
-                    {isOpen && saved && savedHost && (
-                      <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
-                          <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
-                            <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
-                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${localTimes(idle)}`}</p>}
-                            <Row
-                              label="Overflow to Vims"
-                              help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
-                              htmlFor={`${id}-${p.id}-vims`}
-                              changed={isChanged(keyVims(p.id))}
-                              stale={isStale(keyVims(p.id))}
-                              note={
-                                <>
-                                  {finishing > 0 && <p className="mt-1 text-xs text-neutral-400">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
-                                  {noteFor(keyVims(p.id))}
-                                  {listRuns && <UnendedRuns runs={unended} />}
-                                  <LockedReason reason={hostReason} />
-                                </>
-                              }
-                            >
-                              <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} disabled={!hostAccess.editable} onChange={(next) => set(p.id, keyVims(p.id), next)} />
-                            </Row>
-                                <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={
-                                    <>
-                                      {noteFor(keyTemplate(p.id))}
-                                      <LockedReason reason={hostReason} />
-                                    </>
-                                  }
-                                >
-                                  <input
-                                    id={`${id}-${p.id}-template`}
-                                    aria-label={`Vims template for ${p.name}`}
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    value={String(values[keyTemplate(p.id)])}
-                                    disabled={!hostAccess.editable}
-                                    onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
-                                    className={`${field} font-mono`}
-                                  />
-                                </Row>
-                                <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
-                                    <>
-                                      {noteFor(keyGate(p.id))}
-                                      <LockedReason reason={hostReason} />
-                                    </>
-                                  }
-                                >
-                                  <input
-                                    id={`${id}-${p.id}-gate`}
-                                    aria-label={`Vims gate template for ${p.name}`}
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    value={String(values[keyGate(p.id)])}
-                                    disabled={!hostAccess.editable}
-                                    onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
-                                    className={`${field} font-mono`}
-                                  />
-                                </Row>
-                                <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
-                                  {savedHost.login === "" ? (
-                                    <span data-testid="vims-login" className="text-xs text-neutral-500">
-                                      written when Overflow to Vims is turned on
-                                    </span>
-                                  ) : (
-                                    <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
-                                      {savedHost.login}
-                                    </span>
-                                  )}
-                                </Row>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                    {isOpen && saved && (
-                      <MergeQueueBlock
-                        project={p}
-                        stored={saved.merge_queue ?? "off"}
-                        mode={String(values[keyMergeQueue(p.id)])}
-                        releaseManager={values[keyReleaseManager(p.id)] === true}
-                        locked={factoryReason}
-                        marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
-                        noteFor={noteFor}
-                        onChange={(key, value) => set(p.id, key, value)}
-                      />
-                    )}
-                    {isOpen && onGithub(p.repo) && (
-                      <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
-                          <FactoryConfigBlock project={p} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                );
-              })}
-            </table>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+            <h3 className="text-[20px] font-semibold text-(--set-text)">{`${projects.length} ${projects.length === 1 ? "project" : "projects"}`}</h3>
+            {context && <span className="text-sm text-(--set-muted)">{`${projects.length - overridden} ${projects.length - overridden === 1 ? "uses" : "use"} every default · ${overridden} ${overridden === 1 ? "has overrides" : "have overrides"}`}</span>}
+            <span className="ml-auto flex items-center gap-3 max-sm:ml-0 max-sm:w-full">
+              <span className="text-sm text-(--set-muted)">Default GitHub login</span>
+              <span className="w-64 min-w-0 max-sm:flex-1"><DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} /></span>
+            </span>
           </div>
-          <p className="mt-2 text-xs text-neutral-500">{PRIORITY_LINE}</p>
+          <div className="text-right max-sm:text-left">{seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} />}</div>
+          {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-2 text-right max-sm:text-left" />)}
+          {fleetRefusal && (
+            <p role="alert" className="mt-2 text-xs text-(--set-err)">
+              {fleetRefusal.message}
+            </p>
+          )}
+          <div className="@container mt-5 overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
+            <div className="grid grid-cols-2 gap-3 border-b border-(--set-border) bg-(--set-accent-wash) px-5 py-5 @xl:grid-cols-4 @4xl:flex @4xl:items-end">
+              <div className="col-span-full min-w-0 flex-1 self-center">
+                <p className="flex items-center gap-2.5 text-[18px] font-semibold text-(--set-text)">
+                  <StackIcon />
+                  All projects
+                </p>
+                <p className="mt-1.5 text-[13px] text-(--set-muted)">Select a project to edit its settings.</p>
+              </div>
+              {COLUMNS.map((setting) => (
+                <div key={setting} className="min-w-0 @4xl:w-36 @4xl:shrink-0 @4xl:px-1">
+                  <p className="mb-1.5 text-[13px] font-medium text-(--set-muted)">{SETTING_LABEL[setting]}</p>
+                  <DefaultControl setting={setting} label={`${SETTING_LABEL[setting]} for all projects`} draft={draft} logins={logins} />
+                </div>
+              ))}
+              <span className="hidden w-16 shrink-0 @4xl:block" />
+            </div>
+            <div className="divide-y divide-(--set-border)">{projects.map((p) => rowOf(p))}</div>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-(--set-muted)">
+            <span className="flex items-center gap-2">
+              <Mark shown="" />
+              Uses default
+            </span>
+            <span className="flex items-center gap-2">
+              {branchIcon}
+              Project override
+            </span>
+          </div>
+          <p className="mt-4 text-xs text-(--set-dim)">{PRIORITY_LINE}</p>
         </>
       )}
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+      {selectedProject && (
+        <>
+          <nav aria-label="Breadcrumb" className="flex items-center gap-3 text-[15px]">
+            <button type="button" onClick={() => setSelected(undefined)} className="flex items-center gap-2 font-medium text-(--set-accent-text) hover:underline">
+              <span aria-hidden>←</span>
+              All projects
+            </button>
+            <span className="text-(--set-dim)">/</span>
+            <span className="font-semibold text-(--set-text)">{selectedProject.name}</span>
+          </nav>
+          <div className="@container mt-5">
+            <div className="grid overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card) @min-[60rem]:grid-cols-[17rem_minmax(0,1fr)] @min-[80rem]:grid-cols-[22rem_minmax(0,1fr)]">
+              <div className="hidden border-r border-(--set-border) @min-[60rem]:block">
+                <button type="button" onClick={() => setSelected(undefined)} className="block w-full border-b border-(--set-border) bg-(--set-accent-wash) px-5 py-5 text-left hover:bg-(--set-accent-wash)/80">
+                  <span className="flex items-center gap-2.5 text-[18px] font-semibold text-(--set-text)">
+                    <StackIcon />
+                    All projects
+                  </span>
+                  <span className="mt-1.5 block text-[13px] text-(--set-muted)">Return to shared defaults</span>
+                </button>
+                <div className="divide-y divide-(--set-border)">{projects.map((p) => rowOf(p, p.id === selectedProject.id))}</div>
+              </div>
+              <ProjectPage project={selectedProject} heading={heading} shown={shownBy(selectedProject)} draft={draft} state={state} machines={machines} logins={logins} removal={removal} renaming={renaming} />
+            </div>
+          </div>
+        </>
+      )}
+      <ReviewBar changes={reviewLines(changes, projects, followers)} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
     </>
   );
 }
 
+function ProjectRow({ project: p, chosen, compact, onPick, shown, status, unread, draft }: { project: Project; chosen: boolean; compact: boolean; onPick: () => void; shown: Shown | undefined; status: FactoryStatus | undefined; unread: string | undefined; draft: ProjectsDraft }) {
+  const id = useId();
+  const { savedOf, now, hasDefault, shownOf } = draft;
+  const saved = savedOf(p.id);
+  const own = saved ? COLUMNS.filter((setting) => shownOf(p.id, setting) !== "") : [];
+  const described = `${id}-about`;
+  return (
+    <button
+      type="button"
+      aria-current={chosen || undefined}
+      aria-label={`Edit ${p.name}`}
+      aria-describedby={`${described}-status ${described}-settings`}
+      data-opens={projectSpot(p.id)}
+      onClick={onPick}
+      className={`group flex w-full items-center gap-3 border-l-2 px-5 py-3.5 text-left ${chosen ? "border-l-(--set-accent-text) bg-(--set-accent-wash)" : "border-l-transparent hover:bg-(--set-raised)/50"}`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-2.5">
+          <ProjectFace project={p.name} className="size-5 text-[9px]" />
+          <span className="truncate font-semibold text-(--set-text)" title={p.repo}>
+            {p.name}
+          </span>
+        </span>
+        <StatusLine id={`${described}-status`} shown={shown} status={status} on={saved ? now[keyOn(p.id)] === true : undefined} unread={unread} />
+        {saved && (
+          <span id={`${described}-settings`} className="sr-only">
+            {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
+          </span>
+        )}
+        {!compact && own.length > 0 && (
+          <span className="mt-2.5 flex flex-wrap gap-2 @4xl:hidden">
+            {own.map((setting) => (
+              <Mark key={setting} plain={!hasDefault(setting)} shown={`${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`} />
+            ))}
+          </span>
+        )}
+      </span>
+      {!compact && saved && (
+        <>
+          {COLUMNS.map((setting) => (
+            <span key={setting} className={`${rail} -my-3.5 hidden w-36 shrink-0 place-items-center self-stretch py-3.5 @4xl:grid`}>
+              <Mark plain={!hasDefault(setting)} shown={shownOf(p.id, setting)} />
+            </span>
+          ))}
+        </>
+      )}
+      <span className={`flex w-4 shrink-0 items-center justify-end gap-1.5 @4xl:w-16 text-[13px] font-medium ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
+        {!compact && <span className="hidden @4xl:group-hover:inline">Edit</span>}
+        <ChevronIcon className={chosen ? "rotate-[-90deg]" : "-rotate-90"} />
+      </span>
+    </button>
+  );
+}
+
+function ChangedNote({ line }: { line: string | undefined }) {
+  return line ? <p className="mt-1 text-xs text-(--set-warn)">{line}</p> : null;
+}
+
+function ProjectNote({ projectId, keys, draft }: { projectId: string; keys: string[]; draft: ProjectsDraft }) {
+  const { refused, isStale, changedLine } = draft;
+  const note = refused[projectId];
+  const refusal = note?.key !== undefined && keys.includes(note.key) ? note.message : undefined;
+  return refusal ? <p className="mt-1 text-xs text-(--set-err)">{refusal}</p> : <ChangedNote line={changedLine(keys.find(isStale) ?? keys[0])} />;
+}
+
+function LoginHint({ logins, current }: { logins: string[]; current: string }) {
+  if (logins.some((login) => login !== current)) return null;
+  return (
+    <p className="mt-1.5 text-xs text-(--set-dim)">
+      To offer another login here, run <code className="rounded bg-(--set-raised) px-1 py-px font-mono text-(--set-text) select-all">foundryd secret set github:&lt;login&gt;</code> on the coordinator.
+    </p>
+  );
+}
+
+function DefaultControl({ draft, logins, ...picker }: { setting: Setting; label: string; draft: ProjectsDraft; logins: string[] }) {
+  const { changedLine, markOf } = draft;
+  const key = fleetKeyOf[picker.setting];
+  const mark = markOf(key);
+  return (
+    <>
+      <span {...mark.attributes} className={`relative block ${mark.className}`}>
+        <DefaultPicker {...picker} draft={draft} logins={logins} />
+      </span>
+      <ChangedNote line={changedLine(key)} />
+    </>
+  );
+}
+
+function DefaultPicker({ setting, label, draft, logins }: { setting: Setting; label: string; draft: ProjectsDraft; logins: string[] }) {
+  const { seeded, defaults, lockOf, setDefault } = draft;
+  const locked = !!lockOf(setting, true);
+  if (setting === "model")
+    return (
+      <ModelPicker
+        model={defaults.model}
+        onModel={(model) => setDefault("model", model)}
+        disabled={locked}
+        trigger={() => (
+          <SettingPick aria-label={label} title={defaults.model} disabled={locked}>
+            {defaults.model}
+          </SettingPick>
+        )}
+      />
+    );
+  if (setting === "effort") return <SettingEffort aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} />;
+  if (!seeded) return <SettingSelect aria-label={label} value="" disabled options={[{ value: "", label: NOT_SET }]} />;
+  const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginChoices(logins, defaults.login);
+  return <SettingSelect aria-label={label} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} options={options} />;
+}
+
+function OverrideControl({ project: p, setting, draft, logins }: { project: Project; setting: Setting; draft: ProjectsDraft; logins: string[] }) {
+  const { seeded, values, set, defaults, valueOf, lockOf } = draft;
+  const key = settingKey[setting](p.id);
+  const v = valueOf(p.id, setting);
+  const label = `${SETTING_LABEL[setting]} for ${p.name}`;
+  if (setting === "model")
+    return (
+      <ModelPicker
+        model={v || defaults.model}
+        onModel={(next) => set(p.id, key, next)}
+        disabled={!!lockOf(setting, false)}
+        trigger={() => (
+          <SettingPick tone="override" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)}>
+            {v || defaults.model}
+          </SettingPick>
+        )}
+      />
+    );
+  if (setting === "effort") return <SettingEffort tone="override" aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} />;
+  const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginChoices(logins, v);
+  return <SettingSelect tone={seeded ? "override" : "plain"} aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} options={options} />;
+}
+
+function ProjectMenu({ project: p, removal, renaming }: { project: Project; removal: Removal; renaming: Renaming }) {
+  return (
+    <Popover.Root
+      modal={false}
+      onOpenChange={(opened) => {
+        if (!opened) return;
+        removal.setConfirming(null);
+        renaming.setRenaming(null);
+      }}
+    >
+      <Popover.Trigger aria-label={`More for ${p.name}`} className="grid size-9 place-items-center rounded-lg text-(--set-muted) hover:bg-(--set-raised) hover:text-(--set-text)">
+        <MoreIcon />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-(--set-border) bg-(--set-card) p-1.5 whitespace-nowrap shadow-lg">
+          {renaming.renaming === p.id ? (
+            <RenameForm project={p} renaming={renaming} />
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  renaming.rename.reset();
+                  removal.setConfirming(null);
+                  renaming.setRenaming(p.id);
+                }}
+                disabled={renaming.rename.isPending}
+                aria-label={`Rename ${p.name}`}
+                className={button}
+              >
+                Rename
+              </button>
+              <div className="flex gap-1.5">
+                <RemoveButtons project={p} removal={removal} />
+              </div>
+            </>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function SettingRow({ project: p, saved, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
+  const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
+  const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
+  const inherited = followsIn(p.id, setting, values);
+  const overridden = !inherited && hasDefault(setting);
+  const byDefault = hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET;
+  const mark = changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) });
+  return (
+    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
+      <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
+        <p className="text-[15px] font-semibold text-(--set-text)">{SETTING_LABEL[setting]}</p>
+        <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
+        {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
+        {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} />}
+        <ProjectNote projectId={p.id} keys={keys} draft={draft} />
+      </td>
+      <td className="px-2 py-4 align-middle @max-xl:p-0">
+        <span className="flex items-center gap-3">
+          <span className="hidden text-[13px] whitespace-nowrap text-(--set-muted) @max-xl:inline">Default</span>
+          <span title={byDefault} className={`min-w-0 truncate text-[15px] ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>{byDefault}</span>
+          <span aria-hidden className="flex flex-1 items-center gap-1 text-(--set-dim) @max-xl:hidden">
+            {inherited ? <Mark shown="" /> : overridden && branchIcon}
+            <span className={`h-px flex-1 ${overridden ? "bg-(--set-accent-text)" : "bg-(--set-border)"}`} />›
+          </span>
+        </span>
+      </td>
+      <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : <OverrideControl project={p} setting={setting} draft={draft} logins={logins} />}</td>
+      <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">
+        {inherited ? (
+          <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={rowButton}>
+            Override
+            {branchIcon}
+          </button>
+        ) : (
+          <UseDefault label={SETTING_LABEL[setting]} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function VimsBlock({ project: p, savedHost, draft, status }: { project: Project; savedHost: HostView; draft: ProjectsDraft; status: FactoryStatus | undefined }) {
+  const id = useId();
+  const { hostAccess, hostReason, refused, nameOf, values, set, isChanged, isStale } = draft;
+  const note = refused[p.id];
+  const unended = note?.runs ? unendedRuns(note.runs, status, nameOf) : [];
+  const listRuns = unended.length > 0;
+  const overflow = values[keyVims(p.id)] === true;
+  const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
+  const idle = status?.idle;
+  const noteFor = (key: string) => <ProjectNote projectId={p.id} keys={[key]} draft={draft} />;
+  return (
+    <tr>
+      <td colSpan={7} className="px-3 pb-3">
+        <div data-testid="vims-block" className="mt-1 border-t border-(--set-border) pt-3">
+          <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Vims</h4>
+          {idle && <p className="mt-2 text-xs text-(--set-warn)">{`Idle: ${localTimes(idle)}`}</p>}
+          <Row
+            label="Overflow to Vims"
+            help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
+            htmlFor={`${id}-${p.id}-vims`}
+            changed={isChanged(keyVims(p.id))}
+            stale={isStale(keyVims(p.id))}
+            note={
+              <>
+                {finishing > 0 && <p className="mt-1 text-xs text-(--set-muted)">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
+                {noteFor(keyVims(p.id))}
+                {listRuns && <UnendedRuns runs={unended} />}
+                <LockedReason reason={hostReason} />
+              </>
+            }
+          >
+            <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} disabled={!hostAccess.editable} onChange={(next) => set(p.id, keyVims(p.id), next)} />
+          </Row>
+          <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={
+              <>
+                {noteFor(keyTemplate(p.id))}
+                <LockedReason reason={hostReason} />
+              </>
+            }
+          >
+            <SettingInput
+              id={`${id}-${p.id}-template`}
+              aria-label={`Vims template for ${p.name}`}
+              value={String(values[keyTemplate(p.id)])}
+              disabled={!hostAccess.editable}
+              onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
+            />
+          </Row>
+          <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
+              <>
+                {noteFor(keyGate(p.id))}
+                <LockedReason reason={hostReason} />
+              </>
+            }
+          >
+            <SettingInput
+              id={`${id}-${p.id}-gate`}
+              aria-label={`Vims gate template for ${p.name}`}
+              value={String(values[keyGate(p.id)])}
+              disabled={!hostAccess.editable}
+              onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
+            />
+          </Row>
+          <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-(--set-err)">{note.message}</p>}>
+            {savedHost.login === "" ? (
+              <span data-testid="vims-login" className="text-xs text-(--set-dim)">
+                written when Overflow to Vims is turned on
+              </span>
+            ) : (
+              <span data-testid="vims-login" className="font-mono text-sm text-(--set-text)">
+                {savedHost.login}
+              </span>
+            )}
+          </Row>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function ProjectPage({ project: p, heading, shown, draft, state, machines, logins, removal, renaming }: { project: Project; heading: Ref<HTMLHeadingElement>; shown: Shown | undefined; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[]; removal: Removal; renaming: Renaming }) {
+  const id = useId();
+  const status = state.factory?.[p.id];
+  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, resetLock, resetAll } = draft;
+  const saved = savedOf(p.id);
+  const savedHost = hostOf(p.id);
+  const note = refused[p.id];
+  const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
+  const own = saved ? overridesOf(p.id, values).length : 0;
+  const inheritable = SETTINGS.filter(hasDefault).length;
+  const problems = shown?.facts.problems.filter((problem) => problem.line && problem.todo.act) ?? [];
+  return (
+    <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-(--set-border) bg-(--set-accent-wash) px-6 py-5 @max-xl:px-4">
+        <div className="min-w-0 flex-1 basis-60">
+          <h3 ref={heading} tabIndex={-1} className="flex items-center gap-3 text-[22px] font-semibold text-(--set-text)">
+            <ProjectFace project={p.name} className="size-5 text-[9px]" />
+            <span className="min-w-0 break-words">{p.name}</span>
+          </h3>
+          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inheritable - own} inherited ${inheritable - own === 1 ? "setting" : "settings"}`}</p>}
+        </div>
+        <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
+          Reset all to defaults
+          <ResetIcon />
+        </button>
+        <ProjectMenu project={p} removal={removal} renaming={renaming} />
+      </header>
+      <div className="px-6 @max-xl:px-4">
+        {problems.length > 0 && (
+          <div className="space-y-2 py-4">
+            {problems.map((problem) => (
+              <div key={problem.key}>
+                <p className="text-[13px] text-(--set-err)">{problem.line}</p>
+                <TodoLine todo={problem.todo} name={nameOf} known={(machineId) => machines.some((m) => m.id === machineId && m.listed)} />
+              </div>
+            ))}
+          </div>
+        )}
+        {saved && [...new Set(SETTINGS.map((setting) => followLock(setting)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />)}
+        <RemoveRefusal project={p} removal={removal} />
+        <RenameRefusal project={p} renaming={renaming} />
+        {note && note.key === undefined && !note.vimsLogin && (
+          <p role="alert" className="mt-2 text-xs text-(--set-err)">
+            {note.message}
+          </p>
+        )}
+      </div>
+      {saved ? (
+        <table className="w-full table-fixed border-collapse text-left text-sm @max-xl:mt-3 @max-xl:block">
+          <colgroup>
+            <col className="w-[30%]" />
+            <col className="w-[22%]" />
+            <col />
+            <col className="w-44" />
+          </colgroup>
+          <thead className="text-[13px] text-(--set-muted) @max-xl:hidden">
+            <tr className="border-b border-(--set-border)">
+              <th scope="col" className="px-6 py-3 font-medium">
+                Setting
+              </th>
+              <th scope="col" className="px-2 py-3 font-medium">
+                All projects
+              </th>
+              <th scope="col" title={p.name} className="truncate px-2 py-3 font-semibold text-(--set-text)">
+                {p.name}
+              </th>
+              <td />
+            </tr>
+          </thead>
+          <tbody className="@max-xl:block">
+            {SETTINGS.map((setting) => (
+              <SettingRow key={setting} project={p} saved={saved} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
+      )}
+      <p className="flex items-center gap-2.5 border-t border-(--set-border) px-6 py-4 text-[13px] text-(--set-muted)">
+        <InfoIcon className="text-(--set-dim)" />
+        {`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}
+      </p>
+      <table className="w-full table-fixed border-collapse border-t border-(--set-border) text-left text-sm">
+        <colgroup className="@max-3xl:hidden">
+          <col className="w-6" />
+          <col />
+          <col className="w-28" />
+          <col className="w-24" />
+          <col className="w-20" />
+          <col className="w-36" />
+          <col className="w-28" />
+        </colgroup>
+        <tbody className="@max-3xl:block [&>tr]:@max-3xl:w-full [&>tr:not([data-child])]:@max-3xl:block [&>tr:not([data-child])>td]:@max-3xl:block">
+          <ChildRows status={status} machines={machines} name={nameOf} />
+          {saved && (
+            <tr>
+              <td colSpan={7} className="px-5 pb-3">
+                <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
+                  <SettingInput
+                    id={`${id}-${p.id}-director`}
+                    aria-label={`Director login for ${p.name}`}
+                    value={String(values[keyDirector(p.id)])}
+                    disabled={!factoryAccess.editable}
+                    onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
+                  />
+                  {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
+                </Row>
+              </td>
+            </tr>
+          )}
+          {saved && (
+            <tr>
+              <td colSpan={7} className="px-3 pb-3">
+                <Row
+                  label="Allowed machines"
+                  help={HELP.machines}
+                  changed={isChanged(keyMachines(p.id))}
+                  stale={isStale(keyMachines(p.id))}
+                  note={
+                    <>
+                      {noteFor(keyMachines(p.id))}
+                      <LockedReason reason={factoryReason} />
+                    </>
+                  }
+                >
+                  <AllowedMachines
+                    label={`Allowed machines for ${p.name}`}
+                    choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
+                    chosen={splitIds(values[keyMachines(p.id)])}
+                    line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
+                    disabled={!factoryAccess.editable}
+                    onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
+                  />
+                </Row>
+              </td>
+            </tr>
+          )}
+          {saved && savedHost && <VimsBlock project={p} savedHost={savedHost} draft={draft} status={status} />}
+          {saved && (
+            <MergeQueueBlock
+              project={p}
+              stored={saved.merge_queue ?? "off"}
+              mode={String(values[keyMergeQueue(p.id)])}
+              releaseManager={values[keyReleaseManager(p.id)] === true}
+              locked={factoryReason}
+              marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
+              noteFor={noteFor}
+              onChange={(key, value) => set(p.id, key, value)}
+            />
+          )}
+          {onGithub(p.repo) && (
+            <tr>
+              <td colSpan={7} className="px-3 pb-3">
+                <FactoryConfigBlock project={p} own={saved} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+
 function AllowedMachines({ label, choices, chosen, line, disabled, onChange }: { label: string; choices: AllowedChoice[]; chosen: string[]; line: string; disabled: boolean; onChange: (ids: string[]) => void }) {
   return (
     <div>
-      <p data-testid="allowed-machines" className="text-sm break-words text-neutral-200">
+      <p data-testid="allowed-machines" className="text-sm break-words text-(--set-text)">
         {line}
       </p>
       <div role="group" aria-label={label} className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
         {choices.map((choice) => (
-          <label key={choice.id} className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-300">
+          <label key={choice.id} className="flex min-w-0 items-center gap-1.5 text-xs text-(--set-text)">
             <input
               type="checkbox"
               checked={chosen.includes(choice.id)}
@@ -849,7 +895,7 @@ function MergeQueueBlock({
   if (!gate.open) {
     if (stored === "off") return null;
     return (
-      <tr className="bg-neutral-900/70">
+      <tr>
         <td colSpan={7} className="px-3 pb-3">
           <Row
             label="Merges through its queue"
@@ -872,10 +918,10 @@ function MergeQueueBlock({
   const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const managerKey = keyReleaseManager(project.id);
   return (
-    <tr className="bg-neutral-900/70">
+    <tr>
       <td colSpan={7} className="px-3 pb-3">
-        <div data-testid="merge-queue-block" className="mt-1 border-t border-neutral-800 pt-3">
-          <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Merge queue</h4>
+        <div data-testid="merge-queue-block" className="mt-1 border-t border-(--set-border) pt-3">
+          <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Merge queue</h4>
           <Row
             label="Mode"
             help="When I press: only a person's press adds a pull request to the queue. Automatic: a pull request that passed its gate and its review joins by itself."
@@ -883,10 +929,10 @@ function MergeQueueBlock({
             {...marksOf(modeKey)}
             note={
               <>
-                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-amber-300">Waits for {gate.waits_for.join(", ")} to update.</p>}
-                {gate.refused !== "" && <p className="mt-1 text-xs text-amber-300">{gate.refused}</p>}
+                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-(--set-warn)">Waits for {gate.waits_for.join(", ")} to update.</p>}
+                {gate.refused !== "" && <p className="mt-1 text-xs text-(--set-warn)">{gate.refused}</p>}
                 {mode === "auto" && (
-                  <p className="mt-1 text-xs text-neutral-400">
+                  <p className="mt-1 text-xs text-(--set-muted)">
                     Every pull request that passed its gate and its review joins by itself. Still waits for a person: one in a project with review: off, one taken out of the queue, and one the queue could not merge.
                   </p>
                 )}
@@ -895,13 +941,14 @@ function MergeQueueBlock({
               </>
             }
           >
-            <select id={`${id}-mode`} aria-label={`Merge queue for ${project.name}`} value={mode} disabled={locked !== undefined} onChange={(e) => onChange(modeKey, e.target.value)} className={`${inlineField} font-sans text-xs`}>
-              {MERGE_QUEUES.map((o) => (
-                <option key={o.value} value={o.value} disabled={onlyOff && o.value !== "off"}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            <SettingSelect
+              id={`${id}-mode`}
+              aria-label={`Merge queue for ${project.name}`}
+              value={mode}
+              disabled={locked !== undefined}
+              onChange={(e) => onChange(modeKey, e.target.value)}
+              options={MERGE_QUEUES.map((o) => ({ ...o, disabled: onlyOff && o.value !== "off" }))}
+            />
           </Row>
           <Row
             label="Release Manager orders the queue"
@@ -993,7 +1040,7 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
   throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);
 }
 
-function FactoryConfigBlock({ project, fleet }: { project: Project; fleet: FactorySettings }) {
+function FactoryConfigBlock({ project, own, fleet }: { project: Project; own: ProjectFactory | undefined; fleet: FactorySettings }) {
   const read = useQuery({
     queryKey: ["factory-config", project.id],
     queryFn: () => readFactoryConfig(project.id),
@@ -1006,61 +1053,64 @@ function FactoryConfigBlock({ project, fleet }: { project: Project; fleet: Facto
   });
   return (
     <>
-      <InEffect project={project} fleet={fleet} loaded={read.data} />
-      <div data-testid="factory-config-block" className="mt-3 border-t border-neutral-800 pt-3">
-        <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
+      <InEffect project={project} own={own} fleet={fleet} loaded={read.data} />
+      <div data-testid="factory-config-block" className="mt-3 border-t border-(--set-border) pt-3">
+        <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Factory config</h4>
         {read.isError && (
-          <p role="alert" className="mt-2 text-xs text-red-400">
+          <p role="alert" className="mt-2 text-xs text-(--set-err)">
             {read.error.message}
           </p>
         )}
         {read.data ? (
           <ConfigEditor project={project} loaded={read.data} onMoved={() => void read.refetch()} />
         ) : (
-          read.isPending && <p className="mt-2 text-xs text-neutral-500">Loading…</p>
+          read.isPending && <p className="mt-2 text-xs text-(--set-dim)">Loading…</p>
         )}
       </div>
     </>
   );
 }
 
-const effectTerm = "text-neutral-400";
-const effectTag = "ml-2 rounded border border-neutral-700 px-1 text-[10px] tracking-wide text-neutral-400 uppercase";
+const effectTerm = "text-(--set-muted)";
+const effectTag = "ml-2 rounded border border-(--set-border) px-1 text-[10px] tracking-wide text-(--set-muted) uppercase";
 
-function InEffect({ project, fleet, loaded }: { project: Project; fleet: FactorySettings; loaded: FactoryConfig | undefined }) {
-  const build = fleet.codex ?? fleet;
+function InEffect({ project, own, fleet, loaded }: { project: Project; own: ProjectFactory | undefined; fleet: FactorySettings; loaded: FactoryConfig | undefined }) {
+  const build = fleet.codex ?? { model: own?.model || fleet.model, effort: own?.effort || fleet.effort };
+  const from = { model: !fleet.codex && own?.model ? "project" : "fleet", effort: !fleet.codex && own?.effort ? "project" : "fleet" };
   const heading = useId();
   return (
-    <section aria-labelledby={heading} data-testid="in-effect-block" className="mt-1 border-t border-neutral-800 pt-3">
-      <h4 id={heading} className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">
+    <section aria-labelledby={heading} data-testid="in-effect-block" className="mt-1 border-t border-(--set-border) pt-3">
+      <h4 id={heading} className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">
         In effect
       </h4>
       <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
         <div className="contents">
           <dt className={effectTerm}>
-            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-(--set-accent-text) hover:underline">
               Factory
             </Link>
           </dt>
-          <dd className="text-neutral-200">
-            <span className="font-mono">{`${build.model} · ${build.effort}`}</span>
-            <span className={effectTag}>fleet</span>
+          <dd className="text-(--set-text)">
+            <span className="font-mono">{build.model}</span>
+            {from.model !== from.effort && <span className={effectTag}>{from.model}</span>}
+            <span className="font-mono">{` · ${build.effort}`}</span>
+            <span className={effectTag}>{from.effort}</span>
           </dd>
         </div>
         <div className="contents">
           <dt className={effectTerm}>
-            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-(--set-accent-text) hover:underline">
               Director
             </Link>
           </dt>
-          <dd className="text-neutral-200">
-            <span className="font-mono">{`${DIRECTOR_MODEL} · ${fleet.effort}`}</span>
+          <dd className="text-(--set-text)">
+            <span className="font-mono">{`${DIRECTOR_MODEL} · ${own?.effort || fleet.effort}`}</span>
           </dd>
         </div>
         {loaded?.limits?.map((limit) => (
           <div key={limit.key} className="contents">
             <dt className={`${effectTerm} font-mono`}>{limit.key}</dt>
-            <dd className="text-neutral-200">
+            <dd className="text-(--set-text)">
               <span className="font-mono">{limit.value}</span>
               {limit.default && <span className={effectTag}>default</span>}
             </dd>
@@ -1071,9 +1121,9 @@ function InEffect({ project, fleet, loaded }: { project: Project; fleet: Factory
             <dt className={effectTerm}>Config</dt>
             <dd>
               {loaded.errors.length === 0 ? (
-                <span className="text-emerald-400">Loads</span>
+                <span className="text-(--set-ok)">Loads</span>
               ) : (
-                <div className="text-amber-300">
+                <div className="text-(--set-warn)">
                   <p>This config does not load:</p>
                   <ul aria-label={`Errors in the factory config for ${project.name}`} className="mt-1 space-y-0.5 font-mono">
                     {loaded.errors.map((problem, i) => (
@@ -1087,12 +1137,12 @@ function InEffect({ project, fleet, loaded }: { project: Project; fleet: Factory
         )}
       </dl>
       {loaded?.arbiter_set && (
-        <p className="mt-2 text-xs text-neutral-400">
+        <p className="mt-2 text-xs text-(--set-muted)">
           <code>factory.arbiter</code> is ignored. Turn rulings on in Settings → Director.
         </p>
       )}
       {loaded?.merge_notes?.map((note, i) => (
-        <p key={i} className="mt-2 text-xs text-neutral-400">
+        <p key={i} className="mt-2 text-xs text-(--set-muted)">
           {note}
         </p>
       ))}
@@ -1144,22 +1194,22 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
         className={`${field} font-mono text-xs`}
       />
       {refusal.length > 0 && (
-        <ul role="alert" className="mt-1 space-y-0.5 text-xs text-red-400">
+        <ul role="alert" className="mt-1 space-y-0.5 text-xs text-(--set-err)">
           {refusal.map((line, i) => (
             <li key={i}>{line}</li>
           ))}
         </ul>
       )}
       {changed === loaded && (
-        <div className="mt-1 text-xs text-amber-300">
+        <div className="mt-1 text-xs text-(--set-warn)">
           <p>{`The config on ${loaded.branch} changed since you read it, and your edit does not have those changes. Propose change waits until you edit it again. It now reads:`}</p>
-          <pre aria-label={`Factory config on ${loaded.branch}`} className="mt-1 max-h-64 overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2 font-mono whitespace-pre text-neutral-300">
+          <pre aria-label={`Factory config on ${loaded.branch}`} className="mt-1 max-h-64 overflow-auto rounded border border-(--set-border) bg-(--set-bg) p-2 font-mono whitespace-pre text-(--set-text)">
             {loaded.text}
           </pre>
         </div>
       )}
       {shown?.status === "success" && shown.data && (
-        <p className="mt-1 flex items-center gap-1.5 text-xs text-neutral-300">
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-(--set-text)">
           <span>Pull request opened:</span>
           <PrLink url={shown.data.url} number={shown.data.number} />
         </p>
@@ -1185,8 +1235,8 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
   if (empty) {
     return (
       <tr data-child="" className={childRow}>
-        <td />
-        <td colSpan={6} className={`${treeCell} text-neutral-500`}>
+        <td className="@max-3xl:hidden" />
+        <td colSpan={6} className={`${treeCell} text-(--set-dim)`}>
           {empty}
         </td>
       </tr>
@@ -1200,15 +1250,15 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
         const number = prNumber(pr);
         return (
           <tr key={run.run} data-child="" className={childRow}>
-            <td />
+            <td className="@max-3xl:hidden" />
             <td className={treeCell}>
-              <p className="break-words text-neutral-200">{run.title}</p>
-              <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{run.run}</span>}</p>
+              <p className="break-words text-(--set-text)">{run.title}</p>
+              <p className="text-(--set-dim)">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{run.run}</span>}</p>
             </td>
             <td className={`${childCell} break-words font-mono`}>
               <RunPlace run={run} name={name} />
             </td>
-            <td className={`${childCell} text-sky-300`}>{run.step}</td>
+            <td className={`${childCell} text-(--set-accent-text)`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
             <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>
@@ -1225,18 +1275,18 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
         const stuck = item.kind === "stuck";
         return (
           <tr key={item.run} data-child="" className={childRow}>
-            <td />
+            <td className="@max-3xl:hidden" />
             <td className={treeCell}>
-              {item.title && <p className="break-words text-neutral-200">{item.title}</p>}
-              <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</p>
+              {item.title && <p className="break-words text-(--set-text)">{item.title}</p>}
+              <p className="text-(--set-dim)">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</p>
             </td>
             <td className={`${childCell} break-words font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
-            <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
+            <td className={`${childCell} ${stuck ? "text-(--set-err)" : "text-(--set-warn)"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
             <td className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
                 {item.pr_url && number !== undefined && <PrLink url={item.pr_url} number={number} />}
-                <span title={item.reason} className="min-w-0 truncate text-neutral-400">
+                <span title={item.reason} className="line-clamp-3 min-w-0 break-words text-(--set-muted)">
                   {item.reason}
                 </span>
               </div>
@@ -1284,7 +1334,7 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
   const { remove } = removal;
   if (!remove.isError || remove.variables !== project.id) return null;
   return (
-    <p role="alert" className="mt-1 text-xs text-red-400">
+    <p role="alert" className="mt-1 text-xs text-(--set-err)">
       {remove.error.message}
     </p>
   );
@@ -1314,7 +1364,7 @@ function RenameRefusal({ project, renaming }: { project: Project; renaming: Rena
   const { rename } = renaming;
   if (!rename.isError || rename.variables.id !== project.id) return null;
   return (
-    <p role="alert" className="mt-1 text-xs text-red-400">
+    <p role="alert" className="mt-1 text-xs text-(--set-err)">
       {rename.error.message}
     </p>
   );
@@ -1363,11 +1413,11 @@ export function AddProjectForm({
   return (
     <form onSubmit={submit} className={`${className} space-y-3`}>
       {heading}
-      <label className="block text-xs text-neutral-400">
+      <label className="block text-xs text-(--set-muted)">
         Name
         <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
       </label>
-      <label className="block text-xs text-neutral-400">
+      <label className="block text-xs text-(--set-muted)">
         Repo URL
         <input
           name="repo"
@@ -1380,7 +1430,7 @@ export function AddProjectForm({
         />
       </label>
       {add.isError && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-xs text-(--set-err)">
           {add.error.message}
         </p>
       )}

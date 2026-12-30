@@ -212,7 +212,7 @@ describe("away", () => {
       fireEvent.change(time(), { target: { value: "08:15" } });
       act(() => incoming({ seq: 2, away: { ...SAVED, digest_at: "09:00", notify: [] } }));
       expect(checked()).toEqual([]);
-      expect(row(time()).getAttribute("data-stale")).toBe("true");
+      expect(row(time()).getAttribute("data-moved")).toBe("true");
       expect(row(time()).textContent).toContain("This changed elsewhere, to 09:00, since you edited it.");
       fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));

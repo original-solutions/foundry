@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "rea
 import { ApiError, refusedField } from "./api";
 import { numberIn, stepped } from "./dial";
 import { addLearning, changeLearning, directorCounts, directorCountsKey as countsKey, directorDefaults, directorLearningsKey as learningsKey, listLearnings, removeLearning, saveDirector } from "./directorApi";
-import { Stepper } from "./FactoryDial";
+import { Segmented, Stepper } from "./FactoryDial";
 import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
 import type { DirectorCount } from "./generated/rest";
 import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
@@ -12,7 +12,6 @@ import { useLanding } from "./landing";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { diff, type Field } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
-import { rove } from "./roving";
 import { newId } from "./projectApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { directorCopy, directorModeText as modeText, spotOn, type DirectorMode as Mode } from "./settingSpots";
@@ -179,28 +178,7 @@ const asText = (offered: Mode[], value: Mode, stored: Mode) => onlyOff(offered) 
 
 function Modes<M extends Mode>({ name, offered, value, stored, disabled, onChange }: { name: string; offered: M[]; value: M; stored: M; disabled: boolean; onChange: (mode: M) => void }) {
   if (asText(offered, value, stored)) return <p className="py-1 text-[13px] text-(--set-muted)">Off · not offered yet</p>;
-  const shown = offered.includes(value) ? offered : [...offered, value];
-  return (
-    <div role="radiogroup" aria-label={name} onKeyDown={(event) => rove(event, "[role=radio]", "x")?.click()} className="inline-flex rounded-md border border-(--set-border) bg-(--set-card) p-0.5">
-      {shown.map((mode) => {
-        const on = mode === value;
-        return (
-          <button
-            key={mode}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            tabIndex={on ? 0 : -1}
-            disabled={disabled}
-            onClick={() => onChange(mode)}
-            className={`min-w-14 rounded px-3 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) max-sm:min-h-10 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
-          >
-            {modeText[mode] ?? mode}
-          </button>
-        );
-      })}
-    </div>
-  );
+  return <Segmented label={name} options={offered} value={value} text={(mode) => modeText[mode] ?? mode} disabled={disabled} onChange={onChange} />;
 }
 
 function Count({ count }: { count: DirectorCount | undefined }) {

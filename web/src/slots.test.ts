@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { FactoryStatus, LiveRun } from "./api";
-import { runDead, slotCounts } from "./slots";
+import type { FactoryStatus, FactoryWaiting, LiveRun } from "./api";
+import { rightNow, runDead, slotCounts } from "./slots";
 import { ME, session } from "./test-fixtures";
 
 const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
@@ -18,7 +18,9 @@ const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
   ...extra,
 });
 
-const status = (runs: LiveRun[]): FactoryStatus => ({
+const waiting = (issue: number, blocked = false): FactoryWaiting => ({ issue, title: `issue ${issue}`, reason: "ready", run: null, ...(blocked && { blocked_by: [{ repo: "acme/foundry", number: 1 }] }) });
+
+const status = (runs: LiveRun[], ready: FactoryWaiting[] = []): FactoryStatus => ({
   project: "p1",
   pass: 1,
   holds: true,
@@ -26,7 +28,7 @@ const status = (runs: LiveRun[]): FactoryStatus => ({
   not_holding: null,
   idle: null,
   owner_ignored: false,
-  ready: [],
+  ready,
   feedback_waiting: [],
   runs,
   held_up: [],
@@ -98,5 +100,23 @@ describe("slotCounts", () => {
     const b = status([run(4), run(5, { holds_gate: true })]);
     expect(slotCounts([a, undefined, b])).toEqual({ runs: 3, gates: 2 });
     expect(slotCounts([])).toEqual({ runs: 0, gates: 0 });
+  });
+});
+
+describe("rightNow", () => {
+  it("counts building runs apart from gating ones, with their average minutes", () => {
+    const a = status([run(1, { minutes_used: 40 }), run(2, { minutes_used: 60 }), run(3, { holds_slot: false, holds_gate: true })]);
+    const b = status([run(4, { holds_gate: true }), run(5, { holds_slot: false })]);
+    expect(rightNow([a, undefined, b])).toMatchObject({ runs: 3, gates: 2, building: 2, buildMinutes: 50 });
+  });
+
+  it("splits waiting issues from blocked ones", () => {
+    const a = status([], [waiting(1), waiting(2, true)]);
+    const b = status([], [waiting(3), waiting(4, true), waiting(5, true)]);
+    expect(rightNow([a, b])).toMatchObject({ waiting: 2, blocked: 3 });
+  });
+
+  it("has no average with nothing building", () => {
+    expect(rightNow([])).toEqual({ runs: 0, gates: 0, building: 0, buildMinutes: undefined, waiting: 0, blocked: 0 });
   });
 });

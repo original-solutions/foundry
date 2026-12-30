@@ -579,13 +579,14 @@ export async function setIssueLabels(project: string, issue: number, change: { p
 
 export type FactorySave = Omit<FactorySettings, "codex"> & { codex?: AgentModel | null };
 
-export async function saveFactorySettings(settings: FactorySave, codexRead?: AgentModel): Promise<FactorySettings> {
+export async function saveFactorySettings(settings: FactorySave, codexRead?: AgentModel, defaultsRead?: FactorySettings["project_defaults"]): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
-  const answered = json.settings as FactorySettings;
-  if (!unreadable(json)) return answered;
+  if (!unreadable(json)) return json.settings as FactorySettings;
+  const { project_defaults: hidden, ...answered } = json.settings as FactorySettings;
+  const defaults = hidden && (settings.project_defaults ?? defaultsRead);
   const codex = answered.codex && (settings.codex ?? codexRead ?? answered.codex);
-  return { ...answered, model: settings.model, effort: settings.effort, ...(codex && { codex }) };
+  return { ...answered, model: settings.model, effort: settings.effort, ...(codex && { codex }), ...(defaults && { project_defaults: defaults }) };
 }
 
 export async function setProjectFactory(project: string, factory: Omit<ProjectFactoryAsk, "login">): Promise<Written<ProjectFactorySaved>> {

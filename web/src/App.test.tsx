@@ -658,11 +658,11 @@ describe("App", () => {
     expect(limit?.textContent).toContain("studio");
     expect(limit?.textContent).toContain("4");
 
-    fireEvent.change(input, { target: { value: "poll interval" } });
+    fireEvent.change(input, { target: { value: "look for issues" } });
     const poll = options()[0];
-    expect(poll.textContent).toContain("Poll interval");
+    expect(poll.textContent).toContain("Look for issues every");
     expect(poll.textContent).toContain("Factory");
-    expect(poll.textContent).toContain("30");
+    expect(poll.textContent).toContain("30 s");
     expect(poll.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "Enter" });
 
@@ -1565,7 +1565,8 @@ describe("App", () => {
       daemonActions(factoryIs(fleetFactory));
       const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
-      expect(screen.getByRole("rowgroup", { name: "demo" }).id).toBe("project-p1");
+      fireEvent.click(screen.getByRole("button", { name: "Edit demo" }));
+      expect((await screen.findByRole("region", { name: "demo" })).id).toBe("project-p1");
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
       expect(await screen.findByRole("heading", { name: "Machines" })).toBeDefined();
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();

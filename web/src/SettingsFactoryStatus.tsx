@@ -60,7 +60,7 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
   );
 }
 
-function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string) => string; known: (id: string) => boolean }) {
+export function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string) => string; known: (id: string) => boolean }) {
   return (
     <p className={`mt-0.5 flex items-baseline gap-2 pl-3.5 text-[0.8125rem] ${todo.act ? "text-(--set-text)" : "text-(--set-muted)"}`}>
       <span aria-hidden className={todo.act ? "text-(--set-warn)" : "text-(--set-dim)"}>

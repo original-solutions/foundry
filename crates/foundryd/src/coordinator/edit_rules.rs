@@ -2,16 +2,16 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, AgentModel, FactorySettings, HostKind, HostOptions, HostSettings, IdentityKey,
-    PoolMode, ProjectFactory, ProjectHost, ProjectQueue, Provider,
+    AccountKind, AgentModel, FactorySettings, Follows, HostKind, HostOptions, HostSettings,
+    IdentityKey, PoolMode, ProjectDefaults, ProjectFactory, ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_OPEN_SINCE,
     CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
     HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE,
-    POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
@@ -21,12 +21,14 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 
 use crate::factory::config::DirectorRefusal;
-use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
+use crate::factory::{UnmetToBeOn, github_repo};
+use crate::secrets::same_logins;
 use crate::store::{Store, StoreError};
 
+use super::merge::{defaults_of, follows_next, still_followed};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -118,6 +120,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(refusal) = listing_refusal(store, held, edit)? {
+        return Ok(Verdict::Breaks(refusal));
+    }
+    if let Some(refusal) = defaults_refusal(store, held, edit)? {
         return Ok(Verdict::Breaks(refusal));
     }
     Ok(match host_refusal(store, held, edit)? {
@@ -553,6 +558,14 @@ pub(super) fn held_machines<'a>(
         .and_then(ProjectFactory::allowed_machines)
 }
 
+pub(super) fn held_model<'a>(held: &'a SharedSettings, project: &ProjectId) -> (&'a str, &'a str) {
+    held.project_factory
+        .get(project)
+        .map_or(("", ""), |factory| {
+            (factory.model.as_str(), factory.effort.as_str())
+        })
+}
+
 pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
     held.factory
         .as_ref()
@@ -598,6 +611,9 @@ pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
     pub machines: Option<&'a BTreeSet<MachineId>>,
+    pub model: (&'a str, &'a str),
+    pub project: Option<&'a ProjectFactory>,
+    pub defaults: Option<&'a ProjectDefaults>,
     pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<HeldCodex<'a>>,
@@ -613,13 +629,15 @@ impl<'a> Held<'a> {
             Edit::SetProjectFactory { project, .. } => held_machines(settings, project),
             _ => None,
         };
-        let queue = match edit {
-            Edit::SetProjectFactory { project, .. } => settings
-                .project_factory
-                .get(project)
-                .map(ProjectFactory::queue),
+        let model = match edit {
+            Edit::SetProjectFactory { project, .. } => held_model(settings, project),
+            _ => ("", ""),
+        };
+        let project = match edit {
+            Edit::SetProjectFactory { project, .. } => settings.project_factory.get(project),
             _ => None,
         };
+        let queue = project.map(ProjectFactory::queue);
         let schedule_effort = match edit {
             Edit::ChangeSchedule { id, .. } => settings
                 .schedules
@@ -631,6 +649,9 @@ impl<'a> Held<'a> {
             pool: held_pool(settings),
             director,
             machines,
+            model,
+            project,
+            defaults: defaults_of(settings),
             queue,
             schedule_effort,
             codex: HeldCodex::of(settings, edit),
@@ -681,6 +702,44 @@ pub(super) fn changes_machines(edit: &Edit, held: Held) -> bool {
 pub(super) fn held_back_for_machines(edit: &Edit, speaks: u16, held: Held) -> bool {
     changes_machines(edit, held)
         && speaks < ALLOWED_MACHINES_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_model(edit: &Edit, held: Held) -> bool {
+    matches!(
+        edit,
+        Edit::SetProjectFactory { factory, .. }
+            if (factory.model.as_str(), factory.effort.as_str()) != held.model
+    )
+}
+
+pub(super) fn held_back_for_model(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_model(edit, held)
+        && speaks < PROJECT_MODEL_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_defaults(edit: &Edit, held: Held) -> bool {
+    match edit {
+        Edit::SetFactory { settings } => {
+            settings.project_defaults.is_some()
+                && settings.project_defaults.as_ref() != held.defaults
+        }
+        Edit::SetProjectFactory { factory, .. } => {
+            let stored = held.project.cloned().unwrap_or_default();
+            let follows = stored.follows;
+            factory.follows != follows
+                || (follows.login && !same_logins(&factory.logins, &stored.logins))
+                || (follows.on && factory.enabled() != stored.enabled())
+                || (follows.priority && factory.priority != stored.priority)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn held_back_for_defaults(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_defaults(edit, held)
+        && speaks < PROJECT_DEFAULTS_SINCE
         && speaks >= edit.key().setting().since()
 }
 
@@ -754,6 +813,14 @@ pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     }
 }
 
+pub(super) fn keep_defaults(held: &SharedSettings, edit: &mut Edit) {
+    if let Edit::SetFactory { settings } = edit
+        && settings.project_defaults.is_none()
+    {
+        settings.project_defaults = defaults_of(held).cloned();
+    }
+}
+
 pub(super) fn keep_unnamed(
     held: &SharedSettings,
     edit: &mut Edit,
@@ -771,9 +838,18 @@ pub(super) fn keep_unnamed(
     if let Some(speaks) = speaks {
         keeps.machines |= speaks < ALLOWED_MACHINES_SINCE;
         keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
+        keeps.model |= speaks < PROJECT_MODEL_SINCE;
+        keeps.effort |= speaks < PROJECT_MODEL_SINCE;
+        if speaks < PROJECT_DEFAULTS_SINCE {
+            keeps.follows = Follows::ALL;
+        }
     }
+    let sent = factory.clone();
     fill_unnamed(held, project, factory, keeps);
-    if !keeps.director && !keeps.logins {
+    if let Some(why) = taken_default_refusal(held, project, &sent, factory) {
+        return Err(why);
+    }
+    if !keeps.director && !keeps.logins && !takes_default_login(&sent, factory) {
         return Ok(());
     }
     match new_login_is_director(held, project, factory) {
@@ -794,6 +870,13 @@ pub(crate) fn fill_unnamed(
     if keeps.priority {
         factory.priority = held.priority_of(*project);
     }
+    let (model, effort) = held_model(held, project);
+    if keeps.model {
+        model.clone_into(&mut factory.model);
+    }
+    if keeps.effort {
+        effort.clone_into(&mut factory.effort);
+    }
     if keeps.director {
         factory.director = held_director(held, project).to_owned();
     }
@@ -811,6 +894,148 @@ pub(crate) fn fill_unnamed(
             None => factory.logins.truncate(1),
         }
     }
+    if keeps.follows.any() {
+        let stored = held.project_factory.get(project).cloned();
+        let kept = still_followed(&stored.unwrap_or_default(), factory);
+        let follows = &mut factory.follows;
+        for (flag, kept, unnamed) in [
+            (&mut follows.login, kept.login, keeps.follows.login),
+            (&mut follows.on, kept.on, keeps.follows.on),
+            (&mut follows.priority, kept.priority, keeps.follows.priority),
+        ] {
+            if unnamed {
+                *flag = kept;
+            }
+        }
+    }
+    if let Some(defaults) = defaults_of(held) {
+        *factory = factory.clone().followed(defaults);
+    }
+}
+
+pub(super) const PROJECT_DEFAULTS: &str = "project_defaults";
+
+pub(super) fn unseeded_refusal(
+    held: &SharedSettings,
+    edit: &Edit,
+    offline: &[MachineId],
+) -> Option<Refusal> {
+    let Edit::SetFactory { settings } = edit else {
+        return None;
+    };
+    if settings.project_defaults.is_none() || defaults_of(held).is_some() {
+        return None;
+    }
+    let names: Vec<String> = offline.iter().map(|id| held.machine_name(*id)).collect();
+    let why = if held.projects.is_empty() {
+        "they are not set yet, and it sets them once there is a project".to_owned()
+    } else if names.is_empty() {
+        "they are not set yet, and it sets them itself within about a minute".to_owned()
+    } else {
+        format!(
+            "they are not set yet, and may already be set on {}, which it cannot \
+             reach now",
+            names.join(", ")
+        )
+    };
+    Some(Refusal::of(
+        format!("keeps the project defaults as they are: {why}"),
+        Some(PROJECT_DEFAULTS),
+    ))
+}
+
+fn defaults_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    edit: &Edit,
+) -> Result<Option<Refusal>, StoreError> {
+    let Edit::SetFactory { settings } = edit else {
+        return Ok(None);
+    };
+    let Some(defaults) = settings.project_defaults.as_ref() else {
+        return Ok(None);
+    };
+    let was = defaults_of(held);
+    if was == Some(defaults) {
+        return Ok(None);
+    }
+    for project in &held.projects {
+        let stored = held
+            .project_factory
+            .get(&project.id)
+            .cloned()
+            .unwrap_or_default();
+        let following = ProjectFactory {
+            follows: follows_next(was, defaults, &stored),
+            ..stored.clone()
+        };
+        let followed = following.clone().followed(defaults);
+        if followed == following {
+            continue;
+        }
+        let missing = UnmetToBeOn::to_be_on(&project.repo, &followed.logins, stored.on);
+        let why = if followed.on && missing.repo {
+            Some(
+                "would have its factory turned on, and its repo is not an HTTPS GitHub URL"
+                    .to_owned(),
+            )
+        } else if followed.on && missing.login {
+            Some("would have its factory on with no login".to_owned())
+        } else if !followed.director.is_empty()
+            && crate::secrets::lists_login(&followed.logins, &followed.director)
+        {
+            Some(format!(
+                "would have its Director login {} as a factory login",
+                followed.director
+            ))
+        } else {
+            factory_refusal(store, held, project.id, &followed)?.map(|refusal| refusal.why)
+        };
+        if let Some(why) = why {
+            return Ok(Some(Refusal::of(
+                format!(
+                    "keeps the project defaults as they are: {:?} follows them and {why}",
+                    project.name
+                ),
+                Some(PROJECT_DEFAULTS),
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn takes_default_login(sent: &ProjectFactory, factory: &ProjectFactory) -> bool {
+    factory.follows.login && !same_logins(&sent.logins, &factory.logins)
+}
+
+fn taken_default_refusal(
+    held: &SharedSettings,
+    project: &ProjectId,
+    sent: &ProjectFactory,
+    factory: &ProjectFactory,
+) -> Option<Refusal> {
+    if !factory.on {
+        return None;
+    }
+    let was_on = held.project_factory.get(project).is_some_and(|was| was.on);
+    let repo = &held.project(*project)?.repo;
+    let missing = UnmetToBeOn::to_be_on(repo, &factory.logins, was_on);
+    if missing.login && takes_default_login(sent, factory) {
+        return Some(Refusal::of(
+            "the edit was not made: the project follows the default login, which is blank, and \
+             its factory cannot be on with no login"
+                .to_owned(),
+            Some(field::LOGINS),
+        ));
+    }
+    (factory.follows.on && !sent.on && missing.repo).then(|| {
+        Refusal::of(
+            "the edit was not made: the project follows the default that turns its factory on, \
+             and its repo is not an HTTPS GitHub URL"
+                .to_owned(),
+            Some(field::ON),
+        )
+    })
 }
 
 fn new_login_is_director<'a>(
@@ -833,7 +1058,8 @@ fn kept_clash(login: &str, keeps: &KeptFactory, speaks: Option<u16>) -> Refusal 
              {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
         ),
         None if keeps.director => "the project's Director login".to_owned(),
-        None => "the project's factory logins".to_owned(),
+        None if keeps.logins => "the project's factory logins".to_owned(),
+        None => "the default login the project follows".to_owned(),
     };
     let refusal = DirectorRefusal::FactoryLogin(login.to_owned());
     Refusal::of(
@@ -871,6 +1097,20 @@ pub(super) fn passed_on_refusal_of(
             "cannot pass a project's allowed machines on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the allowed machines need protocol \
              {ALLOWED_MACHINES_SINCE}"
+        );
+    }
+    if held_back_for_model(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's model and effort on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: a project's model and effort need protocol \
+             {PROJECT_MODEL_SINCE}"
+        );
+    }
+    if held_back_for_defaults(edit, speaks, held) {
+        return format!(
+            "cannot pass the project defaults on to {acting}, the acting coordinator, which \
+             speaks protocol {speaks}: the project defaults need protocol \
+             {PROJECT_DEFAULTS_SINCE}"
         );
     }
     if held_back_for_merge_queue(edit, speaks, held) {

@@ -38,7 +38,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 ### Settings
 
-- [settings-projects](settings-projects.md): add, edit and remove projects, and expand a project to see its runs.
+- [settings-projects](settings-projects.md): set the defaults for all projects, override them per project, add, rename and remove projects, and open a project to see its runs.
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
 - [settings-director](settings-director.md): pause the Director, the kinds it may answer, rulings on disputed findings, how many answers it gives an issue, and each project's learnings.
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now, edit and remove scheduled tasks.

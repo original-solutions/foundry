@@ -74,6 +74,12 @@ describe("land", () => {
     expect(document.activeElement).toBe(root.querySelector('[data-land="locked"]'));
   });
 
+  it("focuses the chosen option of a marked row of options, not its first", () => {
+    const root = page(`<div data-row data-land="effort"><div role="radiogroup"><button role="radio" aria-checked="false">low</button><button role="radio" aria-checked="true">high</button></div></div>`);
+    land(root, { mark: "effort", kept: false });
+    expect(document.activeElement?.textContent).toBe("high");
+  });
+
   it("focuses the select in a marked settings row", () => {
     const root = page(`<div data-row data-land="pool"><label>When the model pool is spent</label><select aria-label="Pool"><option>a</option></select></div>`);
     expect(land(root, { mark: "pool", kept: false })).toBe(root.querySelector("[data-row]"));

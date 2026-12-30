@@ -39,7 +39,7 @@ Only `Run the Director`, under **Run**, `Disputed finding`, under **What it may 
 1. Open `/settings/director`. Switch `Run the Director` is checked, and radiogroup `Disputed finding` has `Off` checked.
 2. Click `Rule`. The bar reads `1 change · Disputed finding Off → Rule`.
 3. Click `Save 1 change`. It posts to `/api/director/settings` with `disputed_finding: "rule"` and answers 200. A reload shows `Rule` checked.
-4. Open `/settings/projects`. Textbox `Director login for demo` is still empty: `Rule` saves with no Director login.
+4. Open `/settings/projects` and click `Edit demo`. Textbox `Director login for demo` is still empty: `Rule` saves with no Director login.
 
 `Compact at` and `Days kept` were driven in headless Chromium on the build of the branch for #1993, after doctor showed the served path was that checkout, with the Director settings at their defaults.
 

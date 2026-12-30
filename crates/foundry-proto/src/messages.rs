@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = CODEX_BUILDS_OPEN_SINCE;
+pub const PROTOCOL: u16 = PROJECT_DEFAULTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -126,6 +126,8 @@ pub const RULING_UNNAMED_SINCE: u16 = 77;
 pub const COUNCIL_REOPENS_SINCE: u16 = 78;
 pub const COUNCIL_LIST_SINCE: u16 = 79;
 pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
+pub const PROJECT_MODEL_SINCE: u16 = 81;
+pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2416,8 +2418,30 @@ mod codex_builds_open {
     use super::*;
 
     #[test]
-    fn builds_set_to_codex_are_the_newest_thing_this_build_speaks() {
+    fn builds_set_to_codex_are_newer_than_a_council_of_any_number_of_seats() {
         assert_eq!(CODEX_BUILDS_OPEN_SINCE, COUNCIL_LIST_SINCE + 1);
-        assert_eq!(PROTOCOL, CODEX_BUILDS_OPEN_SINCE);
+        const { assert!(PROTOCOL >= CODEX_BUILDS_OPEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_model {
+    use super::*;
+
+    #[test]
+    fn a_projects_own_model_and_effort_are_newer_than_builds_set_to_codex() {
+        assert_eq!(PROJECT_MODEL_SINCE, CODEX_BUILDS_OPEN_SINCE + 1);
+        const { assert!(PROTOCOL >= PROJECT_MODEL_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_defaults {
+    use super::*;
+
+    #[test]
+    fn the_projects_defaults_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE + 1);
+        assert_eq!(PROTOCOL, PROJECT_DEFAULTS_SINCE);
     }
 }

@@ -1,40 +1,77 @@
-import { everyWords, numberIn, slotBars, stepped, type Bar } from "./dial";
+import { useState, type ReactNode } from "react";
+import { inUnits, numberIn, stepped } from "./dial";
+import { rove } from "./roving";
+import { changeMark } from "./SettingsRow";
 import { Switch } from "./Switch";
 
-
-export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: boolean; onChange: (paused: boolean) => void }) {
+export function ClaimBanner({ id, paused, summary, changed, stale, note, disabled = false, onChange }: { id: string; paused: boolean; summary: string; changed: boolean; stale: boolean; note?: ReactNode; disabled?: boolean; onChange: (paused: boolean) => void }) {
+  const on = !paused;
+  const mark = changeMark({ changed, stale });
   return (
-    <span className="inline-flex items-center gap-3">
-      <Switch id={id} label="Claim new issues" checked={!paused} onChange={(claiming) => onChange(!claiming)} />
-      <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-(--set-warn)" : "text-(--set-text)"}`}>
-        {!paused && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
-        {paused ? "Paused" : "Claiming"}
-      </span>
-    </span>
+    <div
+      data-land="paused"
+      {...mark.attributes}
+      className={`flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border px-5 py-4 ${on ? "border-(--set-ok)/50 bg-(--set-ok)/5" : "border-(--set-err)/50 bg-(--set-err)/5"} ${changed || stale ? mark.className : ""}`}
+    >
+      <span aria-hidden className={`size-2 shrink-0 rounded-full ${on ? "bg-(--set-ok)" : "bg-(--set-err)"}`} />
+      <div className="min-w-0 flex-1 basis-60">
+        <p className="text-[15px] font-semibold text-(--set-text)">{on ? "Claiming new issues" : "Not claiming new issues"}</p>
+        <p className="mt-0.5 text-[13px] text-(--set-muted)">{summary}</p>
+        {note}
+      </div>
+      <div className="flex flex-col items-end gap-1.5 max-sm:w-full">
+        <span className="flex items-center gap-3">
+          <span className={`text-sm font-semibold ${on ? "text-(--set-ok)" : "text-(--set-err)"}`}>{on ? "On" : "Off"}</span>
+          <Switch id={id} label="Claim new issues" tone="status" checked={on} disabled={disabled} onChange={(claiming) => onChange(!claiming)} />
+        </span>
+        <span className="text-xs text-(--set-dim)">Runs already going carry on</span>
+      </div>
+    </div>
   );
 }
 
-const barLook: Record<Bar, string> = {
-  kept: "bg-(--set-accent)",
-  added: "bg-(--set-accent-text)/50 motion-safe:animate-state-in",
-  dropped: "border border-(--set-dim) bg-transparent",
-};
-
-function Slots({ saved, now }: { saved: string; now: string }) {
-  const { bars, more } = slotBars(numberIn(saved), numberIn(now));
-  if (bars.length === 0) return null;
+export function Segmented<T extends string>({ id, label, options, value, text = (option) => option, disabled = false, onChange }: { id?: string; label: string; options: readonly T[]; value: T; text?: (option: T) => string; disabled?: boolean; onChange: (value: T) => void }) {
+  const shown = value && !options.includes(value) ? [...options, value] : options;
   return (
-    <span aria-hidden className="flex flex-wrap items-center gap-1">
-      {bars.map((kind, i) => (
-        <span key={i} data-slot={kind} className={`h-4 w-2 rounded-[2px] ${barLook[kind]}`} />
-      ))}
-      {more > 0 && <span className="ml-1 font-flow-mono text-xs text-(--set-dim)">+{more}</span>}
+    <div id={id} role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]")?.click()} className="inline-flex rounded-lg border border-(--set-border) bg-(--set-card) p-0.5">
+      {shown.map((option) => {
+        const on = option === value;
+        return (
+          <button
+            key={option}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            tabIndex={on ? 0 : -1}
+            disabled={disabled}
+            onClick={() => onChange(option)}
+            className={`h-8 min-w-14 max-sm:min-h-10 rounded-md px-3 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) enabled:hover:text-(--set-text)"}`}
+          >
+            {text(option)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function UsageBar({ used, of, words, warm = false }: { used: number; of: number; words: string; warm?: boolean }) {
+  const share = of > 0 ? Math.min(1, used / of) : 0;
+  return (
+    <span className="flex items-center gap-3">
+      <span aria-hidden className="h-1 w-40 overflow-hidden rounded-full bg-(--set-raised)">
+        <span className={`block h-full rounded-full ${warm ? "bg-(--set-warn)" : "bg-(--set-muted)"}`} style={{ width: `${share * 100}%` }} />
+      </span>
+      <span className="font-flow-mono text-xs whitespace-nowrap text-(--set-muted)">{words}</span>
     </span>
   );
 }
 
 const stepButton =
-  "grid h-9 w-9 place-items-center border border-l-0 border-(--set-border) bg-(--set-raised) text-base leading-none text-(--set-muted) select-none hover:bg-(--set-card) hover:text-(--set-text) active:bg-(--set-border) focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
+  "grid h-9 w-10 place-items-center bg-(--set-card) text-base leading-none text-(--set-muted) select-none enabled:hover:bg-(--set-raised) enabled:hover:text-(--set-text) enabled:active:bg-(--set-border) disabled:cursor-not-allowed disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
+
+const scaled = (value: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(value)) ? value : inUnits(numberIn(value), scale));
+const unscaled = (typed: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(typed)) ? typed : String(Math.round(numberIn(typed) * scale)));
 
 export function Stepper({
   id,
@@ -42,41 +79,53 @@ export function Stepper({
   value,
   saved,
   step,
-  reads,
+  unit,
+  scale = 1,
   onChange,
+  children,
 }: {
   id: string;
   name: string;
   value: string;
   saved: string;
   step: number;
-  reads?: "slots" | "every";
+  unit?: string;
+  scale?: number;
   onChange: (value: string) => void;
+  children?: ReactNode;
 }) {
-  const every = reads === "every" ? everyWords(numberIn(value)) : undefined;
+  const [typed, setTyped] = useState<string>();
+  const shown = typed !== undefined && unscaled(typed, scale) === value ? typed : scaled(value, scale);
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <div className="flex items-stretch">
-        <input
-          id={id}
-          type="number"
-          inputMode="numeric"
-          min={0}
-          step={step}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label={name}
-          className={`h-9 w-24 rounded-l rounded-r-none px-2 text-center font-flow-mono text-sm tabular-nums border border-(--set-border) bg-(--set-card) text-(--set-text) focus:border-(--set-dim) max-sm:h-11`}
-        />
-        <button type="button" aria-label={`Lower ${name}`} onClick={() => onChange(stepped(value, saved, step, -1))} className={stepButton}>
+    <div className="flex flex-col items-end gap-2">
+      <div className="flex items-stretch divide-x divide-(--set-border) overflow-hidden rounded-lg border border-(--set-border)">
+        <button type="button" data-step="" aria-label={`Lower ${name}`} onClick={() => onChange(stepped(value, saved, step, -1))} className={stepButton}>
           −
         </button>
-        <button type="button" aria-label={`Raise ${name}`} onClick={() => onChange(stepped(value, saved, step, 1))} className={`${stepButton} rounded-r`}>
+        <label className="flex h-9 items-center justify-center gap-1 bg-(--set-card) px-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-(--set-accent) max-sm:h-11">
+          <input
+            id={id}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            step={step / scale}
+            value={shown}
+            onChange={(e) => {
+              setTyped(e.target.value);
+              onChange(unscaled(e.target.value, scale));
+            }}
+            onBlur={() => setTyped(undefined)}
+            aria-label={name}
+            style={{ width: `${Math.max(4, shown.length + 2)}ch` }}
+            className="h-full appearance-none bg-transparent text-center font-flow-mono text-sm tabular-nums text-(--set-text) outline-none disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none"
+          />
+          {unit && <span className="text-xs text-(--set-dim)">{unit}</span>}
+        </label>
+        <button type="button" data-step="" aria-label={`Raise ${name}`} onClick={() => onChange(stepped(value, saved, step, 1))} className={stepButton}>
           +
         </button>
       </div>
-      {reads === "slots" && <Slots saved={saved} now={value} />}
-      {every && <span className="text-xs text-(--set-muted)">{every}</span>}
+      {children}
     </div>
   );
 }
