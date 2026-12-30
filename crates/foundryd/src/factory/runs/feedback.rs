@@ -1531,6 +1531,7 @@ fn read_and_decide(
             body,
             inline: vec![],
             inline_unread: 0,
+            read_with: vec![],
         });
         ids.push(CONFLICTS_ITEM.into());
     }
@@ -1798,6 +1799,7 @@ fn to_message(item: &Item) -> messages::Feedback {
             })
             .collect(),
         inline_unread: usize::try_from(item.inline_unread).unwrap_or(usize::MAX),
+        read_with: vec![],
     }
 }
 
@@ -2766,6 +2768,10 @@ mod tests {
                     })
                     .collect(),
                 inline_unread: 0,
+                read_with: vec![format!(
+                    "gh api repos/{REPO}/issues/comments/{} --jq .body",
+                    item.id.rsplit(':').next().unwrap()
+                )],
             })
             .collect();
         messages::feedback(REPO, ISSUE, LOGIN, BRANCH, URL12, &items, BODY_PATH)
@@ -3575,7 +3581,7 @@ mod tests {
                 let kept = body.matches('\u{1F600}').count();
                 assert!(kept > 14_000, "{kept} kept");
                 assert!(body.ends_with(&format!(
-                    "\n\n[The factory cut this feedback at {kept} characters. Read all of it on the pull request {URL12} and on its issue.]"
+                    "\n[Read all of this item with: gh api repos/{REPO}/issues/comments/3 --jq .body]\n\n[The factory cut this feedback at {kept} characters.]"
                 )));
             }
         }
