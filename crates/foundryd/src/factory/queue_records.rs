@@ -241,7 +241,10 @@ pub fn waiting(events: &[RunEvent]) -> bool {
         .filter_map(Step::of)
         .fold(false, |waiting, step| match step {
             Step::QueueJoined { .. } => true,
-            Step::QueueLeft { .. } | Step::QueueSentBack { .. } | Step::QueueHeld { .. } => false,
+            Step::QueueLeft { .. }
+            | Step::QueueSentBack { .. }
+            | Step::QueueHeld { .. }
+            | Step::MergeRecorded { .. } => false,
             _ => waiting,
         })
 }
@@ -782,6 +785,10 @@ mod tests {
             words: "It waits for you".into(),
         };
         let passed = Step::parse(&format!("gate-passed {HEAD} 1"));
+        let merged = Step::MergeRecorded {
+            head: HEAD.into(),
+            sha: HEAD.into(),
+        };
         for (steps, expected) in [
             (vec![], false),
             (vec![&passed], false),
@@ -795,6 +802,7 @@ mod tests {
             (vec![&joined, &building, &stepped_out], true),
             (vec![&joined, &building, &stepped_out, &left], false),
             (vec![&joined, &held], false),
+            (vec![&joined, &merged], false),
         ] {
             let machine = machine();
             for step in &steps {

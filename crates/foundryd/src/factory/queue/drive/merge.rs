@@ -11,7 +11,8 @@ use crate::factory::queue::rules::Pauses;
 use crate::factory::runs::RunError;
 use crate::factory::runs::merging::{self, Answered, Next, Sending};
 
-const BASE_MOVED: &str = "Base branch was modified";
+const BASE_MOVED: &str = "base branch was modified";
+const CONFLICTS: &str = "merge conflict";
 
 pub(super) struct Finished {
     pub(super) answered: bool,
@@ -88,7 +89,9 @@ impl Driver<'_, '_> {
     ) -> Result<(), RunError> {
         let repo = self.ctx.repo();
         let tracker = self.ctx.tracker()?;
-        let moved = words.contains(BASE_MOVED)
+        let said = words.to_lowercase();
+        let moved = said.contains(BASE_MOVED)
+            || said.contains(CONFLICTS)
             || tracker
                 .branch_tip(repo, &project.branch)
                 .is_ok_and(|now| now != tip)

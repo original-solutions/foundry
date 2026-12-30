@@ -240,6 +240,52 @@ mod refused {
     }
 
     #[test]
+    fn for_a_conflict_its_mergeability_does_not_show_yet_it_gets_its_round() {
+        let queue = Queue::with(&[12, 13]);
+        queue
+            .rig
+            .fake
+            .refuse_merge(REPO, 12, "Pull Request has merge conflicts");
+        let board = queue.pass();
+        assert_eq!(landed(&queue), [13]);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Waiting);
+        assert_eq!(card.holds, []);
+        github_says(&queue, 12, Mergeable::Conflicting);
+        queue.pass();
+        assert_eq!(asks(&queue, &run_of(12, 1)), 1, "{:?}", queue.steps(12));
+    }
+
+    #[test]
+    fn while_its_mergeability_is_unknown_it_merges_once_github_knows() {
+        let queue = Queue::with(&[12, 13]);
+        queue
+            .rig
+            .fake
+            .refuse_merge(REPO, 12, "Pull Request is not mergeable");
+        queue.rig.fake.before(Op::SquashMerge, |fake| {
+            let mut pull = fake
+                .quietly(|| fake.pull_request(REPO, 12))
+                .unwrap()
+                .unwrap();
+            pull.mergeable = Mergeable::Unknown;
+            fake.set_pull(REPO, pull);
+        });
+        let board = queue.pass();
+        assert_eq!(landed(&queue), [13]);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Waiting);
+        assert_eq!(card.holds, []);
+        github_says(&queue, 12, Mergeable::Mergeable);
+        queue.rig.fake.accept_merge(REPO, 12);
+        queue.pass();
+        assert_eq!(landed(&queue), [12, 13]);
+        let sent = queue.calls(Op::SquashMerge);
+        let of_12 = sent.iter().filter(|line| line.contains(&head(12)));
+        assert_eq!(of_12.count(), 2, "{sent:?}");
+    }
+
+    #[test]
     fn for_another_reason_it_is_held_with_githubs_words_and_the_ones_behind_go_on() {
         let queue = Queue::with(&[12, 13]);
         queue
