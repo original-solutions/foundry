@@ -781,8 +781,9 @@ impl Inner {
                 self.prepare_antigravity_seat(id, workspace, worktree, model, prompt, parts)
                     .await?
             }
-            Provider::Grok if factory.is_none() => {
-                self.prepare_grok(id, model, prompt, parts).await?
+            Provider::Grok if factory.is_none_or(|f| f.args == factory::FactoryArgs::Council) => {
+                self.prepare_grok(id, workspace, worktree, model, prompt, parts)
+                    .await?
             }
             Provider::Grok => {
                 return Err(SessionError::Refused(
@@ -874,8 +875,10 @@ impl Inner {
             };
             if ended {
                 lock(&self.live).remove(&id);
+                let left = body.clone();
                 drop(body);
                 self.discard(id).await;
+                self.remove_agent_files(left).await;
                 return Err(SessionError::Ended);
             }
             self.ensure_sweeper();
@@ -1289,7 +1292,7 @@ impl Inner {
                 let resolved = resolved_worktree(&worktree)?;
                 let (messages, first) = match seat {
                     Some(seat) => {
-                        let start = seat.prepare(&resolved, prompt)?;
+                        let start = seat.prepare(&resolved, prompt, codex::first_line)?;
                         (Some(start.messages), start.first)
                     }
                     None => {
@@ -1546,14 +1549,16 @@ impl Inner {
         let seat = self.seat_files(id, workspace, factory, &token);
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
-            let dir = self.dir.clone();
+            let (dir, data) = (self.dir.clone(), self.data.clone());
             let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
             let foundryd = self.config.foundryd.clone();
             let prompt = prompt.map(str::to_owned);
             blocking(move || {
                 claude::private_dir(&dir)?;
+                antigravity::mark_seat(&data, id)?;
                 let worktree = resolved_worktree(&worktree)?;
-                let factory::SeatStart { messages, first } = seat.prepare(&worktree, prompt)?;
+                let factory::SeatStart { messages, first } =
+                    seat.prepare(&worktree, prompt, codex::first_line)?;
                 let folder = messages.parent().unwrap_or(&seat.folder).to_path_buf();
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
@@ -1605,15 +1610,10 @@ impl Inner {
                 "Grok is not installed on {machine}."
             )));
         }
-        match self.grok_version(id).await? {
-            Some(version) if !crate::grok_auth::new_enough(&version) => {
-                Err(SessionError::Refused(format!(
-                    "Grok on {machine} is {version}. Foundry needs {} or later. \
-                     Run `grok update` there.",
-                    crate::grok_auth::OLDEST_VERSION
-                )))
-            }
-            _ => Ok(()),
+        let version = self.grok_version(id).await?;
+        match version.and_then(|version| crate::grok_auth::too_old(&version, machine)) {
+            Some(why) => Err(SessionError::Refused(why)),
+            None => Ok(()),
         }
     }
 
@@ -1629,6 +1629,8 @@ impl Inner {
     async fn prepare_grok(
         &self,
         id: SessionId,
+        workspace: WorkspaceId,
+        worktree: &Path,
         model: &str,
         prompt: Option<&str>,
         parts: Parts<'_>,
@@ -1645,6 +1647,7 @@ impl Inner {
                     "this Grok session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
+            None if parts.factory.is_some() => self.login.choose_grok_for_a_seat().await?,
             None => {
                 self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
@@ -1655,11 +1658,18 @@ impl Inner {
         let home = PathBuf::from(&account.directory);
         let token = new_token();
         let (_, curl, given) = self.files(id);
-        let mut set = grok::env(&home);
-        set.push((
-            grok::HOOK_CONFIG.to_owned(),
-            curl.to_string_lossy().into_owned(),
-        ));
+        let seat = parts.factory.map(|factory| factory::GrokSeat {
+            files: self.seat_files(id, workspace, factory, &token),
+            id,
+            resumed: parts.resume.map(|resume| resume.from),
+            dir: self.dir.clone(),
+            home: home.clone(),
+            worktree: worktree.to_path_buf(),
+            effort: factory.effort.clone(),
+            hook_url: self.hook_url(id),
+            token: token.clone(),
+        });
+        let seat_home = parts.factory.map(|_| home.clone());
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
@@ -1671,6 +1681,10 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                if let Some(seat) = seat {
+                    let place = seat.write(prompt)?;
+                    return Ok((None, place.first, place.env, Some(place.messages)));
+                }
                 grok::write_hooks(&home)?;
                 let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
                 let lessons = match &seen {
@@ -1680,14 +1694,23 @@ impl Inner {
                 let first = prompt
                     .map(|prompt| grok::first_message(&prompt, &prompt_file(&dir, id)))
                     .transpose()?;
-                Ok((lessons.filter(|lessons| !lessons.is_empty()), first))
+                let mut set = grok::env(&home);
+                set.push((
+                    grok::HOOK_CONFIG.to_owned(),
+                    curl.to_string_lossy().into_owned(),
+                ));
+                let lessons = lessons.filter(|lessons| !lessons.is_empty());
+                Ok((lessons, first, set, None))
             })
             .await
         };
-        let (lessons, first) = match written.and_then(|r| r) {
+        let (lessons, first, set, seat) = match written.and_then(|r| r) {
             Ok(written) => written,
             Err(error) => {
                 self.discard(id).await;
+                if let Some(home) = seat_home {
+                    let _ = blocking(move || grok::remove_kept(&home, id)).await;
+                }
                 return Err(error);
             }
         };
@@ -1699,10 +1722,14 @@ impl Inner {
             agent: Agent::Grok(
                 grok::Launch {
                     model: Some(model.to_owned()).filter(|model| !model.trim().is_empty()),
-                    effort: choice.effort.clone(),
+                    effort: parts
+                        .factory
+                        .map(|factory| factory.effort.clone())
+                        .or_else(|| choice.effort.clone()),
                     lessons,
                     conversation: parts.resume.map(|resume| resume.conversation.clone()),
                     first,
+                    seat,
                 },
                 set,
             ),
@@ -1924,6 +1951,7 @@ impl Inner {
                 let mut recorded = known.clone();
                 recorded.extend(unreadable);
                 codex::sweep(&data.join("accounts"), &recorded);
+                grok::sweep_seats(&data.join("accounts"), &recorded);
                 antigravity::sweep(&data, &recorded);
             }
             for record in sessions {
@@ -1937,7 +1965,8 @@ impl Inner {
                             .all(|path| !path.exists())
                             && !crate::skills::folder(&data, record.body.id).exists()
                             && !(never_prompted(&record.body)
-                                && antigravity::folder(&data, record.body.id).exists())
+                                && antigravity::folder(&data, record.body.id).exists()
+                                && !antigravity::is_a_seats(&data, record.body.id))
                     }
                     _ => false,
                 };
@@ -2019,6 +2048,7 @@ impl Inner {
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
         let keycurl = self.keycurl(id);
+        let own = factory::hook_config(&factory::folder(&self.dir, id));
         let (helper, token) = blocking(move || {
             let helper = claude::helper_base_url(&settings);
             let Some(token) = claude::curl_token(&curl) else {
@@ -2029,7 +2059,14 @@ impl Inner {
             {
                 tracing::warn!(session = %id, %error, "the session's key curl config was not written again, so its key helper may not reach this daemon");
             }
-            (helper, Some((claude::rewrite_curl_config(&curl, &url, &token), token)))
+            let written = claude::rewrite_curl_config(&curl, &url, &token).and_then(|()| {
+                if own.is_file() {
+                    claude::rewrite_curl_config(&own, &url, &token)
+                } else {
+                    Ok(())
+                }
+            });
+            (helper, Some((written, token)))
         })
         .await
         .unwrap_or_default();
@@ -2084,8 +2121,10 @@ impl Inner {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let seat = lock(&self.factory).marks.contains_key(&id);
-        let journal = (session.provider == Provider::Antigravity && !seat)
-            .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
+        let journal = (session.provider == Provider::Antigravity
+            && !seat
+            && !antigravity::is_a_seats(&self.data, id))
+        .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
             provider: session.provider,
@@ -2280,11 +2319,15 @@ impl Inner {
                     .flat_map(|factory| factory.env.clone())
                     .collect(),
             ),
-            Agent::Grok(launch, set) => (
-                worktree,
-                grok::wrapped(launch.argv(&self.config.grok), set),
-                set.clone(),
-            ),
+            Agent::Grok(launch, set) => {
+                let mut env = set.clone();
+                env.extend(factory.iter().flat_map(|factory| factory.env.clone()));
+                (
+                    launch.folder(worktree),
+                    grok::wrapped(launch.argv(&self.config.grok), set),
+                    env,
+                )
+            }
         };
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
@@ -2740,6 +2783,7 @@ impl Inner {
         let data = self.data.clone();
         let _ = blocking(move || {
             codex::remove_profile(&session);
+            grok::remove_seat(&session);
             antigravity::remove_folder(&data, session.id);
         })
         .await;

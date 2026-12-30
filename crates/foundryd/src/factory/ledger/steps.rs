@@ -1137,6 +1137,9 @@ pub enum Step {
     ForwardWaitCancelled {
         k: u32,
     },
+    CommentsUnreadFrom {
+        ms: u64,
+    },
     CommentRefused {
         id: String,
     },
@@ -1207,6 +1210,157 @@ impl Step {
         match Event::from_parts(&event.event, &event.data)? {
             Event::StepChanged { step } => Some(Step::parse(&step)),
             _ => None,
+        }
+    }
+
+    pub fn asks_for_the_gate(&self) -> bool {
+        matches!(
+            self,
+            Step::GateQueued { .. }
+                | Step::GateWaiting { .. }
+                | Step::GateRequested { .. }
+                | Step::GateSessionRequested { .. }
+                | Step::CiWaiting { .. }
+                | Step::ChecksWaiting { .. }
+                | Step::GateCouldNotRun { .. }
+                | Step::GateHeadMoved { .. }
+                | Step::GateMovedWhilePending { .. }
+                | Step::GatePassed { .. }
+                | Step::GateFailing { .. }
+                | Step::GateReadyMarked { .. }
+                | Step::ReviewRequested { .. }
+                | Step::ReviewSessionRequested { .. }
+                | Step::RulingRequested { .. }
+                | Step::CouncilRequested { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendTries {
+    pub count: u64,
+    pub tries: u32,
+    pub refused: u32,
+    pub typed: bool,
+}
+
+impl SendTries {
+    pub fn may_have_typed(&self) -> bool {
+        self.refused < self.tries
+    }
+
+    pub fn pending(&self) -> bool {
+        self.may_have_typed() && !self.typed
+    }
+
+    pub fn tried(&mut self, count: u64) {
+        if self.tries == 0 || self.count != count {
+            *self = SendTries {
+                count,
+                ..SendTries::default()
+            };
+        }
+        self.tries += 1;
+    }
+
+    pub fn was_refused(&mut self) {
+        self.refused = (self.refused + 1).min(self.tries);
+    }
+
+    pub fn was_typed(&mut self) {
+        self.typed = true;
+    }
+}
+
+pub fn is_forward(key: &str) -> bool {
+    key.starts_with("forward-")
+}
+
+#[derive(Debug, Default)]
+pub struct Reported {
+    ms: Option<u64>,
+    overtaken: Option<Overtaken>,
+}
+
+#[derive(Debug)]
+struct Overtaken {
+    key: String,
+    sent: SendTries,
+    ms: u64,
+}
+
+impl Reported {
+    pub fn ms(&self) -> Option<u64> {
+        self.ms
+    }
+
+    pub fn opened(&mut self, ms: u64) {
+        *self = Reported {
+            ms: Some(ms),
+            overtaken: None,
+        };
+    }
+
+    pub fn cleared(&mut self) {
+        *self = Reported::default();
+    }
+
+    pub fn launched(&mut self) {
+        self.overtaken = None;
+    }
+
+    pub fn step(&mut self, step: &Step) {
+        if self.overtaken.as_ref().is_some_and(|over| over.sent.typed) {
+            match step {
+                Step::BodyEditForwarded { .. } => {}
+                Step::TurnRead { .. } => self.restored(),
+                _ => self.overtaken = None,
+            }
+            return;
+        }
+        match step {
+            Step::SendIntent { key, count } => self.sending(key, *count),
+            Step::SendRefused { key } => {
+                if let Some(sent) = self.overtaken_by(key) {
+                    sent.was_refused();
+                    if !sent.may_have_typed() {
+                        self.restored();
+                    }
+                }
+            }
+            Step::SendTyped { key } => {
+                if let Some(sent) = self.overtaken_by(key) {
+                    sent.was_typed();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn overtaken_by(&mut self, key: &str) -> Option<&mut SendTries> {
+        self.overtaken
+            .as_mut()
+            .filter(|over| over.key == key)
+            .map(|over| &mut over.sent)
+    }
+
+    fn restored(&mut self) {
+        self.ms = self.overtaken.take().map(|over| over.ms);
+    }
+
+    fn sending(&mut self, key: &str, count: u64) {
+        if let Some(sent) = self.overtaken_by(key) {
+            sent.tried(count);
+        } else if is_forward(key)
+            && let Some(ms) = self.ms.take()
+        {
+            let mut sent = SendTries::default();
+            sent.tried(count);
+            self.overtaken = Some(Overtaken {
+                key: key.to_owned(),
+                sent,
+                ms,
+            });
         }
     }
 }
@@ -1291,6 +1445,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("forward-wait-cancelled", Some(rest)) => Some(Step::ForwardWaitCancelled {
             k: canonical(rest)?,
+        }),
+        ("comments-unread-from", Some(rest)) => Some(Step::CommentsUnreadFrom {
+            ms: canonical(rest)?,
         }),
         ("comment-refused", Some(rest)) => Some(Step::CommentRefused {
             id: rest.to_owned(),
@@ -2699,6 +2856,7 @@ impl fmt::Display for Step {
             Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
             Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
             Step::ForwardWaitCancelled { k } => write!(f, "forward-wait-cancelled {k}"),
+            Step::CommentsUnreadFrom { ms } => write!(f, "comments-unread-from {ms}"),
             Step::CommentRefused { id } => write!(f, "comment-refused {id}"),
             Step::CommentDropped { id } => write!(f, "comment-dropped {id}"),
             Step::BodyEditRefused { edited_at } => write!(f, "body-edit-refused {edited_at}"),
@@ -3077,6 +3235,7 @@ mod tests {
                 Step::AgentDiedResumed { .. } => "AgentDiedResumed",
                 Step::ForwardWait { .. } => "ForwardWait",
                 Step::ForwardWaitCancelled { .. } => "ForwardWaitCancelled",
+                Step::CommentsUnreadFrom { .. } => "CommentsUnreadFrom",
                 Step::CommentRefused { .. } => "CommentRefused",
                 Step::CommentDropped { .. } => "CommentDropped",
                 Step::BodyEditRefused { .. } => "BodyEditRefused",
@@ -3127,7 +3286,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 137);
+            assert_eq!(distinct.len(), 138);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3344,6 +3503,9 @@ mod tests {
                 Step::AgentDiedResumed { k: 2 },
                 Step::ForwardWait { k: 2 },
                 Step::ForwardWaitCancelled { k: 2 },
+                Step::CommentsUnreadFrom {
+                    ms: 1_790_000_000_000,
+                },
                 Step::CommentRefused {
                     id: "7340045757".into(),
                 },
@@ -3830,7 +3992,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 137);
+            assert_eq!(named.len(), 138);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -7565,6 +7727,7 @@ pub(crate) mod send_forms {
         "AgentDiedResumed",
         "ForwardWait",
         "ForwardWaitCancelled",
+        "CommentsUnreadFrom",
         "CommentRefused",
         "CommentDropped",
         "BodyEditRefused",
@@ -7629,6 +7792,12 @@ pub(crate) mod send_forms {
         ("ForwardWaitCancelled", "forward-wait-cancelled 0"),
         ("ForwardWaitCancelled", "forward-wait-cancelled 2"),
         ("ForwardWaitCancelled", "forward-wait-cancelled 4294967295"),
+        ("CommentsUnreadFrom", "comments-unread-from 0"),
+        ("CommentsUnreadFrom", "comments-unread-from 1790000000000"),
+        (
+            "CommentsUnreadFrom",
+            "comments-unread-from 18446744073709551615",
+        ),
         ("CommentRefused", "comment-refused 7340045757"),
         ("CommentRefused", "comment-refused "),
         ("CommentRefused", "comment-refused a b"),
@@ -7752,6 +7921,17 @@ pub(crate) mod send_forms {
         ("ForwardWaitCancelled", "forward-wait-cancelled x"),
         ("ForwardWaitCancelled", "forward-wait-cancelled 2 "),
         ("ForwardWaitCancelled", "forward-wait-cancelled 4294967296"),
+        ("CommentsUnreadFrom", "comments-unread-from"),
+        ("CommentsUnreadFrom", "comments-unread-from "),
+        ("CommentsUnreadFrom", "comments-unread-from 01"),
+        ("CommentsUnreadFrom", "comments-unread-from -1"),
+        ("CommentsUnreadFrom", "comments-unread-from 1 "),
+        ("CommentsUnreadFrom", "comments-unread-from x"),
+        ("CommentsUnreadFrom", "comments-unread-fromx 1"),
+        (
+            "CommentsUnreadFrom",
+            "comments-unread-from 18446744073709551616",
+        ),
         ("CommentRefused", "comment-refused"),
         ("CommentRefused", "comment-refusedx 1"),
         ("CommentDropped", "comment-dropped"),
@@ -7787,8 +7967,8 @@ pub(crate) mod send_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 21);
+    fn every_form_is_tagged_with_one_of_the_twenty_two_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 22);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

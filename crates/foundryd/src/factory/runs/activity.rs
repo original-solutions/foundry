@@ -303,6 +303,7 @@ pub(super) fn aside(step: &Step) -> bool {
             | Step::MachineWaitOver
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
+            | Step::CommentsUnreadFrom { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
             | Step::BodyEditRefused { .. }
@@ -444,6 +445,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::MachineWaitOver
         | Step::ForwardWait { .. }
         | Step::ForwardWaitCancelled { .. }
+        | Step::CommentsUnreadFrom { .. }
         | Step::CommentRefused { .. }
         | Step::CommentDropped { .. }
         | Step::BodyEditRefused { .. }
@@ -725,6 +727,7 @@ mod truthful_activities {
             Step::MachineWaitOver,
             Step::ForwardWait { k: 2 },
             Step::ForwardWaitCancelled { k: 2 },
+            Step::CommentsUnreadFrom { ms: 3_827_778 },
             Step::CommentRefused {
                 id: "7340045757".into(),
             },

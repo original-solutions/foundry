@@ -106,6 +106,7 @@ use foundry_proto::state::SessionState;
 use super::activity::{MachineWaits, read_machine_waits};
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
+use super::redraft::{Redrafted, redraft};
 use super::resumed::{self, Carried};
 use super::round::stuck_step;
 use super::ruling::{self, Dispute};
@@ -121,7 +122,6 @@ use super::{
 use super::{feedback, gating};
 use crate::factory::arbiter;
 use crate::factory::github::read::is_safe_branch_name;
-use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -386,10 +386,7 @@ fn not_this_steps(run: &RunId, seen: &Seen) -> Option<String> {
         return match seen.state {
             Some(State::Triage | State::Building | State::NeedsInfo) => None,
             Some(State::Stuck) if seen.stuck.is_some() || seen.stuck_stop.is_some() => None,
-            state => Some(format!(
-                "run {run} is in state {}, which another step owns",
-                state.map_or("none", State::name)
-            )),
+            state => Some(super::not_this_steps_state(run, state)),
         };
     };
     Some(format!("run {run} {reason}"))
@@ -1277,62 +1274,11 @@ impl Step<'_, '_> {
         }
         let mut pull =
             pull.ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
-        // The session's pull request that is open and ready for review goes back to draft:
-        // only the gate marks it ready. The runner decides what GitHub refusing means; Foundry
-        // what GitHub being unreachable means.
-        // - A rate limit, a timeout, a refused login, `gh` not starting and an answer that
-        //   cannot be read are an error with nothing more written, asked again next pass.
-        // - Otherwise the pull request is read again, since the call's `Ok` means drafted or
-        //   no longer open (`github::write::mark_pr_draft`), and `NotFound` or any other `gh`
-        //   failure ("exited with status 1: boom") says nothing of which. A failed read is the
-        //   call's error, or its own after an `Ok` (GitHub is down). One merged or closed
-        //   meanwhile ends the run as below. After an `Ok`, or as a draft now, it goes on.
-        //   After a `gh` failure that got no answer from GitHub (`OtherKind::NoAnswer`, which
-        //   `github::gh::finish` tells from a refusal) it is that error (a pull request that
-        //   never drafts is ended by `limits.minutes`). One open and not a draft is stuck in the
-        //   runner's words (GitHub answered and the call was refused), and one gone is stuck as
-        //   one that does not exist.
-        if pull.open && !pull.is_draft {
-            let failed = match ctx.mark_pr_draft(pr) {
-                Ok(()) => None,
-                Err(
-                    error @ RunError::Tracker(
-                        TrackerError::NotFound { .. }
-                        | TrackerError::Other {
-                            kind: OtherKind::Failed | OtherKind::NoAnswer,
-                            ..
-                        },
-                    ),
-                ) => Some(error),
-                Err(error) => return Err(error),
-            };
-            match ctx.tracker()?.pull_request(ctx.repo(), pr) {
-                Err(read) => return Err(failed.unwrap_or_else(|| read.into())),
-                Ok(Some(now)) if !now.open => pull = now,
-                Ok(Some(now)) if failed.is_none() || now.is_draft => ctx.record(
-                    self.run,
-                    Event::PrSetDraft { pr },
-                    &self.cause("pr-set-draft"),
-                )?,
-                Ok(found) => {
-                    let no_answer = |error: &RunError| {
-                        matches!(
-                            error,
-                            RunError::Tracker(TrackerError::Other {
-                                kind: OtherKind::NoAnswer,
-                                ..
-                            })
-                        )
-                    };
-                    if let Some(error) = failed.filter(no_answer) {
-                        return Err(error);
-                    }
-                    let unbound = match found {
-                        Some(_) => binding::not_a_draft(pr),
-                        None => binding::does_not_exist(pr),
-                    };
-                    return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
-                }
+        match redraft(ctx, self.run, pr, &pull, &self.cause("pr-set-draft"))? {
+            Redrafted::Kept => {}
+            Redrafted::Closed(now) => pull = now,
+            Redrafted::Refused(unbound) => {
+                return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
             }
         }
         // Once per hand-off to the gate: the first report, and the report after each send-back.

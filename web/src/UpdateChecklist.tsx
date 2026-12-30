@@ -4,8 +4,9 @@ import { waitingReleases, type MachineView } from "./fleet";
 import { button, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
 import { createListeners } from "./listeners";
+import { callSays, knownOutcome, outcomeOf, type SentCall } from "./sentCall";
 
-type Call = { kind: "queued" } | { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
+type Call = { kind: "queued" } | SentCall;
 
 interface Row {
   id: string;
@@ -41,20 +42,15 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   if (runs(sample?.version, row.tag)) return { text: `Running ${row.tag}`, tone: "text-emerald-300" };
   const { call } = row;
   if (call.kind === "queued") return { text: "Waits for the others: this machine restarts last", tone: "text-neutral-400" };
-  if (call.kind === "out") return { text: "Sending…", tone: "text-neutral-400" };
-  if (!knownOutcome(call)) return { text: "Sent, outcome unknown", tone: "text-amber-300" };
-  const { status, json } = call;
-  const error = refused(status, json).message;
-  if (status === 202) return { text: "Restarting", tone: "text-sky-300" };
-  if (status === 503) return { text: `Not sent: ${error}`, tone: "text-amber-300" };
-  if (status === 409) {
+  if (knownOutcome(call) && call.status === 202) return { text: "Restarting", tone: "text-sky-300" };
+  if (knownOutcome(call) && call.status === 409) {
+    const { status, json } = call;
+    const error = refused(status, json).message;
     const ready = typeof json.ready === "string" ? ` · ${json.ready} is ready now` : "";
     return { text: `Already changed: ${error}${ready}`, tone: "text-amber-300" };
   }
-  return { text: `Failed: ${error}`, tone: "text-red-300" };
+  return callSays(call);
 }
-
-const knownOutcome = (call: Call): call is Extract<Call, { kind: "answered" }> => call.kind === "answered" && call.status !== 504;
 
 interface Installs {
   calls: Record<string, Row>;
@@ -81,10 +77,7 @@ export async function install(picked: { id: string; name: string; tag: string }[
   change((s) => ({ ...s, busy: true, batch: batch ? rows.map((r) => r.id) : s.batch, calls: { ...s.calls, ...Object.fromEntries(rows.map((r) => [r.id, r])) } }));
   const settle = (row: Row, call: Call) => change((s) => ({ ...s, calls: { ...s.calls, [row.id]: { ...row, call } } }));
   const send = async (row: Row): Promise<Call> => {
-    const call: Call = await installUpdate(row.id, row.tag).then(
-      ({ status, json }) => ({ kind: "answered", status, json }),
-      () => ({ kind: "dropped" }),
-    );
+    const call = await outcomeOf(installUpdate(row.id, row.tag));
     settle(row, call);
     return call;
   };

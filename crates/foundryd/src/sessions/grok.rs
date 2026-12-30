@@ -1,16 +1,22 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::SessionId;
+use foundry_proto::record::Session;
 use serde_json::{Map, Value, json};
+use toml::Table;
 
 use super::state::Hook;
 use super::{SessionError, claude, codex};
 
 pub const HOOK_CONFIG: &str = "FOUNDRY_HOOK_CONFIG";
+pub const SEAT: &str = "FOUNDRY_SEAT";
+pub const SEAT_CHECK: &str = "x-foundry-check";
+pub const SEAT_CHECKED: &str = "seat";
 
 const HOME: &str = "GROK_HOME";
 const SET: [(&str, &str); 6] = [
@@ -35,6 +41,25 @@ const EVENTS: [Hook; 8] = [
 ];
 const EVENTS_OF_GROK: [&str; 2] = ["PostToolUseFailure", "StopCancelled"];
 const ENTRY_SECONDS: u32 = 3;
+const SEAT_ENTRY_SECONDS: u32 = 30;
+const SANDBOX: &str = "foundry-seat";
+const PROFILES: &str = "sandbox.toml";
+const SEATS: &str = "foundry-seats";
+const VENDOR: &str = "vendor";
+const GITHUB_TOKENS: [&str; 2] = [
+    crate::git_auth::GH_TOKEN_VAR,
+    crate::workspaces::REVIEW_TOKEN_VAR,
+];
+const SEAT_ONLY: [&str; 8] = [
+    "--tools",
+    "read_file,grep,list_dir",
+    "--disable-web-search",
+    "--no-memory",
+    "--no-subagents",
+    "--no-plan",
+    "--sandbox",
+    SANDBOX,
+];
 const START_CHECKS: &str = "grok-version-starts";
 const SCRIPT: &str = r#"#!/bin/sh
 p=$(cat)
@@ -50,12 +75,20 @@ pub struct Launch {
     pub lessons: Option<String>,
     pub conversation: Option<String>,
     pub first: Option<String>,
+    pub seat: Option<PathBuf>,
 }
 
 impl Launch {
+    pub fn folder<'a>(&'a self, worktree: &'a Path) -> &'a Path {
+        self.seat.as_deref().unwrap_or(worktree)
+    }
+
     pub fn argv(&self, command: &[String]) -> Vec<String> {
         let mut argv = command.to_vec();
         argv.extend(["--trust", "--permission-mode", "bypassPermissions"].map(String::from));
+        if self.seat.is_some() {
+            argv.extend(SEAT_ONLY.map(String::from));
+        }
         for (flag, value) in [
             ("-m", &self.model),
             ("--effort", &self.effort),
@@ -95,15 +128,214 @@ pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
     let inherited: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .filter(|name| {
-            name == HOOK_CONFIG || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            [HOOK_CONFIG, SEAT].contains(&name.as_str())
+                || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         })
         .collect();
+    let of_a_seat = set.iter().any(|(set, _)| set == SEAT);
     let removed: BTreeSet<&str> = codex::REMOVED
         .into_iter()
+        .chain(GITHUB_TOKENS.into_iter().filter(|_| of_a_seat))
         .chain(inherited.iter().map(String::as_str))
         .filter(|name| set.iter().all(|(set, _)| set != name))
         .collect();
     claude::without(&Vec::from_iter(removed), argv)
+}
+
+pub fn write_seat_hooks(home: &Path) -> Result<(), SessionError> {
+    let check = claude::check_script(
+        &format!("\"${HOOK_CONFIG}\" -H '{SEAT_CHECK}: {SEAT_CHECKED}'"),
+        Hook::PreToolUse,
+        claude::SEAT_UNCHECKED,
+        Some(&format!("\"${SEAT}\"")),
+    );
+    let script = format!(
+        "#!/bin/sh\n[ -n \"${SEAT}\" ] || {{ cat >/dev/null; exit 0; }}\n{check}\nexit 0\n"
+    );
+    let folder = home.join("hooks");
+    keep(&folder, "foundry-seat.sh", script.as_bytes(), 0o755)?;
+    let entry = json!([{"hooks": [{
+        "type": "command",
+        "command": "./foundry-seat.sh",
+        "timeout": SEAT_ENTRY_SECONDS,
+        "failClosed": true,
+    }]}]);
+    let events = Map::from_iter(
+        Hook::PreToolUse
+            .name()
+            .map(|event| (event.to_owned(), entry)),
+    );
+    let hooks = json!({"hooks": events});
+    let hooks = format!("{hooks:#}\n");
+    keep(&folder, "foundry-seat.json", hooks.as_bytes(), 0o600)
+}
+
+pub fn write_seat_profile(
+    home: &Path,
+    id: SessionId,
+    worktree: &Path,
+    messages: &Path,
+    first: Option<&Path>,
+) -> Result<(), SessionError> {
+    no_profile_outranks(&home.join(PROFILES))?;
+    let session = messages.parent().unwrap_or(messages);
+    let read = [Some(worktree), Some(session), first]
+        .into_iter()
+        .flatten()
+        .map(granted)
+        .collect::<Result<Vec<_>, _>>()?;
+    let vendor = home.join(VENDOR);
+    for folder in [&vendor, &vendor.join(SEATS), &seat_folder(home, id)] {
+        if claude::private_dir(folder)? != *folder {
+            return Err(SessionError::Refused(format!(
+                "{} leads to another folder, so a council seat cannot start on this Grok account.",
+                folder.display()
+            )));
+        }
+    }
+    claude::write_new_private(&seat_refusals(home, id), b"")?;
+    let profile = Table::from_iter([
+        ("extends".to_owned(), "strict".into()),
+        ("restrict_network".to_owned(), false.into()),
+        ("workspace_write".to_owned(), false.into()),
+        ("read_only".to_owned(), read.into()),
+        ("read_write".to_owned(), vec![granted(&vendor)?].into()),
+    ]);
+    let profiles = Table::from_iter([(SANDBOX.to_owned(), profile.into())]);
+    let text = as_toml(&Table::from_iter([(
+        "profiles".to_owned(),
+        profiles.into(),
+    )]))?;
+    let folder = claude::private_dir(&messages.join(".grok"))?;
+    claude::write_new_private(&folder.join(PROFILES), text.as_bytes())
+}
+
+fn as_toml(table: &Table) -> Result<String, SessionError> {
+    toml::to_string(table).map_err(|source| SessionError::Io {
+        what: "write a Grok seat's file as TOML".into(),
+        source: std::io::Error::other(source),
+    })
+}
+
+fn no_profile_outranks(path: &Path) -> Result<(), SessionError> {
+    let refused = |why: &str| {
+        Err(SessionError::Refused(format!(
+            "{} {why}, so a council seat cannot start on this Grok account.",
+            path.display()
+        )))
+    };
+    let own = match std::fs::read_to_string(path) {
+        Ok(text) => text.parse::<Table>().ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => None,
+    };
+    match own.as_ref().map(|own| own.get("profiles")) {
+        Some(None) => Ok(()),
+        Some(Some(toml::Value::Table(profiles))) if profiles.contains_key(SANDBOX) => {
+            refused(&format!("defines {SANDBOX} itself"))
+        }
+        Some(Some(toml::Value::Table(_))) => Ok(()),
+        _ => refused("cannot be read"),
+    }
+}
+
+fn granted(path: &Path) -> Result<toml::Value, SessionError> {
+    let whole = std::fs::canonicalize(path).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the folder", path.display()),
+        source,
+    })?;
+    whole
+        .to_str()
+        .filter(|name| !name.contains(['*', '?', '[']) && name.trim() == *name)
+        .map(toml::Value::from)
+        .ok_or_else(|| {
+            SessionError::Refused(format!(
+                "Grok's sandbox cannot name the folder {whole:?}, so a council seat cannot start."
+            ))
+        })
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Seat {
+    pub effort: String,
+    pub first: SessionId,
+}
+
+impl Seat {
+    pub fn keep(&self, home: &Path, id: SessionId) -> Result<(), SessionError> {
+        let text = as_toml(&Table::from_iter([
+            ("effort".to_owned(), self.effort.as_str().into()),
+            ("first".to_owned(), self.first.to_string().into()),
+        ]))?;
+        claude::private_dir(&home.join(SEATS))?;
+        claude::write_new_private(&seat_path(home, id), text.as_bytes())
+    }
+
+    pub fn kept(home: &Path, id: SessionId) -> Option<Self> {
+        let text = std::fs::read_to_string(seat_path(home, id)).ok()?;
+        let kept: Table = text.parse().ok()?;
+        Some(Self {
+            effort: kept.get("effort")?.as_str()?.to_owned(),
+            first: uuid::Uuid::parse_str(kept.get("first")?.as_str()?)
+                .ok()
+                .map(SessionId)?,
+        })
+    }
+}
+
+fn seat_path(home: &Path, id: SessionId) -> PathBuf {
+    home.join(SEATS).join(format!("{id}.toml"))
+}
+
+fn seat_folder(home: &Path, id: SessionId) -> PathBuf {
+    home.join(VENDOR).join(SEATS).join(id.to_string())
+}
+
+pub fn seat_refusals(home: &Path, id: SessionId) -> PathBuf {
+    seat_folder(home, id).join(super::factory::SEAT_REFUSALS)
+}
+
+pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
+    [seat_path(home, id), seat_folder(home, id)]
+        .iter()
+        .any(|kept| kept.try_exists().unwrap_or(true))
+}
+
+pub fn remove_seat(session: &Session) {
+    if let (Provider::Grok, Some(account)) = (session.provider, &session.account) {
+        remove_kept(Path::new(&account.directory), session.id);
+    }
+}
+
+pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for home in entries(accounts).map(|entry| entry.path()) {
+        let kept = [home.join(SEATS), home.join(VENDOR).join(SEATS)];
+        for entry in kept.iter().flat_map(|folder| entries(folder)) {
+            let name = entry.file_name();
+            let id = name
+                .to_str()
+                .map(|name| name.strip_suffix(".toml").unwrap_or(name))
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .map(SessionId);
+            if let Some(id) = id.filter(|id| !keep.contains(id)) {
+                remove_kept(&home, id);
+            }
+        }
+    }
+}
+
+pub fn remove_kept(home: &Path, id: SessionId) {
+    let (record, folder) = (seat_path(home, id), seat_folder(home, id));
+    let removed = [
+        (&record, std::fs::remove_file(&record)),
+        (&folder, std::fs::remove_dir_all(&folder)),
+    ];
+    for (seat, removed) in removed {
+        if let Err(error) = crate::removal::gone(removed) {
+            tracing::warn!(seat = %seat.display(), %error, "the record of a Grok seat was not removed");
+        }
+    }
 }
 
 pub(crate) async fn version_in(
@@ -192,7 +424,6 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::MetadataExt as _;
-    use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -245,6 +476,7 @@ mod tests {
                 lessons: Some("Say less.\nDo more.".into()),
                 conversation: None,
                 first: Some("fix it".into()),
+                seat: None,
             }
         }
 
@@ -816,6 +1048,617 @@ mod tests {
                 took < Duration::from_secs(3)
             });
             assert!(in_time, "the script outlives the 3 s Grok gives it");
+        }
+    }
+
+    mod grok_seat {
+        use super::*;
+        use crate::sessions::claude::{SEAT_UNCHECKED, tool_allow, tool_deny, write_curl_config};
+        use crate::sessions::factory::SEAT_REFUSAL;
+
+        mod launch {
+            use super::*;
+
+            fn a_seats() -> Launch {
+                Launch {
+                    model: Some("grok-5".into()),
+                    effort: Some("high".into()),
+                    first: Some("Read the file first.md.".into()),
+                    seat: Some("/sessions/one/messages".into()),
+                    ..Launch::default()
+                }
+            }
+
+            const SEAT: [&str; 12] = [
+                "/opt/grok",
+                "--trust",
+                "--permission-mode",
+                "bypassPermissions",
+                "--tools",
+                "read_file,grep,list_dir",
+                "--disable-web-search",
+                "--no-memory",
+                "--no-subagents",
+                "--no-plan",
+                "--sandbox",
+                "foundry-seat",
+            ];
+
+            #[test]
+            fn a_seat_loses_both_github_tokens_and_a_manual_session_keeps_them() {
+                let left_out = |set: &[(String, String)]| {
+                    let argv = wrapped(vec!["grok".into()], set);
+                    ["GH_TOKEN", "GITHUB_TOKEN"].map(|token| {
+                        argv.windows(2)
+                            .any(|pair| pair == ["-u".to_owned(), token.to_owned()])
+                    })
+                };
+                let mark = (super::super::super::SEAT.to_owned(), "/m".to_owned());
+                assert_eq!(left_out(&[mark]), [true, true]);
+                assert_eq!(left_out(&[]), [false, false]);
+            }
+
+            #[test]
+            fn a_seat_starts_with_read_tools_and_the_sandbox_before_its_model() {
+                let rest = [
+                    "-m",
+                    "grok-5",
+                    "--effort",
+                    "high",
+                    "Read the file first.md.",
+                ];
+                assert_eq!(
+                    a_seats().argv(&["/opt/grok".to_owned()]),
+                    [&SEAT[..], &rest].concat()
+                );
+            }
+
+            #[test]
+            fn a_resumed_seat_keeps_the_tools_and_the_sandboxs_name() {
+                let resumed = Launch {
+                    conversation: Some("0199-c".into()),
+                    first: None,
+                    ..a_seats()
+                };
+                let rest = ["-m", "grok-5", "--effort", "high", "--resume", "0199-c"];
+                assert_eq!(
+                    resumed.argv(&["/opt/grok".to_owned()]),
+                    [&SEAT[..], &rest].concat()
+                );
+            }
+
+            #[test]
+            fn a_seat_starts_in_its_messages_folder_and_a_manual_session_in_its_worktree() {
+                let worktree = Path::new("/work/tree");
+                assert_eq!(
+                    a_seats().folder(worktree),
+                    Path::new("/sessions/one/messages")
+                );
+                assert_eq!(Launch::default().folder(worktree), worktree);
+            }
+        }
+
+        mod profile {
+            use toml::Table;
+
+            use super::*;
+
+            struct Place {
+                _kept: tempfile::TempDir,
+                home: PathBuf,
+                worktree: PathBuf,
+                messages: PathBuf,
+            }
+
+            fn place() -> Place {
+                let (kept, base) = folder();
+                let [home, worktree, messages] = ["account", "work \\ tree", "session/messages"]
+                    .map(|name| {
+                        let path = base.join(name);
+                        std::fs::create_dir_all(&path).unwrap();
+                        path
+                    });
+                Place {
+                    _kept: kept,
+                    home,
+                    worktree,
+                    messages,
+                }
+            }
+
+            const SEAT_ID: SessionId = SessionId(uuid::Uuid::from_u128(7));
+
+            impl Place {
+                fn write(&self, first: Option<&Path>) -> Result<(), SessionError> {
+                    write_seat_profile(&self.home, SEAT_ID, &self.worktree, &self.messages, first)
+                }
+
+                fn path(&self) -> PathBuf {
+                    self.messages.join(".grok/sandbox.toml")
+                }
+
+                fn refused(&self) -> String {
+                    let refused = self.write(None).unwrap_err();
+                    assert!(matches!(refused, SessionError::Refused(_)), "{refused}");
+                    assert!(!self.path().exists());
+                    refused.to_string()
+                }
+            }
+
+            fn text(path: &Path) -> toml::Value {
+                path.to_str().unwrap().into()
+            }
+
+            #[test]
+            fn it_is_what_the_issue_names_with_whole_paths() {
+                let place = place();
+                place.write(None).unwrap();
+                assert_eq!(mode(&place.path()), 0o600);
+                let written: Table = std::fs::read_to_string(place.path())
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let profile = Table::from_iter([
+                    ("extends".to_owned(), "strict".into()),
+                    ("restrict_network".to_owned(), false.into()),
+                    ("workspace_write".to_owned(), false.into()),
+                    (
+                        "read_only".to_owned(),
+                        vec![
+                            text(&place.worktree),
+                            text(place.messages.parent().unwrap()),
+                        ]
+                        .into(),
+                    ),
+                    (
+                        "read_write".to_owned(),
+                        vec![text(&place.home.join("vendor"))].into(),
+                    ),
+                ]);
+                let profiles = Table::from_iter([("foundry-seat".to_owned(), profile.into())]);
+                let wanted = Table::from_iter([("profiles".to_owned(), profiles.into())]);
+                assert_eq!(written, wanted);
+                assert!(place.home.join("vendor").is_dir());
+            }
+
+            #[test]
+            fn the_seat_has_an_empty_private_file_for_its_refusals_in_a_folder_of_its_own() {
+                let place = place();
+                place.write(None).unwrap();
+                let notes = seat_refusals(&place.home, SEAT_ID);
+                let folder = place.home.join(format!("vendor/foundry-seats/{SEAT_ID}"));
+                assert_eq!(notes.parent(), Some(folder.as_path()));
+                assert_eq!(std::fs::read(&notes).unwrap(), b"");
+                assert_eq!([mode(&folder), mode(&notes)], [0o700, 0o600]);
+            }
+
+            #[test]
+            fn a_refused_seat_leaves_no_folder_for_its_refusals() {
+                let place = place();
+                let own = place.home.join("sandbox.toml");
+                std::fs::write(own, "profiles = 1\n").unwrap();
+                place.refused();
+                assert!(!place.home.join("vendor/foundry-seats").exists());
+            }
+
+            #[test]
+            fn a_resume_may_also_read_the_folder_its_conversation_began_in() {
+                let place = place();
+                let first = place.home.with_file_name("first");
+                std::fs::create_dir(&first).unwrap();
+                place.write(Some(&first)).unwrap();
+                let written: Table = std::fs::read_to_string(place.path())
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let read = &written["profiles"]["foundry-seat"]["read_only"];
+                let folders = [
+                    place.worktree.as_path(),
+                    place.messages.parent().unwrap(),
+                    &first,
+                ];
+                assert_eq!(read, &folders.map(text).to_vec().into());
+            }
+
+            #[test]
+            fn a_link_is_written_as_the_folder_it_leads_to() {
+                let place = place();
+                let link = place.home.with_file_name("link");
+                std::os::unix::fs::symlink(&place.worktree, &link).unwrap();
+                write_seat_profile(&place.home, SEAT_ID, &link, &place.messages, None).unwrap();
+                let written = std::fs::read_to_string(place.path()).unwrap();
+                let written: Table = written.parse().unwrap();
+                let read = &written["profiles"]["foundry-seat"]["read_only"];
+                assert_eq!(read[0], text(&place.worktree));
+            }
+
+            #[test]
+            fn a_vendor_folder_that_is_there_is_kept() {
+                let place = place();
+                let rg = place.home.join("vendor/rg");
+                std::fs::create_dir(place.home.join("vendor")).unwrap();
+                std::fs::write(&rg, "a program").unwrap();
+                place.write(None).unwrap();
+                assert_eq!(std::fs::read_to_string(rg).unwrap(), "a program");
+            }
+
+            #[test]
+            fn a_vendor_folder_that_leads_elsewhere_is_refused() {
+                let place = place();
+                std::os::unix::fs::symlink(&place.worktree, place.home.join("vendor")).unwrap();
+                assert!(place.refused().contains("vendor"));
+            }
+
+            #[test]
+            fn a_refusals_folder_that_leads_out_of_vendor_is_refused() {
+                for link in [
+                    "foundry-seats".to_owned(),
+                    format!("foundry-seats/{SEAT_ID}"),
+                ] {
+                    let place = place();
+                    let link = place.home.join("vendor").join(link);
+                    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(&place.worktree, &link).unwrap();
+                    assert!(place.refused().contains("leads to another folder"));
+                    assert_eq!(std::fs::read_dir(&place.worktree).unwrap().count(), 0);
+                }
+            }
+
+            #[test]
+            fn an_account_folder_that_defines_the_profile_itself_is_refused() {
+                let place = place();
+                let own = place.home.join("sandbox.toml");
+                std::fs::write(&own, "[profiles.foundry-seat]\nextends = \"devbox\"\n").unwrap();
+                let said = place.refused();
+                assert!(said.contains("defines foundry-seat"), "{said}");
+                assert!(said.contains(own.to_str().unwrap()), "{said}");
+            }
+
+            #[test]
+            fn an_account_folder_whose_profiles_cannot_be_read_is_refused() {
+                let place = place();
+                let own = place.home.join("sandbox.toml");
+                for text in ["[profiles", "profiles = 1\n"] {
+                    std::fs::write(&own, text).unwrap();
+                    let said = place.refused();
+                    assert!(said.contains("cannot be read"), "{said}");
+                    assert!(!said.contains(text), "{said}");
+                }
+                std::fs::remove_file(&own).unwrap();
+                std::fs::create_dir(&own).unwrap();
+                assert!(place.refused().contains("cannot be read"));
+            }
+
+            #[test]
+            fn another_profile_of_the_account_folder_is_no_matter() {
+                let place = place();
+                let own = place.home.join("sandbox.toml");
+                std::fs::write(&own, "[profiles.mine]\nextends = \"strict\"\n").unwrap();
+                place.write(None).unwrap();
+            }
+
+            #[test]
+            fn a_folder_grok_would_skip_in_the_profile_is_refused() {
+                for name in ["a*b", "a?b", "a[b", "ends in a space "] {
+                    let mut place = place();
+                    place.worktree = place.worktree.join(name);
+                    std::fs::create_dir(&place.worktree).unwrap();
+                    let said = place.refused();
+                    assert!(said.contains(name), "{said}");
+                }
+            }
+        }
+
+        mod kept {
+            use std::collections::HashSet;
+
+            use foundry_proto::ids::SessionId;
+
+            use super::*;
+
+            fn a_seat(first: SessionId) -> Seat {
+                Seat {
+                    effort: "high".into(),
+                    first,
+                }
+            }
+
+            #[test]
+            fn a_seats_record_is_read_back_and_private() {
+                let (_kept, home) = folder();
+                let [id, first] = [(), ()].map(|()| SessionId::random());
+                a_seat(first).keep(&home, id).unwrap();
+                assert_eq!(mode(&seat_path(&home, id)), 0o600);
+                assert_eq!(Seat::kept(&home, id), Some(a_seat(first)));
+                assert!(is_a_seats(&home, id));
+                assert_eq!(Seat::kept(&home, first), None);
+                assert!(!is_a_seats(&home, first));
+            }
+
+            #[test]
+            fn a_record_that_cannot_be_read_is_still_a_seats() {
+                let (_kept, home) = folder();
+                let id = SessionId::random();
+                a_seat(id).keep(&home, id).unwrap();
+                std::fs::write(seat_path(&home, id), "effort = ").unwrap();
+                assert_eq!(Seat::kept(&home, id), None);
+                assert!(is_a_seats(&home, id));
+            }
+
+            #[test]
+            fn a_seat_whose_record_is_gone_is_still_a_seats_while_its_folder_is_there() {
+                let (_kept, home) = folder();
+                let id = SessionId::random();
+                a_seat(id).keep(&home, id).unwrap();
+                std::fs::create_dir_all(seat_folder(&home, id)).unwrap();
+                std::fs::remove_file(seat_path(&home, id)).unwrap();
+                assert!(is_a_seats(&home, id));
+                std::fs::remove_dir(seat_folder(&home, id)).unwrap();
+                assert!(!is_a_seats(&home, id));
+            }
+
+            #[test]
+            fn the_sweep_removes_only_the_records_of_sessions_that_are_gone() {
+                let (_kept, accounts) = folder();
+                let homes = ["one", "two"].map(|name| accounts.join(name));
+                let [stays, goes, half] = [(), (), ()].map(|()| SessionId::random());
+                for home in &homes {
+                    for id in [stays, goes] {
+                        a_seat(id).keep(home, id).unwrap();
+                    }
+                    for id in [stays, goes, half] {
+                        std::fs::create_dir_all(seat_folder(home, id)).unwrap();
+                        std::fs::write(seat_refusals(home, id), "refused\n").unwrap();
+                    }
+                    std::fs::write(home.join("foundry-seats/mine.toml"), "a person's").unwrap();
+                }
+                sweep_seats(&accounts, &HashSet::from([stays]));
+                for home in &homes {
+                    assert_eq!(Seat::kept(home, stays), Some(a_seat(stays)));
+                    assert!(seat_refusals(home, stays).exists());
+                    assert!(!is_a_seats(home, goes));
+                    assert!(!is_a_seats(home, half));
+                    assert!(home.join("foundry-seats/mine.toml").exists());
+                }
+            }
+        }
+
+        mod hooks {
+            use super::*;
+
+            #[test]
+            fn the_check_is_a_second_pair_beside_the_first() {
+                let (_kept, home) = folder();
+                write_hooks(&home).unwrap();
+                write_seat_hooks(&home).unwrap();
+                let hooks = home.join("hooks");
+                assert_eq!(
+                    names(&hooks),
+                    [
+                        "foundry-seat.json",
+                        "foundry-seat.sh",
+                        "foundry.json",
+                        "foundry.sh"
+                    ]
+                );
+                assert_eq!(mode(&hooks.join("foundry-seat.json")), 0o600);
+                assert_eq!(mode(&hooks.join("foundry-seat.sh")), 0o755);
+                assert_eq!(
+                    std::fs::read_to_string(hooks.join("foundry.sh")).unwrap(),
+                    RAN_SH
+                );
+            }
+
+            #[test]
+            fn it_is_one_entry_that_fails_closed_and_outlives_its_curl() {
+                let (_kept, home) = folder();
+                write_seat_hooks(&home).unwrap();
+                let json = std::fs::read(home.join("hooks/foundry-seat.json")).unwrap();
+                let written: Value = serde_json::from_slice(&json).unwrap();
+                assert_eq!(
+                    written,
+                    json!({"hooks": {"PreToolUse": [{"hooks": [{
+                        "type": "command",
+                        "command": "./foundry-seat.sh",
+                        "timeout": 30,
+                        "failClosed": true,
+                    }]}]}})
+                );
+                let longest = u64::from(claude::HOOK_RETRIES) + claude::SEAT_CHECK_SECONDS;
+                assert!(longest < 30, "{longest}");
+            }
+        }
+
+        mod check {
+            use super::*;
+
+            type Asked = Arc<Mutex<Vec<String>>>;
+
+            struct Seat {
+                _kept: tempfile::TempDir,
+                home: PathBuf,
+                config: PathBuf,
+                refusals: PathBuf,
+            }
+
+            impl Seat {
+                fn on(url: &str) -> Self {
+                    let (kept, home) = folder();
+                    write_seat_hooks(&home).unwrap();
+                    let config = home.join("one.curl");
+                    write_curl_config(&config, url, "token-one").unwrap();
+                    let refusals = home.join("council-refused");
+                    std::fs::write(&refusals, "").unwrap();
+                    Self {
+                        _kept: kept,
+                        home,
+                        config,
+                        refusals,
+                    }
+                }
+
+                fn answer(&self, seat: bool) -> String {
+                    let mut command = Command::new(self.home.join("hooks/foundry-seat.sh"));
+                    command.env_remove(SEAT).env(HOOK_CONFIG, &self.config);
+                    if seat {
+                        command.env(SEAT, &self.refusals);
+                    }
+                    let mut child = command
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(PAYLOAD.as_bytes()).unwrap();
+                    drop(stdin);
+                    let done = child.wait_with_output().unwrap();
+                    assert_eq!(done.status.code(), Some(0));
+                    assert_eq!(String::from_utf8_lossy(&done.stderr), "");
+                    String::from_utf8(done.stdout).unwrap()
+                }
+
+                fn noted(&self) -> String {
+                    std::fs::read_to_string(&self.refusals).unwrap()
+                }
+
+                fn is_refused_unchecked(&self) {
+                    let refusal = tool_deny(Hook::PreToolUse, SEAT_UNCHECKED).to_string();
+                    assert_eq!(self.answer(true), refusal);
+                    assert_eq!(self.noted(), SEAT_REFUSAL);
+                }
+            }
+
+            const PAYLOAD: &str =
+                r#"{"tool_name":"read_file","tool_input":{"target_file":"it's %s"}}"#;
+
+            fn a_daemon(status: &'static str, body: String, after: Duration) -> (Asked, String) {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/hook", listener.local_addr().unwrap());
+                let asked = Asked::default();
+                let into = asked.clone();
+                std::thread::spawn(move || {
+                    for from in listener.incoming() {
+                        let mut from = from.unwrap();
+                        let mut got = String::new();
+                        let mut some = [0; 4096];
+                        while !got.ends_with(PAYLOAD) {
+                            let count = from.read(&mut some).unwrap();
+                            assert!(count > 0, "{got}");
+                            got.push_str(std::str::from_utf8(&some[..count]).unwrap());
+                        }
+                        into.lock().unwrap().push(got);
+                        std::thread::sleep(after);
+                        let length = body.len();
+                        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n");
+                        let _ = from.write_all((head + &body).as_bytes());
+                    }
+                });
+                (asked, url)
+            }
+
+            fn at_once(status: &'static str, body: &str) -> (Asked, String) {
+                a_daemon(status, body.to_owned(), Duration::ZERO)
+            }
+
+            #[test]
+            fn it_prints_the_daemons_allow() {
+                let allow = tool_allow(Hook::PreToolUse).to_string();
+                let (asked, url) = at_once("200 OK", &allow);
+                let seat = Seat::on(&url);
+                assert_eq!(seat.answer(true), allow);
+                assert_eq!(seat.noted(), "");
+                let asked = asked.lock().unwrap();
+                assert_eq!(asked.len(), 1);
+                let head = asked[0].to_ascii_lowercase();
+                assert!(
+                    head.contains("authorization: bearer token-one\r\n"),
+                    "{head}"
+                );
+                assert!(head.contains("x-foundry-check: seat\r\n"), "{head}");
+            }
+
+            #[test]
+            fn it_prints_the_daemons_deny_and_leaves_the_count_to_the_daemon() {
+                let deny = tool_deny(Hook::PreToolUse, "it's outside").to_string();
+                let (_, url) = at_once("200 OK", &deny);
+                let seat = Seat::on(&url);
+                assert_eq!(seat.answer(true), deny);
+                assert_eq!(seat.noted(), "");
+            }
+
+            #[test]
+            fn any_other_answer_is_a_refusal_it_notes() {
+                let allow = tool_allow(Hook::PreToolUse).to_string();
+                for (status, body) in [
+                    ("200 OK", ""),
+                    ("204 No Content", ""),
+                    ("200 OK", "{}"),
+                    ("500 Internal Server Error", allow.as_str()),
+                    ("401 Unauthorized", "no"),
+                ] {
+                    let (_, url) = at_once(status, body);
+                    Seat::on(&url).is_refused_unchecked();
+                }
+            }
+
+            #[test]
+            fn a_late_answer_is_a_refusal_it_notes() {
+                let allow = tool_allow(Hook::PreToolUse).to_string();
+                let (_, url) = a_daemon("200 OK", allow, Duration::from_secs(8));
+                Seat::on(&url).is_refused_unchecked();
+            }
+
+            #[test]
+            fn no_daemon_is_a_refusal_it_notes_before_the_entry_runs_out() {
+                let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/hook", closed.local_addr().unwrap());
+                drop(closed);
+                let started = Instant::now();
+                Seat::on(&url).is_refused_unchecked();
+                assert!(started.elapsed() < Duration::from_secs(SEAT_ENTRY_SECONDS.into()));
+            }
+
+            #[test]
+            fn a_note_that_cannot_be_written_is_still_a_refusal() {
+                let (_, url) = at_once("200 OK", "");
+                let mut seat = Seat::on(&url);
+                seat.refusals = seat.home.join("gone/council-refused");
+                let refusal = tool_deny(Hook::PreToolUse, SEAT_UNCHECKED).to_string();
+                assert_eq!(seat.answer(true), refusal);
+            }
+
+            #[test]
+            fn a_manual_session_is_told_nothing_and_asks_nothing() {
+                let deny = tool_deny(Hook::PreToolUse, "no").to_string();
+                let (asked, url) = at_once("200 OK", &deny);
+                let seat = Seat::on(&url);
+                assert_eq!(seat.answer(false), "");
+                assert_eq!(seat.noted(), "");
+                assert!(asked.lock().unwrap().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_seats_mark_is_never_inherited() {
+            const REPORT: &str = "THE_SEATS_REPORT";
+            if let Some(report) = std::env::var_os(REPORT) {
+                let argv = wrapped(vec!["grok".into()], &[]);
+                std::fs::write(report, argv.join("\n")).unwrap();
+                return;
+            }
+            let (_kept, folder) = folder();
+            let report = folder.join("report");
+            let this = "sessions::grok::tests::grok_seat::a_seats_mark_is_never_inherited";
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([this, "--exact", "--test-threads=1"])
+                .env(REPORT, &report)
+                .env(SEAT, "/elsewhere/council-refused")
+                .output()
+                .unwrap();
+            assert!(done.status.success());
+            let argv = std::fs::read_to_string(report).unwrap();
+            assert!(argv.lines().any(|name| name == SEAT), "{argv}");
         }
     }
 }

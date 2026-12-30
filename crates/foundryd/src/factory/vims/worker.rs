@@ -143,7 +143,7 @@ fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     if again {
         Retry::Again
     } else {
-        Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
+        Retry::Fail(refusal.said())
     }
 }
 
@@ -1075,7 +1075,7 @@ fn command_of<'a>(entry: &'a VimsWorkspace, step: &Step) -> Option<&'a str> {
 /// holds the repo's own commands, and Vims's words are not known to hold no secret.
 fn said(error: &VimsError) -> String {
     let said = match error {
-        VimsError::Refused { refusal, .. } => format!("Vims refused it: {refusal}"),
+        VimsError::Refused { refusal, .. } => return refusal.said(),
         VimsError::Timeout { seconds, .. } => format!("Vims gave no answer within {seconds} s"),
         VimsError::NotRun { reason, .. } => format!("vims could not run: {reason}"),
         VimsError::Unknown { reason, .. } => format!("Vims gave no answer to read: {reason}"),
@@ -2410,12 +2410,7 @@ impl<'a> VimsWorker<'a> {
         self.state.clear_wait(id, self.now_ms());
         self.state.keep_checkout(id, &chosen.path);
         if let Followed::Refused { refusal, .. } = followed {
-            self.cannot(
-                id,
-                role,
-                &Step::Create,
-                &text::for_comment(&format!("Vims refused it: {refusal}")),
-            );
+            self.cannot(id, role, &Step::Create, &refusal.said());
         }
         Ok(id)
     }
@@ -2630,12 +2625,9 @@ impl<'a> VimsWorker<'a> {
             }
             Followed::Never(_) => {}
             Followed::Taken { .. } => self.state.create_settled(id),
-            Followed::Refused { refusal, .. } => self.cannot(
-                id,
-                role,
-                &Step::Create,
-                &text::for_comment(&format!("Vims refused it: {refusal}")),
-            ),
+            Followed::Refused { refusal, .. } => {
+                self.cannot(id, role, &Step::Create, &refusal.said())
+            }
         }
         Ok(id)
     }
@@ -2731,12 +2723,9 @@ impl<'a> VimsWorker<'a> {
                     "Vims answered with the workspace, which does not say the grant is gone"
                 },
             ),
-            Err(VimsError::Refused { refusal, .. }) => self.cannot(
-                workspace,
-                role,
-                step,
-                &text::for_comment(&format!("Vims refused it: {refusal}")),
-            ),
+            Err(VimsError::Refused { refusal, .. }) => {
+                self.cannot(workspace, role, step, &refusal.said())
+            }
             // No answer: the next pass finds it by its key.
             Err(_) => {}
         }
@@ -3051,12 +3040,7 @@ impl<'a> VimsWorker<'a> {
                 Followed::Taken { attempt, id, .. } => (attempt, Some(id)),
                 Followed::Refused { attempt, refusal } => {
                     self.moved_to(run, &mut entry, attempt)?;
-                    self.cannot(
-                        workspace,
-                        entry.role,
-                        &step,
-                        &text::for_comment(&format!("Vims refused it: {refusal}")),
-                    );
+                    self.cannot(workspace, entry.role, &step, &refusal.said());
                     return Ok(());
                 }
             };

@@ -62,6 +62,11 @@ describe("what to do", () => {
     expect(todosOf(card({ kind: "manual", lead: session("idle") }))).toEqual(["Nothing runs here, and no pull request is ready for review."]);
     expect(todosOf(card({ kind: "manual", lead: session("waiting_for_you") }))).toEqual([]);
   });
+
+  it("says a stopped factory workspace's pull request is still open", () => {
+    expect(todosOf(card({ kind: "manual", lead: session("idle"), unlistedPrOpen: true }))).toEqual(["No run lists this factory workspace; its pull request is still open."]);
+    expect(todosOf(card({ kind: "manual", lead: session("waiting_for_you"), unlistedPrOpen: true }))).toEqual([]);
+  });
 });
 
 describe("where a held run is answered", () => {

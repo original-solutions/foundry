@@ -8,7 +8,7 @@ use super::{
 };
 use crate::factory::gate;
 use crate::factory::ledger::steps::Step;
-use crate::factory::runs::progress::{is_lost, parse_machine};
+use crate::factory::runs::progress::is_lost;
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::worker::{Target, WorkerError};
@@ -129,7 +129,7 @@ impl Gate<'_, '_> {
         let machine = live
             .first()
             .map(|record| record.owner)
-            .or_else(|| parse_machine(&req.machine));
+            .or_else(|| req.machine_id());
         let left = |why: &str| {
             if req.left.is_some() {
                 return Ok(Archive::Done);

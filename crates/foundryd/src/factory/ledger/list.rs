@@ -18,7 +18,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{Event, PrEnd, names};
 use super::read::events;
-use super::steps::Step;
+use super::steps::{Reported, Step};
 use crate::factory::lifecycle::State;
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
@@ -83,8 +83,8 @@ pub struct RunInfo {
     /// A session may be running for it: the run records a launched session, or a launch that
     /// was sent.
     pub session: bool,
-    /// The session reported its pull request since the run last entered `building`: its work
-    /// is done and waits for the gate.
+    /// The session's work is done and waits for the gate: its pull request is reported, and any
+    /// forward since was refused at every try, or had a `turn-read` recorded right after it.
     pub pr_reported: bool,
     /// The base branch the run's newest launch that names one recorded.
     pub base: Option<String>,
@@ -104,7 +104,7 @@ struct Facts {
     approved: bool,
     thread: bool,
     launch_sent: bool,
-    pr_reported: bool,
+    reported: Reported,
     base: Option<String>,
     finished: bool,
 }
@@ -119,7 +119,9 @@ impl Facts {
                     let Some(Event::StepChanged { step }) = decoded() else {
                         continue;
                     };
-                    match Step::parse(&step) {
+                    let step = Step::parse(&step);
+                    facts.reported.step(&step);
+                    match step {
                         Step::Approved { .. } => facts.approved = true,
                         Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
                             facts.launch_sent = true;
@@ -134,10 +136,11 @@ impl Facts {
                     };
                     facts.state = to;
                     if to == Some(State::Building) {
-                        facts.pr_reported = false;
+                        facts.reported.cleared();
                     }
                 }
                 names::SESSION_LAUNCHED => {
+                    facts.reported.launched();
                     if let Some(Event::SessionLaunched { base, .. }) = decoded() {
                         facts.thread = true;
                         if let Some(base) = base {
@@ -147,10 +150,10 @@ impl Facts {
                 }
                 names::PR_OPENED => {
                     if let Some(Event::PrOpened { .. }) = decoded() {
-                        facts.pr_reported = true;
+                        facts.reported.opened(event.ms);
                     }
                 }
-                names::GATE_SENT_BACK => facts.pr_reported = false,
+                names::GATE_SENT_BACK => facts.reported.cleared(),
                 names::FINISHED => facts.finished = true,
                 _ => {}
             }
@@ -165,7 +168,7 @@ impl Facts {
             unreadable: false,
             confirmed: self.approved || self.thread,
             session: self.thread || self.launch_sent,
-            pr_reported: self.pr_reported,
+            pr_reported: self.reported.ms().is_some(),
             base: self.base,
         }
     }
@@ -969,6 +972,64 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reported(&store), [false]);
+    }
+
+    mod a_comment_sent_over_a_reported_pull_request {
+        use super::*;
+
+        #[test]
+        fn is_a_report_taken_back_until_every_try_of_the_send_is_refused() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            let opened = || Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            };
+            assert!(write(opened()));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(write(step("send-refused forward-comment 101")));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(step("send-typed forward-comment 101")));
+            assert!(write(opened()));
+        }
+
+        #[test]
+        fn is_a_report_given_back_when_every_try_at_the_latest_prompt_count_is_refused() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            assert!(write(Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            }));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(step("send-intent forward-comment 101 2")));
+            assert!(write(step("send-refused forward-comment 101")));
+        }
+
+        #[test]
+        fn is_a_report_a_refusal_after_a_new_session_does_not_give_back() {
+            let (_dir, store) = open_store();
+            let ledger = run_at(&store, &softfac(1), T0, Some(State::Building), false, false);
+            let write = |event: Event| {
+                ledger.write(&softfac(1), &event, &test_cause()).unwrap();
+                listed(&store, "rawphp/softfac")[0].pr_reported
+            };
+            assert!(write(Event::PrOpened {
+                pr: 12,
+                url: "https://x/pull/12".into(),
+            }));
+            assert!(!write(step("send-intent forward-comment 101 1")));
+            assert!(!write(launched(None, None)));
+            assert!(!write(step("send-refused forward-comment 101")));
+        }
     }
 
     #[test]

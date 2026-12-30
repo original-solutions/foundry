@@ -4,7 +4,7 @@ use std::time::Duration;
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::{Inner, Sessions, antigravity, codex, is_busy, lock};
+use super::{Inner, Sessions, antigravity, codex, grok, is_busy, lock};
 use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -97,6 +97,7 @@ fn expire(
             return (deleted, Some(error));
         }
         codex::remove_profile(&gone);
+        grok::remove_seat(&gone);
         deleted.push(id);
     }
     (deleted, None)
@@ -603,6 +604,42 @@ mod tests {
             assert!(kept.deleted);
             assert_eq!(kept.body.run, Some(run));
             assert_eq!(kept.body.conversation, None);
+        }
+    }
+
+    mod grok_seats {
+        use foundry_proto::factory::{IdentityKey, Provider};
+        use foundry_proto::record::SessionAccount;
+
+        use super::*;
+
+        fn seat(held: &mut Held, home: &std::path::Path, terminal: TerminalId) -> SessionId {
+            let id = held.settled(terminal);
+            held.rewrite(id, |body| {
+                body.provider = Provider::Grok;
+                body.account = Some(SessionAccount {
+                    identity: IdentityKey::new("grok", "a"),
+                    directory: home.to_string_lossy().into_owned(),
+                });
+            });
+            let effort = "high".to_owned();
+            grok::Seat { effort, first: id }.keep(home, id).unwrap();
+            id
+        }
+
+        #[test]
+        fn a_seats_record_goes_with_its_session_and_a_live_ones_stays() {
+            let home = tempfile::tempdir().unwrap();
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            let [gone, live] = [(), ()].map(|()| seat(&mut held, home.path(), closed));
+
+            let (deleted, failure) = held.expire(&HashSet::from([live]));
+
+            assert_eq!(deleted, vec![gone]);
+            assert!(failure.is_none());
+            assert!(!grok::is_a_seats(home.path(), gone));
+            assert!(grok::is_a_seats(home.path(), live));
         }
     }
 }

@@ -349,6 +349,23 @@ pub fn folder(home: &Path, id: SessionId) -> PathBuf {
     root(home).join(id.to_string())
 }
 
+const SEAT_MARK: &str = "council-seat";
+
+pub fn mark_seat(home: &Path, id: SessionId) -> Result<(), SessionError> {
+    let folder = folder(home, id);
+    crate::private_folder::make(&root(home))
+        .and_then(|()| crate::private_folder::make_new(&folder))
+        .map_err(io(&folder, "create the folder"))?;
+    claude::write_new_private(&folder.join(SEAT_MARK), b"")
+}
+
+pub fn is_a_seats(home: &Path, id: SessionId) -> bool {
+    folder(home, id)
+        .join(SEAT_MARK)
+        .try_exists()
+        .unwrap_or(true)
+}
+
 pub fn remove_folder(home: &Path, id: SessionId) {
     remove(&folder(home, id));
 }
@@ -1309,6 +1326,49 @@ printf '{"pid":%s,"was":%s}' "$2" "$(cat)"
                 std::fs::read(fx.folder().join("settings.json")).unwrap(),
                 before
             );
+        }
+    }
+
+    mod a_seats_mark {
+        use super::*;
+
+        #[test]
+        fn it_tells_a_seat_from_a_persons_session() {
+            let fx = Fx::new();
+            let (seat, persons) = (SessionId::random(), fx.id);
+            fx.written(None, None);
+
+            mark_seat(&fx.home(), seat).unwrap();
+
+            assert!(is_a_seats(&fx.home(), seat));
+            assert!(!is_a_seats(&fx.home(), persons));
+            assert!(!is_a_seats(&fx.home(), SessionId::random()));
+            assert_eq!(mode(&folder(&fx.home(), seat)), 0o700);
+        }
+
+        #[test]
+        fn it_lasts_as_long_as_the_sessions_record() {
+            let fx = Fx::new();
+            let (kept, gone, removed) = (fx.id, SessionId::random(), SessionId::random());
+            for seat in [kept, gone, removed] {
+                mark_seat(&fx.home(), seat).unwrap();
+            }
+
+            sweep(&fx.home(), &HashSet::from([kept, removed]));
+            remove_folder(&fx.home(), removed);
+
+            assert!(is_a_seats(&fx.home(), kept));
+            assert!(!is_a_seats(&fx.home(), gone));
+            assert!(!is_a_seats(&fx.home(), removed));
+        }
+
+        #[test]
+        fn one_that_cannot_be_read_counts_as_a_seats() {
+            let fx = Fx::new();
+            std::fs::write(fx.home().join("agy"), "").unwrap();
+
+            assert!(mark_seat(&fx.home(), fx.id).is_err());
+            assert!(is_a_seats(&fx.home(), fx.id));
         }
     }
 

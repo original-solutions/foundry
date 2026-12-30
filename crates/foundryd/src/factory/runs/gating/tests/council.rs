@@ -3033,11 +3033,13 @@ mod seat_agent {
         let mut flow = begin(Review::Council);
         flow.requested();
         flow.settings.council = council;
-        its_machine_has(
-            &mut flow,
-            with_an_antigravity_seat_too(),
-            vec![openai_key()],
-        );
+        let mut held = with_an_antigravity_seat_too();
+        let grok = AgentHeld {
+            provider: Provider::Grok,
+            ..held.agents[0].clone()
+        };
+        held.agents.push(grok);
+        its_machine_has(&mut flow, held, vec![openai_key()]);
         flow.go();
         flow.starts()[0]
             .seats

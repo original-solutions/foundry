@@ -2,7 +2,7 @@ import { accountsSummary, providerLabel } from "./accounts";
 import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
-import { offlineCount, rankedMachines, type MachineView } from "./fleet";
+import { offlineCount, rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
@@ -65,10 +65,10 @@ export function categoryOf(name: string | undefined): Category {
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 
-function chip(machine: MachineView): NonNullable<NavEntry["machines"]>[number]["chip"] {
+function chip(machine: MachineView, held: Record<string, MachineHeld>): NonNullable<NavEntry["machines"]>[number]["chip"] {
   if (machine.status === "offline") return "offline";
   if (isPaused(machine)) return "paused";
-  if (machine.sample?.update_ready) return "update ready";
+  if (machine.sample?.update_ready || waitingCliUpdates([machine], held).length > 0) return "update ready";
   if (machine.acting) return "coordinator";
   return undefined;
 }
@@ -137,7 +137,7 @@ export function navEntries(input: NavInput): NavGroup[] {
           label: label("machines"),
           summary: offline > 0 ? `${plural(input.machines.length, "machine")} · ${offline} offline` : plural(input.machines.length, "machine"),
           machines: input.machines.map((m) => {
-            const c = chip(m);
+            const c = chip(m, input.held ?? {});
             return { id: m.id, name: m.name, ...(c && { chip: c }) };
           }),
         },
