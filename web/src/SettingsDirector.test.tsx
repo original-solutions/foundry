@@ -801,7 +801,7 @@ describe("director setting access", () => {
 
   describe("a coordinator change before Save", () => {
     async function acting(...answers: Response[]) {
-      const { calls } = fakeDaemon({ "GET /api/director/counts": noCounts }, ...answers);
+      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts }, ...answers);
       let set: (speaks: number) => void = () => {};
       function Page() {
         const [speaks, setSpeaks] = useState(DIRECTOR_SETTINGS_SINCE);
@@ -833,7 +833,7 @@ describe("director setting access", () => {
       expect(screen.queryByText(reason)).toBeNull();
       await press(/^Save/);
       await waitFor(() => expect(bar()).toBeNull());
-      expect(posted(calls).map((c) => c.body)).toEqual([mine]);
+      expect(posted(calls).map((c) => c.body)).toEqual([{ ...mine, loaded: { ...defaults, paused: true } }]);
       expect(answers().value).toBe("2");
     });
 
