@@ -367,6 +367,25 @@ esac
             .unwrap_or_else(|| panic!("{method} {path} got no answer; {}", self.log()))
     }
 
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        host: &str,
+        origin: Option<&str>,
+        json: Option<&str>,
+    ) -> (u16, String) {
+        LoopbackRequest {
+            method,
+            path,
+            host,
+            origin,
+            json,
+        }
+        .answer_unless_reset(self.port, WAIT)
+        .unwrap_or_else(|| panic!("{method} {path}: the link was reset before its answer was read"))
+    }
+
     /// The records `GET /api/state` returns, once it answers 200.
     fn state(&self) -> Option<Vec<AnyRecord>> {
         match self.try_call("GET", "/api/state", None)? {
@@ -2441,6 +2460,61 @@ mod personas {
     }
 }
 
+struct LoopbackRequest<'a> {
+    method: &'a str,
+    path: &'a str,
+    host: &'a str,
+    origin: Option<&'a str>,
+    json: Option<&'a str>,
+}
+
+impl LoopbackRequest<'_> {
+    fn answer_unless_reset(&self, port: u16, limit: Duration) -> Option<(u16, String)> {
+        use std::io::{ErrorKind, Read as _, Write as _};
+        let route = format!("{} {}", self.method, self.path);
+        let failed = |doing: &str, error: std::io::Error| -> ! {
+            match error.kind() {
+                ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                    panic!("{route}: {doing} stalled for {limit:?}")
+                }
+                _ => panic!("{route}: {doing} failed: {error}"),
+            }
+        };
+        let origin = self
+            .origin
+            .map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        let content_type = self
+            .json
+            .map_or("", |_| "Content-Type: application/json\r\n");
+        let body = self.json.unwrap_or_default();
+        let request = format!(
+            "{route} HTTP/1.1\r\nHost: {}\r\n{origin}Connection: close\r\n\
+             {content_type}Content-Length: {}\r\n\r\n{body}",
+            self.host,
+            body.len()
+        );
+        let mut stream = std::net::TcpStream::connect_timeout(&(HERE, port).into(), limit)
+            .unwrap_or_else(|e| failed("connecting", e));
+        stream.set_read_timeout(Some(limit)).unwrap();
+        stream.set_write_timeout(Some(limit)).unwrap();
+        stream
+            .write_all(request.as_bytes())
+            .unwrap_or_else(|e| failed("sending the request", e));
+        let mut response = String::new();
+        match stream.read_to_string(&mut response) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => return None,
+            Err(e) => failed("reading the answer", e),
+        }
+        let status = response
+            .split(' ')
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .unwrap_or_else(|| panic!("{route}: no status in the answer {response:?}"));
+        Some((status, response))
+    }
+}
+
 mod loopback_requests {
     use super::*;
 
@@ -2474,21 +2548,11 @@ mod loopback_requests {
 
 #[test]
 fn the_attention_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
+    let here = format!("127.0.0.1:{}", fixture.port);
     let ask = |method: &str, path: &str, origin: Option<&str>| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{origin}Connection: close\r\nContent-Length: 0\r\n\r\n",
-            fixture.port
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask(method, path, &here, origin, None).0
     };
     let foreign = Some("http://evil.example");
     assert_eq!(ask("GET", "/api/attention", None), 200);
@@ -2498,23 +2562,11 @@ fn the_attention_routes_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_project_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // As in the rename route's test: only a request the route serves sends a body.
     let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask("POST", path, host, origin, Some(body)).0
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
@@ -2530,23 +2582,11 @@ fn the_project_routes_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_schedule_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // As in the project routes' test: only a request the route serves sends a body.
     let ask = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask(method, path, host, origin, Some(body)).0
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
@@ -2573,21 +2613,10 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_skill_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     let ask = |path: &str, host: &str, origin: Option<&str>| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Length: 0\r\n\r\n"
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask("POST", path, host, origin, None).0
     };
     let remove = "/api/skills/00000000-0000-0000-0000-000000000001/remove";
     let here = format!("127.0.0.1:{}", fixture.port);
@@ -2601,22 +2630,10 @@ fn the_skill_routes_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_lesson_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     let ask = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask(method, path, host, origin, Some(body)).0
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
@@ -2849,24 +2866,12 @@ fn a_daemon_lists_itself_under_its_tailscale_name_once_tailscale_answers_and_can
 
 #[test]
 fn the_rename_route_refuses_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // A refused request is answered before its body is read, and a close with the body unread
     // can reset the link before the answer is read, so only the request served sends one.
     let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask("POST", path, host, origin, Some(body)).0
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let rename = format!("/api/machines/{}/rename", MachineId::random());
@@ -2878,24 +2883,11 @@ fn the_rename_route_refuses_a_request_from_another_site() {
 
 #[test]
 fn the_limits_routes_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // As in the rename route's test: only a request the route serves sends a body.
     let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
-        (status, response)
+        fixture.ask("POST", path, host, origin, Some(body))
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let machine = MachineId::random();
@@ -2921,24 +2913,11 @@ fn the_limits_routes_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_machine_settings_routes_refuse_a_request_from_another_site_and_store_nothing() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // As in the rename route's test: only a request the route serves sends a body.
     let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
-        (status, response)
+        fixture.ask("POST", path, host, origin, Some(body))
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let (_, machine) = fixture.call("GET", "/api/machine", None);
@@ -2982,23 +2961,11 @@ fn the_machine_settings_routes_refuse_a_request_from_another_site_and_store_noth
 
 #[test]
 fn the_join_and_add_routes_are_served_and_refuse_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // As in the rename route's test: only a request the route serves sends a body.
     let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+        fixture.ask("POST", path, host, origin, Some(body)).0
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     for path in ["/api/join", "/api/machines/add"] {
@@ -3015,22 +2982,10 @@ fn the_join_and_add_routes_are_served_and_refuse_a_request_from_another_site() {
 
 #[test]
 fn the_remove_route_is_served_and_refuses_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     let ask = |path: &str, host: &str, origin: Option<&str>| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Length: 0\r\n\r\n"
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
-        (status, response)
+        fixture.ask("POST", path, host, origin, None)
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     let remove = format!("/api/machines/{}/remove", MachineId::random());
@@ -3055,7 +3010,6 @@ fn settings_of(fixture: &Fixture) -> SharedSettings {
 
 #[test]
 fn the_priority_route_is_served_and_refuses_a_request_from_another_site() {
-    use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
     // The answer, or `None` when the daemon reset the link before it was read. A refused request
@@ -3063,22 +3017,14 @@ fn the_priority_route_is_served_and_refuses_a_request_from_another_site() {
     // the link, and macOS then drops an answer not yet read. Sent in one write, the body comes
     // with the head, so that is rare, and the settings below say whether anything was stored.
     let ask = |host: &str, origin: Option<&str>, body: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        let request = format!(
-            "POST /api/machines/priority HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut response = String::new();
-        match stream.read_to_string(&mut response) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return None,
-            Err(e) => panic!("reading the answer: {e}"),
+        LoopbackRequest {
+            method: "POST",
+            path: "/api/machines/priority",
+            host,
+            origin,
+            json: Some(body),
         }
-        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
-        Some((status, response))
+        .answer_unless_reset(fixture.port, WAIT)
     };
     let here = format!("127.0.0.1:{}", fixture.port);
     // Served here: an id the machine list does not hold is refused by the route itself, not as
