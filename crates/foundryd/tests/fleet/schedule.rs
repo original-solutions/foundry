@@ -15,15 +15,13 @@ use foundry_proto::settings::{Edit, Hour, Minute, Project, Schedule, When};
 use foundry_proto::units::EpochMs;
 use foundryd::api::Api;
 use foundryd::coordinator::Coordinator;
-use foundryd::sessions::{self, Sessions};
 use foundryd::sync::OFFLINE_AFTER;
-use foundryd::terminals::Terminals;
 use foundryd::wall::WallClock;
-use foundryd::workspaces::Workspaces;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::inert_api::inert_api;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -63,43 +61,7 @@ fn coordinate_on(daemon: &mut Daemon, wall: &Arc<FakeWall>) -> Arc<Coordinator> 
 fn api_of(daemon: &Daemon) -> (TempDir, Api) {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let terminals = Arc::new(Terminals::new(
-        daemon.id,
-        daemon.store.clone(),
-        &data,
-        data.join("foundry-holder"),
-    ));
-    let workspaces = Arc::new(Workspaces::new(
-        daemon.id,
-        daemon.store.clone(),
-        &data,
-        terminals.clone(),
-    ));
-    let sessions = Arc::new(Sessions::new(
-        daemon.id,
-        daemon.store.clone(),
-        terminals.clone(),
-        &data,
-        sessions::Config {
-            codex: vec!["codex".into()],
-            agy: vec!["agy".into()],
-            grok: vec!["grok".into()],
-            foundryd: "foundryd".into(),
-            claude: vec!["false".into()],
-            claude_json: data.join(".claude.json"),
-            hook_port: 9,
-            gateway_url: Some("http://127.0.0.1:9/gateway".into()),
-            sandbox: None,
-        },
-    ));
-    let api = Api::new(
-        daemon.store.clone(),
-        daemon.peers.clone(),
-        terminals,
-        workspaces,
-        sessions,
-        Vec::new(),
-    );
+    let api = inert_api(daemon.id, daemon.store.clone(), daemon.peers.clone(), &data);
     (dir, api)
 }
 
