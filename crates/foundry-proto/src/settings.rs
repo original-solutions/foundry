@@ -10231,6 +10231,20 @@ pub(crate) mod tests {
         for (keeps, said) in [
             (
                 KeptFactory {
+                    model: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"model": true}),
+            ),
+            (
+                KeptFactory {
+                    effort: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"effort": true}),
+            ),
+            (
+                KeptFactory {
                     machines: true,
                     ..KeptFactory::default()
                 },

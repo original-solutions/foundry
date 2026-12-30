@@ -142,7 +142,7 @@ function RightNowPanel({ now, settings }: { now: RightNow | undefined; settings:
       </div>
       <p className="mt-4 flex gap-2.5 px-1 text-[13px] leading-5 text-(--set-muted)">
         <InfoIcon className="mt-1 text-(--set-dim)" />
-        A change applies to the next session a run starts. A session already going keeps what it started with.
+        A new model or effort applies to new runs, and to the next review or gate session of a run already going. That run's builds can keep the model they started with.
       </p>
     </aside>
   );

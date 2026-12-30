@@ -572,7 +572,7 @@ describe("SettingsFactory", () => {
       expect(fact("Gate").textContent).toBe("1of 2 allowed");
       expect(fact("Waiting").textContent).toBe("2+1 blocked");
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
-      expect(screen.getByText("A change applies to the next session a run starts. A session already going keeps what it started with.")).toBeDefined();
+      expect(screen.getByText("A new model or effort applies to new runs, and to the next review or gate session of a run already going. That run's builds can keep the model they started with.")).toBeDefined();
     });
 
     it("marks Slots amber when every slot is taken, and gives no average or blocked count with none", async () => {
