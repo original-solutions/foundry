@@ -405,11 +405,20 @@ impl Leased {
 pub struct Leases {
     held: Mutex<BTreeMap<ProjectId, Leased>>,
     book: Arc<pass::Book>,
+    unreachable: Mutex<BTreeMap<MachineId, Duration>>,
 }
 
 impl Leases {
     pub fn book(&self) -> Arc<pass::Book> {
         self.book.clone()
+    }
+
+    pub fn unreachable(&self) -> BTreeMap<MachineId, Duration> {
+        lock(&self.unreachable).clone()
+    }
+
+    pub(crate) fn found_unreachable(&self, spans: BTreeMap<MachineId, Duration>) {
+        *lock(&self.unreachable) = spans;
     }
 
     /// The lease of `project`, while this machine runs it.
@@ -854,6 +863,7 @@ impl<H: Host> Factory<H> {
                 book: self.book.clone(),
                 clock: self.clock.clone(),
                 offline,
+                leases: self.leases.clone(),
                 kept: Mutex::default(),
                 vims: self.vims.clone(),
                 skills: self.skills.clone(),
@@ -914,6 +924,7 @@ struct Shared<H: Host> {
     book: Arc<pass::Book>,
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
+    leases: Arc<Leases>,
     kept: Mutex<worker::KeptView>,
     vims: Arc<VimsState>,
     skills: Option<PathBuf>,
@@ -1186,6 +1197,7 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
+    shared.leases.found_unreachable(unreachable.clone());
     let fleet = match worker::StoreView::read_kept(
         &mut lock(&shared.kept),
         &lock(&shared.store),
@@ -1727,7 +1739,9 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
-        let arbiter = self.trackers.arbiter_posting(&watched.director);
+        let arbiter =
+            self.trackers
+                .arbiter_posting(&watched.director, &watched.repo, &watched.logins);
         let director = self
             .trackers
             .director_posting(&watched.repo, &watched.logins);
@@ -2474,6 +2488,7 @@ mod tests {
         async_hidings: Arc<AtomicUsize>,
         grants: Mutex<Vec<Duration>>,
         drops: AtomicUsize,
+        peers: Mutex<BTreeSet<MachineId>>,
     }
 
     impl FakeHost {
@@ -2585,7 +2600,9 @@ mod tests {
             self.drops.fetch_add(1, Ordering::SeqCst);
         }
         fn online(&self) -> BTreeSet<MachineId> {
-            [me()].into_iter().collect()
+            let mut online = self.peers.lock().unwrap().clone();
+            online.insert(me());
+            online
         }
         fn bot(&self, owner: &str) -> Option<String> {
             self.bots.lock().unwrap().get(owner).cloned()
@@ -3168,6 +3185,7 @@ mod tests {
             async_hidings: Arc::default(),
             grants: Mutex::new(Vec::new()),
             drops: AtomicUsize::new(0),
+            peers: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -6883,6 +6901,50 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_handle_shows_how_long_each_listed_machine_has_been_offline() {
+        let (_dir, store) = open_store();
+        let gone = MachineId(uuid::Uuid::from_u128(0x90e));
+        let settings = SharedSettings {
+            machines: listed(&[me(), gone]).machines,
+            ..settings_with(&[(1, LOGIN)])
+        };
+        store.lock().unwrap().apply_settings(settings).unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let leases = Arc::new(Leases::default());
+        let service = Factory::new(store, me(), host.clone(), freshness, clock.clone())
+            .with_leases(leases.clone());
+        let running = tokio::spawn(service.serve());
+        let shows = |what: &'static str, spans: BTreeMap<MachineId, Duration>| {
+            let leases = leases.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    wait_for(what, || leases.unreachable() == spans);
+                })
+                .await
+                .unwrap();
+            }
+        };
+        shows(
+            "the first look counts from itself",
+            BTreeMap::from([(gone, Duration::ZERO)]),
+        )
+        .await;
+        let span = gate::MACHINE_GONE_AFTER;
+        clock.advance(span);
+        shows("the span grows", BTreeMap::from([(gone, span)])).await;
+        host.peers.lock().unwrap().insert(gone);
+        clock.advance(span);
+        shows("a machine back online leaves the handle", BTreeMap::new()).await;
+        running.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_handle_holds_each_project_the_service_runs_and_lets_go_as_each_stops() {
         let (_dir, store) = open_store();
         store
@@ -8151,17 +8213,18 @@ mod tests {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn a_project_naming_no_director_never_posts_a_ruling() {
+            async fn a_project_naming_no_director_posts_a_ruling_as_its_own_login() {
                 let dir = tempfile::tempdir().unwrap();
                 let host = holding_three_logins(dir.path());
                 tokio::task::spawn_blocking(move || {
                     let (tracker, _) = host
                         .tracker(&director_watched(""))
                         .expect("a tracker for the held login");
-                    let Err(github::NoPoster::Never(why)) = tracker.arbiter_poster() else {
-                        panic!("a ruling poster with no Director login");
-                    };
-                    assert!(why.contains("Director"), "{why}");
+                    let poster = tracker.arbiter_poster().unwrap();
+                    assert_eq!(
+                        (poster.login.as_str(), poster.token.as_str()),
+                        ("softfac-bot", "ghp_loginTokenValue0123456789")
+                    );
                 })
                 .await
                 .unwrap();
@@ -8209,10 +8272,10 @@ mod tests {
                     let (tracker, _) = host
                         .tracker(&director_watched(""))
                         .expect("a tracker for the held login");
-                    assert!(matches!(
-                        tracker.ruling_poster(),
-                        Err(github::NoPoster::Never(_))
-                    ));
+                    let poster = tracker.ruling_poster().unwrap();
+                    assert_eq!(poster.login(), "softfac-bot");
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
                 })
                 .await
                 .unwrap();

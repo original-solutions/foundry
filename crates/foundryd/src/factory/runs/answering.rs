@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
@@ -12,13 +12,15 @@ use super::activity::decision_now;
 use super::directing::refusal;
 use super::progress::{Seen, read_progress};
 use super::question::{self, Told};
+use super::ruling::NO_SETTLES_READER;
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, NoPoster, Tracker};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
+use crate::factory::placing;
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
-use crate::factory::worker::Guard;
+use crate::factory::worker::{Guard, StoreView};
 use crate::factory::{Leases, Watched, config, issue_url, watched};
 use crate::lock::lock;
 use crate::store::Store;
@@ -153,6 +155,7 @@ impl NotPosting {
 pub struct Desk {
     pub me: MachineId,
     pub store: Arc<Mutex<Store>>,
+    pub online: BTreeSet<MachineId>,
     pub leases: Arc<Leases>,
     pub hide: Hide,
     pub answering: Arc<Answering>,
@@ -318,8 +321,9 @@ impl Desk {
         }
         if let Some(other) = earlier.first() {
             return Err(format!(
-                "a comment of the Director login already answers this run with other words, so \
-                 nothing was posted: delete {} and press Retry",
+                "a comment by {} already answers this run with other words, so nothing was \
+                 posted: delete {} and press Retry",
+                other.author.as_deref().unwrap_or(poster.login()),
                 at(other.id)
             ));
         }
@@ -376,8 +380,8 @@ impl Desk {
         if let Some(why) = refusal(&watched.director, &watched.logins, &[]) {
             return Err(NotPosting::Cannot(why));
         }
-        let instructors = match config::instructors(&*held.tracker, &watched.repo) {
-            Ok(Ok(instructors)) => instructors,
+        let config = match config::read_default(&*held.tracker, &watched.repo) {
+            Ok(Ok(config)) => config,
             Ok(Err(why)) => return Err(NotPosting::Cannot(why)),
             Err(error) => {
                 return Err(NotPosting::Later(format!(
@@ -386,8 +390,15 @@ impl Desk {
                 )));
             }
         };
-        if let Some(why) = refusal(&watched.director, &watched.logins, &instructors) {
+        if let Some(why) = refusal(&watched.director, &watched.logins, &config.instructors) {
             return Err(NotPosting::Cannot(why));
+        }
+        if watched.director.is_empty()
+            && !self
+                .settles_read(watched, config.review)
+                .map_err(NotPosting::Later)?
+        {
+            return Err(NotPosting::Cannot(NO_SETTLES_READER.into()));
         }
         held.tracker.ruling_poster().map_err(|none| match none {
             NoPoster::Never(why) | NoPoster::Missing(why) => NotPosting::Cannot(why),
@@ -400,6 +411,22 @@ impl Desk {
             Err(NotPosting::Cannot(why)) => Some((self.hide)(why)),
             Ok(_) | Err(NotPosting::Later(_)) => None,
         }
+    }
+
+    fn settles_read(&self, watched: &Watched, review: config::Review) -> Result<bool, String> {
+        let store = lock(&self.store);
+        let settings = store.settings().map_err(|error| error.to_string())?;
+        let view = StoreView::read_placing(
+            &store,
+            self.me,
+            self.online.clone(),
+            self.leases.unreachable(),
+        )
+        .map_err(|error| error.to_string())?;
+        let who = placing::For::project(&watched.login, &settings, watched.project);
+        let reader =
+            placing::settles_reader(&view, &settings, who, placing::Need::of_review(review));
+        Ok(reader != placing::Reach::None)
     }
 
     fn behind(&self) -> Result<Option<String>, String> {
@@ -608,5 +635,378 @@ fn not_accepted(refused: &decision::Refused) -> String {
             "the answer to {id} is longer than {} characters",
             decision::ANSWER_LIMIT
         ),
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod the_project_connection {
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld, ProjectFactory};
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::record::{AnyRecord, MachineSample, Record};
+    use foundry_proto::settings::{Project, SharedSettings};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::factory::Leased;
+    use crate::factory::decision::{Choice, Question, SEND_BACK};
+    use crate::factory::github::fake::{DirectorCall, FakeGitHub, FakeIssue, approval_history};
+    use crate::factory::github::{Hiding, Poster as Credential};
+    use crate::factory::lease::LeaseState;
+    use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
+    use crate::factory::ledger::steps::Step;
+    use crate::factory::ledger::testing::{open_store, shown};
+    use crate::factory::pass::IssuesRead;
+    use crate::factory::runs::{Stop, StuckCode, StuckStop, recorded_reason};
+    use crate::factory::testing::Fixed;
+    use crate::factory::worker::AlwaysHeld;
+
+    const REPO: &str = "rawphp/softfac";
+    const LOGIN: &str = "softfac-bot";
+    const INSTRUCTOR: &str = "octocat";
+    const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const APPROVED: &str = "2026-12-01T00:00:00Z";
+    const ISSUE: u64 = 8;
+    const PR: u64 = 12;
+
+    struct Board {
+        _dir: TempDir,
+        hub: Arc<FakeGitHub>,
+        desk: Desk,
+        run: RunId,
+    }
+
+    fn asked() -> Asked {
+        Asked {
+            k: 1,
+            head: HEAD.into(),
+            pr: PR,
+            url: format!("https://github.com/{REPO}/pull/{PR}"),
+            questions: vec![
+                Question {
+                    id: "F1".into(),
+                    text: "Should the draft be kept for good?".into(),
+                    choices: vec![Choice {
+                        kind: ChoiceKind::Settle,
+                        text: "Keep the change as it is.".into(),
+                    }],
+                },
+                Question {
+                    id: "F2".into(),
+                    text: "Is the slow path worth a test?".into(),
+                    choices: vec![Choice {
+                        kind: ChoiceKind::Fix,
+                        text: SEND_BACK.into(),
+                    }],
+                },
+            ],
+            decided: Vec::new(),
+            about: Vec::new(),
+            report: "I dispute F1 and F2.".into(),
+        }
+    }
+
+    fn settings(project: ProjectId, director: &str) -> SharedSettings {
+        let mut settings = SharedSettings {
+            seq: 1,
+            projects: vec![Project {
+                id: project,
+                name: "softfac".into(),
+                repo: format!("https://github.com/{REPO}"),
+            }],
+            ..SharedSettings::default()
+        };
+        settings.project_factory.insert(
+            project,
+            ProjectFactory {
+                on: true,
+                logins: vec![LOGIN.into()],
+                director: director.into(),
+                ..ProjectFactory::default()
+            },
+        );
+        settings
+    }
+
+    fn hub() -> Arc<FakeGitHub> {
+        let hub = Arc::new(FakeGitHub::new(LOGIN, shown()));
+        hub.set_director(Some(LOGIN));
+        hub.set_default_branch(REPO, "main");
+        hub.set_tip(REPO, "main", HEAD);
+        hub.put_file(
+            REPO,
+            ".dw/config.yml",
+            HEAD,
+            &format!(
+                "factory:\n  instructors: [{INSTRUCTOR}]\n  base: main\n  provision: []\n  \
+                 gate: [cargo test]\n  limits: {{ minutes: 90, gate_retries: 2 }}\n  \
+                 autonomy: pr\n"
+            ),
+        );
+        hub.put_issue(
+            REPO,
+            ISSUE,
+            FakeIssue {
+                title: "Keep the draft".into(),
+                body: "The brief.".into(),
+                labels: vec!["factory:stuck".into()],
+                history: approval_history(APPROVED, INSTRUCTOR, &[]),
+                ..FakeIssue::default()
+            },
+        );
+        hub
+    }
+
+    fn unsure(ledger: &Ledger, run: &RunId) {
+        let cause = Cause::new(CauseStep::Gate, "test");
+        let stop = Stop::new("the Arbiter is unsure");
+        let step = |step: Step| Event::StepChanged {
+            step: step.to_string(),
+        };
+        for event in [
+            Event::Claimed {
+                machine: "machine-0".into(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Building,
+            },
+            step(Step::Approved {
+                at: APPROVED.into(),
+            }),
+            Event::PrOpened {
+                pr: PR,
+                url: asked().url,
+            },
+            step(Step::DirectorAsked {
+                asked: serde_json::to_string(&asked()).unwrap(),
+            }),
+            step(Step::StuckStop {
+                decision: serde_json::to_string(&StuckStop {
+                    code: StuckCode::ArbiterUnsure,
+                    stop: stop.clone(),
+                })
+                .unwrap(),
+            }),
+            Event::Stuck {
+                reason: recorded_reason(&stop),
+                branch: None,
+                commits_ahead: None,
+            },
+        ] {
+            ledger.write(run, &event, &cause).unwrap();
+        }
+        ledger
+            .finish(run, Outcome::Stuck, None, None, &cause, None)
+            .unwrap();
+    }
+
+    fn reach(hub: Arc<FakeGitHub>) -> Reach {
+        Arc::new(move |_, hide| {
+            let posting = hub.clone();
+            Some(Arc::new(
+                Hiding::new(hub.clone(), hide)
+                    .with_arbiter_poster(Arc::new(|| {
+                        Ok(Credential {
+                            login: LOGIN.into(),
+                            token: "the-project-token".into(),
+                        })
+                    }))
+                    .with_ruling_poster(Arc::new(move |_| posting.director_poster().unwrap())),
+            ))
+        })
+    }
+
+    fn reviews(store: &Mutex<Store>, me: MachineId) {
+        let mut store = store.lock().unwrap();
+        let sample = AnyRecord::MachineSample(Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: MachineSample::fixture(),
+        });
+        store.apply(&sample, me).unwrap();
+        let held = FactoryRecord {
+            owner: me,
+            version: 1,
+            body: FactoryBody::Held(MachineHeld {
+                logins: vec![LOGIN.into()],
+                skill: true,
+                review: true,
+                sandbox: Some(true),
+                ..Default::default()
+            }),
+        };
+        store.apply_factory(&held, me).unwrap();
+    }
+
+    fn waiting(director: &str) -> Board {
+        waiting_on(director, true)
+    }
+
+    fn waiting_on(director: &str, reviewed: bool) -> Board {
+        let (dir, store) = open_store();
+        let (me, project) = (MachineId::random(), ProjectId::random());
+        if reviewed {
+            reviews(&store, me);
+        }
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings(project, director))
+            .unwrap();
+        let run = RunId::new(REPO, ISSUE, 1).unwrap();
+        unsure(&Ledger::new(store.clone(), me, 3, shown()), &run);
+        let leases = Arc::new(Leases::default());
+        let held = LeaseState::Held { generation: 3 };
+        leases.put(
+            project,
+            Leased {
+                repo: REPO.into(),
+                lease: Arc::new(Fixed {
+                    state: held.clone(),
+                    guard: Arc::new(AlwaysHeld(3)),
+                }),
+                state: Arc::new(Mutex::new(Some(held))),
+                issues: IssuesRead::default(),
+            },
+        );
+        let hub = hub();
+        Board {
+            _dir: dir,
+            desk: Desk {
+                me,
+                store,
+                online: BTreeSet::from([me]),
+                leases,
+                hide: shown(),
+                answering: Arc::new(Answering::new(reach(hub.clone()))),
+            },
+            hub,
+            run,
+        }
+    }
+
+    fn answers() -> Vec<GivenAnswer> {
+        vec![
+            GivenAnswer {
+                id: "F1".into(),
+                kind: AnswerKind::Settle,
+                text: "Keep the change as it is.".into(),
+            },
+            GivenAnswer {
+                id: "F2".into(),
+                kind: AnswerKind::Fix,
+                text: "Add the slow test.".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_board_answer_is_posted_by_it_when_no_director_is_named() {
+        let board = waiting("");
+        assert_eq!(board.desk.show(&board.run).unwrap().cannot_post, None);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        assert_eq!(shown.cannot_post, None);
+        let given = shown.given.expect("the answer is stored");
+        assert_eq!((given.failed, given.resumed), (None, true));
+        let calls = board.hub.director_calls();
+        let [
+            DirectorCall::Post {
+                login,
+                repo,
+                issue,
+                text,
+            },
+        ] = &calls[..]
+        else {
+            panic!("expected one posted answer, got {calls:?}");
+        };
+        assert_eq!((login.as_str(), repo.as_str(), *issue), (LOGIN, REPO, PR));
+        assert!(
+            text.contains("settle F1: Keep the change as it is."),
+            "{text}"
+        );
+        assert!(text.contains("fix F2: Add the slow test."), "{text}");
+        assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:ready"]);
+    }
+
+    #[test]
+    fn a_board_answer_is_not_posted_when_no_machine_would_hand_it_to_the_next_review() {
+        let board = waiting_on("", false);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        let why = shown.cannot_post.expect("the answer was let through");
+        assert!(why.contains("REVIEW_SETTLES_SINCE"), "{why}");
+        assert_eq!(shown.given, None);
+        assert!(board.hub.director_calls().is_empty());
+        assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+    }
+
+    fn reader_offline(board: &mut Board, seconds: u64) {
+        let me = board.desk.me;
+        let mut store = board.desk.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.machines = vec![crate::factory::runs::testing::named_machine(me, "mac")];
+        store.apply_settings(settings).unwrap();
+        drop(store);
+        board.desk.online = BTreeSet::new();
+        board
+            .desk
+            .leases
+            .found_unreachable([(me, std::time::Duration::from_secs(seconds))].into());
+    }
+
+    #[test]
+    fn a_board_answer_is_not_posted_once_the_only_reader_is_gone() {
+        let mut board = waiting_on("", true);
+        reader_offline(&mut board, 300);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        let why = shown.cannot_post.expect("the answer was let through");
+        assert!(why.contains("REVIEW_SETTLES_SINCE"), "{why}");
+        assert!(board.hub.director_calls().is_empty());
+    }
+
+    #[test]
+    fn a_board_answer_is_posted_while_the_only_reader_is_just_away() {
+        let mut board = waiting_on("", true);
+        reader_offline(&mut board, 299);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        assert_eq!(shown.cannot_post, None);
+        assert_eq!(board.hub.director_calls().len(), 1);
+    }
+
+    #[test]
+    fn a_board_answer_reads_the_placing_without_the_fleets_sessions() {
+        use crate::store::Op;
+        let board = waiting_on("", true);
+        board.desk.store.lock().unwrap().fail(Op::Since, 1);
+        let shown = board.desk.answer(&board.run, &answers()).unwrap();
+        assert_eq!(shown.cannot_post, None);
+        assert_eq!(board.desk.store.lock().unwrap().failing(Op::Since), 1);
+    }
+
+    #[test]
+    fn a_named_login_that_may_not_direct_still_posts_no_board_answer() {
+        for (director, refused) in [
+            ("softfac-app[bot]", "[bot]"),
+            (LOGIN, "one of the project's GitHub logins"),
+            (INSTRUCTOR, "an instructor in"),
+        ] {
+            let board = waiting(director);
+            let shown = board.desk.answer(&board.run, &answers()).unwrap();
+            let why = shown
+                .cannot_post
+                .unwrap_or_else(|| panic!("{director} was let through"));
+            assert!(why.contains(refused), "{director}: {why}");
+            assert_eq!(shown.given, None, "{director}");
+            assert!(board.hub.director_calls().is_empty(), "{director}");
+            assert_eq!(board.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+        }
     }
 }
