@@ -28,12 +28,12 @@ export function SettingEffort({ tone = "plain", className = "", ...effort }: Omi
   return <EffortPicker {...effort} className={`${settingBox(tone)} ${className}`} chevron={LOOK[tone].chevron} />;
 }
 
-export function SettingSelect({ tone = "plain", width = "", mono = false, options, ...select }: Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & { tone?: Tone; width?: string; mono?: boolean; options: readonly { value: string; label: string }[] }) {
+export function SettingSelect({ tone = "plain", width = "", mono = false, options, ...select }: Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & { tone?: Tone; width?: string; mono?: boolean; options: readonly { value: string; label: string; disabled?: boolean }[] }) {
   return (
     <span className={`relative block ${width}`}>
       <select {...select} className={`${settingBox(tone)} appearance-none pr-9 pl-3 disabled:opacity-50 ${mono ? "font-mono" : ""}`}>
         {options.map((o) => (
-          <option key={o.value} value={o.value}>
+          <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}

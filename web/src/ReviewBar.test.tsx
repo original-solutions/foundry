@@ -53,6 +53,30 @@ describe("ReviewBar", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a refusal while the rest of the save lands in the same step, and drops it when a change is edited after", async () => {
+    function Half() {
+      const [changes, setChanges] = useState([runs, paused]);
+      const onSave = async () => {
+        setChanges([runs]);
+        return [{ key: "max_runs", message: "Too many" }, { message: "The daemon said no" }];
+      };
+      return (
+        <>
+          <button onClick={() => setChanges([{ ...runs, after: "5" }])}>Edit</button>
+          <ReviewBar changes={changes} onSave={onSave} onDiscard={() => {}} stale={[]} />
+        </>
+      );
+    }
+    await renderApp(<Half />);
+    fireEvent.click(await screen.findByRole("button", { name: "Save 2 changes" }));
+    expect(await screen.findByRole("button", { name: "Save 1 change" })).toBeDefined();
+    expect(await screen.findByText("The daemon said no")).toBeDefined();
+    expect(screen.getByRole("listitem", { name: "Runs at once" }).textContent).toContain("Too many");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.queryByText("The daemon said no")).toBeNull();
+    expect(screen.queryByText("Too many")).toBeNull();
+  });
+
   it("marks a stale row, and asks for a fresh look before it calls onSave", async () => {
     const onSave = vi.fn(async () => []);
     await bar({ onSave, stale: ["max_runs"] });

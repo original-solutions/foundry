@@ -16,7 +16,7 @@ use foundry_proto::settings::{
 use serde::Serialize;
 
 use super::edit_rules::same_logins;
-use crate::factory::Missing;
+use crate::factory::on_github_https;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 pub(super) const DISMISSED_KEPT: usize = 256;
@@ -103,7 +103,7 @@ fn own(factory: &ProjectFactory) -> (&str, &str, Follows) {
 
 fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactory {
     let (theirs, unchanged) = (factory.follows, still_followed(newer, &factory));
-    let mut kept = ProjectFactory {
+    let kept = ProjectFactory {
         model: newer.model.clone(),
         effort: newer.effort.clone(),
         follows: Follows {
@@ -111,18 +111,55 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
             on: unchanged.on || (newer.follows.on && theirs.on),
             priority: unchanged.priority || (newer.follows.priority && theirs.priority),
         },
+        priority: match theirs.priority && !newer.follows.priority {
+            true => newer.priority,
+            false => factory.priority,
+        },
         ..factory
     };
-    if theirs.login && !newer.follows.login {
-        kept.logins.clone_from(&newer.logins);
+    let mut chosen = kept.clone();
+    if theirs.login && (!newer.follows.login || kept.logins.is_empty()) {
+        chosen.logins.clone_from(&newer.logins);
     }
     if theirs.on && !newer.follows.on {
-        (kept.on, kept.paused) = (newer.on, newer.paused);
+        (chosen.on, chosen.paused) = (newer.on, newer.paused);
     }
-    if theirs.priority && !newer.follows.priority {
-        kept.priority = newer.priority;
+    match login_is_sound(&chosen) {
+        true => chosen,
+        false => kept,
     }
-    kept
+}
+
+fn login_is_sound(factory: &ProjectFactory) -> bool {
+    !(factory.on && factory.logins.is_empty())
+        && !crate::secrets::lists_login(&factory.logins, &factory.director)
+}
+
+fn take_defaults(
+    repo: Option<&str>,
+    factory: &ProjectFactory,
+    defaults: &ProjectDefaults,
+) -> ProjectFactory {
+    let sound = |now: &ProjectFactory| {
+        let turned_on = now.on && !factory.on;
+        login_is_sound(now) && !(turned_on && repo.is_some_and(|repo| !on_github_https(repo)))
+    };
+    [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .map(|(login, on)| {
+            let follows = Follows {
+                login: factory.follows.login && login,
+                on: factory.follows.on && on,
+                ..factory.follows
+            };
+            ProjectFactory {
+                follows,
+                ..factory.clone()
+            }
+            .followed(defaults)
+        })
+        .find(sound)
+        .unwrap_or_else(|| factory.clone().followed(defaults))
 }
 
 pub(crate) fn defaults_of(settings: &SharedSettings) -> Option<&ProjectDefaults> {
@@ -150,12 +187,17 @@ pub(crate) fn normalize(next: &mut SharedSettings, at: Stamp) -> bool {
         .iter()
         .filter(|(_, factory)| factory.follows.any())
         .filter_map(|(project, factory)| {
-            let followed = factory.clone().followed(&defaults);
+            let repo = next.project(*project).map(|project| project.repo.as_str());
+            let followed = take_defaults(repo, factory, &defaults);
             (followed != *factory).then_some((*project, followed))
         })
         .collect();
     let any = !changed.is_empty();
     for (project, factory) in changed {
+        let was = next.project_factory.get(&project).map(|was| was.follows);
+        if was != Some(factory.follows) {
+            next.own_stamps.insert(project, at);
+        }
         put_factory(next, project, factory, at);
     }
     any
@@ -276,15 +318,11 @@ fn follow_new(held: &SharedSettings, next: &mut SharedSettings, edit: &Edit, at:
     let Some(defaults) = defaults_of(next).cloned() else {
         return false;
     };
-    let mut factory = ProjectFactory {
+    let fresh = ProjectFactory {
         follows: Follows::ALL,
         ..ProjectFactory::default()
-    }
-    .followed(&defaults);
-    if factory.on && Missing::to_be_on(&project.repo, &factory.logins, false).any() {
-        factory.on = false;
-        factory.follows.on = false;
-    }
+    };
+    let factory = take_defaults(Some(&project.repo), &fresh, &defaults);
     put_factory(next, project.id, factory, at);
     true
 }

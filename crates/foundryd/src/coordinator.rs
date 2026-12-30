@@ -13307,6 +13307,104 @@ mod tests {
             assert!(reason.contains("\"local\""), "{reason}");
         }
 
+        fn unsound(project: &Project, factory: &ProjectFactory) -> bool {
+            let turned_on = factory.on && !project.repo.starts_with("https://github.com/");
+            (factory.on && factory.logins.is_empty())
+                || turned_on
+                || crate::secrets::lists_login(&factory.logins, &factory.director)
+        }
+
+        #[test]
+        fn two_changes_made_apart_never_leave_a_project_with_a_login_or_a_switch_it_cannot_take() {
+            let p = on_github(7, "p");
+            let local = project(3, "local");
+            let off = ProjectFactory {
+                on: false,
+                ..factory(&["bot"], false, Priority::Normal, Follows::ALL)
+            };
+            let only_login = Follows {
+                login: true,
+                ..Follows::default()
+            };
+            let was = defaults("bot", false, Priority::Normal);
+            let cases = [
+                (
+                    "the new default is the Director login",
+                    &p,
+                    off.clone(),
+                    defaults("boss", false, Priority::Normal),
+                    ProjectFactory {
+                        director: "boss".into(),
+                        ..off.clone()
+                    },
+                ),
+                (
+                    "the default goes blank as the project is turned on",
+                    &p,
+                    off.clone(),
+                    defaults("", false, Priority::Normal),
+                    factory(&["bot"], true, Priority::Normal, only_login),
+                ),
+                (
+                    "the default turns on as a repo it cannot be on for is saved",
+                    &local,
+                    ProjectFactory {
+                        follows: only_login,
+                        ..off.clone()
+                    },
+                    defaults("bot", true, Priority::Normal),
+                    off.clone(),
+                ),
+            ];
+            for (why, project, stored, now, sent) in cases {
+                let held = held_with(&[(project.clone(), stored)], was.clone());
+                for (first, second) in [(id(A), id(B)), (id(B), id(A))] {
+                    let edited = numbered(&held, &edit_of(project, sent.clone()), first);
+                    let changed = numbered(&held, &set_defaults(now.clone()), second);
+                    for (mine, theirs) in [(&edited, &changed), (&changed, &edited)] {
+                        let met = with_copy(mine, PROJECT_DEFAULTS_SINCE, theirs.clone());
+                        let settled = normalized(&met, id(A)).unwrap_or(met);
+                        let kept = factory_of(&settled, project);
+                        assert!(!unsound(project, &kept), "{why}: {kept:?}");
+                        assert_eq!(kept.clone().followed(&now), kept, "{why}");
+                        assert_eq!(normalized(&settled, id(A)), None, "{why}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_project_keeps_its_own_login_when_the_default_it_follows_is_one_it_cannot_take() {
+            let p = on_github(7, "p");
+            let on = ProjectFactory {
+                director: "boss".into(),
+                ..factory(&["bot"], true, Priority::Normal, Follows::ALL)
+            };
+            for login in ["boss", ""] {
+                let mut held = held_with(
+                    &[(p.clone(), on.clone())],
+                    defaults("bot", true, Priority::Normal),
+                );
+                held.factory.as_mut().unwrap().project_defaults =
+                    Some(defaults(login, true, Priority::Low));
+                let settled = normalized(&held, id(A)).unwrap();
+                let follows = Follows {
+                    login: false,
+                    ..Follows::ALL
+                };
+                assert_eq!(
+                    factory_of(&settled, &p),
+                    ProjectFactory {
+                        follows,
+                        priority: Priority::Low,
+                        ..on.clone()
+                    },
+                    "{login:?}"
+                );
+                assert_eq!(settled.own_stamps[&p.id].seq, settled.seq);
+            }
+        }
+
         struct Rng(u64);
 
         impl Rng {
@@ -13344,7 +13442,7 @@ mod tests {
                 for step in 0..30 {
                     let by = if rng.coin() { id(A) } else { id(B) };
                     let project = &projects[rng.below(3) as usize];
-                    held = match rng.below(5) {
+                    held = match rng.below(6) {
                         0 if defaults_of(&held).is_none() => {
                             numbered(&held, &set_defaults(seeded_defaults(&held)), by)
                         }
@@ -13359,20 +13457,29 @@ mod tests {
                                 priority: rng.coin(),
                             };
                             let login = rng.login();
-                            let value = factory(
-                                &[login]
-                                    .into_iter()
-                                    .filter(|l| !l.is_empty())
-                                    .collect::<Vec<_>>(),
-                                rng.coin(),
-                                rng.priority(),
-                                follows,
-                            );
+                            let value = ProjectFactory {
+                                director: ["", "bot", "boss"][rng.below(3) as usize].into(),
+                                ..factory(
+                                    &[login]
+                                        .into_iter()
+                                        .filter(|l| !l.is_empty())
+                                        .collect::<Vec<_>>(),
+                                    rng.coin(),
+                                    rng.priority(),
+                                    follows,
+                                )
+                            };
+                            if unsound(project, &value) {
+                                continue;
+                            }
                             numbered(&held, &edit_of(project, value), by)
                         }
                         3 => {
                             let value =
                                 factory(&["other"], rng.coin(), rng.priority(), Follows::default());
+                            if unsound(project, &value) {
+                                continue;
+                            }
                             let older = stale_copy_from_b(&held, project, value);
                             let speaks = BTreeMap::from([
                                 (id(A), PROJECT_DEFAULTS_SINCE),
@@ -13380,6 +13487,21 @@ mod tests {
                             ]);
                             let (merged, _) =
                                 with_copy_among(&held, BEFORE_DEFAULTS, older, &speaks);
+                            normalized(&merged, id(A)).unwrap_or(merged)
+                        }
+                        4 => {
+                            let on = rng.coin();
+                            let value = ProjectFactory {
+                                director: ["", "bot"][rng.below(2) as usize].into(),
+                                ..factory(&["other"], on, rng.priority(), Follows::ALL)
+                            };
+                            if unsound(project, &value) {
+                                continue;
+                            }
+                            let set = defaults(rng.login(), rng.coin(), rng.priority());
+                            let mine = numbered(&held, &edit_of(project, value), id(A));
+                            let theirs = numbered(&held, &set_defaults(set), id(B));
+                            let merged = with_copy(&mine, PROJECT_DEFAULTS_SINCE, theirs);
                             normalized(&merged, id(A)).unwrap_or(merged)
                         }
                         _ => {
@@ -13390,6 +13512,11 @@ mod tests {
                         }
                     };
                     for (project, factory) in &held.project_factory {
+                        let at = projects.iter().find(|p| p.id == *project).unwrap();
+                        assert!(
+                            !unsound(at, factory),
+                            "seed {seed} step {step}: {project} {factory:?}"
+                        );
                         if let Some(defaults) = defaults_of(&held) {
                             assert_eq!(
                                 factory.clone().followed(defaults),

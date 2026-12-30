@@ -24,7 +24,7 @@ use crate::factory::config::DirectorRefusal;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
-use crate::factory::{Missing, github_repo};
+use crate::factory::{UnmetToBeOn, github_repo};
 use crate::store::{Store, StoreError};
 
 use super::merge::{defaults_of, follows_next, still_followed};
@@ -974,7 +974,7 @@ fn defaults_refusal(
         if followed == following {
             continue;
         }
-        let missing = Missing::to_be_on(&project.repo, &followed.logins, stored.on);
+        let missing = UnmetToBeOn::to_be_on(&project.repo, &followed.logins, stored.on);
         let why = if followed.on && missing.repo {
             Some(
                 "would have its factory turned on, and its repo is not an HTTPS GitHub URL"
@@ -1020,7 +1020,7 @@ fn taken_default_refusal(
     }
     let was_on = held.project_factory.get(project).is_some_and(|was| was.on);
     let repo = &held.project(*project)?.repo;
-    let missing = Missing::to_be_on(repo, &factory.logins, was_on);
+    let missing = UnmetToBeOn::to_be_on(repo, &factory.logins, was_on);
     if missing.login && takes_default_login(sent, factory) {
         return Some(Refusal::of(
             "the edit was not made: the project follows the default login, which is blank, and \

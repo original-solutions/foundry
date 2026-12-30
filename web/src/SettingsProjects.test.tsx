@@ -1562,6 +1562,58 @@ describe("SettingsProjects: the list and the defaults", () => {
       expect(sent()[2].body).toMatchObject({ logins: ["ops"], priority: "normal", follows: { login: true, on: true, priority: false } });
     });
 
+    it("does not put a project on the old default when the new one is not saved, and saves both on the next try", async () => {
+      const own: Record<string, ProjectFactory> = { p1: { ...both.p1, logins: ["mine"], follows: { login: false, on: true, priority: true } } };
+      for (const also of [undefined, "director-bot"]) {
+        const { daemon, save, sent } = await drafting(
+          () => {
+            press("demo", "GitHub login", "Use default");
+            if (also) type("Director login for demo", also);
+          },
+          { factory: { ...allFollow, ...own } },
+          { [`POST ${FLEET}`]: () => json(409, { error: "foundry cannot take it", field: "project_defaults" }), [`POST ${DEMO}`]: () => json(200, { factory: { ...own.p1, ...(also ? { director: also } : {}) } }) },
+          "ops",
+        );
+        await waitFor(() => expect(screen.getAllByText(/foundry cannot take it/).length).toBeGreaterThan(0));
+        expect(sent().map((c) => c.url)).toEqual(also ? [FLEET, DEMO] : [FLEET]);
+        if (also) {
+          expect(sent()[1].body).toMatchObject({ logins: ["mine"], director: also, follows: { on: true, priority: true } });
+          expect(sent()[1].body).not.toHaveProperty("follows.login");
+          expect(bar()!.textContent).not.toContain("demo director");
+        }
+        expect(bar()!.textContent).toContain("demo GitHub login mine → ops");
+        expect(within(settingRow("demo", "GitHub login")).getByText("Inherited")).toBeDefined();
+        daemon.answer(`POST ${FLEET}`, () => json(200, { settings: seeded({ priority: "low", login: "ops" }) }));
+        daemon.answer(`POST ${DEMO}`, () => json(200, { factory: { ...own.p1, logins: ["ops"], follows: following } }));
+        save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(sent().slice(-2).map((c) => c.url)).toEqual([FLEET, DEMO]);
+        expect(sent().at(-1)!.body).toMatchObject({ logins: ["ops"], follows: { login: true } });
+        cleanup();
+      }
+    });
+
+    it("keeps Use default in the bar when another project's override holds the defaults back", async () => {
+      const own: Record<string, ProjectFactory> = { p1: { ...both.p1, logins: ["mine"], follows: { login: false, on: true, priority: true } } };
+      const { sent } = await drafting(
+        async () => {
+          press("demo", "GitHub login", "Use default");
+          press("demo", "Priority", "Override");
+          await toList();
+          await go("foundry");
+          press("foundry", "Priority", "Override");
+        },
+        { factory: { ...allFollow, ...own } },
+        { [`POST ${DEMO}`]: () => json(200, { factory: { ...own.p1, follows: { login: false, on: true, priority: false } } }), "POST /api/projects/p2/factory": () => json(503, { error: "no answer in time" }) },
+        "ops",
+      );
+      await waitFor(() => expect(within(bar()!).getByText(/The defaults were not saved, as foundry/)).toBeDefined());
+      expect(sent().map((c) => c.url)).toEqual([DEMO]);
+      expect(sent()[0].body).toMatchObject({ logins: ["mine"] });
+      expect(bar()!.textContent).toContain("demo GitHub login mine → ops");
+      expect(bar()!.textContent).not.toContain("demo priority");
+    });
+
     it("keeps Use default in the bar when the save that takes the new default is refused", async () => {
       const own: Record<string, ProjectFactory> = { p1: { ...both.p1, logins: ["mine"], follows: { login: false, on: true, priority: true } } };
       const answers = [json(200, { factory: { ...own.p1, follows: { login: false, on: true, priority: false } } }), json(503, { error: "no answer in time" })];

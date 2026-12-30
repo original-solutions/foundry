@@ -182,21 +182,17 @@ pub(crate) fn on_github_https(repo: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Missing {
+pub(crate) struct UnmetToBeOn {
     pub(crate) repo: bool,
     pub(crate) login: bool,
 }
 
-impl Missing {
+impl UnmetToBeOn {
     pub(crate) fn to_be_on(repo: &str, logins: &[String], was_on: bool) -> Self {
         Self {
             repo: !was_on && !on_github_https(repo),
             login: logins.is_empty(),
         }
-    }
-
-    pub(crate) fn any(self) -> bool {
-        self.repo || self.login
     }
 }
 

@@ -195,7 +195,9 @@ use crate::factory::worker::{
     LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
-use crate::factory::{ActingCoordinator, Answering, Leased, Leases, Missing, github_repo, status};
+use crate::factory::{
+    ActingCoordinator, Answering, Leased, Leases, UnmetToBeOn, github_repo, status,
+};
 use crate::git_auth::{GITHUB_WEB, NoToken};
 use crate::lock::lock;
 use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
@@ -3795,7 +3797,7 @@ async fn project_factory(
                     rules::field::LOGINS,
                 ));
             }
-            if Missing::to_be_on(&held_project.repo, &[], held.on).repo {
+            if UnmetToBeOn::to_be_on(&held_project.repo, &[], held.on).repo {
                 return Err(refused_url());
             }
             // Read through `secrets::try_github_default` and not `secrets::github_default`: it
@@ -3847,7 +3849,7 @@ async fn project_factory(
         factory.follows.login = false;
     }
     fill_unnamed(&settings, &project, &mut factory, &keeps);
-    let missing = Missing::to_be_on(&held_project.repo, &factory.logins, held.on);
+    let missing = UnmetToBeOn::to_be_on(&held_project.repo, &factory.logins, held.on);
     if factory.on && missing.repo {
         return Err(refused_url());
     }

@@ -657,14 +657,23 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
         return isChanged(fleetKeyOf[setting]) && isChanged(flag) && values[flag] === false && (valueOf(p.id, setting) === String(values[fleetKeyOf[setting]])) === equalsNew;
       });
     const overrides = (p: Project, equalsNew: boolean) => overriding(p, equalsNew).length > 0;
-    const saveAll = async (these: Project[], waitingOf: (p: Project) => Followed[] = () => []) => Promise.all(these.map(async (p) => ({ p, result: await saveOne(p, waitingOf(p)) })));
+    const saveAll = async (these: Project[], waitingOf: (p: Project) => Followed[] = () => []) => Promise.all(these.map(async (p) => ({ p, waiting: waitingOf(p), result: await saveOne(p, waitingOf(p)) })));
     const before = await saveAll(
       changed.filter((p) => overrides(p, false)),
       taking,
     );
     const heldUp = before.find(({ result }) => result.refusal && !result.factory);
     const fleetSaved = heldUp ? { landed: {}, refusal: { key: firstDefault(), message: `The defaults were not saved, as ${heldUp.p.name} would have followed them: its override was not saved.` } } : await saveFleet();
-    const after = await saveAll(changed.filter((p) => !overrides(p, false) || (!heldUp && (overrides(p, true) || taking(p).length > 0))));
+    const onlyTaking = (p: Project) => {
+      const keys = taking(p).flatMap((setting) => [keyFollows(p.id, setting), settingKey[setting](p.id)]);
+      return changes.every((c) => !c.key.startsWith(`${p.id}:`) || keys.includes(c.key));
+    };
+    const after = fleetSaved.refusal
+      ? await saveAll(
+          changed.filter((p) => !overrides(p, false) && !onlyTaking(p)),
+          taking,
+        )
+      : await saveAll(changed.filter((p) => !overrides(p, false) || overrides(p, true) || taking(p).length > 0));
     const results = [...before, ...after];
     const refusals: Refusal[] = fleetSaved.refusal ? [fleetSaved.refusal] : [];
     setFleetRefusal(fleetSaved.refusal);
@@ -672,7 +681,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
     const landed: Values = { ...fleetSaved.landed };
-    results.forEach(({ p, result }) => {
+    results.forEach(({ p, waiting, result }) => {
       if (result.refusal) {
         nextRefused[p.id] = result.refusal;
         refusals.push(result.refusal);
@@ -680,6 +689,10 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       if (result.factory) {
         kept[p.id] = result.factory;
         Object.assign(landed, flat(p.id, result.factory));
+        for (const setting of waiting) {
+          delete landed[keyFollows(p.id, setting)];
+          delete landed[settingKey[setting](p.id)];
+        }
       }
       if (result.host) {
         keptHost[p.id] = result.host;
@@ -691,7 +704,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       if (!first || !result.refusal || result.factory || fleetSaved.refusal) continue;
       const taken = overriding(p, true);
       kept[p.id] = { ...first, follows: { ...first.follows!, ...Object.fromEntries(taken.map((setting) => [setting, true])) } };
-      for (const setting of [...taken, ...taking(p)]) {
+      for (const setting of taken) {
         delete landed[keyFollows(p.id, setting)];
         delete landed[settingKey[setting](p.id)];
       }
@@ -1354,7 +1367,7 @@ function MergeQueueBlock({
   if (!gate.open) {
     if (stored === "off") return null;
     return (
-      <tr className="bg-neutral-900/70">
+      <tr>
         <td colSpan={7} className="px-3 pb-3">
           <Row
             label="Merges through its queue"
@@ -1377,7 +1390,7 @@ function MergeQueueBlock({
   const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const managerKey = keyReleaseManager(project.id);
   return (
-    <tr className="bg-neutral-900/70">
+    <tr>
       <td colSpan={7} className="px-3 pb-3">
         <div data-testid="merge-queue-block" className="mt-1 border-t border-neutral-800 pt-3">
           <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Merge queue</h4>
@@ -1400,13 +1413,14 @@ function MergeQueueBlock({
               </>
             }
           >
-            <select id={`${id}-mode`} aria-label={`Merge queue for ${project.name}`} value={mode} disabled={locked !== undefined} onChange={(e) => onChange(modeKey, e.target.value)} className={`${inlineField} font-sans text-xs`}>
-              {MERGE_QUEUES.map((o) => (
-                <option key={o.value} value={o.value} disabled={onlyOff && o.value !== "off"}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            <SettingSelect
+              id={`${id}-mode`}
+              aria-label={`Merge queue for ${project.name}`}
+              value={mode}
+              disabled={locked !== undefined}
+              onChange={(e) => onChange(modeKey, e.target.value)}
+              options={MERGE_QUEUES.map((o) => ({ ...o, disabled: onlyOff && o.value !== "off" }))}
+            />
           </Row>
           <Row
             label="Release Manager orders the queue"
