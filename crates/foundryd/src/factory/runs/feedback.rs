@@ -23,10 +23,10 @@
 //!    the newest report, its `comments-unread-from` and the gate's pass, `Seen::pr_open_reached_ms`)
 //!    is read, and only when a read is due. Every read writes one ledger step,
 //!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
-//!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
+//!    ` found` when it found feedback (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
-//!    when `feedback_seconds` have passed since it. A pass with no read due and no request pending
-//!    writes and reads nothing. A read that fails writes its step too. What the ledger names
+//!    when `feedback_seconds` have passed since it. A pass with no read due, no found read
+//!    and no request pending writes and reads nothing. A read that fails writes its step too. What the ledger names
 //!    (`feedback_sent`, `comment_forwarded`, `comment-dropped`, `body-edit-forwarded`,
 //!    `body-edit-dropped`) or a forward may have typed is not new; an edited comment keeps its id.
 //! 4. **A round starts only when it can.** Feedback found needs a free run slot
@@ -37,8 +37,7 @@
 //!    the read's step: ` found` (no clean read, so the floor does not move). The issue stays `pr-open`,
 //!    the wait adds nothing to `Seen::worked_ms`, and the items are not kept. Before a read is due,
 //!    each pass looks only at the slot and the placement, with no call to GitHub and nothing
-//!    written; on the first pass with room a found read is made again at once. A due
-//!    read reads the feedback again and writes a found read again if the round still cannot start.
+//!    written; on the first pass with room a found read is made again at once.
 //!    Then, as the runner does, the pull request is read (merged or closed ends the run with `end_run`), the
 //!    issue (closed: `abandon`), the issue text against the approval (a text a person who is not
 //!    an instructor changed, one that cannot be judged and a run with no recorded approval are
@@ -1112,7 +1111,6 @@ struct ReadLog {
     last: Option<(u64, u64)>,
     /// The wall time (the event's) of the newest clean read.
     clean: Option<u64>,
-    /// The newest read found feedback and no round could start on it: the round waits.
     found: bool,
     owed: bool,
     left: bool,
@@ -1128,6 +1126,7 @@ impl ReadLog {
                     .is_some_and(|items| !items.is_empty())
             };
             if event.event == names::FEEDBACK_RELAUNCHING {
+                log.found = false;
                 log.owed = false;
                 log.left = names_some("left");
                 continue;
@@ -1431,9 +1430,6 @@ fn read_and_decide(
     let due = log.due(generation, now, ctx.settings.fleet.feedback_seconds);
     let mut early = None;
     if !due {
-        // Before a read is due, a found read or a pending request only looks for room, with no
-        // call to GitHub; the first pass with room reads a found read again, and decides a
-        // request alone with no read.
         if !log.found && !asked {
             return Ok(FeedbackStep::None);
         }
@@ -1447,52 +1443,38 @@ fn read_and_decide(
     let left_since = seen.feedback_left_since.unwrap_or(u64::MAX);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
     let floor = second_before(reached_ms.min(left_since).max(clean_floor));
-    let read = due || log.found || log.owed;
-    let items = if read {
-        match new_feedback(
-            ctx,
-            run,
-            events,
-            seen,
-            last.pr,
-            ReadWindow {
-                since: &since,
-                pr_since: &pr_since,
-                left_since: seen.feedback_left_since.map(second_before),
-                floor: &floor,
-            },
-        ) {
-            Ok(items) => items,
-            // A read that fails waits for the next one too.
-            Err(error) => {
-                let _ = record_read(ctx, run, generation, now, None);
-                return Err(error);
-            }
+    let items = match new_feedback(
+        ctx,
+        run,
+        events,
+        seen,
+        last.pr,
+        ReadWindow {
+            since: &since,
+            pr_since: &pr_since,
+            left_since: seen.feedback_left_since.map(second_before),
+            floor: &floor,
+        },
+    ) {
+        Ok(items) => items,
+        Err(error) => {
+            let _ = record_read(ctx, run, generation, now, None);
+            return Err(error);
         }
-    } else {
-        Vec::new()
     };
-    if read && items.is_empty() {
-        record_read(ctx, run, generation, now, Some(ReadResult::Clean))?;
-        if !asked {
-            return Ok(FeedbackStep::None);
-        }
+    let result = if items.is_empty() {
+        ReadResult::Clean
+    } else {
+        ReadResult::Found
+    };
+    record_read(ctx, run, generation, now, Some(result))?;
+    if items.is_empty() && !asked {
+        return Ok(FeedbackStep::None);
     }
-    // A round that cannot start writes no more than the read's step (` clean` above, or ` found`):
-    // the items are not kept, and are read again when a read is due or a slot and machine are free.
-    let found = read && !items.is_empty();
     let placed = match early.map_or_else(|| room_to_start(ctx, seen, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
-        Err(reason) => {
-            if found {
-                record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
-            }
-            return Ok(FeedbackStep::Waiting { reason });
-        }
+        Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
     };
-    if found {
-        record_read(ctx, run, generation, now, None)?;
-    }
 
     let issue = run.issue();
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
@@ -1578,10 +1560,7 @@ fn read_and_decide(
         BODY_PATH,
         ctx.config.review_gate,
     );
-    let mut left = ids.split_off(shown);
-    if !read {
-        left.extend(seen.feedback_left.iter().cloned());
-    }
+    let left = ids.split_off(shown);
     let round = Round {
         n,
         branch: pull.head_ref.clone(),
@@ -3344,23 +3323,19 @@ mod tests {
             }
 
             #[test]
-            fn is_kept_in_mind_by_a_round_that_only_resolves_conflicts() {
+            fn is_read_again_and_carried_by_the_round_that_resolves_conflicts() {
                 let world = world_with_items_left();
                 let left = named(&world.decisions()[0], "left");
                 assert!(!left.is_empty());
                 world.rig.step(&world.run, "resolve-conflicts-asked");
-                assert!(matches!(
-                    world.go(),
-                    FeedbackStep::Decided {
-                        round: 2,
-                        items: 1,
-                        ..
-                    }
-                ));
-                assert!(world.reads().is_empty());
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                assert!(!world.reads().is_empty());
                 let last = world.decisions().pop().unwrap();
-                assert_eq!(named(&last, "items"), ["resolve-conflicts"]);
-                assert_eq!(named(&last, "left"), left);
+                let sent = named(&last, "items");
+                assert_eq!(sent.len(), shown(&last));
+                assert_eq!(sent[0], "resolve-conflicts");
+                assert!(sent.len() > 1, "{sent:?}");
+                assert_eq!([&sent[1..], &named(&last, "left")].concat(), left);
             }
 
             fn left_before_the_next_report() -> (World, Vec<String>) {
@@ -3819,7 +3794,7 @@ mod tests {
         fn a_read_that_finds_feedback_is_not_a_clean_read() {
             let world = World::reviewed();
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
-            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0"]);
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
         }
 
         #[test]
@@ -3878,7 +3853,7 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             // The decision's own pass read the feedback a moment ago: nothing is read again.
             assert_eq!(world.reads(), reads_made);
-            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0"]);
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
             assert_eq!(world.labels(), ["factory:building"]);
         }
 
@@ -4117,7 +4092,7 @@ mod tests {
             assert_eq!(
                 world.steps_of("feedback-"),
                 [
-                    "feedback-read 1 0".to_string(),
+                    "feedback-read 1 0 found".to_string(),
                     format!("feedback-machine 1 {}", m1()),
                     "feedback-requested 1 fac/8-1-f1".to_string(),
                     format!("feedback-workspace 1 {}", fresh()),
@@ -5081,7 +5056,7 @@ mod tests {
         }
 
         #[test]
-        fn a_request_is_read_before_the_next_feedback_read_is_due() {
+        fn a_request_reads_the_feedback_before_the_next_read_is_due() {
             let world = World::new();
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 clean"]);
@@ -5089,7 +5064,8 @@ mod tests {
             world.wait(Duration::from_secs(60));
             assert_eq!(ask(&world), ConflictsAsk::Recorded);
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
-            assert!(world.reads().is_empty(), "no feedback read was due");
+            assert_eq!(world.reads().len(), 2, "{:?}", world.reads());
+            assert_eq!(world.decisions()[0]["items"], json!(["resolve-conflicts"]));
         }
 
         #[test]
@@ -5188,7 +5164,7 @@ mod tests {
             assert_eq!(ask(&world), ConflictsAsk::Already);
             world.wait(Duration::from_secs(60));
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
-            assert_eq!(world.reads(), Vec::<String>::new());
+            assert_eq!(world.reads().len(), 2, "{:?}", world.reads());
             assert_eq!(world.decisions()[0]["items"], json!(["resolve-conflicts"]));
         }
 
@@ -9449,24 +9425,35 @@ mod tests {
         #[test]
         fn a_round_that_fails_to_start_after_its_read_is_still_owed() {
             for fails in [Op::PullRequest, Op::Issue] {
-                let world = World::reviewed();
-                let mut none_free = slots(0);
-                world
-                    .try_pass(&mut none_free, &mut Reserved::default())
-                    .unwrap();
-                world.rig.fake.fail(fails, 1);
-                assert!(world.try_go().is_err(), "{fails:?}");
-                assert!(world.decisions().is_empty(), "{fails:?}");
-                assert!(waiting(&world.events()), "{fails:?}");
+                for waited in [true, false] {
+                    let world = World::reviewed();
+                    if waited {
+                        no_slot_free(&world);
+                    }
+                    world.rig.fake.fail(fails, 1);
+                    assert!(world.try_go().is_err(), "{fails:?} {waited}");
+                    assert!(world.decisions().is_empty(), "{fails:?} {waited}");
+                    assert!(waiting(&world.events()), "{fails:?} {waited}");
+                    assert!(
+                        matches!(world.go(), FeedbackStep::Decided { items: 1, .. }),
+                        "{fails:?} {waited}"
+                    );
+                }
             }
         }
 
-        fn found_then_lost(fails: Op) -> World {
-            let world = World::reviewed();
-            let mut none_free = slots(0);
-            world
-                .try_pass(&mut none_free, &mut Reserved::default())
+        fn no_slot_free(world: &World) {
+            let step = world
+                .try_pass(&mut slots(0), &mut Reserved::default())
                 .unwrap();
+            assert!(matches!(step, FeedbackStep::Waiting { .. }), "{step:?}");
+        }
+
+        fn found_then_lost(fails: Op, waited: bool) -> World {
+            let world = World::reviewed();
+            if waited {
+                no_slot_free(&world);
+            }
             if fails == Op::PrFeedback {
                 world.wait(TEN_MINUTES);
             }
@@ -9478,15 +9465,22 @@ mod tests {
 
         #[test]
         fn a_conflict_round_carries_the_feedback_a_failed_read_left_owed() {
-            for fails in [Op::PrFeedback, Op::PullRequest, Op::Issue] {
-                let world = found_then_lost(fails);
+            for (fails, waited) in [
+                (Op::PrFeedback, true),
+                (Op::PullRequest, true),
+                (Op::Issue, true),
+                (Op::PrFeedback, false),
+                (Op::PullRequest, false),
+                (Op::Issue, false),
+            ] {
+                let world = found_then_lost(fails, waited);
                 assert!(
                     matches!(world.go(), FeedbackStep::Decided { items: 2, .. }),
-                    "{fails:?}"
+                    "{fails:?} {waited}"
                 );
                 let decisions = world.decisions();
                 let items = decisions[0]["items"].as_array().unwrap();
-                assert_eq!(items[0], "resolve-conflicts", "{fails:?}");
+                assert_eq!(items[0], "resolve-conflicts", "{fails:?} {waited}");
                 assert!(
                     items[1].as_str().unwrap().starts_with("review:"),
                     "{items:?}"
@@ -9496,12 +9490,56 @@ mod tests {
 
         #[test]
         fn no_conflict_round_starts_while_the_owed_feedback_cannot_be_read() {
-            let world = found_then_lost(Op::PrFeedback);
+            let world = found_then_lost(Op::PrFeedback, true);
             world.rig.fake.fail(Op::PrFeedback, 1);
             assert!(world.try_go().is_err());
             assert!(world.decisions().is_empty());
             assert!(waiting(&world.events()));
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+        }
+
+        fn commented_on_between_reads() -> World {
+            let world = World::new();
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 clean"]);
+            world.wait(Duration::from_secs(60));
+            let reached = world.seen().pr_open_reached_ms.unwrap();
+            let wrote = pr_comment(9, &second_before(reached + 5_000), "Rename it, please.");
+            world.set_feedback(vec![wrote]);
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            world
+        }
+
+        #[test]
+        fn a_conflict_round_between_two_reads_carries_a_comment_not_read_yet() {
+            let world = commented_on_between_reads();
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+            assert_eq!(
+                world.decisions()[0]["items"],
+                json!(["resolve-conflicts", "pr-comment:9"])
+            );
+        }
+
+        #[test]
+        fn no_conflict_round_starts_between_two_reads_while_the_feedback_cannot_be_read() {
+            let world = commented_on_between_reads();
+            world.rig.fake.fail(Op::PrFeedback, 1);
+            assert!(world.try_go().is_err());
+            assert!(world.decisions().is_empty());
+            assert!(waiting(&world.events()));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+        }
+
+        #[test]
+        fn a_decided_round_leaves_the_next_read_to_its_interval() {
+            let mut world = World::reviewed();
+            world.round();
+            world.pad(100);
+            passed_gate(&world.rig, &world.run);
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            world.forget_reads();
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.reads().is_empty());
         }
     }
 
