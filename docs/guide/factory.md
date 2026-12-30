@@ -70,7 +70,7 @@ The `review` key in the `factory` block of the default branch's `.dw/config.yml`
 
 ### How the council reviews
 
-The council is three read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. Set each seat's model and effort in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
+The council is a list of read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. There are three seats, one per lens, until you change the list. Add and remove seats, and set each one's lens, model and effort, in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
 
 The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. That workspace is placed for the gate session, on a machine that can also run the council. Once the gate session has passed the acceptance criteria, the review stays on that machine.
 
@@ -81,7 +81,7 @@ What happens when the machine is lost later depends on how far the gate session 
 - The machine goes offline before the gate session has passed the acceptance criteria: the factory places a new gate session after the same waits. If that keeps failing, the run is stuck with `gate-could-not-run`.
 - The machine goes offline after that, or runs too old a build when the review is due: the factory tries the review again on the same machine after the same waits. If that keeps failing, the run is stuck with `review-could-not-run`.
 
-Each seat first reviews on its own. That is turn 1. If every seat says yes with no finding, the review ends there. If not, each seat reads what the others found and answers again, which is turn 2. The council passes only when every seat says yes with no finding. A pass marks the pull request ready. One council review spends one of `limits.review_rounds`, whether it took one turn or two.
+Each seat first reviews on its own. That is turn 1. If every seat says yes with no finding, the review ends there. If not, each seat reads what the others found and answers again, which is turn 2. The council passes only when every seat says yes with no finding. A review keeps the seats it started with, so a change in Settings counts from the next review. The exception is a review that waits to start, such as one with a seat whose account is at its limit. It starts again with the seats Settings names then, so changing or removing the seat it waits for frees it, and a seat you add joins it. A pass marks the pull request ready. One council review spends one of `limits.review_rounds`, whether it took one turn or two.
 
 The coordinator posts one comment on the pull request for each council review, with each seat's verdict and the findings. It is a record for you to read. Nothing decides from it.
 
@@ -139,7 +139,7 @@ The factory reads them from the default branch, never from a pull request, and r
 The factory merges a run at **Ready for merge** only when all of these hold:
 
 1. The council passed the commit cleanly, on its first turn.
-2. Every seat gave `WIN: high` and `RISK: low`.
+2. Every seat gave `WIN: high` and `RISK: low`, and each of the three lenses had at least one seat. Without one the pull request waits with `No council seat had the intent lens.`, or whichever lens is missing.
 3. The run was gated in CI (`gate_in_ci: true` in the same file), and every required check is green and comes from this pull request's own workflow runs, on its own branch. No check counts when the pull request's base was changed after it was opened, or when another pull request has the same head branch. A run built on Vims is not gated in CI, so the factory never merges it.
 4. No finding on the pull request, in any run, was settled by a person or a ruling.
 5. The change touches no protected path.

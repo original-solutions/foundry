@@ -13443,10 +13443,7 @@ mod tests {
             }
 
             fn one(seat: CouncilSeat) -> CouncilSettings {
-                CouncilSettings {
-                    intent: seat,
-                    ..CouncilSettings::default()
-                }
+                CouncilSettings::default().with(foundry_proto::settings::CouncilLens::Intent, seat)
             }
 
             fn stored(council: CouncilSettings) -> SharedSettings {
@@ -13459,14 +13456,14 @@ mod tests {
                 vec![
                     set(one(on("gpt-5.4", "high"))),
                     set(one(on("gpt-5.5", "low"))),
-                    set(CouncilSettings {
-                        correctness: on("gpt-5.5", "high"),
-                        ..one(on("gpt-5.5", "high"))
-                    }),
-                    set(CouncilSettings {
-                        shipping_risk: on("gpt-5.5", "high"),
-                        ..CouncilSettings::default()
-                    }),
+                    set(one(on("gpt-5.5", "high")).with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        on("gpt-5.5", "high"),
+                    )),
+                    set(CouncilSettings::default().with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        on("gpt-5.5", "high"),
+                    )),
                 ]
             }
 
@@ -13521,10 +13518,10 @@ mod tests {
             #[tokio::test]
             async fn clearing_a_seats_codex_and_saving_what_is_stored_are_taken_in_every_fleet() {
                 let held = one(on("gpt-5.5", "high"));
-                let kept = set(CouncilSettings {
-                    correctness: claude_seat(),
-                    ..held.clone()
-                });
+                let kept = set(held.clone().with(
+                    foundry_proto::settings::CouncilLens::Correctness,
+                    claude_seat(),
+                ));
                 for other in [Some(BELOW_SEATS), Some(BELOW), None] {
                     for edit in clearing().into_iter().chain([kept.clone()]) {
                         let (_dir, coordinator) = acting_here(stored(held.clone()), other);
@@ -13566,10 +13563,10 @@ mod tests {
             async fn a_save_that_keeps_a_codex_seat_goes_only_where_the_seat_can_be_read() {
                 let settings = stored(one(on("gpt-5.5", "high")));
                 let (_dir, coordinator) = acting_here(settings.clone(), None);
-                let kept = set(CouncilSettings {
-                    correctness: claude_seat(),
-                    ..settings.council.clone()
-                });
+                let kept = set(settings.council.clone().with(
+                    foundry_proto::settings::CouncilLens::Correctness,
+                    claude_seat(),
+                ));
                 let held = Held::of(&settings, &kept);
                 lock(&coordinator.speaks).insert(id(B), BELOW);
                 assert_eq!(coordinator.uncarried(id(B), &kept, held), Some(BELOW));
@@ -13583,14 +13580,14 @@ mod tests {
             async fn a_machine_below_is_not_listed_while_a_seat_has_codex() {
                 for council in [
                     one(on("gpt-5.5", "high")),
-                    CouncilSettings {
-                        correctness: on("gpt-5.5", "high"),
-                        ..CouncilSettings::default()
-                    },
-                    CouncilSettings {
-                        shipping_risk: on("gpt-5.5", "high"),
-                        ..CouncilSettings::default()
-                    },
+                    CouncilSettings::default().with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        on("gpt-5.5", "high"),
+                    ),
+                    CouncilSettings::default().with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        on("gpt-5.5", "high"),
+                    ),
                 ] {
                     for protocol in [Some(BELOW_SEATS), Some(BELOW), None] {
                         let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
@@ -17443,15 +17440,15 @@ mod tests {
         const BEFORE_COUNCIL: u16 = COUNCIL_SETTINGS_SINCE - 1;
 
         fn council(model: &str) -> CouncilSettings {
-            CouncilSettings {
-                intent: CouncilSeat {
+            CouncilSettings::default().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                CouncilSeat {
                     agent: None,
                     codex: None,
                     model: Some(model.to_owned()),
                     effort: Some("high".to_owned()),
                 },
-                ..CouncilSettings::default()
-            }
+            )
         }
 
         fn set(settings: CouncilSettings) -> Edit {

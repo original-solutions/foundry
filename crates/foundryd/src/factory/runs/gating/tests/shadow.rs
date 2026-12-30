@@ -202,7 +202,11 @@ impl Side {
         self.flow
             .steps()
             .into_iter()
-            .filter(|step| step.starts_with("council-") && !step.starts_with("council-shadow-"))
+            .filter(|step| {
+                step.starts_with("council-")
+                    && !step.starts_with("council-shadow-")
+                    && !step.starts_with("council-seats ")
+            })
             .collect()
     }
 
@@ -378,6 +382,12 @@ mod asked {
             after[steps.len()..],
             [
                 "council-shadow-chosen 2".to_owned(),
+                Step::CouncilSeats {
+                    kind: CouncilKind::Shadow,
+                    k: 2,
+                    seats: start.seats,
+                }
+                .to_string(),
                 format!(
                     "council-shadow-asked 2 {} {BASE_TIP} - {}",
                     shadow_ws(2),
@@ -2386,5 +2396,136 @@ mod beside_the_run {
         assert!(side.only_comment().contains("the c1 fault"));
         assert_eq!(side.archives(), [shadow_ws(2)]);
         assert_eq!(side.flow.steps(), steps);
+    }
+}
+
+mod council_list {
+    use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
+
+    use super::super::council::council_list::{FIVE, all_ready, seated};
+    use super::*;
+
+    fn running(lenses: &[CouncilLens]) -> Side {
+        let mut flow = begin(Review::Shadow);
+        seated(&mut flow, lenses);
+        let mut side = Side::asked_of(flow);
+        side.starts();
+        side
+    }
+
+    #[test]
+    fn a_second_shadow_leaves_room_for_every_id_the_first_ones_seats_can_use() {
+        for restarts in [false, true] {
+            let mut side = running(&[CouncilLens::Correctness; 7]);
+            seated(&mut side.flow, &FIVE[..1]);
+            if restarts {
+                side.restarts();
+            }
+            side.review_gate_sends_back();
+            side.flow.pushes(NEXT);
+            side.asks();
+            side.starts();
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), 2);
+            let seven_seats = 7 * 20 * 2;
+            let reviews_with_no_seats_kept = 2 * 3 * 20 * 2;
+            assert_eq!(
+                starts[1].next_free,
+                starts[0].next_free + seven_seats + reviews_with_no_seats_kept
+            );
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_five_ready_seats_answer_passes_whatever_settings_say_since() {
+        let mut side = running(&FIVE);
+        seated(&mut side.flow, &FIVE[..1]);
+        side.restarts();
+        side.reads(all_ready(&FIVE));
+        let comment = side.only_comment();
+        assert!(comment.contains("correctness 3"), "{comment}");
+        assert!(!comment.contains(COULD_NOT), "{comment}");
+        assert!(!comment.contains("No council seat had"), "{comment}");
+    }
+
+    #[test]
+    fn a_shadow_that_four_of_its_five_seats_answer_could_not_run() {
+        let mut side = running(&FIVE);
+        seated(&mut side.flow, &FIVE[1..]);
+        side.reads(all_ready(&FIVE[1..]));
+        side.incomplete("a council seat gave no verdict");
+    }
+
+    #[test]
+    fn a_shadow_whose_seats_leave_a_lens_out_would_not_merge() {
+        let lenses = [CouncilLens::Correctness, CouncilLens::ShippingRisk];
+        let mut side = running(&lenses);
+        side.reads(all_ready(&lenses));
+        let comment = side.only_comment();
+        assert!(
+            would(&comment).contains("No council seat had the intent lens."),
+            "{comment}"
+        );
+    }
+
+    fn on_codex(flow: &mut Flow) {
+        flow.settings.council = CouncilSettings::of(vec![LensSeat {
+            lens: CouncilLens::Correctness,
+            seat: CouncilSeat {
+                agent: None,
+                codex: Some(foundry_proto::factory::AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }),
+                model: None,
+                effort: None,
+            },
+        }]);
+    }
+
+    #[test]
+    fn a_shadow_started_again_keeps_the_seats_it_was_first_asked_with() {
+        for read in [
+            CouncilReviewRead::Lost,
+            CouncilReviewRead::Waits {
+                reason: "no room".into(),
+            },
+        ] {
+            let mut flow = begin(Review::Shadow);
+            seated(&mut flow, &FIVE);
+            let mut side = Side::asked_of(flow);
+            side.flow.rig.worker.on_start_council(unreachable());
+            side.starts();
+            seated(&mut side.flow, &FIVE[..1]);
+            side.restarts();
+            side.reads(read);
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), 2);
+            assert_eq!(starts[0].seats.len(), FIVE.len());
+            assert_eq!(starts[1].seats, starts[0].seats);
+            assert_eq!(side.flow.count("council-seats "), 1);
+            side.reads(all_ready(&FIVE));
+            assert!(!side.only_comment().contains(COULD_NOT));
+        }
+    }
+
+    #[test]
+    fn a_shadow_whose_workspace_is_asked_for_again_keeps_its_seats_and_their_agents() {
+        let mut flow = begin(Review::Shadow);
+        seated(&mut flow, &FIVE);
+        let mut side = Side::asked_of(flow);
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert!(side.flow.starts().is_empty());
+        assert_eq!(side.flow.count("council-seats "), 1);
+        on_codex(&mut side.flow);
+        side.starts();
+        let lenses: Vec<CouncilLens> = side.flow.starts()[0]
+            .seats
+            .iter()
+            .map(|seat| seat.lens)
+            .collect();
+        assert_eq!(lenses, FIVE);
+        assert_eq!(side.flow.count("council-seats "), 1);
     }
 }
