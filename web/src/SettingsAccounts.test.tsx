@@ -11,7 +11,7 @@ import type { AccountRecord } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
@@ -853,15 +853,16 @@ describe("SettingsAccounts add account", () => {
     );
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(endTest);
 
   const started = { sign_in: "s1", terminal: "t1" };
   const signedIn = { state: "signed_in", email: "new@x.dev", plan: { subscription: "max" } };
 
-  function daemon(outcome: () => Response | Promise<Response> = () => json(200, signedIn), start: () => Response = () => json(200, started)) {
+  function daemon(outcome: () => Response | Promise<Response> = () => json(200, signedIn), start: () => Response | Promise<Response> = () => json(200, started)) {
     const routes: Routes = {
       "POST /api/machines/:id/accounts/sign-in": () => start(),
       "POST /api/machines/:id/accounts/sign-in/:id": () => outcome(),
+      "POST /api/machines/:id/accounts/sign-in/:id/cancel": () => json(200, {}),
     };
     return fakeDaemon(routes);
   }
@@ -1079,6 +1080,117 @@ describe("SettingsAccounts add account", () => {
     const client = new QueryClient();
     render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
     expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
+  });
+
+  describe.each(["Claude", "Codex"])("closing a %s sign-in", (provider) => {
+    const pending = () => json(200, { state: "pending" });
+    const cancels = (fake: { reads: { url: string; method: string }[] }) => fake.reads.filter((c) => c.url.endsWith("/cancel")).map(({ url, method }) => ({ url, method }));
+    const one = [{ url: "/api/machines/w5/accounts/sign-in/s1/cancel", method: "POST" }];
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const terminal = () => screen.findByTestId("sign-in-terminal-modal");
+
+    function start() {
+      fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+      fireEvent.click(radio(provider));
+      fireEvent.click(radio("name-w5"));
+      if (provider === "Codex") fireEvent.change(within(modal()).getByLabelText("Label"), { target: { value: "Work" } });
+      fireEvent.click(openTerminal());
+    }
+
+    function heldBack(outcome = pending) {
+      let answer: (response: Response) => void = () => {};
+      const fake = daemon(outcome, () => new Promise<Response>((done) => (answer = done)));
+      return { fake, answer: () => act(async () => answer(json(200, started))) };
+    }
+
+    const startAsked = (fake: { reads: { url: string }[] }) => waitFor(() => expect(fake.reads.some((c) => c.url.endsWith("/w5/accounts/sign-in"))).toBe(true));
+
+    it("cancels it once while it is pending", async () => {
+      const fake = daemon(pending);
+      await shown();
+      start();
+      fireEvent.click(within(await terminal()).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(cancels(fake)).toEqual(one));
+      await settle();
+      expect(cancels(fake)).toEqual(one);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it.each([
+      ["signed-in-modal", signedIn],
+      ["sign-in-failed-modal", { state: "failed", reason: "not logged in" }],
+    ])("cancels nothing once it shows %s", async (result, outcome) => {
+      const fake = daemon(() => json(200, outcome));
+      await shown();
+      start();
+      fireEvent.click(within(await screen.findByTestId(result)).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settle();
+      expect(cancels(fake)).toEqual([]);
+    });
+
+    it("cancels nothing when the page goes after the terminal ended, while the machine checks the sign-in", async () => {
+      const fake = daemon(pending);
+      const view = await shown();
+      start();
+      const shownTerminal = await terminal();
+      const socket = FakeSocket.last();
+      act(() => socket.open());
+      act(() => socket.end(1000, "exited"));
+      expect(shownTerminal.textContent).toContain("Checking the sign-in on name-w5.");
+      view.unmount();
+      await settle();
+      expect(cancels(fake)).toEqual([]);
+    });
+
+    it("cancels it once when the page goes while its terminal runs", async () => {
+      const fake = daemon(pending);
+      const view = await shown();
+      start();
+      await terminal();
+      view.unmount();
+      await waitFor(() => expect(cancels(fake)).toEqual(one));
+      await settle();
+      expect(cancels(fake)).toEqual(one);
+    });
+
+    it("cancels a start answered after the dialog closed, and opens on the form again", async () => {
+      const { fake, answer } = heldBack();
+      await shown();
+      start();
+      await startAsked(fake);
+      fireEvent.click(within(modal()).getByRole("button", { name: "Cancel" }));
+      expect(cancels(fake)).toEqual([]);
+      await answer();
+      await waitFor(() => expect(cancels(fake)).toEqual(one));
+      fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+      expect(openTerminal()).toBeDefined();
+      expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
+      await settle();
+      expect(cancels(fake)).toEqual(one);
+    });
+
+    it("cancels a start answered after the page went", async () => {
+      const { fake, answer } = heldBack();
+      const view = await shown();
+      start();
+      await startAsked(fake);
+      view.unmount();
+      await answer();
+      await waitFor(() => expect(cancels(fake)).toEqual(one));
+    });
+
+    it("cancels a start answered after the form changed to another provider, and keeps that form", async () => {
+      const { fake, answer } = heldBack();
+      await shown();
+      start();
+      await startAsked(fake);
+      fireEvent.click(radio(provider === "Claude" ? "Codex" : "Claude"));
+      await answer();
+      await waitFor(() => expect(cancels(fake)).toEqual(one));
+      expect(openTerminal()).toBeDefined();
+      expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
+    });
   });
 
   describe("review round 1", () => {

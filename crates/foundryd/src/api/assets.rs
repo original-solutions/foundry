@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use axum::http::{HeaderValue, Method, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 
 /// Every file under `web/dist`, keyed by its path relative to that folder.
@@ -22,7 +22,7 @@ pub struct WebAssets;
 /// path, `index.html` at `/`, and `index.html` for any other path whose last part has no
 /// extension, so a page the UI routes loads the app. A path under `/api`, a missing file, or a
 /// method other than `GET` or `HEAD` stays the API's `404`.
-pub(super) async fn serve(method: Method, uri: Uri) -> Response {
+pub(super) async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let api = path == "api" || path.starts_with("api/");
     if api || (method != Method::GET && method != Method::HEAD) {
@@ -30,13 +30,41 @@ pub(super) async fn serve(method: Method, uri: Uri) -> Response {
     }
     let file = if path.is_empty() { "index.html" } else { path };
     if let Some(asset) = WebAssets::get(file) {
-        return reply(file, asset.data);
+        let Some(zipped) = WebAssets::get(&format!("{file}.gz")) else {
+            return reply(file, asset.data);
+        };
+        let gzip = accepts_gzip(&headers);
+        let mut response = reply(file, if gzip { zipped.data } else { asset.data });
+        let sent = response.headers_mut();
+        sent.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if gzip {
+            sent.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        return response;
     }
     let page = !path.rsplit('/').next().unwrap_or("").contains('.');
     match WebAssets::get("index.html").filter(|_| page) {
         Some(index) => reply("index.html", index.data),
         None => super::no_route().await,
     }
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"))
+                && parts
+                    .filter_map(|part| part.split_once('='))
+                    .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                    .all(|(_, weight)| weight.trim().parse::<f32>().is_ok_and(|q| q > 0.0))
+        })
 }
 
 /// A file of the UI with its type, how long a browser may keep it, and a refusal to be framed.

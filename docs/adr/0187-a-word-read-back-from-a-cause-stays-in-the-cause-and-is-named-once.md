@@ -1,4 +1,4 @@
-# 186. A word read back from a cause stays in the cause and is named once
+# 187. A word read back from a cause stays in the cause and is named once
 
 Status: accepted, 2026-12-31
 

@@ -7470,6 +7470,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod council_list {
     use std::path::Path;
 

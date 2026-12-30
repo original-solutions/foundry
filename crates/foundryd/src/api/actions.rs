@@ -1958,6 +1958,7 @@ mod grok {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod antigravity {
     use serde_json::{Value, json};
 

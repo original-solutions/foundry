@@ -5,7 +5,7 @@ import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 const opened = vi.hoisted(() => ({ grok: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -24,9 +24,9 @@ beforeEach(() => {
   localStorage.clear();
   FakeSocket.install();
 });
-afterEach(() => {
+afterEach(async () => {
+  await endTest();
   opened.grok = true;
-  vi.unstubAllGlobals();
 });
 
 const NOTE = "Grok reads its own skills folders, not this machine's skills hub.";
@@ -69,6 +69,7 @@ const daemon = () =>
     "/api/workspaces": () => json(201, { id: "w9" }),
     "/api/workspaces/w9/sessions": () => json(201, { id: "s9" }),
     "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+    "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}),
   }).reads;
 const show = (here = [grok], accounts = both) => renderApp(<Box here={here} accounts={accounts} />);
 const type = (value: string) => fireEvent.change(document.getElementById("task") as HTMLElement, { target: { value } });

@@ -97,6 +97,7 @@ async fn cancel(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod cancel_route {
     use foundry_proto::ids::MachineId;
 

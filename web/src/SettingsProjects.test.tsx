@@ -2435,7 +2435,7 @@ describe("SettingsProjects setting access", () => {
     const boxes = within(group).getAllByRole("checkbox") as HTMLInputElement[];
     expect(boxes.length).toBeGreaterThan(0);
     expect(boxes.every((box) => box.disabled)).toBe(true);
-    expect(within(group.closest("tr")!).getByText(factoryReason)).toBeDefined();
+    expect(within(group.closest<HTMLElement>("[data-row]")!).getByText(factoryReason)).toBeDefined();
     fireEvent.click(boxes[0]!);
     expect(bar()).toBeNull();
     expect(posts(calls)).toEqual([]);
@@ -2988,7 +2988,7 @@ describe("SettingsProjects: a project's runs", () => {
     const at = (m: MachineView): MachineView => ({ ...m, acting: true });
     const on = (director: string) => ({ p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" as const, director } });
     const three = (acting?: string) => [machine("m1", "personal-mac"), machine("m2", "studio-mini"), machine("m3", "build-box")].map((m) => (m.id === acting ? at(m) : m));
-    const directorLine = (name: string) => input(`Director login for ${name}`).closest("td")!.querySelector<HTMLElement>('[data-testid="coverage"]');
+    const directorLine = (name: string) => input(`Director login for ${name}`).closest("[data-row]")!.querySelector<HTMLElement>('[data-testid="coverage"]');
 
     it("reads held on N/N machines when every machine holds the Director login, titled with the login", async () => {
       await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([DIR]) } }, "demo");
@@ -3222,7 +3222,7 @@ describe("SettingsProjects: the merge queue", () => {
       await go("foundry");
       await waitFor(() => expect(through()).not.toBeNull());
       expect(through()!.disabled).toBe(true);
-      expect(through()!.closest("tr")!.textContent).toContain(`A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`);
+      expect(through()!.closest("[data-row]")!.textContent).toContain(`A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`);
     });
   });
 
@@ -3903,5 +3903,69 @@ describe("SettingsProjects: factory config", () => {
     await go("foundry");
     await waitFor(() => expect(area().value).toBe("factory:\n  base: trunk\n"));
     expect(configReads(daemon.reads)).toHaveLength(2);
+  });
+});
+
+describe("SettingsProjects: the table of a project's runs", () => {
+  const demo: Project = { id: "p1", name: "demo", repo: "https://github.com/o/demo.git" };
+  const status = (over: Partial<FactoryStatus> = {}): Record<string, FactoryStatus> => ({ p1: { ...factoryStatus("p1", {}).p1, ...over } });
+  const live = liveRun({ run: "o__demo__42__1", title: "Rework the form", step: "building", machine: ME, minutes_used: 17, pr_url: "https://github.com/o/demo/pull/43" });
+  const stuck = heldUp({ run: "o__demo__7__1", kind: "stuck", reason: "the gate failed", machine: ME });
+  const HEADERS = ["Run", "Where", "Step", "Time", "Pull request", "Workspace"];
+  const table = () => within(block("demo")).getByRole("table", { name: "Runs for demo" });
+  const headers = () => within(table()).queryAllByRole("columnheader").map((h) => h.textContent);
+  const every = async (statuses: Record<string, FactoryStatus> | undefined) => {
+    fakeDaemon({
+      "GET /api/projects/p1/merge-queue": () => json(200, { open: true }),
+      "GET /api/projects/p1/factory-config": () => json(200, { path: ".dw/config.yml", branch: "main", text: "factory:\n  gate: [x]\n", head: "abc123", limits: [] }),
+    });
+    await show({ projects: [demo], factory: { p1: both.p1 }, machines: [machine(ME, "studio")], projectHost: { p1: { kind: "vims", on: true, paused: false, login: "bot", template: "tpl", gate_template: "" } }, statuses }, "demo");
+    await within(block("demo")).findByTestId("merge-queue-block");
+    await within(block("demo")).findByRole("textbox", { name: "Factory config for demo" });
+  };
+  const sections = () => [
+    input("Director login for demo"),
+    within(block("demo")).getByRole("group", { name: "Allowed machines for demo" }),
+    within(block("demo")).getByTestId("vims-block"),
+    within(block("demo")).getByTestId("merge-queue-block"),
+    within(block("demo")).getByTestId("factory-config-block"),
+  ];
+
+  it("is named for the project, heads each column, and holds none of the settings, which follow it in order", async () => {
+    await every(status({ runs: [live], held_up: [stuck] }));
+    expect(headers()).toEqual(HEADERS);
+    expect(within(table()).getAllByRole("columnheader").every((h) => h.getAttribute("scope") === "col")).toBe(true);
+    for (const role of ["switch", "textbox", "checkbox", "combobox", "button"]) expect(within(table()).queryAllByRole(role)).toEqual([]);
+    expect(input("Director login for demo").closest("table")).toBeNull();
+    let before: Element = table();
+    for (const section of sections()) {
+      expect(section.closest("table")).toBeNull();
+      expect(before.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      before = section;
+    }
+  });
+
+  it("puts each header over the cells it names", async () => {
+    await every(status({ runs: [live] }));
+    const at = (name: string) => Array.from(table().querySelectorAll("thead > tr > *")).findIndex((cell) => cell.textContent === name);
+    const cells = Array.from(table().querySelectorAll("[data-child] > td"));
+    expect(cells).toHaveLength(table().querySelectorAll("thead > tr > *").length);
+    expect(HEADERS.slice(0, 5).map((name) => cells[at(name)].textContent)).toEqual(["Rework the form#42", "studio", "building", "17 min", "PR #43"]);
+    expect(cells[at("Workspace")].textContent).toContain("workspace not here yet");
+  });
+
+  it("keeps its headers when every run is held up", async () => {
+    await every(status({ held_up: [stuck] }));
+    expect(headers()).toEqual(HEADERS);
+  });
+
+  it.each([
+    ["No status yet.", undefined],
+    ["No runs right now.", status()],
+  ])("holds only the row %s, with no header, when there is no run", async (text, statuses) => {
+    await every(statuses);
+    expect(headers()).toEqual([]);
+    expect(within(table()).getAllByRole("row").map((row) => row.textContent)).toEqual([text]);
+    for (const section of sections()) expect(section.closest("table")).toBeNull();
   });
 });
