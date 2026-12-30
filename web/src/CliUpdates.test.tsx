@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineHeld, UiMessage } from "./api";
-import { CliUpdates, forgetCliUpdates, MachineCliUpdates } from "./CliUpdates";
+import { CliUpdates, forgetCliUpdates, MachineCliUpdates, UNSEEN_FOR } from "./CliUpdates";
 import { applyBatch, emptyState, fleet } from "./fleet";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json } from "./test-utils";
@@ -243,6 +243,15 @@ describe("CliUpdates", () => {
       expect(calls).toHaveLength(1);
     });
 
+    it("keeps Sending… when a newer version comes out before the call answers", () => {
+      const view = show({ [ME]: holding(codex) });
+      press();
+      view.update({ [ME]: holding({ ...codex, latest: "0.181.0" }) });
+      expect(row("studio Codex").textContent).toContain("0.179.0 → 0.181.0");
+      expect(row("studio Codex").textContent).toContain("Sending…");
+      expect(box("studio Codex")?.disabled).toBe(true);
+    });
+
     it("sends only the rows that are not already updating", () => {
       show({ [ME]: holding({ ...claude, running: true }, codex) });
       expect(row("studio Claude Code").textContent).toContain("Updating…");
@@ -382,6 +391,59 @@ describe("CliUpdates", () => {
       receive(changed(holding({ ...codex, running: true })));
       receive(changed(failed()));
       readsFailed();
+    });
+
+    const waits = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+
+    it("shows it when no message follows the 202, once a run would have been seen", async () => {
+      vi.useFakeTimers();
+      const receive = connected();
+      press();
+      await waits(UNSEEN_FOR);
+      expect(row("studio Codex").textContent).toContain("Sending…");
+      await answer(0, started());
+      await waits(UNSEEN_FOR - 1);
+      readsUpdating();
+      await waits(1);
+      readsFailed();
+      receive(changed(holding({ ...codex, running: true })));
+      readsUpdating();
+      receive(changed(failed()));
+      readsFailed();
+    });
+
+    it("does not let an earlier call's wait end a later one's", async () => {
+      vi.useFakeTimers();
+      const receive = connected();
+      press();
+      await answer(0, started());
+      receive(snapshot({ [ME]: failed() }));
+      await waits(UNSEEN_FOR - 1);
+      press();
+      await answer(1, started());
+      await waits(UNSEEN_FOR - 1);
+      readsUpdating();
+      await waits(1);
+      readsFailed();
+    });
+
+    it("keeps Not sent however long the page waits", async () => {
+      vi.useFakeTimers();
+      connected();
+      press();
+      await answer(0, json(503, { error: "studio is not connected" }));
+      await waits(UNSEEN_FOR);
+      expect(row("studio Codex").textContent).toContain("Not sent: studio is not connected");
+      expect(row("studio Codex").textContent).not.toContain("npm exited 1");
+    });
+
+    it("keeps Updating… on a first try, whose every end changes the entry", async () => {
+      vi.useFakeTimers();
+      show({ [ME]: holding(codex) });
+      press();
+      await answer(0, started());
+      await waits(UNSEEN_FOR);
+      readsUpdating();
     });
 
     it("keeps Sending… across a reconnect until the call answers", async () => {
