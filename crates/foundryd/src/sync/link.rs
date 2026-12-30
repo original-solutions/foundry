@@ -1356,7 +1356,7 @@ mod tests {
 
         const UNUSABLE: u64 = 1 << 53;
 
-        #[derive(Clone, Copy, Default)]
+        #[derive(Clone, Copy, Debug, Default)]
         struct Held {
             records: Option<u64>,
             factory: Option<u64>,
@@ -1447,23 +1447,7 @@ mod tests {
             store.apply_settings(held).unwrap();
         }
 
-        #[tokio::test]
-        async fn a_record_written_after_a_lost_store_reaches_a_peer_that_holds_higher_versions() {
-            let (_data, me, store, peers) = node();
-            let (ours, mut theirs) = Conn::pair();
-            let accept = tokio::spawn(async move { peers.accept(ours).await });
-            let hello = hello_holding(MachineId::random(), PROTOCOL, me, HIGHER);
-            theirs.send.send(hello).await.unwrap();
-            opens(&mut theirs).await;
-
-            let written = {
-                let mut store = store.lock().unwrap();
-                let record = workspace_record(&mut store, me);
-                let (factory, _) = store.write_own_factory(me, run_event()).unwrap();
-                (record.version(), factory)
-            };
-            assert_eq!(written, (501, 701));
-
+        async fn sent_of_both_kinds(theirs: &mut Conn) -> (Vec<u64>, Vec<u64>) {
             let (mut records_sent, mut factory_sent) = (Vec::new(), Vec::new());
             let deadline = Instant::now() + WAIT;
             while records_sent.is_empty() || factory_sent.is_empty() {
@@ -1483,7 +1467,30 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!((records_sent, factory_sent), (vec![501], vec![701]));
+            (records_sent, factory_sent)
+        }
+
+        #[tokio::test]
+        async fn a_record_written_after_a_lost_store_reaches_a_peer_that_holds_higher_versions() {
+            let (_data, me, store, peers) = node();
+            let (ours, mut theirs) = Conn::pair();
+            let accept = tokio::spawn(async move { peers.accept(ours).await });
+            let hello = hello_holding(MachineId::random(), PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+            opens(&mut theirs).await;
+
+            let written = {
+                let mut store = store.lock().unwrap();
+                let record = workspace_record(&mut store, me);
+                let (factory, _) = store.write_own_factory(me, run_event()).unwrap();
+                (record.version(), factory)
+            };
+            assert_eq!(written, (501, 701));
+
+            assert_eq!(
+                sent_of_both_kinds(&mut theirs).await,
+                (vec![501], vec![701])
+            );
             accept.abort();
         }
 
@@ -1662,6 +1669,10 @@ mod tests {
                 let warnings = warnings_naming(&logged, peer);
                 assert_eq!(warnings.len(), 1, "{warnings:?}");
                 assert!(warnings[0].contains(left), "{warnings:?}");
+                assert!(
+                    warnings[0].contains("may already hold some of them"),
+                    "{warnings:?}"
+                );
             }
         }
 
@@ -1689,6 +1700,59 @@ mod tests {
                     && warnings[1].contains("factory records up to 700"),
                 "{warnings:?}"
             );
+        }
+
+        #[tokio::test]
+        async fn a_peer_that_names_an_unusable_version_is_sent_every_record_of_that_kind() {
+            for held in [
+                Held {
+                    records: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    factory: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    newer_kinds: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    records: Some(u64::MAX),
+                    factory: Some(u64::MAX),
+                    newer_kinds: Some(u64::MAX),
+                },
+            ] {
+                let (_data, me, store, peers) = node();
+                {
+                    let mut store = store.lock().unwrap();
+                    workspace_record(&mut store, me);
+                    store.write_own_factory(me, run_event()).unwrap();
+                }
+                let (ours, mut theirs) = Conn::pair();
+                let accept = tokio::spawn(async move { peers.accept(ours).await });
+                let hello = hello_holding(MachineId::random(), PROTOCOL, me, held);
+                theirs.send.send(hello).await.unwrap();
+
+                assert_eq!(
+                    sent_of_both_kinds(&mut theirs).await,
+                    (vec![1], vec![1]),
+                    "{held:?}"
+                );
+                accept.abort();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_usable_factory_version_beside_an_unusable_one_still_raises() {
+            for (factory, newer_kinds) in [(UNUSABLE, 700), (700, UNUSABLE)] {
+                let held = Held {
+                    factory: Some(factory),
+                    newer_kinds: Some(newer_kinds),
+                    ..Held::default()
+                };
+                assert_eq!(next_versions_after(held).await.1, (1, 701));
+            }
         }
 
         #[tokio::test]
