@@ -26,7 +26,7 @@ Listing what is there at the start, as Linux does, was not settled.
 ## Consequences
 
 - A build on a Mac can list the names in `<foundry>`, `worktrees/`, `clones/` and `sessions/`, and not what is in them.
-- A UUID adds two rules for each of its letters. How long a command takes to start with them is not measured.
+- A UUID adds about four rules for each of its letters, 144 in all. How long a command takes to start with them is not measured.
 - The patterns rest on how Codex reads a class. A version that reads it in another way fails the contract tests of C10.
 - The Linux profile does not change.
 
