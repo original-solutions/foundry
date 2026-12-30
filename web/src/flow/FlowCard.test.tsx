@@ -172,6 +172,14 @@ describe("flow card session rows", () => {
       expect(within(row).getByText("Idle")).toBeDefined();
     });
 
+    it("names each seat of a council review by its own label", () => {
+      const labels = ["correctness 1", "correctness 2", "shipping risk", "intent 1", "intent 2"];
+      const seats = labels.map((council, i) => sessionRow("working", { terminal: `t-c${i}`, session: `c${i}`, workspace: "w9", council }));
+      const card = show(runCard(liveRun({ step: "building", gating: true }), "gate", { workspaces: [build, gate], terminals: seats }));
+      for (const [i, label] of labels.entries()) expect(within(rows(card)[i]).getByText(label)).toBeDefined();
+      expect(rows(card)).toHaveLength(5);
+    });
+
     it("names the gate workspace in the head while it is on the fleet, even with no sessions left", () => {
       const item = liveRun({ step: "building", pr_url: "https://github.com/o/r/pull/5" });
       const card = show(runCard(item, "building", { workspaces: [build, gate], terminals: [] }));
@@ -266,6 +274,12 @@ describe("ended gate session row", () => {
     expect(dot(second).className).toContain("bg-(--flow-dim)");
     expect(within(second).getByText("14m")).toBeDefined();
     expect(within(third).getByText("shell")).toBeDefined();
+  });
+
+  it("shows a council's ended seat by its own label", () => {
+    const row = rows(show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle")], ended: ended("finished", { council: "intent 2" }) })))[1];
+    expect(within(row).getByText("intent 2")).toBeDefined();
+    expect(within(row).queryByText("gate")).toBeNull();
   });
 
   it("shows a failed one as Failed in the error colours", () => {

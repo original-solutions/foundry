@@ -46,9 +46,11 @@ export type CliUpdate = { provider: Provider, installed: string, latest: string,
 
 export type CompactAt = number;
 
+export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown";
+
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 
-export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, };
+export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
@@ -143,6 +145,8 @@ export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "hol
 export type KeysMode = "issued" | "issued_or_static" | "static";
 
 export type Learning = { text: string, };
+
+export type LensSeat = { lens: CouncilLens, model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 

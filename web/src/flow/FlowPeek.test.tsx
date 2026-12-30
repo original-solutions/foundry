@@ -504,6 +504,16 @@ describe("flow peek manual pull request and empty workspace", () => {
   });
 });
 
+describe("a council review's seats in the peek", () => {
+  it("lists each seat by its own label among the run's sessions, and calls a gate session gate", async () => {
+    const gate = { workspace: view({ id: "w9", name: "fac/12-1-g1" }), machine: studio };
+    const seat = (id: string, council?: string) => sessionRow("working", { session: id, terminal: `t-${id}`, workspace: "w9", ...(council && { council }) });
+    const terminals = [seat("c1", "correctness 1"), seat("c2", "correctness 2"), seat("c3", "intent"), seat("g")];
+    await peek(runCard({ step: "building", gating: true }, "gate", { workspaces: [gate], terminals, lead: terminals[0] }));
+    expect(rows().map((row) => within(row).getAllByRole("button")[0].textContent)).toEqual(["correctness 1opusWorking", "correctness 2opusWorking", "intentopusWorking", "gateopusWorking"]);
+  });
+});
+
 const councilSeat = (name: string, k: number) => sessionRow("working", { session: `${name}${k}`, terminal: `t-${name}${k}`, workspace: `x${k}`, seat: name }) as FlowSession;
 const council = (k: number): FlowShadow => {
   const seats = ["correctness", "shipping risk", "intent"].map((name) => councilSeat(name, k));

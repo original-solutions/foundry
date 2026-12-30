@@ -124,8 +124,9 @@ pub const CLI_UPDATE_SINCE: u16 = 75;
 pub const GROK_SEATS_OPEN_SINCE: u16 = 76;
 pub const RULING_UNNAMED_SINCE: u16 = 77;
 pub const COUNCIL_REOPENS_SINCE: u16 = 78;
-pub const PROJECT_MODEL_SINCE: u16 = 79;
-pub const PROJECT_DEFAULTS_SINCE: u16 = 80;
+pub const COUNCIL_LIST_SINCE: u16 = 79;
+pub const PROJECT_MODEL_SINCE: u16 = 80;
+pub const PROJECT_DEFAULTS_SINCE: u16 = 81;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2401,12 +2402,23 @@ mod council_reopens {
 }
 
 #[cfg(test)]
+mod council_list {
+    use super::*;
+
+    #[test]
+    fn a_council_of_any_number_of_seats_is_newer_than_closed_findings_sent_to_one() {
+        assert_eq!(COUNCIL_LIST_SINCE, COUNCIL_REOPENS_SINCE + 1);
+        const { assert!(PROTOCOL >= COUNCIL_LIST_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod project_model {
     use super::*;
 
     #[test]
-    fn a_projects_own_model_and_effort_are_newer_than_closed_findings_sent_to_a_council() {
-        assert_eq!(PROJECT_MODEL_SINCE, COUNCIL_REOPENS_SINCE + 1);
+    fn a_projects_own_model_and_effort_are_newer_than_a_council_of_any_number_of_seats() {
+        assert_eq!(PROJECT_MODEL_SINCE, COUNCIL_LIST_SINCE + 1);
         const { assert!(PROTOCOL >= PROJECT_MODEL_SINCE) };
     }
 }

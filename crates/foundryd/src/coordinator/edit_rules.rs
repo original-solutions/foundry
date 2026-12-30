@@ -8,13 +8,13 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_SINCE,
-    CODEX_SEATS_OPEN_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, HOST_GATES_SINCE,
-    LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
+    CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE,
+    POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
     SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, CouncilLens, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
+    CODEX_KEYS, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
     LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule, SettingKey, SharedSettings,
     StampKey, learning_text, skill_name_ok,
 };
@@ -61,13 +61,42 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Edit::SetCouncil { settings } = edit
+        && settings
+            .seats()
+            .iter()
+            .any(|entry| entry.lens == CouncilLens::Unknown)
+    {
+        return Ok(Verdict::Breaks(Refusal::of(
+            "names a lens this build does not know",
+            Some("council"),
+        )));
+    }
+    if let Edit::SetCouncil { settings } = edit
         && let Some((provider, needs)) = adds_seat_agent(held, settings)
-        && let Some(why) = agent_behind(provider, held, facts.me, &facts.protocols, needs)
+        && let Some(why) = behind(
+            Runs::Agent(provider),
+            held,
+            facts.me,
+            &facts.protocols,
+            needs,
+        )
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
     if let Some(needs) = adding_codex_needs(held, edit)
         && let Some(why) = codex_behind(held, facts.me, &facts.protocols, needs)
+    {
+        return Ok(Verdict::Breaks(Refusal::in_full(why)));
+    }
+    if let Edit::SetCouncil { settings } = edit
+        && !settings.one_per_lens()
+        && let Some(why) = behind(
+            Runs::SeatList,
+            held,
+            facts.me,
+            &facts.protocols,
+            COUNCIL_LIST_SINCE,
+        )
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
@@ -211,7 +240,9 @@ pub(super) fn codex_listing_refusal(
     let builds = held_builds_codex(held).is_some();
     let agent = seat_agents(&held.council).map(opened_since).max();
     let seat = has_codex_seat(&held.council);
+    let list = !held.council.one_per_lens();
     let needs = [
+        list.then_some(COUNCIL_LIST_SINCE),
         agent,
         builds.then_some(CODEX_BUILDS_SINCE),
         seat.then_some(CODEX_SEATS_OPEN_SINCE),
@@ -220,7 +251,7 @@ pub(super) fn codex_listing_refusal(
     .flatten()
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(agent.is_some() || builds || seat || holds_codex(store, held)?)
+        || !(list || agent.is_some() || builds || seat || holds_codex(store, held)?)
     {
         return Ok(None);
     }
@@ -261,22 +292,47 @@ fn sets_builds_codex(held: &SharedSettings, factory: &FactorySettings) -> bool {
 }
 
 fn has_codex_seat(council: &CouncilSettings) -> bool {
-    CouncilLens::ALL
+    council
+        .seats()
         .iter()
-        .any(|lens| council.seat(*lens).codex.is_some())
+        .any(|entry| entry.seat.codex.is_some())
+}
+
+fn added<'a, T: PartialEq>(
+    held: &CouncilSettings,
+    council: &'a CouncilSettings,
+    runs: fn(&CouncilSeat) -> Option<&T>,
+) -> Vec<&'a T> {
+    let mut kept: Vec<(CouncilLens, &T)> = held
+        .seats()
+        .iter()
+        .filter_map(|entry| Some((entry.lens, runs(&entry.seat)?)))
+        .collect();
+    council
+        .seats()
+        .iter()
+        .filter_map(|entry| {
+            let asked = (entry.lens, runs(&entry.seat)?);
+            match kept.iter().position(|held| *held == asked) {
+                Some(at) => {
+                    kept.remove(at);
+                    None
+                }
+                None => Some(asked.1),
+            }
+        })
+        .collect()
 }
 
 fn sets_codex_seat(held: &SharedSettings, council: &CouncilSettings) -> bool {
-    CouncilLens::ALL.iter().any(|lens| {
-        let codex = &council.seat(*lens).codex;
-        codex.is_some() && *codex != held.council.seat(*lens).codex
-    })
+    !added(&held.council, council, |seat| seat.codex.as_ref()).is_empty()
 }
 
 fn seat_agents(council: &CouncilSettings) -> impl Iterator<Item = Provider> {
-    CouncilLens::ALL
+    council
+        .seats()
         .iter()
-        .filter_map(|lens| council.seat(*lens).agent.as_ref())
+        .filter_map(|entry| entry.seat.agent.as_ref())
         .map(|agent| agent.provider)
 }
 
@@ -290,14 +346,8 @@ fn opened_since(provider: Provider) -> u16 {
 }
 
 fn adds_seat_agent(held: &SharedSettings, council: &CouncilSettings) -> Option<(Provider, u16)> {
-    CouncilLens::ALL
-        .iter()
-        .filter_map(|lens| {
-            let agent = &council.seat(*lens).agent;
-            agent
-                .as_ref()
-                .filter(|_| *agent != held.council.seat(*lens).agent)
-        })
+    added(&held.council, council, |seat| seat.agent.as_ref())
+        .into_iter()
         .map(|agent| (agent.provider, opened_since(agent.provider)))
         .min_by_key(|(_, needs)| Reverse(*needs))
 }
@@ -323,6 +373,10 @@ fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
         };
         carries.then_some(AGENT_PROVIDERS_SINCE)
     })
+}
+
+fn passing_list(edit: &Edit) -> bool {
+    matches!(edit, Edit::SetCouncil { settings } if !settings.one_per_lens())
 }
 
 fn passing_agent(held: &SharedSettings, edit: &Edit) -> Option<(Provider, u16)> {
@@ -379,11 +433,26 @@ pub(crate) fn codex_behind(
     protocols: &BTreeMap<MachineId, u16>,
     needs: u16,
 ) -> Option<String> {
-    agent_behind(Provider::Codex, held, me, protocols, needs)
+    behind(Runs::Agent(Provider::Codex), held, me, protocols, needs)
 }
 
-fn agent_behind(
-    provider: Provider,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Runs {
+    Agent(Provider),
+    SeatList,
+}
+
+impl Runs {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Agent(provider) => agent_name(provider),
+            Self::SeatList => "a council that is not one seat per lens",
+        }
+    }
+}
+
+fn behind(
+    runs: Runs,
     held: &SharedSettings,
     me: MachineId,
     protocols: &BTreeMap<MachineId, u16>,
@@ -392,20 +461,20 @@ fn agent_behind(
     let (machine, speaks) = held.behind(me, protocols, needs)?;
     let name = held.machine_name(machine);
     Some(match speaks {
-        Some(_) => cannot_run(provider, &name),
+        Some(_) => cannot_run(runs, &name),
         None => format!(
             "Foundry cannot tell yet whether {name} can run {}. Bring it online, or remove it \
              from the fleet, then try again.",
-            agent_name(provider)
+            runs.name()
         ),
     })
 }
 
-fn cannot_run(provider: Provider, name: &str) -> String {
+fn cannot_run(runs: Runs, name: &str) -> String {
     format!(
         "{name} runs an older Foundry, which cannot run {}. Update it, or remove it from the \
          fleet, then try again.",
-        agent_name(provider)
+        runs.name()
     )
 }
 
@@ -505,28 +574,34 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HeldCodex<'a> {
     pub settings: &'a SharedSettings,
+    list: bool,
     agent: Option<(Provider, u16)>,
     codex: Option<u16>,
 }
 
 impl<'a> HeldCodex<'a> {
     fn of(settings: &'a SharedSettings, edit: &Edit) -> Option<Self> {
+        let list = passing_list(edit);
         let agent = passing_agent(settings, edit);
         let codex = passing_codex_needs(settings, edit);
-        (agent.is_some() || codex.is_some()).then_some(Self {
+        (list || agent.is_some() || codex.is_some()).then_some(Self {
             settings,
+            list,
             agent,
             codex,
         })
     }
 
-    fn lacking(self, speaks: u16) -> Option<Provider> {
+    fn lacking(self, speaks: u16) -> Option<Runs> {
+        if self.list && speaks < COUNCIL_LIST_SINCE {
+            return Some(Runs::SeatList);
+        }
         let codex = self.codex.map(|needs| (Provider::Codex, needs));
         [self.agent, codex]
             .into_iter()
             .flatten()
             .find(|(_, needs)| speaks < *needs)
-            .map(|(provider, _)| provider)
+            .map(|(provider, _)| Runs::Agent(provider))
     }
 }
 
@@ -1002,9 +1077,9 @@ pub(super) fn passed_on_refusal_of(
 ) -> String {
     let setting = edit.key();
     if let Some(codex) = held.codex
-        && let Some(provider) = codex.lacking(speaks)
+        && let Some(runs) = codex.lacking(speaks)
     {
-        return cannot_run(provider, &codex.settings.machine_name(acting));
+        return cannot_run(runs, &codex.settings.machine_name(acting));
     }
     if held_back_for_pool(edit, speaks, held) {
         return format!(

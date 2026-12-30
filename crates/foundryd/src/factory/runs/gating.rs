@@ -337,7 +337,7 @@ use std::time::Duration;
 use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::{CouncilLens, SharedSettings};
+use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::binding;
@@ -370,7 +370,7 @@ use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError};
+use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// How many such failures make a gate workspace one that can never be archived.
@@ -1054,6 +1054,7 @@ struct Req {
 struct CouncilReq {
     review: u32,
     base: String,
+    seats: Option<Vec<CouncilSeatStart>>,
     end: Option<CouncilEnd>,
     saved: Option<Vec<String>>,
     posted: Option<u64>,
@@ -1068,9 +1069,7 @@ impl CouncilReq {
         self.saved.as_ref().is_some_and(Vec::is_empty)
             && self.end.as_ref().is_some_and(|end| {
                 end.seats.iter().all(|seat| seat.ready)
-                    && CouncilLens::ALL
-                        .iter()
-                        .all(|lens| end.seats.iter().any(|seat| seat.lens == *lens))
+                    && council::all_answered(self.seats.as_deref(), &end.seats)
             })
     }
 }
@@ -1927,6 +1926,10 @@ impl Log {
             | Step::AgentDiedResumed { .. }
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
+            | Step::CouncilSeats {
+                kind: CouncilKind::Shadow,
+                ..
+            }
             | Step::CommentsUnreadFrom { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
@@ -2010,6 +2013,7 @@ impl Log {
                     council: Some(CouncilReq {
                         review,
                         base: String::new(),
+                        seats: None,
                         end: None,
                         saved: None,
                         posted: None,
@@ -2042,6 +2046,15 @@ impl Log {
             }
             Step::ReviewSettlesSent { k, ids } => {
                 self.settles_sent.insert(k, ids);
+            }
+            Step::CouncilSeats {
+                kind: CouncilKind::Review,
+                k,
+                seats,
+            } => {
+                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
+                    council.seats = Some(seats);
+                }
             }
             Step::CouncilBase { k, base } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {

@@ -24,7 +24,7 @@ The list on the left has two groups:
 - **Fleet**: **Factory**, **Director**, **Council**, **Projects**, **Schedules**, **Skills**, **Machines**, **AI accounts** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in lens order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Keyboard** and **Integrations** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Keyboard** and **Integrations** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
@@ -40,7 +40,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
+Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
 
@@ -74,22 +74,30 @@ Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** an
 
 ## Council
 
-Three read-only sessions review each pull request on their own, one per lens, and must all agree. Each lens is a seat with its own section:
+Read-only sessions review each pull request on their own, one per seat, and must all agree. There are three seats, one per lens, until you change the list. The page shows the seats in order, each with its own section. **Lens** sets what a seat looks for:
 
 - **Correctness**: does the change work, and is it tested?
 - **Shipping risk**: what breaks if it is wrong, and how hard is it to undo?
 - **Intent**: does the change do what the issue asked, and nothing else?
+
+**Add seat** adds a seat on correctness, with Factory's model and effort. Set its **Lens** to what you want: several seats can share one, and those read `Correctness 1`, `Correctness 2` in list order. **Remove seat** takes a seat out. The last seat cannot be removed. Adding, removing and changing a seat all go through the bar, and **Discard** brings a removed seat back. A review that is already running keeps the seats it started with. A review that waits to start takes the seats Settings names when it starts again.
+
+Each seat you add costs its own model calls on every review, and is one more chance to hold a change up, because a single seat that says no, or that gives no answer, stops the pass. There is no upper limit.
+
+Keep a seat on every lens if the factory [merges on its own](factory.md#let-the-factory-merge). Without one the page reads, for example, `No seat checks intent. The factory will not merge on its own.` A review can still pass, but its pull request waits for you.
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
 
 **Agent** sets what a seat runs on: **Claude**, **Codex** or **Grok**. The seat keeps its Claude model and effort for when you set it back.
 
 - A seat on **Codex** has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` It runs on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
-- A seat on **Grok** has a **Grok model** and a **Grok effort** in the same way: a save without one is refused with `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs all three seats of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine has them, a run of a project with **Allowed machines** ticked [waits until one of those can take it](#projects). A run of any other project tries again after longer and longer waits, and then is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When the machine already chosen for a review loses one of them before its seats start, the review waits for that machine.
+- A seat on **Grok** has a **Grok model** and a **Grok effort** in the same way: a save without one is refused with `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine has them, a run of a project with **Allowed machines** ticked [waits until one of those can take it](#projects). A run of any other project tries again after longer and longer waits, and then is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When the machine already chosen for a review loses one of them before its seats start, the review waits for that machine.
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
-The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
+The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
+
+The page reads `One vendor: these seats can share blind spots.` when two or more seats are all on one agent.
 
 ## Projects
 

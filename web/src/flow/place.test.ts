@@ -139,6 +139,12 @@ describe("shadow council", () => {
     ]);
   });
 
+  it("orders two seats on one lens by their number, ten after two, each lens still in its place", () => {
+    const names = ["intent 2", "correctness 10", "shipping risk", "correctness 2", undefined, "intent 1", "correctness 1"];
+    const board = build({ records: [...building, ...shadowOf(1, { names })], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(card(board, RUN).shadows?.[0]?.seats.map((seat) => seat.seat)).toEqual(["correctness 1", "correctness 2", "correctness 10", "shipping risk", "intent 1", "intent 2", "seat"]);
+  });
+
   it("speaks for a council by its most urgent seat, and by the lowest version between equals", () => {
     const board = build({ records: [...building, ...shadowOf(1, { states: ["idle", "waiting_for_you", "working"] }), ...shadowOf(2)], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
     expect(card(board, RUN).shadows?.map((s) => s.top.terminal)).toEqual(["t-x1-1", "t-x2-0"]);
@@ -1177,6 +1183,36 @@ describe("ended gate session row", () => {
     expect(card(board, RUN).items).toEqual([]);
     expect(card(board, "a1").kind).toBe("alert");
     expect(card(board, "a2").kind).toBe("alert");
+  });
+});
+
+describe("the seats of a council review", () => {
+  const LABELS = ["correctness 1", "correctness 2", "shipping risk", "intent 1", "intent 2"];
+  const reviewing = runs(liveRun({ run: RUN, workspaces: ["w1", "g1"], gating: true }));
+  const named = (names: (string | undefined)[], open = true) => [
+    workspace(ME, "w1", "fac/12-1"),
+    workspace(OTHER, "g1", "fac/12-1-g1"),
+    ...names.flatMap((name, i) => [session(OTHER, `c${i}`, "g1", `t-c${i}`, open ? "working" : "finished", { version: 10 + i, name }), terminal(OTHER, `t-c${i}`, "g1", open ? "running" : "exited", { deleted: !open })]),
+  ];
+  const seatsIn = (c: FlowCard) => c.terminals.flatMap((t) => (t.kind === "session" ? [t] : []));
+  const councilOf = (records: AnyRecord[]) => seatsIn(card(build({ records, statuses: reviewing }), RUN)).map((s) => s.council);
+
+  it("carries each seat's own label, and keeps the seats among the run's terminals", () => {
+    const c = card(build({ records: named(LABELS), statuses: reviewing }), RUN);
+    expect(seatsIn(c).map((s) => [s.council, s.seat])).toEqual(LABELS.map((label) => [label, undefined]));
+  });
+
+  it("gives no label to a gate session, named by a person or not", () => {
+    expect(councilOf(named([undefined, "my intent", "correctness check", "gate"]))).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("gives no label to a build session a person named as a seat", () => {
+    expect(councilOf([workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "working", { name: "intent" }), terminal(ME, "t1", "w1")])).toEqual([undefined]);
+  });
+
+  it("carries the label of the last seat to close on the ended row, and none for a gate session", () => {
+    expect(card(build({ records: named(LABELS, false), statuses: reviewing }), RUN).ended).toEqual({ workspace: "g1", state: "finished", model: "opus", council: "intent 2" });
+    expect(card(build({ records: named(["my gate"], false), statuses: reviewing }), RUN).ended).toEqual({ workspace: "g1", state: "finished", model: "opus" });
   });
 });
 

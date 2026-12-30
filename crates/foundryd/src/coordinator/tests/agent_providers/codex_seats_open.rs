@@ -2,7 +2,7 @@ use foundry_proto::factory::FactorySettings;
 use foundry_proto::messages::{
     CODEX_BUILDS_SINCE, CODEX_SEATS_OPEN_SINCE, CODEX_SEATS_SINCE, MULTI_PROVIDER_SEATS_SINCE,
 };
-use foundry_proto::settings::{CouncilSeat, CouncilSettings, SeatAgent};
+use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, SeatAgent};
 
 use super::*;
 
@@ -34,11 +34,9 @@ fn antigravity(effort: &str) -> CouncilSeat {
 }
 
 fn seats(intent: CouncilSeat, correctness: CouncilSeat) -> CouncilSettings {
-    CouncilSettings {
-        intent,
-        correctness,
-        ..CouncilSettings::default()
-    }
+    CouncilSettings::default()
+        .with(CouncilLens::Intent, intent)
+        .with(CouncilLens::Correctness, correctness)
 }
 
 fn claude() -> CouncilSeat {
@@ -74,13 +72,13 @@ fn keeping_codex_beside_an_agent() -> Vec<(CouncilSettings, Edit)> {
         (both.clone(), set(seats(codex("high"), antigravity("low")))),
         (
             both.clone(),
-            set(CouncilSettings {
-                shipping_risk: CouncilSeat {
+            set(both.clone().with(
+                CouncilLens::ShippingRisk,
+                CouncilSeat {
                     model: Some("sonnet".into()),
                     ..CouncilSeat::default()
                 },
-                ..both.clone()
-            }),
+            )),
         ),
         (both, set(seats(claude(), antigravity("high")))),
     ]

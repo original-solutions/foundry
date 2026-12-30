@@ -2330,6 +2330,7 @@ mod seat {
                 provider: Provider::Antigravity,
                 project: ProjectId::random(),
                 lens: CouncilLens::Correctness,
+                label: "correctness".into(),
                 model: rig.model.clone(),
                 effort: String::new(),
             };
