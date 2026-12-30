@@ -1115,14 +1115,25 @@ struct ReadLog {
     /// The newest read found feedback and no round could start on it: the round waits.
     found: bool,
     owed: bool,
+    left: bool,
 }
 
 impl ReadLog {
     fn read(events: &[RunEvent]) -> Self {
         let mut log = ReadLog::default();
         for event in events {
+            let names_some = |field: &str| {
+                event.data[field]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+            };
             if event.event == names::FEEDBACK_RELAUNCHING {
                 log.owed = false;
+                log.left = names_some("left");
+                continue;
+            }
+            if event.event == names::FEEDBACK_LEFT {
+                log.left = names_some("items");
                 continue;
             }
             let Some(Step::FeedbackRead {
@@ -1139,6 +1150,7 @@ impl ReadLog {
                 Some(ReadResult::Found) => log.owed = true,
                 Some(ReadResult::Clean) => {
                     log.owed = false;
+                    log.left = false;
                     log.clean = Some(event.ms);
                 }
                 None => {}
@@ -1703,9 +1715,11 @@ impl<'a> ReadWindow<'a> {
 }
 
 pub(in crate::factory) fn waiting(events: &[RunEvent]) -> bool {
+    let log = ReadLog::read(events);
     round_pending(events)
         || (conflicts_pending(events) && !waits_unasked(events))
-        || ReadLog::read(events).owed
+        || log.owed
+        || log.left
 }
 
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
@@ -2376,8 +2390,12 @@ mod tests {
 
     /// The fleet once the round's workspace shows, its setup done.
     fn round_view() -> StoreView {
+        round_view_in(fresh(), "fac/8-1-f1")
+    }
+
+    fn round_view_in(id: WorkspaceId, name: &str) -> StoreView {
         fleet()
-            .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+            .workspace(workspace_record(m1(), id, name).with(|w| {
                 w.branch = BRANCH.into();
                 w.setup = Some(setup_terminal());
             }))
@@ -3419,6 +3437,63 @@ mod tests {
                 let decision = &world.decisions()[0];
                 assert_eq!(named(decision, "items"), left);
                 assert_eq!(decision.get("left"), None);
+            }
+
+            #[test]
+            fn keeps_the_pull_request_waiting_until_what_it_left_is_sent() {
+                let mut world = world_with_items_left();
+                assert!(waiting(&world.events()));
+                world.wait(TEN_MINUTES);
+                let left = named(&world.decisions()[0], "left");
+                world.set_feedback(
+                    comments()
+                        .into_iter()
+                        .filter(|item| left.last() == Some(&item.id))
+                        .collect(),
+                );
+                assert!(matches!(world.go(), FeedbackStep::Decided { round: 2, .. }));
+                assert_eq!(world.decisions().pop().unwrap().get("left"), None);
+                let second = WorkspaceId(uuid::Uuid::from_u128(0xf2));
+                world.rig.worker.on_create(Ok(second));
+                assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+                world.rig.view = round_view_in(second, "fac/8-1-f2");
+                world.rig.worker.on_start_session(Ok(round_session()));
+                assert_eq!(
+                    world.go(),
+                    FeedbackStep::Started {
+                        round: 2,
+                        session: round_session()
+                    }
+                );
+                back_to_pr_open(&mut world);
+                assert!(!waiting(&world.events()));
+            }
+
+            #[test]
+            fn keeps_the_pull_request_waiting_through_a_failed_read_until_one_finds_nothing() {
+                let world = world_with_items_left();
+                world.set_feedback(Vec::new());
+                world.wait(TEN_MINUTES);
+                world.rig.fake.fail(Op::PrFeedback, 1);
+                assert!(world.try_go().is_err());
+                assert!(waiting(&world.events()));
+                world.wait(TEN_MINUTES);
+                assert_eq!(world.go(), FeedbackStep::None);
+                assert!(!waiting(&world.events()));
+            }
+
+            #[test]
+            fn keeps_the_pull_request_of_the_run_that_resumes_it_waiting() {
+                let world = World::reviewed();
+                assert!(!waiting(&world.events()));
+                world.rig.write(
+                    &world.run,
+                    Event::FeedbackLeft {
+                        items: vec!["pr-comment:2".into()],
+                        since_ms: 1,
+                    },
+                );
+                assert!(waiting(&world.events()));
             }
 
             #[test]
