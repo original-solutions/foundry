@@ -184,7 +184,7 @@ These wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once
 Under the merge queue, a project whose repo is on GitHub has an **In effect** block, above the project's **Factory config** editor. It shows what the project's next run will use:
 
 - **Factory**. The model and effort a build starts with, such as `opus · high`, each marked `fleet` or `project` for where it comes from. While builds are set to Codex, it shows the fleet's Codex model and effort.
-- **Director**. `fable` at the same effort, which its rulings on the project's findings start with.
+- **Director**. `fable` at the project's own **Effort**, or the fleet's when it has none, which its rulings on the project's findings start with. It never takes the Codex effort.
 - Each of the `limits` in the repo's `.dw/config.yml` on its default branch, in the order the factory reads them, with its value. A limit the file leaves out shows its default value, marked `default`.
 - **Config**. `Loads` when the file loads, or `This config does not load:` and each error.
 - A note for each merge setting in the file that the factory will not act on, such as `factory.autonomy: merge needs factory.review: council; the factory will not merge.`

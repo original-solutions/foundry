@@ -9413,6 +9413,44 @@ pub(crate) mod tests {
         }
     }
 
+    mod project_defaults_stamps {
+        use super::*;
+
+        #[test]
+        fn the_stamps_of_the_defaults_and_of_a_projects_own_settings_cross_the_wire() {
+            let mut settings = settings();
+            let (project, by) = (settings.projects[0].id, settings.machines[0].id);
+            settings.defaults_stamp = Stamp { seq: 50, by };
+            settings.defaults_origin = Stamp { seq: 49, by };
+            settings.own_stamps.insert(project, Stamp { seq: 48, by });
+            let json = serde_json::to_value(&settings).unwrap();
+            let at = |seq: u64| serde_json::to_value(Stamp { seq, by }).unwrap();
+            assert_eq!(json["defaults_stamp"], at(50));
+            assert_eq!(json["defaults_origin"], at(49));
+            assert_eq!(
+                json["own_stamps"],
+                serde_json::json!({ project.to_string(): at(48) })
+            );
+            assert_eq!(
+                serde_json::from_value::<SharedSettings>(json).unwrap(),
+                settings
+            );
+        }
+
+        #[test]
+        fn settings_without_them_read_as_none_and_write_no_key() {
+            let settings = settings();
+            let json = serde_json::to_value(&settings).unwrap();
+            for key in ["defaults_stamp", "defaults_origin", "own_stamps"] {
+                assert!(json.get(key).is_none(), "{key}: {json}");
+            }
+            assert_eq!(
+                serde_json::from_value::<SharedSettings>(json).unwrap(),
+                settings
+            );
+        }
+    }
+
     mod set_machine_protocol {
         use super::*;
         use crate::messages::{HOST_SESSIONS_SINCE, PROTOCOL, PeerMessage, RELAY_TURNS_SINCE};

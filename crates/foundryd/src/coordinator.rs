@@ -12160,6 +12160,29 @@ mod tests {
         }
 
         #[test]
+        fn renaming_a_project_with_no_factory_settings_gives_it_none() {
+            let gh = on_github(7, "p");
+            let held = held_with(&[], defaults("bot", true, Priority::High));
+            let held = SharedSettings {
+                projects: vec![gh.clone()],
+                ..held
+            };
+            let renamed = Project {
+                name: "q".into(),
+                ..gh.clone()
+            };
+            let next = numbered(
+                &held,
+                &Edit::SetProject {
+                    project: renamed.clone(),
+                },
+                id(A),
+            );
+            assert_eq!(next.projects, vec![renamed]);
+            assert!(!next.project_factory.contains_key(&gh.id));
+        }
+
+        #[test]
         fn a_new_project_under_a_blank_default_login_starts_off_and_does_not_follow_factory() {
             let held = numbered(
                 &base(),
