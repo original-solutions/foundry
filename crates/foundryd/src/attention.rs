@@ -85,7 +85,7 @@ use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId
 use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Origin, Session, Terminal};
 use foundry_proto::settings::{
-    AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, OnLimit, Project,
+    AwaySettings, CouncilSettings, Day, DirectorSettings, Edit, LensSeat, OnLimit, Project,
     SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
@@ -1209,10 +1209,11 @@ fn away_line(away: &AwaySettings) -> String {
 }
 
 fn council_line(council: &CouncilSettings) -> String {
-    CouncilLens::ALL
+    council
+        .seats()
         .iter()
-        .map(|lens| {
-            let seat = council.seat(*lens);
+        .zip(council.labels())
+        .map(|(LensSeat { seat, .. }, label)| {
             let claude = format!(
                 "{} at {}",
                 seat.model.as_deref().unwrap_or("Factory's model"),
@@ -1231,7 +1232,7 @@ fn council_line(council: &CouncilSettings) -> String {
                 }
                 None => claude,
             };
-            format!("{}: {runs}", lens.as_str().replace('_', " "))
+            format!("{}: {runs}", label.replace('_', " "))
         })
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
@@ -4096,6 +4097,38 @@ mod tests {
         }
     }
 
+    mod council_list {
+        use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
+
+        #[test]
+        fn seats_that_share_a_lens_are_numbered() {
+            let of = |lenses: &[CouncilLens]| {
+                super::super::council_line(&CouncilSettings::of(
+                    lenses
+                        .iter()
+                        .map(|lens| LensSeat {
+                            lens: *lens,
+                            seat: CouncilSeat {
+                                model: Some("opus".into()),
+                                effort: Some("high".into()),
+                                ..CouncilSeat::default()
+                            },
+                        })
+                        .collect(),
+                ))
+            };
+            assert_eq!(
+                of(&[
+                    CouncilLens::ShippingRisk,
+                    CouncilLens::Intent,
+                    CouncilLens::ShippingRisk
+                ]),
+                "shipping risk 1: opus at high \u{b7} intent: opus at high \u{b7} \
+                 shipping risk 2: opus at high"
+            );
+        }
+    }
+
     mod council {
         use super::*;
         use foundry_proto::settings::CouncilSeat;
@@ -4113,16 +4146,36 @@ mod tests {
             world.settings.overwritten.insert(
                 SettingKey::Council,
                 Overwritten {
-                    kept: Some(SettingValue::Council(CouncilSettings {
-                        correctness: seat(Some("opus"), Some("high")),
-                        shipping_risk: seat(None, None),
-                        intent: seat(None, Some("low")),
-                    })),
-                    lost: Some(SettingValue::Council(CouncilSettings {
-                        correctness: seat(None, None),
-                        shipping_risk: seat(Some("sonnet"), None),
-                        intent: seat(None, None),
-                    })),
+                    kept: Some(SettingValue::Council(
+                        CouncilSettings::default()
+                            .with(
+                                foundry_proto::settings::CouncilLens::Correctness,
+                                seat(Some("opus"), Some("high")),
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::ShippingRisk,
+                                seat(None, None),
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::Intent,
+                                seat(None, Some("low")),
+                            ),
+                    )),
+                    lost: Some(SettingValue::Council(
+                        CouncilSettings::default()
+                            .with(
+                                foundry_proto::settings::CouncilLens::Correctness,
+                                seat(None, None),
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::ShippingRisk,
+                                seat(Some("sonnet"), None),
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::Intent,
+                                seat(None, None),
+                            ),
+                    )),
                     lost_stamp: Stamp { seq: 2, by },
                 },
             );
@@ -4172,11 +4225,18 @@ mod tests {
                     effort: Some("max".to_owned()),
                 };
                 assert_eq!(
-                    council_line(&CouncilSettings {
-                        correctness: on(Provider::Grok, "grok-4.5", Some("high")),
-                        shipping_risk: on(Provider::Antigravity, "gemini-3.6-pro", None),
-                        intent: codex,
-                    }),
+                    council_line(
+                        &CouncilSettings::default()
+                            .with(
+                                foundry_proto::settings::CouncilLens::Correctness,
+                                on(Provider::Grok, "grok-4.5", Some("high"))
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::ShippingRisk,
+                                on(Provider::Antigravity, "gemini-3.6-pro", None)
+                            )
+                            .with(foundry_proto::settings::CouncilLens::Intent, codex)
+                    ),
                     "correctness: Grok grok-4.5 at high (Claude: opus at max) \u{b7} shipping \
                      risk: Antigravity gemini-3.6-pro (Claude: opus at max) \u{b7} intent: Codex \
                      gpt-5.6-codex at xhigh (Claude: opus at max)"
@@ -4192,11 +4252,21 @@ mod tests {
                     ..on(Provider::Grok, "grok-4.5", Some("high"))
                 };
                 assert_eq!(
-                    council_line(&CouncilSettings {
-                        correctness: holding(Some("opus"), None),
-                        shipping_risk: holding(None, Some("max")),
-                        intent: holding(None, None),
-                    }),
+                    council_line(
+                        &CouncilSettings::default()
+                            .with(
+                                foundry_proto::settings::CouncilLens::Correctness,
+                                holding(Some("opus"), None)
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::ShippingRisk,
+                                holding(None, Some("max"))
+                            )
+                            .with(
+                                foundry_proto::settings::CouncilLens::Intent,
+                                holding(None, None)
+                            )
+                    ),
                     "correctness: Grok grok-4.5 at high (Claude: opus at Factory's effort) \u{b7} \
                      shipping risk: Grok grok-4.5 at high (Claude: Factory's model at max) \u{b7} \
                      intent: Grok grok-4.5 at high"
@@ -4206,13 +4276,13 @@ mod tests {
             #[test]
             fn two_values_that_differ_only_in_a_stored_claude_model_read_differently() {
                 let line = |model: &str| {
-                    council_line(&CouncilSettings {
-                        intent: CouncilSeat {
+                    council_line(&CouncilSettings::default().with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        CouncilSeat {
                             model: Some(model.to_owned()),
                             ..on(Provider::Grok, "grok-4.5", Some("high"))
                         },
-                        ..CouncilSettings::default()
-                    })
+                    ))
                 };
                 assert_ne!(line("opus"), line("sonnet"));
             }
@@ -4220,10 +4290,10 @@ mod tests {
             #[test]
             fn two_values_that_differ_only_in_a_seats_agent_read_differently() {
                 let line = |provider| {
-                    council_line(&CouncilSettings {
-                        intent: on(provider, "shared-model", Some("high")),
-                        ..CouncilSettings::default()
-                    })
+                    council_line(&CouncilSettings::default().with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        on(provider, "shared-model", Some("high")),
+                    ))
                 };
                 assert_ne!(line(Provider::Grok), line(Provider::Antigravity));
             }

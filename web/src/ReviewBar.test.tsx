@@ -44,11 +44,11 @@ describe("ReviewBar", () => {
     const onSave = vi.fn(async () => [{ key: "max_runs", message: "Too many" }, { message: "The daemon said no" }]);
     await bar({ onSave });
     fireEvent.click(await screen.findByRole("button", { name: "Save 2 changes" }));
-    const row = await screen.findByRole("listitem", { name: "Runs at once" });
+    const note = await screen.findByText("The daemon said no");
+    const row = screen.getByRole("listitem", { name: "Runs at once" });
     expect(row.textContent).toContain("Too many");
     const other = screen.getByRole("listitem", { name: "Pause claims" });
     expect(other.textContent).not.toContain("Too many");
-    const note = screen.getByText("The daemon said no");
     expect(note.closest("[data-beside]")?.getAttribute("data-beside")).toBe("save");
     expect(onSave).toHaveBeenCalledTimes(1);
   });

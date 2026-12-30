@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 
 use foundry_proto::factory::{QueuePlace, QueueRecord};
 
-use super::{Checks, Driver, MINUTE_MS, Place, Snapshot, Step, candidate, members, refused, rules};
+use super::{Driver, Snapshot, Step, candidate, members, refused, rules};
 use crate::factory::queue::members::Member;
 use crate::factory::queue::orders::{self, Heads, Told, Waited};
-use crate::factory::queue::rules::{Named, Pull};
+use crate::factory::queue::rules::{MINUTE_MS, Named, Pull};
 use crate::factory::release_manager;
 use crate::factory::runs::RunError;
 use crate::factory::runs::release_managing::{Answer, Asker, Asking};
@@ -14,11 +14,7 @@ use crate::factory::worker::LeaseLost;
 const ENOUGH_TO_ORDER: usize = 2;
 
 pub trait Manager {
-    fn ask(
-        &self,
-        waiting: Vec<release_manager::Candidate>,
-        testing: Vec<release_manager::Candidate>,
-    ) -> Result<Asking, LeaseLost>;
+    fn ask(&self, waiting: Vec<release_manager::Candidate>) -> Result<Asking, LeaseLost>;
 
     fn follow(&self) -> Result<Answer, LeaseLost>;
 
@@ -26,12 +22,8 @@ pub trait Manager {
 }
 
 impl Manager for Asker<'_> {
-    fn ask(
-        &self,
-        waiting: Vec<release_manager::Candidate>,
-        testing: Vec<release_manager::Candidate>,
-    ) -> Result<Asking, LeaseLost> {
-        Asker::ask(self, waiting, testing)
+    fn ask(&self, waiting: Vec<release_manager::Candidate>) -> Result<Asking, LeaseLost> {
+        Asker::ask(self, waiting)
     }
 
     fn follow(&self) -> Result<Answer, LeaseLost> {
@@ -85,7 +77,7 @@ impl Driver<'_, '_> {
         members: &mut [Member],
         record: &mut Option<QueueRecord>,
     ) -> Result<(), RunError> {
-        self.remember_the_order(members, record.as_ref());
+        self.remember_the_order(record.as_ref());
         let given = self.ctx.reads().queue.orders.given.clone();
         let joined: BTreeSet<_> = members
             .iter()
@@ -111,13 +103,11 @@ impl Driver<'_, '_> {
         Ok(())
     }
 
-    fn remember_the_order(&self, members: &[Member], record: Option<&QueueRecord>) {
+    fn remember_the_order(&self, record: Option<&QueueRecord>) {
         if self.ctx.reads().queue.orders.told.is_some() {
             return;
         }
-        let pulls = members::pulls(self.ctx, members, record, &Checks::new());
-        let others = heads(members, &pulls, false);
-        self.ctx.reads().queue.orders.told = Some(told_by(record, others));
+        self.ctx.reads().queue.orders.told = Some(told_by(record));
     }
 
     fn keep_places(&self, keep: impl Fn(&QueuePlace) -> bool) -> Result<Vec<QueuePlace>, RunError> {
@@ -133,13 +123,7 @@ impl Driver<'_, '_> {
         order: &[QueuePlace],
         record: Option<&QueueRecord>,
     ) -> Result<(), RunError> {
-        let pulls: Vec<Pull> = members::pulls(self.ctx, members, record, &Checks::new())
-            .into_iter()
-            .map(|pull| Pull {
-                place: Place::Waiting,
-                ..pull
-            })
-            .collect();
+        let pulls = members::pulls(members, record);
         let named = members::named(members, order);
         let line = |order: Option<Vec<Named>>| {
             rules::line(&Snapshot {
@@ -150,7 +134,6 @@ impl Driver<'_, '_> {
                     .cloned()
                     .collect(),
                 order,
-                ..Snapshot::default()
             })
         };
         let (gave, rule) = (line(Some(named.clone())), line(None));
@@ -179,23 +162,23 @@ impl Driver<'_, '_> {
         members: &[Member],
         record: Option<&QueueRecord>,
     ) -> Result<(), RunError> {
-        let mut pulls = members::pulls(self.ctx, members, record, &Checks::new());
+        let mut pulls = members::pulls(members, record);
         let line = rules::line(&Snapshot {
             now_ms: self.ctx.ledger.now_ms(),
             pulls: pulls.clone(),
             order: record.map(|record| members::named(members, &record.order)),
-            ..Snapshot::default()
         });
         pulls.sort_by_key(|pull| line.iter().position(|number| *number == pull.number));
         let of = |pull: &Pull| members.iter().find(|member| member.pull == pull.number);
-        let (waiting, others) = (heads(members, &pulls, true), heads(members, &pulls, false));
+        let waiting = heads(members, &pulls);
         {
             let mut reads = self.ctx.reads();
             let kept = &mut reads.queue.orders;
-            let told = kept
-                .told
-                .get_or_insert_with(|| told_by(record, others.clone()));
-            told.note(waiting.clone(), others.clone());
+            let told = kept.told.get_or_insert_with(|| told_by(record));
+            for member in members.iter().filter(|member| member.past.merged.is_some()) {
+                told.merged(&member.run);
+            }
+            told.note(waiting.clone());
             let changed = told.changed;
             kept.changes.retain(|(number, head), _| {
                 pulls
@@ -210,23 +193,18 @@ impl Driver<'_, '_> {
                 return Ok(());
             }
         }
-        let mut behind = Vec::new();
-        let mut testing = Vec::new();
+        let mut told = Vec::new();
         let mut asked = Vec::new();
         for pull in &pulls {
             let Some(member) = of(pull) else { continue };
-            if waits_behind(pull) {
-                behind.push(self.told_of(member, pull)?);
-                asked.push(Waited {
-                    pull: pull.number,
-                    run: member.run.clone(),
-                    head: pull.head.clone(),
-                });
-            } else if matches!(pull.place, Place::Window { .. }) {
-                testing.push(self.told_of(member, pull)?);
-            }
+            told.push(self.told_of(member, pull)?);
+            asked.push(Waited {
+                pull: pull.number,
+                run: member.run.clone(),
+                head: pull.head.clone(),
+            });
         }
-        let asking = self.manager.ask(behind, testing)?;
+        let asking = self.manager.ask(told)?;
         let refused = match &asking {
             Asking::NoSlot => Some("no slot is free".to_owned()),
             Asking::NoMachine(why) => Some(self.ctx.hide(why)),
@@ -235,7 +213,7 @@ impl Driver<'_, '_> {
         let mut reads = self.ctx.reads();
         let kept = &mut reads.queue.orders;
         match asking {
-            Asking::Started => kept.started(asked, Told::of(waiting, others)),
+            Asking::Started => kept.started(asked, Told::of(waiting)),
             Asking::Later => kept.failed(waiting, self.ctx.ledger.now_ms()),
             Asking::Already | Asking::NoSlot | Asking::NoMachine(_) => {}
         }
@@ -280,10 +258,9 @@ impl Driver<'_, '_> {
     }
 }
 
-fn heads(members: &[Member], pulls: &[Pull], waits: bool) -> Heads {
+fn heads(members: &[Member], pulls: &[Pull]) -> Heads {
     pulls
         .iter()
-        .filter(|pull| waits_behind(pull) == waits)
         .filter_map(|pull| {
             let member = members.iter().find(|member| member.pull == pull.number)?;
             Some((member.run.clone(), pull.head.clone()))
@@ -291,20 +268,13 @@ fn heads(members: &[Member], pulls: &[Pull], waits: bool) -> Heads {
         .collect()
 }
 
-fn told_by(record: Option<&QueueRecord>, others: Heads) -> Told {
+fn told_by(record: Option<&QueueRecord>) -> Told {
     let order = record.map(|record| record.order.as_slice());
-    match order.unwrap_or_default() {
-        [] => Told::default(),
-        order => Told::of(
-            order
-                .iter()
-                .map(|place| (place.run.clone(), place.head.clone()))
-                .collect(),
-            others,
-        ),
-    }
-}
-
-fn waits_behind(pull: &Pull) -> bool {
-    matches!(pull.place, Place::Waiting | Place::Out(_))
+    Told::of(
+        order
+            .unwrap_or_default()
+            .iter()
+            .map(|place| (place.run.clone(), place.head.clone()))
+            .collect(),
+    )
 }

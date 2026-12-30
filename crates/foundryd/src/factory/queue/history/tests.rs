@@ -4,7 +4,7 @@ use foundry_proto::factory::RunId;
 
 use super::*;
 use crate::factory::ledger::events::names;
-use crate::factory::ledger::steps::{QueueResult, QueueSentBack};
+use crate::factory::ledger::steps::{QueueFailure, QueueSentBack};
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEXT: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -71,18 +71,19 @@ fn built(k: u32) -> Step {
     }
 }
 
-fn content(k: u32) -> Content {
-    Content {
-        commit: made(k),
-        tree: TREE.into(),
+fn held(k: u32, kind: QueueHeldKind) -> Step {
+    Step::QueueHeld {
+        head: HEAD.into(),
+        k,
+        kind,
+        words: "Its words.".into(),
     }
 }
 
 #[test]
-fn a_pull_request_that_joined_waits_and_has_no_candidate() {
+fn a_pull_request_that_joined_has_made_nothing() {
     let History { past, now } = told(&[joined(HEAD)]);
     assert_eq!(now.joined, Some((HEAD.into(), QueueJoinedBy::Itself)));
-    assert_eq!((now.place, now.candidate), (Place::Waiting, None));
     let once = Past {
         joins: 1,
         ..Past::default()
@@ -91,144 +92,29 @@ fn a_pull_request_that_joined_waits_and_has_no_candidate() {
 }
 
 #[test]
-fn a_candidate_with_no_built_step_is_still_being_built() {
-    let History { past, now } = told(&[joined(HEAD), window(3), building(3)]);
-    assert_eq!(now.place, Place::Window { entered: 4 });
-    let candidate = now.candidate.unwrap();
-    assert_eq!((candidate.build, candidate.result), (3, Built::Building));
-    assert_eq!((candidate.on.as_str(), candidate.misses), (TIP, 1));
-    assert_eq!(
-        candidate.failed,
-        Some(Failure {
-            tree: TREE.into(),
-            checks: vec!["lint".into()]
-        })
-    );
-    assert_eq!((past.built, now.built_at), (3, None));
-    assert_eq!(past.left_over().collect::<Vec<_>>(), [(3, HEAD)]);
-}
-
-#[test]
-fn a_built_step_gives_its_own_candidate_the_commit_and_when() {
-    let History { past, now } = told(&[joined(HEAD), window(3), building(3), built(3)]);
-    assert_eq!(now.candidate.unwrap().result, Built::Made(content(3)));
-    assert_eq!(
-        now.built_at,
-        Some(Written {
-            generation: 3,
-            ms: 1003
-        })
-    );
-    assert_eq!(
-        past.made,
-        [Made {
-            k: 3,
-            head: HEAD.into(),
-            content: content(3),
-            on: TIP.into()
-        }]
-    );
-    let late = told(&[joined(HEAD), window(4), building(4), built(3)]);
-    assert_eq!(late.now.candidate.unwrap().result, Built::Building);
-}
-
-#[test]
-fn a_build_that_made_nothing_says_why() {
-    let said = [
-        (QueueUnbuilt::Conflict, Built::Conflict),
-        (QueueUnbuilt::Nothing, Built::Nothing),
-        (
-            QueueUnbuilt::Refused {
-                words: "no writes".into(),
-            },
-            Built::Refused("no writes".into()),
-        ),
-    ];
-    for (why, result) in said {
-        let steps = [
-            joined(HEAD),
-            window(1),
-            building(1),
-            Step::QueueUnbuilt {
-                head: HEAD.into(),
-                k: 1,
-                why,
-            },
-        ];
-        assert_eq!(told(&steps).now.candidate.unwrap().result, result);
-    }
-}
-
-#[test]
-fn one_that_steps_out_keeps_its_candidate() {
-    let said = [
-        (
-            QueueSteppedOut::Failed {
-                checks: vec!["lint".into()],
-            },
-            StepOut::Failed {
-                checks: vec!["lint".into()],
-            },
-        ),
-        (
-            QueueSteppedOut::Beside { pull: 7 },
-            StepOut::Beside { pull: 7 },
-        ),
-        (
-            QueueSteppedOut::TipRed {
-                checks: vec!["test".into()],
-            },
-            StepOut::TipRed {
-                checks: vec!["test".into()],
-            },
-        ),
-    ];
-    for (why, out) in said {
-        let steps = [
-            joined(HEAD),
-            window(1),
-            building(1),
-            built(1),
-            Step::QueueSteppedOut {
-                head: HEAD.into(),
-                k: 1,
-                why,
-            },
-        ];
-        let now = told(&steps).now;
-        assert_eq!(now.place, Place::Out(out));
-        assert_eq!(now.candidate.unwrap().result, Built::Made(content(1)));
-        assert!(now.joined.is_some());
-    }
-}
-
-#[test]
-fn one_github_does_not_answer_for_is_out_since_its_step_until_it_enters_again() {
-    let unanswered = Step::QueueSteppedOut {
+fn a_branch_an_older_build_named_is_left_over_until_it_is_cleared() {
+    let cleared = Step::QueueCleared {
         head: HEAD.into(),
         k: 1,
-        why: QueueSteppedOut::Unanswered,
     };
-    let steps = [joined(HEAD), window(1), building(1), unanswered, window(2)];
-    let now = told(&steps[..4]).now;
-    let out = StepOut::Unanswered { out_ms: 0 };
-    assert_eq!(now.place, Place::Out(out));
-    let at = Written {
-        generation: 3,
-        ms: 1003,
-    };
-    assert_eq!(now.out_at, Some(at));
-    assert_eq!(told(&steps).now.out_at, None);
-    let left = Step::QueueLeft {
-        head: HEAD.into(),
-        why: "lint has not finished".into(),
-    };
-    let gone = [&steps[..4], &[left]].concat();
-    assert_eq!(told(&gone).now.out_at, None);
+    let steps = [
+        joined(HEAD),
+        window(1),
+        building(1),
+        built(1),
+        window(2),
+        building(2),
+        cleared,
+    ];
+    let past = told(&steps[..6]).past;
+    assert_eq!(past.left_over().collect::<Vec<_>>(), [(1, HEAD), (2, HEAD)]);
+    let past = told(&steps).past;
+    assert_eq!(past.left_over().collect::<Vec<_>>(), [(2, HEAD)]);
+    assert_eq!(past.next(), 3);
 }
 
 #[test]
-fn one_that_left_or_was_sent_back_is_in_no_place() {
+fn one_that_left_or_was_sent_back_is_not_joined() {
     let left = Step::QueueLeft {
         head: HEAD.into(),
         why: "lint has not finished".into(),
@@ -237,101 +123,43 @@ fn one_that_left_or_was_sent_back_is_in_no_place() {
         head: HEAD.into(),
         why: QueueSentBack::Conflict,
     };
-    for (gone, sent_back) in [(left, 0), (sent, 1)] {
-        let History { past, now } = told(&[joined(HEAD), window(1), building(1), built(1), gone]);
-        assert_eq!((now.joined, now.place), (None, Place::Waiting));
-        assert_eq!((now.candidate, now.built_at), (None, None));
-        assert_eq!(
-            (past.sent_back, past.built, past.made.len()),
-            (sent_back, 1, 1)
-        );
+    for gone in [left, sent] {
+        let History { past, now } = told(&[joined(HEAD), gone]);
+        assert_eq!(now.joined, None);
+        assert_eq!((past.joins, past.put_aside), (1, None));
     }
 }
 
 #[test]
 fn one_put_aside_has_a_key_until_it_joins_again() {
-    let held = Step::QueueHeld {
-        head: HEAD.into(),
-        k: 2,
-        kind: QueueHeldKind::NothingToMerge,
-        words: "It adds nothing.".into(),
-    };
-    let History { past, now } = told(&[joined(HEAD), window(2), building(2), held.clone()]);
-    assert_eq!((now.joined, now.candidate), (None, None));
-    let aside = past.put_aside.unwrap();
-    assert_eq!(aside.key(), "nothing-to-merge:2");
-    assert_eq!(
-        (aside.head.as_str(), aside.words.as_str()),
-        (HEAD, "It adds nothing.")
-    );
-    let again = told(&[joined(HEAD), window(2), building(2), held, joined(NEXT)]);
+    let refused = held(2, QueueHeldKind::MergeRefused);
+    let History { past, now } = told(&[joined(HEAD), refused.clone()]);
+    assert_eq!(now.joined, None);
+    let aside = past.standing(HEAD).unwrap();
+    assert_eq!(aside.key(), "merge-refused:2");
+    assert_eq!(aside.words, "Its words.");
+    assert_eq!(past.standing(NEXT), None);
+    let again = told(&[joined(HEAD), refused, joined(NEXT)]);
     assert_eq!(again.past.put_aside, None);
     assert_eq!(again.now.joined, Some((NEXT.into(), QueueJoinedBy::Itself)));
 }
 
 #[test]
-fn one_sent_back_twice_stays_held_in_the_next_run_even_after_it_joins() {
-    let held = Step::QueueHeld {
-        head: HEAD.into(),
-        k: 2,
-        kind: QueueHeldKind::SentBackTwice,
-        words: "It was sent back twice.".into(),
-    };
-    let first = told(&[joined(HEAD), held.clone()]).past;
-    let with = |second: &[Step]| {
-        let mut all = first.clone();
-        all.add(&told(second).past);
-        let keys: Vec<String> = all.standing(NEXT).map(PutAside::key).collect();
-        keys
-    };
-    assert_eq!(with(&[]), ["sent-back-twice:2"]);
-    assert_eq!(with(&[joined(NEXT)]), ["sent-back-twice:2"]);
-    let later = Step::QueueHeld {
-        head: NEXT.into(),
-        k: 5,
-        kind: QueueHeldKind::SentBackTwice,
-        words: "It was sent back twice.".into(),
-    };
-    assert_eq!(with(&[joined(NEXT), later]), ["sent-back-twice:5"]);
-    let nothing = Step::QueueHeld {
-        head: NEXT.into(),
-        k: 6,
-        kind: QueueHeldKind::NothingToMerge,
-        words: "It adds nothing.".into(),
-    };
-    assert_eq!(
-        with(&[joined(NEXT), nothing.clone()]),
-        ["sent-back-twice:2", "nothing-to-merge:6"]
-    );
-    assert_eq!(
-        with(&[joined(NEXT), nothing, joined(NEXT)]),
-        ["sent-back-twice:2"]
-    );
-}
-
-#[test]
-fn a_cleared_candidate_is_not_left_over_and_a_result_is_known() {
-    let steps = [
-        joined(HEAD),
-        window(1),
-        building(1),
-        built(1),
-        Step::QueueResult {
-            head: HEAD.into(),
-            k: 1,
-            result: QueueResult::Passed,
-        },
-        window(2),
-        building(2),
-        Step::QueueCleared {
-            head: HEAD.into(),
-            k: 1,
-        },
+fn only_a_refused_merge_and_a_lost_answer_still_hold_one() {
+    let kinds = [
+        (QueueHeldKind::MergeRefused, true),
+        (QueueHeldKind::AnswerLost, true),
+        (QueueHeldKind::SentBackTwice, false),
+        (QueueHeldKind::NothingToMerge, false),
+        (QueueHeldKind::BuildRefused, false),
+        (QueueHeldKind::NoLanding, false),
+        (QueueHeldKind::OtherTree, false),
     ];
-    let History { past, now } = told(&steps);
-    assert_eq!(past.left_over().collect::<Vec<_>>(), [(2, HEAD)]);
-    assert_eq!(now.answered, BTreeSet::from([1]));
-    assert_eq!(past.passed, BTreeSet::from([1]));
+    for (kind, stands) in kinds {
+        let past = told(&[joined(HEAD), held(3, kind)]).past;
+        assert_eq!(past.standing(HEAD).is_some(), stands, "{kind:?}");
+        assert_eq!(past.next(), 4, "{kind:?}");
+    }
 }
 
 #[test]
@@ -399,11 +227,6 @@ fn the_past_of_two_runs_adds_up() {
         window(2),
         building(2),
         built(2),
-        Step::QueueResult {
-            head: HEAD.into(),
-            k: 2,
-            result: QueueResult::Passed,
-        },
         sent,
         Step::MergeRecorded {
             head: HEAD.into(),
@@ -412,8 +235,7 @@ fn the_past_of_two_runs_adds_up() {
     ])
     .past;
     first.add(&second);
-    assert_eq!((first.built, first.sent_back, first.made.len()), (4, 2, 2));
-    assert_eq!(first.passed, BTreeSet::from([2]));
+    assert_eq!((first.next(), first.joins), (5, 2));
     assert_eq!(
         first.merged.as_ref().map(|(_, sha)| sha.as_str()),
         Some(TIP)
@@ -442,14 +264,14 @@ fn a_lost_send_outlives_leaving_and_an_answered_one_does_not() {
         left,
     ];
     let gone = told(&steps);
-    let aside = gone.past.standing(HEAD).next().unwrap();
-    assert_eq!(aside.key(), "answer-lost:4");
+    let aside = gone.past.standing(HEAD).unwrap();
+    assert_eq!(aside.key(), "answer-lost:5");
     assert_eq!(aside.words, "GitHub did not say whether it merged.");
-    assert_eq!(gone.past.standing(NEXT).count(), 0);
+    assert_eq!(gone.past.standing(NEXT), None);
     let mut again = steps.to_vec();
     again.push(joined(HEAD));
-    assert_eq!(told(&again).past.standing(HEAD).count(), 0);
+    assert_eq!(told(&again).past.standing(HEAD), None);
     let mut unsent = steps.to_vec();
     unsent.drain(4..6);
-    assert_eq!(told(&unsent).past.standing(HEAD).count(), 0);
+    assert_eq!(told(&unsent).past.standing(HEAD), None);
 }

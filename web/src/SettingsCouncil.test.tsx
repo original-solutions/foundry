@@ -32,6 +32,7 @@ afterEach(() => {
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "medium" };
 const overview: FactoryOverview = { settings: factory, projects: [] };
+const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
 const loaded: Reply = () => json(200, overview);
 const loading: Reply = () => new Promise<Response>(() => {});
 
@@ -67,7 +68,7 @@ describe("council", () => {
   describe("the page", () => {
     it("has the heading, the intro and one section per lens in order, each with a Model and an Effort row, and no bar before an edit", async () => {
       await show(undefined);
-      expect(screen.getByText("Three read-only sessions review each pull request on their own, one per lens, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.")).toBeDefined();
+      expect(screen.getByText("Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.")).toBeDefined();
       expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([...LENSES]);
       expect(within(seat("Correctness")).getByText("Does the change work, and is it tested?")).toBeDefined();
       expect(within(seat("Shipping risk")).getByText("What breaks if it is wrong, and how hard is it to undo?")).toBeDefined();
@@ -282,7 +283,6 @@ describe("council", () => {
 
   describe("council setting access", () => {
     const PEER = "machine-2";
-    const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
     const reason = `A council setting can be edited once the acting coordinator speaks protocol ${COUNCIL_SETTINGS_SINCE}`;
 
     async function behind(coordinator: number, council?: CouncilSettings) {
@@ -608,7 +608,7 @@ describe("a council seat on any open agent", () => {
 
   it("offers no agent and posts no agent while every switch is shut, whatever the fleet holds", async () => {
     const calls = await showSeats({ intent: { model: "opus", agent: grok } }, json(200, { settings: {} }));
-    for (const lens of LENSES) expect(labels(lens)).toEqual(["Model", "Effort"]);
+    for (const lens of LENSES) expect(labels(lens)).toEqual(["Lens", "Model", "Effort"]);
     expect(screen.getByText(NOTE)).toBeDefined();
     fireEvent.change(effort("Intent"), { target: { value: "low" } });
     await save();
@@ -627,7 +627,7 @@ describe("a council seat on any open agent", () => {
     for (const lens of LENSES) {
       expect(agents(lens)).toEqual(names);
       expect(field(lens, "Agent").value).toBe("claude");
-      expect(labels(lens)).toEqual(["Agent", "Model", "Effort"]);
+      expect(labels(lens)).toEqual(["Lens", "Agent", "Model", "Effort"]);
     }
   });
 
@@ -641,7 +641,7 @@ describe("a council seat on any open agent", () => {
       const answer: CouncilSettings = { correctness: { model: "opus", agent: grok }, shipping_risk: {}, intent: {} };
       const calls = await showSeats({ correctness: { model: "opus" } }, json(200, { settings: answer }));
       pick("Correctness", "Agent", "grok");
-      expect(labels("Correctness")).toEqual(["Agent", "Grok model", "Grok effort"]);
+      expect(labels("Correctness")).toEqual(["Lens", "Agent", "Grok model", "Grok effort"]);
       expect([...(field("Correctness", "Grok effort") as HTMLSelectElement).options].map((o) => o.textContent)).toEqual(["Choose an effort", ...EFFORTS]);
       pick("Correctness", "Grok model", " grok-4.5 ");
       pick("Correctness", "Grok effort", "high");
@@ -659,7 +659,7 @@ describe("a council seat on any open agent", () => {
       const answer: CouncilSettings = { correctness: {}, shipping_risk: { agent: antigravity }, intent: {} };
       const calls = await showSeats(undefined, json(200, { settings: answer }));
       pick("Shipping risk", "Agent", "antigravity");
-      expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
+      expect(labels("Shipping risk")).toEqual(["Lens", "Agent", "Antigravity model"]);
       pick("Shipping risk", "Antigravity model", antigravity.model);
       expect(edited()).toEqual(["Shipping risk agent", "Shipping risk Antigravity model"]);
       expect(change("Shipping risk agent")).toContain("Claude → Antigravity");
@@ -723,7 +723,7 @@ describe("a council seat on any open agent", () => {
     ] as const)("%s the effort an Antigravity seat was stored with when %s", async (_verb, _when, lens, label, value, sent) => {
       const held: CouncilSettings = { correctness: { agent: grok }, shipping_risk: { agent: { ...antigravity, effort: "medium" } }, intent: {} };
       const calls = await showSeats(held, json(200, { settings: { ...held, ...sent } }));
-      expect(labels("Shipping risk")).toEqual(["Agent", "Antigravity model"]);
+      expect(labels("Shipping risk")).toEqual(["Lens", "Agent", "Antigravity model"]);
       pick(lens, label, value);
       await save();
       expect(body(calls)).toEqual({ ...held, ...sent });
@@ -807,6 +807,232 @@ describe("a council seat on any open agent", () => {
       expect(screen.queryByText(NOTE)).toBeNull();
       pick("Intent", "Agent", "grok");
       expect(screen.getByText(NOTE)).toBeDefined();
+    });
+  });
+});
+
+describe("a council of any number of seats", () => {
+  const FIVE: CouncilSettings = {
+    seats: [
+      { lens: "correctness", model: "opus" },
+      { lens: "correctness", model: "fable", effort: "max" },
+      { lens: "shipping_risk" },
+      { lens: "intent", model: "sonnet" },
+      { lens: "intent", effort: "low" },
+    ],
+  };
+  const names = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+  const at = (name: string) => within(screen.getByRole("region", { name }));
+  const select = (name: string, label: string) => at(name).getByLabelText(label) as HTMLSelectElement;
+  const remove = (name: string) => fireEvent.click(at(name).getByRole("button", { name: `Remove seat ${name}` }));
+  const add = () => fireEvent.click(screen.getByRole("button", { name: "Add seat" }));
+  const edited = () => within(bar()!).getAllByRole("listitem").map((li) => li.textContent?.replace(/^ · /, ""));
+  const body = (calls: { method: string; body: unknown }[]) => posted(calls)[0]!.body;
+  const NOTE = "One vendor: these seats can share blind spots.";
+  const nobody = (lens: string) => screen.queryByText(`No seat checks ${lens}. The factory will not merge on its own.`);
+
+  it("lists every seat in order, numbers the ones that share a lens, and gives each its own rows", async () => {
+    Object.assign(open, { seats: true });
+    await show(FIVE, loading);
+    expect(names()).toEqual(["Correctness 1", "Correctness 2", "Shipping risk", "Intent 1", "Intent 2"]);
+    for (const name of names()) expect([...screen.getByRole("region", { name: name! }).querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Lens", "Agent", "Model", "Effort"]);
+    expect(at("Correctness 2").getByLabelText("Model").textContent).toBe("fable");
+    expect(select("Correctness 2", "Effort").value).toBe("max");
+    expect(select("Intent 2", "Effort").value).toBe("low");
+    expect([...select("Shipping risk", "Lens").options].map((o) => [o.value, o.textContent])).toEqual([
+      ["correctness", "Correctness"],
+      ["shipping_risk", "Shipping risk"],
+      ["intent", "Intent"],
+    ]);
+    expect(bar()).toBeNull();
+  });
+
+  it("names each Remove seat button by its seat, and shows the same two words on every one", async () => {
+    await show(FIVE, loading);
+    const buttons = screen.getAllByRole("button", { name: /^Remove seat/ });
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Remove seat Correctness 1", "Remove seat Correctness 2", "Remove seat Shipping risk", "Remove seat Intent 1", "Remove seat Intent 2"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(Array(5).fill("Remove seat"));
+  });
+
+  it("shows a seat whose lens this build does not know, and lets a person choose another", async () => {
+    const { calls } = await show({ seats: [{ lens: "unknown", model: "opus" }, { lens: "intent" }] }, loading, json(200, { settings: { seats: [{ lens: "correctness", model: "opus" }, { lens: "intent" }] } }));
+    expect(names()).toEqual(["Unknown lens", "Intent"]);
+    expect(screen.getByRole("region", { name: "Unknown lens" }).textContent).toContain("This build does not know this lens. Choose another before you save.");
+    expect(select("Unknown lens", "Lens").value).toBe("unknown");
+    expect([...select("Unknown lens", "Lens").options].map((o) => o.textContent)).toEqual(["Unknown lens", "Correctness", "Shipping risk", "Intent"]);
+    expect([...select("Intent", "Lens").options].map((o) => o.textContent)).toEqual(["Correctness", "Shipping risk", "Intent"]);
+    fireEvent.change(select("Unknown lens", "Lens"), { target: { value: "correctness" } });
+    expect(names()).toEqual(["Correctness", "Intent"]);
+    expect(edited()).toEqual(["Correctness lens Unknown lens → Correctness"]);
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", model: "opus" }, { lens: "intent" }] });
+  });
+
+  it("adds a seat on correctness with Factory's model and effort at the end, and posts the list", async () => {
+    const answer: CouncilSettings = { seats: [{ lens: "correctness", model: "opus" }, { lens: "shipping_risk" }, { lens: "intent" }, { lens: "correctness", effort: "high" }] };
+    const { calls } = await show({ correctness: { model: "opus" } }, loading, json(200, { settings: answer }));
+    add();
+    expect(names()).toEqual(["Correctness 1", "Shipping risk", "Intent", "Correctness 2"]);
+    expect(at("Correctness 2").getByLabelText("Model").textContent).toBe("Factory's");
+    expect(edited()).toEqual(["Correctness 2 seat not listed → added"]);
+    fireEvent.change(select("Correctness 2", "Effort"), { target: { value: "high" } });
+    expect(edited()).toEqual(["Correctness 2 seat not listed → added", "Correctness 2 effort Factory's → high"]);
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", model: "opus" }, { lens: "shipping_risk" }, { lens: "intent" }, { lens: "correctness", effort: "high" }] });
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(names()).toEqual(["Correctness 1", "Shipping risk", "Intent", "Correctness 2"]);
+    expect(select("Correctness 2", "Effort").value).toBe("high");
+  });
+
+  it("removes a seat from the middle, posts the rest in order, and shows them after with nothing left to save", async () => {
+    const rest: CouncilSettings = { seats: FIVE.seats!.filter((_, i) => i !== 1) };
+    const { calls } = await show(FIVE, loading, json(200, { settings: rest }));
+    fireEvent.change(select("Intent 2", "Effort"), { target: { value: "max" } });
+    fireEvent.change(select("Correctness 2", "Effort"), { target: { value: "low" } });
+    remove("Correctness 2");
+    expect(names()).toEqual(["Correctness", "Shipping risk", "Intent 1", "Intent 2"]);
+    expect(edited()).toEqual(["Correctness 2 seat listed → removed", "Intent 2 effort low → max"]);
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", model: "opus" }, { lens: "shipping_risk" }, { lens: "intent", model: "sonnet" }, { lens: "intent", effort: "max" }] });
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(names()).toEqual(["Correctness", "Shipping risk", "Intent 1", "Intent 2"]);
+    expect(at("Intent 1").getByLabelText("Model").textContent).toBe("sonnet");
+  });
+
+  it("brings a removed seat back, and drops an added one, with Discard", async () => {
+    await show(FIVE, loading);
+    remove("Shipping risk");
+    add();
+    expect(names()).toEqual(["Correctness 1", "Correctness 2", "Intent 1", "Intent 2", "Correctness 3"]);
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" }));
+    expect(names()).toEqual(["Correctness 1", "Correctness 2", "Shipping risk", "Intent 1", "Intent 2"]);
+    expect(bar()).toBeNull();
+  });
+
+  it("has nothing to save when a seat is added and removed before a save", async () => {
+    Object.assign(open, { seats: true });
+    await show(undefined, loading);
+    add();
+    fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
+    fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "claude" } });
+    expect(edited()).toEqual(["Correctness 2 seat not listed → added"]);
+    fireEvent.change(select("Correctness 2", "Effort"), { target: { value: "low" } });
+    remove("Correctness 2");
+    expect(names()).toEqual([...LENSES]);
+    expect(bar()).toBeNull();
+  });
+
+  it("removes down to one seat and no further", async () => {
+    const { calls } = await show(undefined, loading, json(200, { settings: { seats: [{ lens: "intent" }] } }));
+    remove("Correctness");
+    const gone = () => at("Intent").getByRole("button", { name: "Remove seat Intent" }) as HTMLButtonElement;
+    expect(gone().disabled).toBe(false);
+    remove("Shipping risk");
+    expect(names()).toEqual(["Intent"]);
+    expect(gone().disabled).toBe(true);
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "intent" }] });
+  });
+
+  it("changes a seat's lens through the bar, and says which lens no seat checks", async () => {
+    const { calls } = await show(undefined, loading, json(200, { settings: { seats: [{ lens: "correctness" }, { lens: "intent" }, { lens: "intent" }] } }));
+    for (const lens of ["correctness", "shipping risk", "intent"]) expect(nobody(lens)).toBeNull();
+    fireEvent.change(select("Shipping risk", "Lens"), { target: { value: "intent" } });
+    expect(names()).toEqual(["Correctness", "Intent 1", "Intent 2"]);
+    expect(edited()).toEqual(["Intent 1 lens Shipping risk → Intent"]);
+    expect(nobody("shipping risk")).not.toBeNull();
+    expect(nobody("correctness")).toBeNull();
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness" }, { lens: "intent" }, { lens: "intent" }] });
+  });
+
+  it("warns of one vendor from two seats up, and not for one seat alone or for mixed agents", async () => {
+    Object.assign(open, { seats: true });
+    await show({ seats: [{ lens: "correctness" }, { lens: "correctness" }] }, loading);
+    expect(screen.queryByText(NOTE)).not.toBeNull();
+    fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
+    expect(screen.queryByText(NOTE)).toBeNull();
+    remove("Correctness 2");
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("puts the daemon's refusal of the third seat sent on that seat, though an earlier one was removed", async () => {
+    const message = "effort is one of low, medium, high, xhigh or max";
+    await show(FIVE, loading, json(422, { error: message, field: "seats_2_effort" }));
+    remove("Correctness 1");
+    fireEvent.change(select("Intent 1", "Effort"), { target: { value: "low" } });
+    await save();
+    await waitFor(() => expect(row(select("Intent 1", "Effort")).textContent).toContain(message));
+    expect(row(select("Intent 2", "Effort")).textContent).not.toContain(message);
+    expect(names()).toEqual(["Correctness", "Shipping risk", "Intent 1", "Intent 2"]);
+  });
+
+  it("asks for each half-chosen seat's own value, and posts nothing", async () => {
+    Object.assign(open, { seats: true });
+    const { calls } = await show(FIVE, loading);
+    fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
+    await save();
+    expect(posted(calls)).toEqual([]);
+    expect(row(select("Correctness 2", "Codex model")).textContent).toContain("Choose a Codex model and an effort for this seat.");
+    expect(within(screen.getByRole("region", { name: "Correctness 1" })).queryByLabelText("Codex model")).toBeNull();
+  });
+
+  it("sends an agent the page does not offer back as it was stored", async () => {
+    const codex = { model: "gpt-5.6-sol", effort: "high" };
+    const agent = { provider: "grok", model: "grok-4.5", effort: "high" } as const;
+    const { calls } = await show({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "intent" }] }, loading, json(200, { settings: {} }));
+    fireEvent.change(select("Intent", "Effort"), { target: { value: "low" } });
+    await save();
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "intent", effort: "low" }] });
+  });
+
+  it("locks Add seat, Remove seat and Lens with the rest when the acting coordinator is too old", async () => {
+    fakeDaemon({ "GET /api/factory": loading });
+    const state = { ...emptyState, synced: true, settings: settings({ council: FIVE }), protocols: { "machine-2": COUNCIL_SETTINGS_SINCE - 1 }, protocol: COUNCIL_SETTINGS_SINCE };
+    await renderApp(<SettingsCouncil {...pageProps({ state, machines: [view("machine-1"), view("machine-2", true)], here: "machine-1" })} />);
+    await screen.findByRole("heading", { name: "Council" });
+    for (const button of [...screen.getAllByRole("button", { name: /^Remove seat / }), screen.getByRole("button", { name: "Add seat" })]) expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect((select("Intent 2", "Lens").closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+  });
+
+  describe("when the list changes elsewhere under an edit", () => {
+    const TWO: CouncilSettings = { seats: [{ lens: "shipping_risk" }, { lens: "intent" }] };
+
+    async function moving(answer: Response) {
+      const daemon = fakeDaemon({ "GET /api/factory": loading }, answer);
+      let arrive: () => void = () => {};
+      function Page() {
+        const [council, setCouncil] = useState(FIVE);
+        useEffect(() => {
+          arrive = () => setCouncil(TWO);
+        }, []);
+        const [seq] = useState(1);
+        return <SettingsCouncil {...pageProps({ state: { ...emptyState, synced: true, settings: { ...settings({ council }), seq } } })} />;
+      }
+      await renderApp(<Page />);
+      await screen.findByRole("heading", { name: "Council" });
+      return { calls: daemon.calls, arrive: () => act(async () => arrive()) };
+    }
+
+    it("keeps the edit on its own seat, says the list changed, and asks for a look before it replaces it", async () => {
+      const kept = FIVE.seats!.map((s, i) => (i === 1 ? { ...s, effort: "low" } : s));
+      const { calls, arrive } = await moving(json(200, { settings: { seats: kept } }));
+      fireEvent.change(select("Correctness 2", "Effort"), { target: { value: "low" } });
+      await arrive();
+      expect(names()).toEqual(["Correctness 1", "Correctness 2", "Shipping risk", "Intent 1", "Intent 2"]);
+      expect(screen.getByText("The list of seats changed elsewhere since you edited it. Save replaces it with this one; Discard shows it.")).toBeDefined();
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));
+      expect(posted(calls)).toEqual([]);
+      await save();
+      expect(body(calls)).toEqual({ seats: kept });
+    });
+
+    it("shows the new list at once with no edit, and after Discard with one", async () => {
+      const { arrive } = await moving(json(500, {}));
+      fireEvent.change(select("Correctness 2", "Effort"), { target: { value: "low" } });
+      await arrive();
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" }));
+      expect(names()).toEqual(["Shipping risk", "Intent"]);
     });
   });
 });

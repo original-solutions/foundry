@@ -1184,10 +1184,16 @@ mod codex_seats {
         let mut settings = SharedSettings::default();
         assert_eq!(kept(&settings), BTreeSet::from([ready, failed, without]));
 
-        settings.council.correctness.codex = Some(AgentModel {
-            model: "gpt-5.5-codex".into(),
-            effort: "high".into(),
-        });
+        settings.council = settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::Correctness,
+            foundry_proto::settings::CouncilSeat {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "high".into(),
+                }),
+                ..Default::default()
+            },
+        );
         assert_eq!(kept(&settings), BTreeSet::from([ready]));
     }
 }

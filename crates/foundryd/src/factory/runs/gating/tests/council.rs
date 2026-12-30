@@ -184,6 +184,20 @@ pub(in crate::factory::runs) fn done_with(
     })
 }
 
+pub(in crate::factory::runs) fn after_turn_one(
+    one: [CouncilVerdict; 3],
+    last: CouncilReviewRead,
+) -> CouncilReviewRead {
+    let CouncilReviewRead::Done(mut done) = last else {
+        panic!("{last:?}");
+    };
+    for (seat, said) in done.seats.iter_mut().zip(one) {
+        seat.turn_two = Some("said".into());
+        seat.verdicts.insert(0, said);
+    }
+    CouncilReviewRead::Done(done)
+}
+
 pub(in crate::factory::runs) fn one_small_change() -> String {
     b":100644 100644 1111111 2222222 M\x00src/lib.rs\x003\t1\tsrc/lib.rs\x00"
         .iter()
@@ -981,12 +995,15 @@ mod start {
     #[test]
     fn a_seat_runs_on_the_model_its_setting_names() {
         let mut flow = begin(Review::Council);
-        flow.settings.council.shipping_risk = CouncilSeat {
-            agent: None,
-            codex: None,
-            model: Some("sonnet".into()),
-            effort: Some("low".into()),
-        };
+        flow.settings.council = flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::ShippingRisk,
+            CouncilSeat {
+                agent: None,
+                codex: None,
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            },
+        );
         flow.started();
         let starts = flow.starts();
         let seat = starts[0]
@@ -1035,16 +1052,19 @@ mod start {
         }
     }
 
-    fn put_a_seat_on_codex(flow: &mut Flow) {
-        flow.settings.council.shipping_risk = CouncilSeat {
-            agent: None,
-            codex: Some(foundry_proto::factory::AgentModel {
-                model: "gpt-5.5-codex".into(),
-                effort: "xhigh".into(),
-            }),
-            model: Some("sonnet".into()),
-            effort: Some("low".into()),
-        };
+    pub(super) fn put_a_seat_on_codex(flow: &mut Flow) {
+        flow.settings.council = flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::ShippingRisk,
+            CouncilSeat {
+                agent: None,
+                codex: Some(foundry_proto::factory::AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }),
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            },
+        );
     }
 
     pub(super) fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
@@ -2351,6 +2371,289 @@ mod moved_head {
     }
 }
 
+mod reopening {
+    use super::*;
+    use foundry_proto::messages::COUNCIL_REOPENS_SINCE;
+
+    const LATER: &str = "0000000000000000000000000000000000000004";
+
+    fn with_c1_closed() -> Flow {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.limits.gate_retries = 9;
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        let step = flow.reviewed(finds(&["c2"]));
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        flow.pushes(MOVED);
+        flow
+    }
+
+    fn speaks(flow: &mut Flow, protocol: u16) {
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), protocol);
+    }
+
+    fn started_at(flow: &mut Flow, protocol: u16) -> CouncilReviewStart {
+        let before = flow.starts().len();
+        flow.requested();
+        for _ in 0..4 {
+            if flow.starts().len() > before {
+                break;
+            }
+            flow.gate_is(SessionState::Finished);
+            speaks(flow, protocol);
+            flow.go();
+        }
+        assert_eq!(flow.starts().len(), before + 1, "{:?}", flow.steps());
+        flow.starts().pop().unwrap()
+    }
+
+    fn held(start: &CouncilReviewStart) -> Vec<(&str, &str, CouncilFindingState)> {
+        start
+            .findings
+            .iter()
+            .map(|held| (held.id.as_str(), held.text.as_str(), held.state))
+            .collect()
+    }
+
+    fn waits_past_its_time(flow: &Flow) {
+        flow.rig.clock.advance(COUNCIL_START_EVERY);
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Waits {
+                reason: "the account is at its limit".into(),
+            }));
+        assert!(matches!(flow.go(), GateStep::Waiting { .. }));
+    }
+
+    #[test]
+    fn a_machine_that_speaks_it_is_sent_the_closed_ids_beside_what_stands() {
+        let mut flow = with_c1_closed();
+        let start = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(start.closed, ["c1"]);
+        assert_eq!(
+            held(&start),
+            [("c2", "the c2 fault", CouncilFindingState::Open)]
+        );
+    }
+
+    #[test]
+    fn a_machine_below_it_is_sent_a_start_without_the_field_and_its_review_runs() {
+        let mut flow = with_c1_closed();
+        let start = started_at(&mut flow, COUNCIL_REOPENS_SINCE - 1);
+        let written = serde_json::to_value(&start).unwrap();
+        assert!(written.get("closed").is_none(), "{written}");
+        assert_eq!(
+            held(&start),
+            [("c2", "the c2 fault", CouncilFindingState::Open)]
+        );
+        flow.rig.worker.on_council_state(Ok(passed()));
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_start_sent_again_holds_the_closed_ids_back_from_a_machine_now_below_it() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        waits_past_its_time(&flow);
+        assert_eq!(flow.starts().pop().unwrap().closed, ["c1"]);
+        speaks(&mut flow, COUNCIL_REOPENS_SINCE - 1);
+        waits_past_its_time(&flow);
+        assert_eq!(flow.starts().len(), 5);
+        assert!(flow.starts().pop().unwrap().closed.is_empty());
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_closed_finding_a_seat_names_is_open_in_the_record_and_in_the_next_start() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        flow.rig.worker.on_council_state(Ok(holds(&["c1", "c2"])));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert_eq!(flow.count("council-finding "), 2);
+        let posted = flow.comments().pop().unwrap();
+        let open = posted.split_once("Open findings:\n").unwrap().1;
+        for text in ["the c1 fault", "the c2 fault"] {
+            assert!(open.contains(text), "{posted}");
+        }
+
+        flow.pushes(LATER);
+        let next = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open)
+            ]
+        );
+        assert!(next.closed.is_empty());
+        assert_eq!(next.next_free, 3);
+    }
+
+    #[test]
+    fn what_a_seat_newly_says_under_a_closed_id_is_posted_and_in_the_next_start() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let seat = || verdict(false, vec![found("c1", "another fault")], &["c2"]);
+        flow.rig
+            .worker
+            .on_council_state(Ok(done_with([seat(), seat(), seat()], false)));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        let posted = flow.comments().pop().unwrap();
+        let open = posted.split_once("Open findings:\n").unwrap().1;
+        for text in ["the c1 fault", "the c2 fault", "another fault"] {
+            assert!(open.contains(text), "{posted}");
+        }
+
+        flow.pushes(LATER);
+        let next = started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open),
+                ("c3", "another fault", CouncilFindingState::Open)
+            ]
+        );
+        assert_eq!(next.next_free, 4);
+    }
+
+    fn sent_back_then_started(flow: &mut Flow, read: CouncilReviewRead) -> CouncilReviewStart {
+        flow.rig.worker.on_council_state(Ok(read));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        flow.pushes(LATER);
+        started_at(flow, COUNCIL_REOPENS_SINCE)
+    }
+
+    #[test]
+    fn what_turn_one_said_under_a_closed_id_is_kept_when_the_last_turn_only_lists_it() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let quiet = || verdict(false, Vec::new(), &["c2"]);
+        let one = verdict(false, vec![found("c1", "the token is logged")], &["c2"]);
+        let last = verdict(false, Vec::new(), &["c1", "c2"]);
+        let next = sent_back_then_started(
+            &mut flow,
+            after_turn_one(
+                [quiet(), one, quiet()],
+                done_with([quiet(), last, quiet()], false),
+            ),
+        );
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open),
+                ("c3", "the token is logged", CouncilFindingState::Open)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_secret_in_what_turn_one_said_under_a_closed_id_is_hidden_before_it_is_kept() {
+        let mut flow = with_c1_closed();
+        let fake = flow.rig.fake.clone();
+        flow.rig.tracker = Hiding::new(
+            fake.clone(),
+            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+        )
+        .with_poster(poster())
+        .with_council_poster(fake.council_posting());
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let quiet = || verdict(false, Vec::new(), &["c2"]);
+        let one = verdict(
+            false,
+            vec![found("c1", "the key hunter2 is logged")],
+            &["c2"],
+        );
+        let last = verdict(false, Vec::new(), &["c1", "c2"]);
+        let next = sent_back_then_started(
+            &mut flow,
+            after_turn_one(
+                [quiet(), one, quiet()],
+                done_with([quiet(), last, quiet()], false),
+            ),
+        );
+        assert_eq!(
+            held(&next)[2],
+            (
+                "c3",
+                "the key [hidden] is logged",
+                CouncilFindingState::Open
+            )
+        );
+        for said in flow.steps().iter().chain(&flow.comments()) {
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+    }
+
+    #[test]
+    fn new_words_take_no_id_that_turn_one_gave_and_the_last_turn_dropped() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let quiet = || verdict(false, Vec::new(), &["c2"]);
+        let raises = verdict(false, vec![found("c3", "dropped later")], &["c2"]);
+        let says = verdict(false, vec![found("c1", "another fault")], &["c2"]);
+        let CouncilReviewRead::Done(mut done) = after_turn_one(
+            [raises, quiet(), quiet()],
+            done_with([quiet(), says, quiet()], false),
+        ) else {
+            panic!("the council ended");
+        };
+        done.next_free = 4;
+        let next = sent_back_then_started(&mut flow, CouncilReviewRead::Done(done));
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Open),
+                ("c4", "another fault", CouncilFindingState::Open)
+            ]
+        );
+        assert_eq!(next.next_free, 5);
+    }
+
+    #[test]
+    fn new_words_on_a_closed_id_settled_while_the_council_runs_are_kept_under_their_own() {
+        for still_open in [&["c2"][..], &[]] {
+            let mut flow = with_c1_closed();
+            started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+            let at = flow.after_now();
+            flow.says("tom", "User", at, "settle c1: that is intended");
+            let seat = || verdict(false, vec![found("c1", "another fault")], still_open);
+            let next =
+                sent_back_then_started(&mut flow, done_with([seat(), seat(), seat()], false));
+            let mut now = vec![
+                ("c1", "the c1 fault", CouncilFindingState::Settled),
+                ("c2", "the c2 fault", CouncilFindingState::Open),
+                ("c3", "another fault", CouncilFindingState::Open),
+            ];
+            now.retain(|(id, ..)| *id != "c2" || still_open.contains(id));
+            assert_eq!(held(&next), now);
+        }
+    }
+
+    #[test]
+    fn words_on_an_open_id_settled_while_the_council_runs_are_not_a_new_finding() {
+        let mut flow = with_c1_closed();
+        started_at(&mut flow, COUNCIL_REOPENS_SINCE);
+        let at = flow.after_now();
+        flow.says("tom", "User", at, "settle c2: that is intended");
+        let seat = || verdict(false, vec![found("c2", "another fault")], &["c1"]);
+        let next = sent_back_then_started(&mut flow, done_with([seat(), seat(), seat()], false));
+        assert_eq!(
+            held(&next),
+            [
+                ("c1", "the c1 fault", CouncilFindingState::Open),
+                ("c2", "the c2 fault", CouncilFindingState::Settled)
+            ]
+        );
+    }
+}
+
 mod unreadable_secrets {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3058,11 +3361,21 @@ mod seat_agent {
     #[test]
     fn each_seat_starts_on_the_agent_the_model_and_the_effort_its_setting_names() {
         assert_eq!(
-            started_with(CouncilSettings {
-                correctness: agent(Provider::Grok, "grok-4.5", Some("high")),
-                shipping_risk: agent(Provider::Antigravity, "gemini-3.6-flash-high", None),
-                intent: agent(Provider::Antigravity, "gemini-3.6-pro", Some("medium")),
-            }),
+            started_with(
+                CouncilSettings::default()
+                    .with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        agent(Provider::Grok, "grok-4.5", Some("high"))
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        agent(Provider::Antigravity, "gemini-3.6-flash-high", None)
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        agent(Provider::Antigravity, "gemini-3.6-pro", Some("medium"))
+                    )
+            ),
             [
                 (
                     CouncilLens::Correctness,
@@ -3099,7 +3412,10 @@ mod seat_agent {
         ] {
             let mut flow = begin(Review::Council);
             flow.requested();
-            flow.settings.council.intent = agent(Provider::Antigravity, "gemini-3.6-pro", None);
+            flow.settings.council = flow.settings.council.clone().with(
+                foundry_proto::settings::CouncilLens::Intent,
+                agent(Provider::Antigravity, "gemini-3.6-pro", None),
+            );
             its_machine_has(&mut flow, held, Vec::new());
             waits_for(flow.go(), because);
             assert!(flow.starts().is_empty());
@@ -3113,21 +3429,31 @@ mod seat_agent {
     #[test]
     fn a_seat_with_no_agent_starts_on_its_codex_or_on_claude() {
         assert_eq!(
-            started_with(CouncilSettings {
-                correctness: CouncilSeat {
-                    codex: Some(AgentModel {
-                        model: "gpt-5.5".into(),
-                        effort: "xhigh".into(),
-                    }),
-                    ..CouncilSeat::default()
-                },
-                shipping_risk: CouncilSeat {
-                    model: Some("sonnet".into()),
-                    effort: Some("low".into()),
-                    ..CouncilSeat::default()
-                },
-                intent: agent(Provider::Codex, "gpt-5.4", Some("high")),
-            }),
+            started_with(
+                CouncilSettings::default()
+                    .with(
+                        foundry_proto::settings::CouncilLens::Correctness,
+                        CouncilSeat {
+                            codex: Some(AgentModel {
+                                model: "gpt-5.5".into(),
+                                effort: "xhigh".into(),
+                            }),
+                            ..CouncilSeat::default()
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::ShippingRisk,
+                        CouncilSeat {
+                            model: Some("sonnet".into()),
+                            effort: Some("low".into()),
+                            ..CouncilSeat::default()
+                        }
+                    )
+                    .with(
+                        foundry_proto::settings::CouncilLens::Intent,
+                        agent(Provider::Codex, "gpt-5.4", Some("high"))
+                    )
+            ),
             [
                 (
                     CouncilLens::Correctness,
@@ -3149,5 +3475,303 @@ mod seat_agent {
                 ),
             ]
         );
+    }
+}
+
+pub(super) mod council_list {
+    use foundry_proto::settings::LensSeat;
+
+    use super::start::{
+        its_machine_has, openai_key, put_a_seat_on_codex, waits_for, with_a_codex_seat,
+    };
+    use super::*;
+
+    pub(in crate::factory::runs::gating::tests) const FIVE: [CouncilLens; 5] = [
+        CouncilLens::Correctness,
+        CouncilLens::Correctness,
+        CouncilLens::Correctness,
+        CouncilLens::ShippingRisk,
+        CouncilLens::Intent,
+    ];
+
+    pub(in crate::factory::runs::gating::tests) fn seated(flow: &mut Flow, lenses: &[CouncilLens]) {
+        flow.settings.council = CouncilSettings::of(
+            lenses
+                .iter()
+                .map(|lens| LensSeat {
+                    lens: *lens,
+                    seat: CouncilSeat::default(),
+                })
+                .collect(),
+        );
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn said(
+        given: Vec<(CouncilLens, CouncilVerdict)>,
+    ) -> CouncilReviewRead {
+        let CouncilReviewRead::Done(done) = passed() else {
+            panic!("not done");
+        };
+        let clean_pass = given.iter().all(|(_, verdict)| verdict.ready);
+        CouncilReviewRead::Done(CouncilDone {
+            seats: given
+                .into_iter()
+                .map(|(lens, verdict)| CouncilSeatDone {
+                    lens,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    turn_one: "said".into(),
+                    turn_two: None,
+                    verdicts: vec![verdict],
+                })
+                .collect(),
+            clean_pass,
+            ..done
+        })
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn all_ready(
+        lenses: &[CouncilLens],
+    ) -> CouncilReviewRead {
+        said(
+            lenses
+                .iter()
+                .map(|lens| (*lens, verdict(true, Vec::new(), &[])))
+                .collect(),
+        )
+    }
+
+    fn five() -> Flow {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &FIVE);
+        flow
+    }
+
+    #[test]
+    fn a_council_starts_every_seat_of_the_list_in_order_and_records_them() {
+        let mut flow = five();
+        flow.started();
+        let start = flow.starts().remove(0);
+        let lenses: Vec<CouncilLens> = start.seats.iter().map(|seat| seat.lens).collect();
+        assert_eq!(lenses, FIVE);
+        let recorded = Step::CouncilSeats {
+            kind: CouncilKind::Review,
+            k: 2,
+            seats: start.seats,
+        }
+        .to_string();
+        assert_eq!(flow.count(&recorded), 1);
+        assert!(flow.at("council-seats review 2 ") < flow.at("council-started 2"));
+    }
+
+    #[test]
+    fn five_ready_seats_pass() {
+        let mut flow = five();
+        let step = flow.reviewed(all_ready(&FIVE));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn five_seats_do_not_pass_when_only_the_fifth_says_no() {
+        let lenses = [
+            CouncilLens::ShippingRisk,
+            CouncilLens::Intent,
+            CouncilLens::Correctness,
+            CouncilLens::Correctness,
+            CouncilLens::Correctness,
+        ];
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &lenses);
+        let mut given: Vec<_> = lenses
+            .iter()
+            .map(|lens| (*lens, verdict(true, Vec::new(), &[])))
+            .collect();
+        given[4].1 = verdict(false, vec![found("c1", "the last fault")], &[]);
+        let step = flow.reviewed(said(given));
+        assert!(
+            matches!(step, GateStep::SentBack { .. }),
+            "{step:?} {:#?}",
+            flow.steps()
+        );
+        assert!(!flow.has("gate-ready-marked "));
+        let comment = flow.comments().join("\n");
+        assert!(comment.contains("correctness 3"), "{comment}");
+    }
+
+    #[test]
+    fn five_seats_where_one_gives_no_verdict_could_not_run() {
+        let mut flow = five();
+        let CouncilReviewRead::Done(mut done) = all_ready(&FIVE) else {
+            panic!("not done");
+        };
+        done.seats[2].verdicts.clear();
+        flow.reviewed(CouncilReviewRead::Done(done));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        assert!(!flow.has("gate-ready-marked "));
+    }
+
+    #[test]
+    fn four_answers_from_five_started_seats_could_not_run() {
+        let mut flow = five();
+        flow.reviewed(all_ready(&FIVE[1..]));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        assert!(!flow.has("gate-ready-marked "));
+    }
+
+    #[test]
+    fn seats_changed_in_settings_while_a_review_runs_change_nothing_for_it() {
+        for after in [&FIVE[..1], &[CouncilLens::Intent; 9][..]] {
+            let mut flow = five();
+            flow.started();
+            seated(&mut flow, after);
+            flow.rig.worker.on_council_state(Ok(all_ready(&FIVE)));
+            let step = flow.go();
+            assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+
+            let mut flow = five();
+            flow.started();
+            seated(&mut flow, after);
+            flow.rig.worker.on_council_state(Ok(all_ready(after)));
+            flow.go();
+            assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+        }
+    }
+
+    #[test]
+    fn a_review_whose_record_keeps_no_seats_needs_one_seat_per_lens() {
+        let started_before = |read: CouncilReviewRead| {
+            let mut flow = five();
+            flow.requested();
+            assert!(!flow.has("council-seats "), "{:#?}", flow.steps());
+            let k = flow.last_k();
+            let base = Step::CouncilBase {
+                k,
+                base: "b".repeat(40),
+            };
+            for step in [base, Step::CouncilStarted { k }] {
+                flow.rig
+                    .ledger
+                    .write(
+                        &flow.run,
+                        &Event::StepChanged {
+                            step: step.to_string(),
+                        },
+                        &Cause::new(CauseStep::Advance, "council-started"),
+                    )
+                    .unwrap();
+            }
+            flow.rig.worker.on_council_state(Ok(read));
+            let step = flow.go();
+            assert!(!flow.has("council-seats "), "{:#?}", flow.steps());
+            (step, flow.could_not())
+        };
+        let (step, could_not) = started_before(passed());
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(could_not.is_empty());
+        for given in [&CouncilLens::ALL[..2], &FIVE] {
+            let (_, could_not) = started_before(all_ready(given));
+            assert_eq!(could_not, ["a council seat gave no verdict"], "{given:?}");
+        }
+    }
+
+    fn waits_again(flow: &mut Flow) -> GateStep {
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Waits {
+                reason: "the seat's key was refused".into(),
+            }));
+        flow.rig.clock.advance(COUNCIL_START_EVERY);
+        flow.go()
+    }
+
+    fn answers(flow: &mut Flow, read: CouncilReviewRead) -> GateStep {
+        flow.rig.worker.on_council_state(Ok(read));
+        flow.go()
+    }
+
+    fn a_seat_on_codex_and_one_on_claude(flow: &mut Flow) {
+        seated(flow, &FIVE[2..4]);
+        put_a_seat_on_codex(flow);
+    }
+
+    #[test]
+    fn a_review_that_waits_starts_again_with_the_seats_settings_names_now() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        a_seat_on_codex_and_one_on_claude(&mut flow);
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+        assert_eq!(flow.starts().len(), 1);
+
+        its_machine_has(&mut flow, with_a_codex_seat(), Vec::new());
+        waits_for(waits_again(&mut flow), "OpenAI API key");
+        assert_eq!(flow.starts().len(), 1);
+
+        seated(&mut flow, &FIVE);
+        waits_again(&mut flow);
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(starts[1].seats.len(), FIVE.len());
+        assert!(
+            starts[1]
+                .seats
+                .iter()
+                .all(|seat| seat.provider == Provider::Claude)
+        );
+        assert_eq!(flow.count("council-seats "), 2);
+
+        let step = answers(&mut flow, all_ready(&FIVE));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn a_review_recorded_again_is_judged_by_the_seats_recorded_last() {
+        let mut flow = five();
+        flow.started();
+        seated(&mut flow, &FIVE[..1]);
+        waits_again(&mut flow);
+        assert_eq!(flow.starts()[1].seats.len(), 1);
+        answers(&mut flow, all_ready(&FIVE));
+        assert_eq!(flow.could_not(), ["a council seat gave no verdict"]);
+    }
+
+    #[test]
+    fn a_review_that_waits_with_the_same_seats_records_them_once() {
+        let mut flow = five();
+        flow.started();
+        waits_again(&mut flow);
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[1].seats, starts[0].seats);
+        assert_eq!(flow.count("council-seats "), 1);
+    }
+
+    #[test]
+    fn a_start_no_machine_answered_for_is_sent_again_with_the_seats_on_record() {
+        let mut flow = five();
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("down".into())));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1, "{:#?}", flow.steps());
+        assert!(!flow.has("council-started "));
+
+        a_seat_on_codex_and_one_on_claude(&mut flow);
+        flow.go();
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(starts[1].seats, starts[0].seats);
+        assert_eq!(flow.count("council-seats "), 1);
+    }
+
+    #[test]
+    fn a_council_that_leaves_a_lens_out_passes() {
+        let lenses = [CouncilLens::Correctness, CouncilLens::Correctness];
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &lenses);
+        let step = flow.reviewed(all_ready(&lenses));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
     }
 }

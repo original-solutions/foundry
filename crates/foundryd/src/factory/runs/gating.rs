@@ -322,6 +322,7 @@
 //! fleet is an error and is not counted.
 
 mod archive;
+mod carrying;
 mod ci;
 pub use ci::read_required_checks;
 mod reviewing;
@@ -336,7 +337,7 @@ use std::time::Duration;
 use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::{CouncilLens, SharedSettings};
+use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::binding;
@@ -369,7 +370,7 @@ use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError};
+use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// How many such failures make a gate workspace one that can never be archived.
@@ -528,6 +529,11 @@ pub(super) struct CouncilPass {
 
 pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
     let log = Log::read(events);
+    if log.carried(attempt, sha).is_some() {
+        let before = carrying::before_the_round(events)?;
+        let pass = read_progress(before).pass?;
+        return reviewed_files(before, pass.attempt, &pass.sha);
+    }
     let raw = foundry_proto::hex::decode(log.passing_facts(attempt, sha)?)?;
     council::diff_facts(&raw).ok()
 }
@@ -585,6 +591,7 @@ pub(in crate::factory) fn gate_pass(
     let log = Log::read(events);
     let reviewed = match review {
         config::Review::Off => false,
+        _ if log.carried(pass.attempt, &pass.sha).is_some() => true,
         config::Review::ReviewGate | config::Review::Shadow => {
             log.passed_review(pass.attempt, &pass.sha).is_some()
         }
@@ -1047,6 +1054,7 @@ struct Req {
 struct CouncilReq {
     review: u32,
     base: String,
+    seats: Option<Vec<CouncilSeatStart>>,
     end: Option<CouncilEnd>,
     saved: Option<Vec<String>>,
     posted: Option<u64>,
@@ -1061,9 +1069,7 @@ impl CouncilReq {
         self.saved.as_ref().is_some_and(Vec::is_empty)
             && self.end.as_ref().is_some_and(|end| {
                 end.seats.iter().all(|seat| seat.ready)
-                    && CouncilLens::ALL
-                        .iter()
-                        .all(|lens| end.seats.iter().any(|seat| seat.lens == *lens))
+                    && council::all_answered(self.seats.as_deref(), &end.seats)
             })
     }
 }
@@ -1197,6 +1203,7 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
+    carried: BTreeMap<u32, carrying::Carried>,
     review_facts: BTreeMap<u32, (String, Option<String>)>,
     settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
@@ -1391,6 +1398,7 @@ impl Log {
                         log.note(attempt, 0);
                     }
                 }
+                name if carrying::is_word_event(name) => log.drop_carried(),
                 names::GATE_CLEANUP_FAILED => {
                     if let Some(Event::GateCleanupFailed { dir, error }) = decoded() {
                         // The gate's output, in a field the ledger cuts on its own, under the
@@ -1877,6 +1885,7 @@ impl Log {
             | Step::ResumeTurnShown { .. }
             | Step::FeedbackRead { .. }
             | Step::ConflictsAsked
+            | Step::ConflictsRound { .. }
             | Step::ClaimMoved { .. }
             | Step::ClaimMovedGivenUp { .. }
             | Step::LaunchSending
@@ -1906,7 +1915,6 @@ impl Log {
             | Step::StuckStop { .. }
             | Step::StuckDetail { .. }
             | Step::QuestionsCommenting { .. }
-            | Step::SendIntent { .. }
             | Step::SendRefused { .. }
             | Step::SendTyped { .. }
             | Step::TurnRead { .. }
@@ -1918,17 +1926,35 @@ impl Log {
             | Step::AgentDiedResumed { .. }
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
+            | Step::CouncilSeats {
+                kind: CouncilKind::Shadow,
+                ..
+            }
             | Step::CommentsUnreadFrom { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
             | Step::BodyEditRefused { .. }
             | Step::BodyEditDropped { .. }
-            | Step::BodyEditForwarded { .. }
             | Step::ClaimRepairedFinished
             | Step::ClaimRepairedReleased
             | Step::ClaimAssigning
             | Step::TurnModeRelay => {}
+            step @ (Step::SendIntent { .. } | Step::BodyEditForwarded { .. }) => {
+                if carrying::brings_words(&step) {
+                    self.drop_carried();
+                }
+            }
             Step::Unknown(text) => self.unread_needs_person(&text),
+            Step::ReviewCarried {
+                attempt,
+                reviewed,
+                head,
+            } => {
+                self.note(attempt, 0);
+                self.posted = Some((attempt, head.clone()));
+                self.carried
+                    .insert(attempt, carrying::Carried { reviewed, head });
+            }
             Step::ReviewRequested {
                 attempt,
                 k,
@@ -1987,6 +2013,7 @@ impl Log {
                     council: Some(CouncilReq {
                         review,
                         base: String::new(),
+                        seats: None,
                         end: None,
                         saved: None,
                         posted: None,
@@ -2019,6 +2046,15 @@ impl Log {
             }
             Step::ReviewSettlesSent { k, ids } => {
                 self.settles_sent.insert(k, ids);
+            }
+            Step::CouncilSeats {
+                kind: CouncilKind::Review,
+                k,
+                seats,
+            } => {
+                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
+                    council.seats = Some(seats);
+                }
             }
             Step::CouncilBase { k, base } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
@@ -4426,8 +4462,10 @@ impl Gate<'_, '_> {
             names if names.is_empty() && ci => &log.ci_passed_checks(pass.attempt),
             names => names,
         };
-        let local_session =
-            self.ctx.config.review_gate && !ci && log.session_req(pass.attempt).is_some();
+        let local_session = self.ctx.config.review_gate
+            && !ci
+            && log.session_req(pass.attempt).is_some()
+            && log.carried(pass.attempt, &pass.sha).is_none();
         let wanted = !required.is_empty()
             && !local_session
             && seen.checks_passed.as_deref() != Some(&pass.sha);
@@ -4669,7 +4707,13 @@ impl Gate<'_, '_> {
                 "{comment}\n\n{}",
                 gate::review_line(saved.round, &saved.score, &saved.comment)
             ),
-            None => comment,
+            None => match log.carried(pass.attempt, &pass.sha) {
+                Some(carried) => format!(
+                    "{comment}\n\n{}",
+                    gate::carried_line(&carried.reviewed, &carried.head)
+                ),
+                None => comment,
+            },
         };
         let needs = log
             .passing_receipt(pass.attempt, &pass.sha)

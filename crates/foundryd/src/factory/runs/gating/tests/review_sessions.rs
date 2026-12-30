@@ -6588,10 +6588,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_council_project_asks_only_when_a_machine_that_seats_it_reads_settles() {
                         use crate::factory::config::Review;
                         let mut on_codex = shared();
-                        on_codex.council.intent.codex = Some(foundry_proto::factory::AgentModel {
-                            model: "gpt-5.5-codex".into(),
-                            effort: "high".into(),
-                        });
+                        on_codex.council = on_codex.council.with(
+                            foundry_proto::settings::CouncilLens::Intent,
+                            foundry_proto::settings::CouncilSeat {
+                                codex: Some(foundry_proto::factory::AgentModel {
+                                    model: "gpt-5.5-codex".into(),
+                                    effort: "high".into(),
+                                }),
+                                ..foundry_proto::settings::CouncilSeat::default()
+                            },
+                        );
                         for (review, settings, asks) in [
                             (Review::Council, &on_codex, false),
                             (Review::Council, &shared(), true),

@@ -32,10 +32,10 @@ export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]
 
 export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
 
-export function sessionLook(session: { state: SessionState; since?: number; provider?: Provider; model?: string; workspace: string; seat?: string }, card: Placed, now: number): RowLook {
+export function sessionLook(session: { state: SessionState; since?: number; provider?: Provider; model?: string; workspace: string; seat?: string; council?: string }, card: Placed, now: number): RowLook {
   const age = session.since === undefined ? undefined : ageText(now - session.since);
   const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
-  const name = session.seat ?? (home !== undefined && gateWorkspace(home) ? "gate" : (session.provider ?? "claude"));
+  const name = session.seat ?? session.council ?? (home !== undefined && gateWorkspace(home) ? "gate" : (session.provider ?? "claude"));
   const model = session.model === name ? undefined : session.model;
   if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model, age };
   const look = SESSION[session.state];

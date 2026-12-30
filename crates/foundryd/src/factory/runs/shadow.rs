@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, RunEvent, RunId};
+use foundry_proto::factory::{HostKind, Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
@@ -24,14 +24,13 @@ use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, CouncilSeatEnd, Step};
 use crate::factory::placing::{self, GateRoom};
 use crate::factory::worker::{
-    CouncilDone, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, CreateWorkspace,
-    Target, WorkerError,
+    CouncilDone, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, CouncilSeatStart,
+    CreateWorkspace, Target, WorkerError,
 };
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 const TURNS: usize = 2;
-const IDS_KEPT_FOR_ONE_REVIEW: u64 =
-    (council::FINDING_LIMIT * CouncilLens::ALL.len() * TURNS) as u64;
+const SEATS_OF_AN_OLD_RECORD: usize = CouncilLens::ALL.len();
 const COMMENT: &str = "the shadow review's comment";
 const NOT_SHOWN: &str = "its workspace is not in the fleet";
 
@@ -71,6 +70,7 @@ impl Shadows {
             title: String::new(),
             pull_request_body: String::new(),
             findings: Vec::new(),
+            closed: Vec::new(),
             next_free: 1,
             seats: Vec::new(),
         };
@@ -128,6 +128,7 @@ struct Put {
 struct Given {
     base: String,
     open: Vec<String>,
+    closed: Vec<String>,
 }
 
 struct Driver<'a, 'b> {
@@ -222,19 +223,6 @@ fn put(events: &[RunEvent], k: u32) -> Option<Put> {
     last
 }
 
-fn given(kept: Option<&Kept>, events: &[RunEvent], k: u32) -> Option<Given> {
-    match kept {
-        Some(kept) => Some(Given {
-            base: kept.start.base.clone(),
-            open: open_in(&kept.start),
-        }),
-        None => put(events, k).map(|put| Given {
-            base: put.base,
-            open: put.given,
-        }),
-    }
-}
-
 fn open_in(start: &CouncilReviewStart) -> Vec<String> {
     start
         .findings
@@ -253,15 +241,38 @@ fn saved(events: &[RunEvent], which: impl Fn(u32) -> bool) -> bool {
     })
 }
 
-fn within(mut steps: Vec<Step>, given: &Given, newer: bool, record: &council::Record) -> Vec<Step> {
+fn closed_after(events: &[RunEvent], k: u32) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(step_text)
+        .filter_map(|text| match Step::parse(&text) {
+            Step::CouncilSaved {
+                kind: CouncilKind::Shadow,
+                review,
+                closed,
+                ..
+            } if review > k => Some(closed),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn within(
+    mut steps: Vec<Step>,
+    given: &Given,
+    newer: Option<&[String]>,
+    record: &council::Record,
+) -> Vec<Step> {
     for step in &mut steps {
         if let Step::CouncilSaved { open, closed, .. } = step {
-            closed.retain(|id| !newer && given.open.contains(id));
-            if newer {
+            closed.retain(|id| newer.is_none() && given.open.contains(id));
+            if let Some(closed_since) = newer {
                 open.retain(|id| {
-                    record
-                        .get(id)
-                        .is_none_or(|held| held.state != council::State::Closed)
+                    !(given.open.contains(id) || closed_since.contains(id))
+                        || record
+                            .get(id)
+                            .is_none_or(|held| held.state != council::State::Closed)
                 });
             }
         }
@@ -499,7 +510,13 @@ impl Driver<'_, '_> {
         let pr = self.pull_request(&seen)?;
         Ok(Kept {
             run: shadow.run.clone(),
-            start: self.start(shadow, pr, &seen, put(events, shadow.k).map(|put| put.base))?,
+            start: self.start(
+                shadow,
+                pr,
+                &seen,
+                put(events, shadow.k).map(|put| put.base),
+                seats_started(events, shadow.k),
+            )?,
             created: true,
             machine: shadow.machine,
             sent: None,
@@ -552,10 +569,10 @@ impl Driver<'_, '_> {
             };
             self.write(&shadow.run, &asked)?;
         }
-        let sent = self
-            .ctx
-            .worker()?
-            .start_council(workspace, kept.start.clone());
+        let sent = self.ctx.worker()?.start_council(
+            workspace,
+            self.ctx.council_start_for(kept.machine, kept.start.clone()),
+        );
         match sent {
             Ok(()) => {
                 kept.sent = Some(Sent {
@@ -654,10 +671,17 @@ impl Driver<'_, '_> {
     fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<(), RunError> {
         let ctx = self.ctx;
         let poster = self.poster()?;
+        let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
+        let mut wanted =
+            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id);
+        if let Some(seats) = &recorded {
+            let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+            wanted = wanted.seats_on(self.shared, &providers);
+        }
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,
-            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id),
+            wanted,
             placing::Need::Shadow,
             &shadow.run,
             &shadow.name,
@@ -675,12 +699,24 @@ impl Driver<'_, '_> {
         }
         let mut kept = Kept {
             run: shadow.run.clone(),
-            start: self.start(shadow, pr, seen, None)?,
+            start: self.start(shadow, pr, seen, None, recorded.clone())?,
             created: false,
             machine: Some(machine),
             sent: None,
             refused: None,
         };
+        if recorded.is_none()
+            && !self.write(
+                &shadow.run,
+                &Step::CouncilSeats {
+                    kind: CouncilKind::Shadow,
+                    k: shadow.k,
+                    seats: kept.start.seats.clone(),
+                },
+            )?
+        {
+            return Ok(());
+        }
         self.keep(&shadow.name, kept.clone());
         let target = Target::Machine(machine);
         let request = CreateWorkspace {
@@ -724,6 +760,7 @@ impl Driver<'_, '_> {
         pr: u64,
         seen: &Seen,
         base: Option<String>,
+        recorded: Option<Vec<CouncilSeatStart>>,
     ) -> Result<CouncilReviewStart, RunError> {
         let record = self
             .ctx
@@ -735,12 +772,13 @@ impl Driver<'_, '_> {
             pr,
             base: base.map_or_else(|| self.tip(seen), Ok)?,
             head: shadow.head.clone(),
-            next_free: self.next_free(shadow, &record),
+            next_free: self.next_free(shadow, &record)?,
+            seats: recorded.unwrap_or_else(|| self.ctx.council_seats(self.shared)),
         };
-        self.ctx.council_start(self.shared, of, &record)
+        self.ctx.council_start(of, &record)
     }
 
-    fn next_free(&self, shadow: &Shadow, record: &council::Record) -> u64 {
+    fn next_free(&self, shadow: &Shadow, record: &council::Record) -> Result<u64, RunError> {
         let beside = |name: &str, run: &RunId| *run == shadow.run && name != shadow.name;
         let shown = self
             .live()
@@ -754,11 +792,26 @@ impl Driver<'_, '_> {
             .iter()
             .any(|(name, kept)| beside(name, &kept.run));
         let first = record.next_free();
-        if shown || asked {
-            first + IDS_KEPT_FOR_ONE_REVIEW * u64::from(shadow.k.saturating_sub(1))
-        } else {
-            first
+        if !shown && !asked {
+            return Ok(first);
         }
+        let events = self.ctx.ledger.read(&shadow.run)?;
+        Ok((1..shadow.k)
+            .map(|k| ids_kept(self.seats_of(shadow, &events, k)))
+            .fold(first, u64::saturating_add))
+    }
+
+    fn seats_of(&self, shadow: &Shadow, events: &[RunEvent], k: u32) -> usize {
+        if let Some(seats) = seats_started(events, k) {
+            return seats.len();
+        }
+        let reads = self.ctx.reads();
+        reads
+            .shadows
+            .kept
+            .get(&gate::shadow_name(&shadow.run, k))
+            .map_or(0, |kept| kept.start.seats.len())
+            .max(SEATS_OF_AN_OLD_RECORD)
     }
 
     fn tip(&self, seen: &Seen) -> Result<String, RunError> {
@@ -814,6 +867,34 @@ impl Driver<'_, '_> {
         self.archive(shadow)
     }
 
+    fn given(
+        &self,
+        shadow: &Shadow,
+        events: &[RunEvent],
+        kept: Option<&Kept>,
+        pr: u64,
+    ) -> Result<Option<Given>, RunError> {
+        if let Some(kept) = kept {
+            return Ok(Some(Given {
+                base: kept.start.base.clone(),
+                open: open_in(&kept.start),
+                closed: kept.start.closed.clone(),
+            }));
+        }
+        let Some(put) = put(events, shadow.k) else {
+            return Ok(None);
+        };
+        let history = self
+            .ctx
+            .ledger
+            .council_history(self.ctx.repo(), shadow.run.issue())?;
+        Ok(Some(Given {
+            base: put.base,
+            open: put.given,
+            closed: council::closed_when_shadow_asked(&history, &shadow.run, pr, shadow.k),
+        }))
+    }
+
     fn complete(
         &self,
         shadow: &Shadow,
@@ -823,13 +904,17 @@ impl Driver<'_, '_> {
     ) -> Result<(), RunError> {
         let ctx = self.ctx;
         let seen = read_progress(events);
-        let Some((seats, verdicts)) = ctx.council_said(done.seats)? else {
+        let Some(said) = ctx.council_said(done.seats)? else {
             return self.incomplete(shadow, &seen, SEAT_SILENT);
         };
+        let started = seats_started(events, shadow.k);
+        if !council::all_answered(started.as_deref(), &said.seats) {
+            return self.incomplete(shadow, &seen, SEAT_SILENT);
+        }
         let pr = self.pull_request(&seen)?;
         let tip = self.tip(&seen)?;
         let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
-        let given = given(kept, events, shadow.k);
+        let given = self.given(shadow, events, kept, pr)?;
         let steps = council::complete(
             &record,
             &council::Completed {
@@ -838,8 +923,13 @@ impl Driver<'_, '_> {
                 base: given
                     .as_ref()
                     .map_or_else(String::new, |given| given.base.clone()),
+                given_closed: given
+                    .as_ref()
+                    .map_or_else(|| record.closed(), |given| given.closed.clone()),
+                next_free: done.next_free,
                 passed_in_turn_one: done.clean_pass,
-                seats: verdicts,
+                turn_one: said.turn_one,
+                seats: said.verdicts,
             },
         );
         let after = record.after(&steps);
@@ -847,7 +937,7 @@ impl Driver<'_, '_> {
             let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
-                seats: verdicts_given(&seats),
+                seats: verdicts_given(&said.seats),
                 diff_facts: done
                     .diff_facts
                     .and_then(|facts| foundry_proto::hex::decode(&facts)),
@@ -864,12 +954,13 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
-            Ok(council::shadow_text(&facts, &seats, &held, hide))
+            Ok(council::shadow_text(&facts, &said.seats, &held, hide))
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {
-                let newer = saved(events, |review| review > shadow.k);
-                within(steps, &given, newer, &record)
+                let newer = saved(events, |review| review > shadow.k)
+                    .then(|| closed_after(events, shadow.k));
+                within(steps, &given, newer.as_deref(), &record)
             }
             _ => Vec::new(),
         };
@@ -982,6 +1073,7 @@ impl Driver<'_, '_> {
         let label = match step {
             Step::CouncilFinding { .. } => "council-finding",
             Step::CouncilSaved { .. } => "council-saved",
+            Step::CouncilSeats { .. } => "council-seats",
             Step::CouncilShadowChosen { .. } => "council-shadow-chosen",
             Step::CouncilShadowAsked { .. } => "council-shadow-asked",
             Step::CouncilShadowStarted { .. } => "council-shadow-started",
@@ -1015,11 +1107,33 @@ impl Driver<'_, '_> {
     }
 }
 
+fn ids_kept(seats: usize) -> u64 {
+    let ids = council::FINDING_LIMIT
+        .saturating_mul(TURNS)
+        .saturating_mul(seats);
+    u64::try_from(ids).unwrap_or(u64::MAX)
+}
+
+fn seats_started(events: &[RunEvent], review: u32) -> Option<Vec<CouncilSeatStart>> {
+    events
+        .iter()
+        .filter_map(step_text)
+        .find_map(|text| match Step::parse(&text) {
+            Step::CouncilSeats {
+                kind: CouncilKind::Shadow,
+                k,
+                seats,
+            } if k == review => Some(seats),
+            _ => None,
+        })
+}
+
 pub(super) fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {
     seats
         .iter()
         .map(|seat| {
             Some(SeatVerdict {
+                lens: seat.lens,
                 win: seat.win?,
                 risk: seat.risk?,
             })
