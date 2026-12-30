@@ -14313,6 +14313,164 @@ mod tests {
         }
     }
 
+    mod check_selection {
+        use super::*;
+
+        type Reader = fn(&FakeTracker, &[String]) -> Vec<CheckStatus>;
+
+        const FIRST: &str = "https://github.com/rawphp/softfac/actions/runs/77/job/501";
+        const SECOND: &str = "https://github.com/rawphp/softfac/actions/runs/78/job/502";
+
+        fn readers() -> [(Vec<String>, Reader); 2] {
+            [
+                (checks_call(), |fake, wanted| {
+                    checks(fake, REPO, BASE_SHA, wanted).unwrap()
+                }),
+                (actions_call(), |fake, wanted| {
+                    actions_checks(fake, REPO, BASE_SHA, wanted).unwrap()
+                }),
+            ]
+        }
+
+        fn linked(name: &str, conclusion: &str, url: &str) -> Value {
+            with_url(actions_run(name, "completed", Some(conclusion)), url.into())
+        }
+
+        fn status(
+            name: &str,
+            state: CheckState,
+            conclusion: &str,
+            url: Option<&str>,
+        ) -> CheckStatus {
+            CheckStatus {
+                name: name.into(),
+                state,
+                conclusion: conclusion.into(),
+                url: url.map(str::to_owned),
+            }
+        }
+
+        #[test]
+        fn the_first_of_the_highest_ranked_runs_decides_each_name_asked() {
+            const OTHER: &str = "https://evil.example/runs/3";
+            let runs: Vec<RawCheckRun> = serde_json::from_value(json!([
+                linked("gate", "success", SECOND),
+                linked("lint", "failure", FIRST),
+                linked("lint", "cancelled", SECOND),
+                linked("gate", "failure", FIRST),
+                linked("docs", "failure", OTHER),
+                linked("docs", "failure", FIRST),
+            ]))
+            .unwrap();
+            let gate = status("gate", CheckState::Failed, "failure", Some(FIRST));
+            let lint = status("lint", CheckState::Failed, "failure", Some(FIRST));
+            let docs = status("docs", CheckState::Failed, "failure", None);
+            let none = status("none", CheckState::Missing, "", None);
+            let wanted = names(&["lint", "none", "gate", "docs", "lint", "none"]);
+            for outcome in [check_outcome, actions_outcome] {
+                assert_eq!(
+                    select_checks(&wanted, &runs, outcome),
+                    [&lint, &none, &gate, &docs, &lint, &none].map(Clone::clone)
+                );
+            }
+        }
+
+        #[test]
+        fn both_readers_answer_repeated_and_missing_names_in_the_order_asked() {
+            for (call, read) in readers() {
+                let fake = FakeTracker::answering([Answer::ok(page(&[
+                    linked("lint", "success", SECOND),
+                    linked("gate", "success", FIRST),
+                ]))]);
+                let gate = status("gate", CheckState::Passed, "success", Some(FIRST));
+                let none = status("none", CheckState::Missing, "", None);
+                let lint = status("lint", CheckState::Passed, "success", Some(SECOND));
+                assert_eq!(
+                    read(&fake, &names(&["gate", "none", "lint", "gate", "none"])),
+                    vec![gate.clone(), none.clone(), lint, gate, none]
+                );
+                assert_eq!(fake.calls(), vec![call]);
+            }
+        }
+
+        #[test]
+        fn both_readers_ask_for_the_rerun_of_the_first_equal_failure_once_per_name_asked() {
+            let attempt = |path: &str| {
+                args(&[
+                    "api",
+                    &format!("repos/rawphp/softfac/actions/{path}"),
+                    "--jq",
+                    "{status, run_attempt}",
+                ])
+            };
+            for (call, read) in readers() {
+                let fake = FakeTracker::answering([
+                    Answer::ok(page(&[
+                        linked("gate", "success", SECOND),
+                        linked("gate", "failure", FIRST),
+                        linked("gate", "cancelled", SECOND),
+                    ])),
+                    Answer::ok(r#"{"status":"queued","run_attempt":2}"#),
+                    Answer::ok(r#"{"status":"completed","run_attempt":1}"#),
+                    Answer::ok(r#"{"status":"completed","run_attempt":1}"#),
+                ]);
+                let pending = status("gate", CheckState::Pending, "queued", Some(FIRST));
+                assert_eq!(
+                    read(&fake, &names(&["gate", "gate"])),
+                    vec![pending.clone(), pending]
+                );
+                assert_eq!(
+                    fake.calls(),
+                    vec![
+                        call,
+                        attempt("runs/77"),
+                        attempt("jobs/501"),
+                        attempt("jobs/501")
+                    ]
+                );
+            }
+        }
+
+        #[test]
+        fn a_neutral_run_passes_for_every_app_and_fails_for_actions() {
+            let states = readers().map(|(_, read)| {
+                let fake = FakeTracker::answering([Answer::ok(page(&[
+                    linked("gate", "success", "https://github.com/x/y/runs/1"),
+                    linked("gate", "neutral", "https://github.com/x/y/runs/2"),
+                ]))]);
+                read(&fake, &names(&["gate"])).remove(0)
+            });
+            let link = |run: &str| format!("https://github.com/x/y/runs/{run}");
+            assert_eq!(
+                states,
+                [
+                    status("gate", CheckState::Passed, "success", Some(&link("1"))),
+                    status("gate", CheckState::Failed, "neutral", Some(&link("2"))),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_run_another_app_made_never_wins_an_actions_check_at_any_rank() {
+            for (state, conclusion) in [
+                (CheckState::Passed, "success"),
+                (CheckState::Missing, "skipped"),
+                (CheckState::Failed, "failure"),
+            ] {
+                let ours = linked("gate", conclusion, "https://github.com/x/y/runs/2");
+                for app in [Some(99), None] {
+                    let theirs = [
+                        app_run("gate", "completed", Some("failure"), app),
+                        app_run("gate", "in_progress", None, app),
+                    ];
+                    let got = actions_gate(&[theirs[0].clone(), ours.clone(), theirs[1].clone()]);
+                    let url = Some("https://github.com/x/y/runs/2");
+                    assert_eq!(got, status("gate", state, conclusion, url), "{app:?}");
+                }
+            }
+        }
+    }
+
     mod actions_rerun {
         use super::*;
 
