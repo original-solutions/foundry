@@ -2631,15 +2631,15 @@ chmod 755 "$bin/grok"
             let service = Service::started(root.path());
             let me = service.call("GET", "/api/machines", None).unwrap();
             let machine = me["me"].as_str().unwrap().to_owned();
-            let held = wait_for("what the machine holds", || {
-                service.state()["held"].get(&machine).cloned()
+            let held = wait_for("the machine to report that it can review", || {
+                let held = service.state()["held"].get(&machine).cloned()?;
+                (held["review"] == true).then_some(held)
             });
             assert_eq!(
                 held["hub"],
                 json!([{"name": "review-gate", "description": "Reviews a branch."}]),
                 "{held}"
             );
-            assert_eq!(held["review"], true, "{held}");
         }
 
         #[test]
