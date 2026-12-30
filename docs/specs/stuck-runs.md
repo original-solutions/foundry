@@ -35,7 +35,7 @@ More issues reach `factory:pr-open` with nobody touching them, and a run that ne
 
 ## Scope
 
-In: the five settings steps A1 to A5, the seven build issues B1, B2a, B2b, B3, B6, B7 and B8, and the two held items B4 and B5.
+In: the five settings steps A1 to A5, the seven build issues B1, B2a, B2b, B3, B6, B7 and B8, and the two held items B4 and B5. B8 has since been dropped: see the end of [Cut](#cut).
 
 Out, each with what would bring it back:
 
@@ -110,6 +110,8 @@ Settings → Projects gains **Allowed machines**, any by default, for builds and
 
 ### B8. Writing to `/tmp` by name
 
+Dropped on 2026-12-24, with nothing for Foundry to build: see the end of [Cut](#cut). The text below is as approved.
+
 A build session on Linux already has a private temporary folder as its `TMPDIR` ([session-permissions.md](session-permissions.md) SP2, ADR 0136). A program that writes to `/tmp` by name still fails, because `/tmp` itself is read-only in the sandbox. One project's server tests could not start their database there: 1,680 of 1,784 failed.
 
 What B8 owes is that such a program works, in a place private to the session and removed with it. How is open. The council chose a private mount at `/tmp`, before it was checked that the sandbox is Claude Code's and that Foundry only passes it settings. The issue starts by finding out whether those settings can give such a mount, and what it does to the `/tmp/foundry-<session id>` link that ADR 0136 puts there. If they cannot, B8 comes back to Tom with what can be done. Making the shared `/tmp` writable is not the fallback, because sessions would then see each other's files.
@@ -178,7 +180,7 @@ The merge queue spec is #2227. The council has not voted on this section. Since 
 - B3: #2220 and #2008 as fixtures, and a finding fixed in full on an unreviewed head, ruled `stands`, that passes review with no new commit.
 - B6: a comment, a label and an instructor's body edit after the merge, and an edit by somebody else.
 - B7: no allowed machine free, and none that could ever take it.
-- B8: a sandboxed process writes a file and opens a socket under `/tmp` by name. By hand, once: the server test suite that failed passes in the Linux sandbox.
+- B8 (dropped, see the end of [Cut](#cut)): a sandboxed process writes a file and opens a socket under `/tmp` by name. By hand, once: the server test suite that failed passes in the Linux sandbox.
 
 ## Acceptance criteria
 
@@ -190,7 +192,7 @@ The merge queue spec is #2227. The council has not voted on this section. Since 
 6. The three B3 fixtures end without `gate-no-change`.
 7. An issue whose factory pull request merged is not claimed until an instructor edits its body after the merge.
 8. An issue whose project names machines is never built or gated on another.
-9. A program in a Linux build session can write to `/tmp` by name, sees nothing of another session's, and leaves nothing behind.
+9. (B8, dropped: see the end of [Cut](#cut).) A program in a Linux build session can write to `/tmp` by name, sees nothing of another session's, and leaves nothing behind.
 
 ## Cut
 
