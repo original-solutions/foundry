@@ -17672,7 +17672,14 @@ mod the_held_up_runs_of_the_status {
         }
 
         fn live_of(rig: &mut Rig) -> LiveRun {
-            rig.pass();
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
             let mut live = rig.status().runs;
             assert_eq!(live.len(), 1, "{live:?}");
             live.remove(0)
@@ -17688,7 +17695,7 @@ mod the_held_up_runs_of_the_status {
         #[test]
         fn is_listed_while_the_run_is_building() {
             let mut rig = Rig::new();
-            rig.hub.issue(5, &[]);
+            rig.hub.issue(5, &["factory:building"]);
             let run = resumed_in_place(&rig);
             let live = live_of(&mut rig);
             assert_eq!(live.run, run);
@@ -17733,7 +17740,7 @@ mod the_held_up_runs_of_the_status {
         #[test]
         fn comes_before_the_round_workspace_that_launched_a_session_after_it() {
             let mut rig = Rig::new();
-            rig.hub.issue(5, &[]);
+            rig.hub.issue(5, &["factory:building"]);
             let run = resumed_in_place(&rig);
             steps(&rig, &run, &resumed(5));
             write(&rig, &run, &[launched(round_workspace(5, 1), 2)]);
@@ -17749,7 +17756,7 @@ mod the_held_up_runs_of_the_status {
         fn comes_before_the_runs_gate_workspace() {
             const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             let mut rig = Rig::new();
-            rig.hub.issue(5, &[]);
+            rig.hub.issue(5, &["factory:building"]);
             let run = resumed_in_place(&rig);
             let gate = round_workspace(5, 9);
             steps(
@@ -17767,7 +17774,7 @@ mod the_held_up_runs_of_the_status {
         #[test]
         fn is_listed_once_when_a_round_names_it_too_and_the_rounds_machine_stays() {
             let mut rig = Rig::new();
-            rig.hub.issue(5, &[]);
+            rig.hub.issue(5, &["factory:building"]);
             let run = resumed_in_place(&rig);
             steps(
                 &rig,
@@ -17785,7 +17792,7 @@ mod the_held_up_runs_of_the_status {
         #[test]
         fn is_not_listed_for_a_run_resumed_from_its_branch() {
             let mut rig = Rig::new();
-            rig.hub.issue(5, &[]);
+            rig.hub.issue(5, &["factory:building"]);
             let run = rig.run_in(5, 2, State::Building);
             steps(
                 &rig,
