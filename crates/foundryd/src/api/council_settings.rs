@@ -852,16 +852,11 @@ mod tests {
         #[tokio::test]
         async fn a_save_that_puts_a_seat_on_a_shut_agent_is_refused_and_stores_nothing() {
             let served = Served::new().await;
-            for (agent, message) in [(
-                antigravity(),
-                "This build cannot run Antigravity seats yet.",
-            )] {
-                let mut body = whole();
-                body["shipping_risk"] = serde_json::json!({ "agent": agent });
-                let (error, field) = served.refused(body).await;
-                assert_eq!(error, message);
-                assert_eq!(field, "shipping_risk_agent");
-            }
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "agent": antigravity() });
+            let (error, field) = served.refused(body).await;
+            assert_eq!(error, "This build cannot run Antigravity seats yet.");
+            assert_eq!(field, "shipping_risk_agent");
         }
 
         #[tokio::test]
