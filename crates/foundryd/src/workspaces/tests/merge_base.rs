@@ -285,6 +285,17 @@ async fn a_closed_file_both_sides_changed_is_named_though_it_would_merge() {
 }
 
 #[tokio::test]
+async fn a_closed_file_the_branch_changed_is_named_though_the_base_made_the_same_change() {
+    let long = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    let m = Merging::new(&[(".codex/config.toml", long)]).await;
+    let ours = long.replace('1', "same");
+    m.commit(&[(".codex/config.toml", &ours)]);
+    m.base(&[(".codex/config.toml", &ours.replace('9', "theirs"))]);
+
+    m.is_closed(&[".codex/config.toml"]).await;
+}
+
+#[tokio::test]
 async fn a_branch_file_the_base_moves_into_a_closed_folder_is_named() {
     let long = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
     let m = Merging::new(&[("docs/guide.md", long)]).await;
@@ -539,27 +550,30 @@ async fn a_link_planted_among_the_worktrees_git_files_is_not_written_through() {
 async fn a_worktree_that_points_at_another_git_folder_is_left_alone() {
     let m = Merging::new(&[]).await;
     m.base(&[(SKILL, "two\n")]);
-    let own = std::fs::read_to_string(m.worktree.join(".git")).unwrap();
-    let other = m.s.data.path().join("other.git");
-    git(
-        m.s.data.path(),
-        &[
-            "clone",
-            "-q",
-            "--bare",
-            m.remote.bare.to_str().unwrap(),
-            "other.git",
-        ],
-    );
+    let dot_git = m.worktree.join(".git");
+    let own = std::fs::read_to_string(&dot_git).unwrap();
+    let elsewhere = m.s.data.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join(".git"), &own).unwrap();
+    let copies = [
+        (m.s.data.path().join("copy"), dot_git.clone()),
+        (m.clone().join("worktrees/copy"), elsewhere.join(".git")),
+    ];
 
-    std::fs::write(
-        m.worktree.join(".git"),
-        format!("gitdir: {}\n", other.display()),
-    )
-    .unwrap();
-    assert_eq!(m.merge().await, BaseMerge::LeftAlone);
+    for (copy, back) in copies {
+        std::fs::create_dir(&copy).unwrap();
+        for name in ["HEAD", "index"] {
+            std::fs::copy(m.gitdir().join(name), copy.join(name)).unwrap();
+        }
+        std::fs::write(copy.join("commondir"), format!("{}\n", m.clone().display())).unwrap();
+        std::fs::write(copy.join("gitdir"), format!("{}\n", back.display())).unwrap();
+        std::fs::write(&dot_git, format!("gitdir: {}\n", copy.display())).unwrap();
 
-    std::fs::write(m.worktree.join(".git"), own).unwrap();
+        m.is_left_alone().await;
+
+        std::fs::write(&dot_git, &own).unwrap();
+    }
+
     assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
 }
 
