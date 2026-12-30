@@ -32,7 +32,9 @@
 #            when a daemon source file that names target_os = "macos" or not(target_os = "linux")
 #            does not set macos. No test finds any other file that a web or e2e test reads from
 #            outside web/: add it to the web or e2e rule by hand
-#   lint     cargo fmt --all --check, cargo clippy
+#   lint     cargo fmt --all --check, cargo clippy, and cargo check of the foundryd library's tests
+#            as macos-check builds them, under the macos_check cfg: a change that sets rust and not
+#            macos could break that build, which fails the same way on Linux
 #   test     cargo nextest run --workspace, split over four runners (at most nine Linux jobs of a
 #            run are in progress at once, as changes ends before the others start, so two
 #            concurrent runs fit inside GitHub's 20-runner cap with less queueing); the doc tests
@@ -48,9 +50,10 @@
 #            (including platform-neutral foundry-proto) run in the test job. A module that gains
 #            macOS-only code joins MACOS_MODULES in this job and in changes, or, when its tests need
 #            not run on macOS, MACOS_CODE in changes, so that this job builds it. The job sets the
-#            macos_check cfg, which leaves the tests of the factory and api modules out of the
-#            build: MACOS_MODULES selects none of them, and compiling them made the runner swap. A
-#            new test module or test-only helper in those two folders carries
+#            macos_check cfg, as one step of lint does and nothing else may, which leaves the tests
+#            of the factory and api modules out of the build: MACOS_MODULES selects none of them,
+#            and compiling them made the runner swap. A new test module or test-only helper in those
+#            two folders carries
 #            #[cfg(not(macos_check))] on the line under its #[cfg(test)], unless code outside them
 #            uses it (docs/adr/0163). Tests in crates/foundryd/src/factory/config.rs fail when code
 #            this job tests carries the cfg. One job, not a matrix: the free plan runs at most five
@@ -218,6 +221,11 @@ jobs:
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo check on the library tests macos-check builds
+        if: needs.changes.outputs.rust == 'true'
+        env:
+          RUSTFLAGS: --cfg macos_check
+        run: cargo check -p foundryd --lib --profile test --locked
 
   test:
     needs: changes
