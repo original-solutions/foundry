@@ -1,6 +1,7 @@
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
-import { offlineCount, waitingReleases, type MachineView } from "../fleet";
+import type { MachineHeld } from "../api";
+import { offlineCount, waitingCliUpdates, waitingReleases, type MachineView } from "../fleet";
 import { useShell } from "../pages";
 import { useOnFlow } from "../routing";
 import { useFlowAttention } from "./attention";
@@ -11,7 +12,10 @@ type PlaceMark = "needs" | "offline";
 
 const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : `${n} offline`);
 
-export const releaseWaiting = (machines: MachineView[]): boolean => waitingReleases(machines).length > 0;
+export function updateWaiting(machines: MachineView[], held: Record<string, MachineHeld>): string | undefined {
+  if (waitingReleases(machines).length > 0) return "release waiting";
+  return waitingCliUpdates(machines, held).some(({ machine }) => machine.status !== "offline") ? "CLI update waiting" : undefined;
+}
 
 export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950";
 
@@ -31,11 +35,11 @@ const link = (on: boolean, phoneNav: boolean) =>
   `relative flex items-center${phoneNav ? " max-md:hidden" : ""} gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
 export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
-  const { machines } = useFleetView();
+  const { machines, state } = useFleetView();
   const { openJump, openCreate } = useShell();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const offline = offlineCount(machines);
-  const release = releaseWaiting(machines);
+  const waiting = updateWaiting(machines, state.held);
   const onFlow = useOnFlow();
   const phoneNav = useParams({ strict: false }).terminalId === undefined;
   return (
@@ -65,9 +69,9 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
         <Link to="/director" className={link(!onFlow && path.startsWith("/director"), phoneNav)}>
           Director
         </Link>
-        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
+        <Link to={waiting ? "/settings/$category" : "/settings"} params={waiting ? { category: "machines" } : undefined} aria-label={waiting ? `Settings, ${waiting}` : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
           Settings
-          {release && <span aria-hidden className={`${dot} bg-(--flow-accent)`} />}
+          {waiting && <span aria-hidden className={`${dot} bg-(--flow-accent)`} />}
         </Link>
       </nav>
       <div className="flex shrink-0 items-center gap-2.5 max-md:gap-2">

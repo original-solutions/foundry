@@ -17619,6 +17619,203 @@ mod the_held_up_runs_of_the_status {
         );
     }
 
+    mod the_workspace_a_run_resumed_in_place_kept {
+        use super::*;
+        use crate::factory::ledger::events::ResumedFrom;
+
+        fn write(rig: &Rig, run: &RunId, events: &[Event]) {
+            let cause = Cause::new(CauseStep::Start, "test");
+            for event in events {
+                rig.ledger.write(run, event, &cause).unwrap();
+            }
+        }
+
+        fn launched(workspace: WorkspaceId, from_attempt: u32) -> Event {
+            Event::SessionLaunched {
+                thread_id: thread_of(5).to_string(),
+                worktree: Some(workspace.to_string()),
+                branch: Some("fac/5-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: Some(ResumedFrom {
+                    run: RunId::new(REPO, 5, from_attempt).unwrap().to_string(),
+                    branch: "fac/5-1".into(),
+                }),
+                base: None,
+                title: None,
+            }
+        }
+
+        fn resumed_in_place(rig: &Rig) -> RunId {
+            let run = rig.run_in(5, 2, State::Building);
+            write(rig, &run, &[launched(workspace_of(5, 1), 1)]);
+            run
+        }
+
+        fn stuck(rig: &Rig, run: &RunId) {
+            write(
+                rig,
+                run,
+                &[
+                    Event::Stuck {
+                        reason: "no".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                    Event::StateChanged {
+                        from: State::Building,
+                        to: State::Stuck,
+                    },
+                ],
+            );
+        }
+
+        fn live_of(rig: &mut Rig) -> LiveRun {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let mut live = rig.status().runs;
+            assert_eq!(live.len(), 1, "{live:?}");
+            live.remove(0)
+        }
+
+        fn only_held(rig: &mut Rig) -> HeldUp {
+            rig.pass();
+            let mut held = rig.status().held_up;
+            assert_eq!(held.len(), 1, "{held:?}");
+            held.remove(0)
+        }
+
+        #[test]
+        fn is_listed_while_the_run_is_building() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = resumed_in_place(&rig);
+            let live = live_of(&mut rig);
+            assert_eq!(live.run, run);
+            assert_eq!(live.workspaces, vec![workspace_of(5, 1)]);
+            assert_eq!(live.machine, builder_machine());
+        }
+
+        #[test]
+        fn is_listed_while_the_run_is_stuck_and_unfinished() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = resumed_in_place(&rig);
+            stuck(&rig, &run);
+            let held = only_held(&mut rig);
+            assert_eq!(held.run, run);
+            assert_eq!(held.workspaces, vec![workspace_of(5, 1)]);
+        }
+
+        #[test]
+        fn is_listed_once_the_run_is_stuck_and_finished() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = resumed_in_place(&rig);
+            stuck(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &[Event::Finished {
+                    outcome: Outcome::Stuck,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                }],
+            );
+            let held = only_held(&mut rig);
+            assert_eq!(held.run, run);
+            assert_eq!(held.workspaces, vec![workspace_of(5, 1)]);
+        }
+
+        #[test]
+        fn comes_before_the_round_workspace_that_launched_a_session_after_it() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = resumed_in_place(&rig);
+            steps(&rig, &run, &resumed(5));
+            write(&rig, &run, &[launched(round_workspace(5, 1), 2)]);
+            let live = live_of(&mut rig);
+            assert_eq!(
+                live.workspaces,
+                vec![workspace_of(5, 1), round_workspace(5, 1)]
+            );
+            assert_eq!(live.machine, mover());
+        }
+
+        #[test]
+        fn comes_before_the_runs_gate_workspace() {
+            const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = resumed_in_place(&rig);
+            let gate = round_workspace(5, 9);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+                    format!("gate-created 1 {gate}"),
+                ],
+            );
+            let live = live_of(&mut rig);
+            assert_eq!(live.workspaces, vec![workspace_of(5, 1), gate]);
+        }
+
+        #[test]
+        fn is_listed_once_when_a_round_names_it_too_and_the_rounds_machine_stays() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = resumed_in_place(&rig);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("resume-machine 1 {}", mover()),
+                    format!("resume-workspace 1 {}", workspace_of(5, 1)),
+                ],
+            );
+            let live = live_of(&mut rig);
+            assert_eq!(live.workspaces, vec![workspace_of(5, 1)]);
+            assert_eq!(live.machine, mover());
+        }
+
+        #[test]
+        fn is_not_listed_when_the_first_session_resumed_the_run_itself() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = rig.run_in(5, 2, State::Building);
+            write(&rig, &run, &[launched(workspace_of(5, 1), 2)]);
+            assert_eq!(live_of(&mut rig).workspaces, vec![]);
+        }
+
+        #[test]
+        fn is_not_listed_for_a_run_resumed_from_its_branch() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = rig.run_in(5, 2, State::Building);
+            steps(
+                &rig,
+                &run,
+                &[
+                    "workspace-requested fac/5-2".into(),
+                    format!("workspace-created {}", workspace_of(5, 2)),
+                ],
+            );
+            write(&rig, &run, &[launched(workspace_of(5, 2), 1)]);
+            assert_eq!(live_of(&mut rig).workspaces, vec![workspace_of(5, 2)]);
+        }
+    }
+
     #[test]
     fn a_held_up_run_is_let_go_once_its_issue_leaves_the_label() {
         let mut rig = Rig::new();

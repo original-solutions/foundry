@@ -1543,6 +1543,7 @@ mod tests {
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
+                cli_updates: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

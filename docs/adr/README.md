@@ -174,3 +174,4 @@
 - [172. Signing in to Grok installs a missing grok](0172-signing-in-to-grok-installs-a-missing-grok.md)
 - [173. An Antigravity council seat is held by its hook, its settings and its start](0173-an-antigravity-council-seat-is-held-by-its-hook-its-settings-and-its-start.md)
 - [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
+- [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)

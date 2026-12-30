@@ -11,7 +11,7 @@ To get back to the board from anywhere, click **Foundry** or **Flow** in the bar
 A bar across the top of every page, a terminal and Settings included, holds the places. From the left:
 
 - **Foundry** goes to the Flow board.
-- **Flow**, **Machines**, **Director** and **Settings**. The link of the page you are on is marked. Off the Flow page, **Flow** carries an amber count of the cards in **Need you**, or `!` when Foundry could not read what needs you. **Machines** carries a red dot while a machine is offline. See [Machines](machines.md). **Director** opens the Director's thread: its drafts, rulings, messages and replies, oldest first, with **Show work** on an entry that has work behind it. **Settings** carries a dot while a release is waiting, and then it goes to Settings → Machines, where [the checklist](settings.md) installs it.
+- **Flow**, **Machines**, **Director** and **Settings**. The link of the page you are on is marked. Off the Flow page, **Flow** carries an amber count of the cards in **Need you**, or `!` when Foundry could not read what needs you. **Machines** carries a red dot while a machine is offline. See [Machines](machines.md). **Director** opens the Director's thread: its drafts, rulings, messages and replies, oldest first, with **Show work** on an entry that has work behind it. **Settings** carries a dot while a release or an agent CLI update is waiting on a machine, and then it goes to Settings → Machines, where [the release](settings.md#install-a-waiting-release) and [the agent CLI updates](settings.md#update-agent-clis) are installed.
 - **Jump to anything** `⌘K` opens [the jump palette](#jump-to-anything), and **New task** opens the New task dialog.
 
 ## The slots strip
@@ -364,7 +364,7 @@ On a phone, the columns sit side by side; see [On a phone](#on-a-phone).
 
 - The slots strip shows the slots in use as a row of small bars, without the machines. Under it, a strip counts each column (**Need you**, **Merge**, **Up next**, **Building**, **Gate**); tap one to go to that column. A count that could not be read shows `!`.
 - **Up next** leaves out the issues that wait on other issues. A dashed row, such as **3 blocked** "waiting on other issues", at its end opens a **Blocked** view that lists [what holds work back](#what-holds-work-back): each issue others wait for, where it is now, and the issues behind it under `AFTER #N`. Tap the first to go to its card, or one behind it to open it on GitHub. The back arrow, or the browser's Back, returns to the board.
-- A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, **Machines** a red dot while a machine is offline, and **Settings** a dot while a release is waiting. The bar hides while a terminal is open.
+- A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, **Machines** a red dot while a machine is offline, and **Settings** a dot while a release or an agent CLI update is waiting. The bar hides while a terminal is open.
 - Tap a card to peek at it. The peek covers the board.
 - Toasts appear at the top.
 - Open a terminal from a card, from the jump palette, or with **Jump to** in its header. See [On a phone](sessions.md#on-a-phone).

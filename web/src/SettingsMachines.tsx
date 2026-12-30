@@ -8,6 +8,7 @@ import { MachinesSideBySide } from "./MachinesSideBySide";
 import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, pageAction, Section, type PageProps } from "./SettingsRow";
 import { TokenEverywhere } from "./TokenEverywhere";
+import { CliUpdates } from "./CliUpdates";
 import { UpdateChecklist } from "./UpdateChecklist";
 import { useCopyCommand } from "./useCopyCommand";
 
@@ -20,6 +21,7 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
         <TokenEverywhere machines={machines} held={state.held} capabilities={state.capabilities} here={here} />
       </Section>
       <UpdateChecklist machines={machines} here={here} />
+      <CliUpdates machines={machines} held={state.held} />
     </div>
   </Page>
 );

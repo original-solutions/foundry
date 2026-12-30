@@ -957,6 +957,7 @@ fn check(
         session_keys,
         claude,
         unheard,
+        cli_updates: Vec::new(),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -1497,6 +1498,7 @@ pub(crate) mod tests {
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
+                cli_updates: Vec::new(),
                 notify_webhook: Some(false),
             })
         );
