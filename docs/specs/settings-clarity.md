@@ -93,12 +93,12 @@ Out: see "Considered and left out".
   - Answers per issue shows `Default: 1`.
   - The modes follow SC13.
 - **Council** ([council.md](council.md), CN1)
-  - The intro reads "Three read-only sessions review each pull request on their own, one per lens, and must all agree. A seat with no model or effort of its own uses Settings → Factory's."
-  - Three seats, one per lens, each with the model and effort pickers (SC2, SC3) and its help: Correctness "Does the change work, and is it tested?", Shipping risk "What breaks if it is wrong, and how hard is it to undo?", Intent "Does the change do what the issue asked, and nothing else?".
+  - The intro reads "Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's."
+  - A list of seats of any length, each with a lens, the model and effort pickers (SC2, SC3) and **Remove seat**, then **Add seat** ([council.md](council.md), CN1). The help of a seat's lens: Correctness "Does the change work, and is it tested?", Shipping risk "What breaks if it is wrong, and how hard is it to undo?", Intent "Does the change do what the issue asked, and nothing else?".
   - A seat with nothing set shows "Factory's (<model>)" and "Factory's (<effort>)". The help under its pickers reads "The model this seat reviews with." and "The effort this seat reviews at.", and ends "Default: Factory's model, <model>" and "Default: Factory's effort, <effort>" (SC9). "Use default" clears the seat's own value.
   - Below `COUNCIL_SETTINGS_SINCE` the controls are disabled (SC12).
-  - The nav summary gives each seat's model in lens order, joined by " · ", with "Factory's" for an unset seat, and reads "Factory's model" when none is set.
-  - The page says "One vendor: these seats can share blind spots." It says so always, since every seat runs through Claude Code.
+  - The nav summary gives each seat's model in list order, joined by " · ", with "Factory's" for an unset seat, and reads "Factory's model" when none is set.
+  - The page says "One vendor: these seats can share blind spots." It says so when two or more seats are all on one agent.
 - **Projects:** the "In effect" block in an open row.
 - **Schedules**
   - New task and Edit gain the effort picker.

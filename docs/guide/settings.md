@@ -74,11 +74,17 @@ Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** an
 
 ## Council
 
-Three read-only sessions review each pull request on their own, one per lens, and must all agree. Each lens is a seat with its own section:
+Read-only sessions review each pull request on their own, one per seat, and must all agree. There are three seats, one per lens, until you change the list. The page shows the seats in order, each with its own section. **Lens** sets what a seat looks for:
 
 - **Correctness**: does the change work, and is it tested?
 - **Shipping risk**: what breaks if it is wrong, and how hard is it to undo?
 - **Intent**: does the change do what the issue asked, and nothing else?
+
+**Add seat** adds a seat on correctness, with Factory's model and effort. Set its **Lens** to what you want: several seats can share one, and those read `Correctness 1`, `Correctness 2` in list order. **Remove seat** takes a seat out. The last seat cannot be removed. Adding, removing and changing a seat all go through the bar, and **Discard** brings a removed seat back. A review that is already running keeps the seats it started with.
+
+Each seat you add costs its own model calls on every review, and is one more chance to hold a change up, because a single seat that says no, or that gives no answer, stops the pass. There is no upper limit.
+
+Keep a seat on every lens if the factory [merges on its own](factory.md#let-the-factory-merge). Without one the page reads, for example, `No seat checks intent. The factory will not merge on its own.` A review can still pass, but its pull request waits for you.
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
 
@@ -86,7 +92,9 @@ Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat w
 
 Update every machine in the fleet before you set a seat to Codex. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
-The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
+The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
+
+The page reads `One vendor: these seats can share blind spots.` when two or more seats are all on one agent.
 
 ## Projects
 

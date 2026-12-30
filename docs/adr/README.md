@@ -176,3 +176,4 @@
 - [174. A draft, a gate's machine and `git worktree list` have one owner](0174-a-draft-a-gates-machine-and-git-worktree-list-have-one-owner.md)
 - [175. An agent CLI retry reads Updating… until its record changes](0175-a-cli-retry-reads-updating-until-its-record-changes.md)
 - [176. Each agent CLI updates itself when a person asks](0176-each-agent-cli-updates-itself-when-a-person-asks.md)
+- [177. A council review keeps the seats it started with](0177-a-council-review-keeps-the-seats-it-started-with.md)
