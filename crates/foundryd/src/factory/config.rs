@@ -2665,7 +2665,7 @@ factory:
             const COMMAND: &str = "cargo nextest run --workspace --locked";
             const BUILD: &str =
                 "cargo nextest archive --workspace --locked --archive-file nextest.tar.zst";
-            const RUN: &str = "cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --partition hash:${{ matrix.partition }}/4";
+            const RUN: &str = "cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --extract-overwrite --partition hash:${{ matrix.partition }}/4";
 
             fn steps_of(job: &str) -> Vec<Value> {
                 let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
@@ -2757,7 +2757,10 @@ factory:
             #[test]
             fn is_all_that_a_test_partition_runs() {
                 let commands = commands_of("test");
-                assert_eq!(commands, ["rustup toolchain install", RUN]);
+                assert_eq!(
+                    commands,
+                    ["rustup toolchain install", "mkdir -p target/tmp", RUN]
+                );
                 let (_, upload) = artifact_step("test-build", "actions/upload-artifact@");
                 let (at, download) = artifact_step("test", "actions/download-artifact@");
                 assert!(at < position("test", RUN), "downloads what it runs");
