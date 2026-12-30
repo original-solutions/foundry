@@ -181,39 +181,80 @@ describe("workspaceShipping", () => {
   });
 });
 
-describe("sendFile", () => {
+describe.each([
+  {
+    name: "sendFile",
+    send: (file: File) => sendFile("t1", file),
+    url: "/api/terminals/t1/files?name=my%20shot.png",
+    path: "/data/terminals/t1.files/my-shot.png",
+    tooBig: "a file sent to a terminal is at most 25 MB",
+  },
+  {
+    name: "sendWorkspaceFile",
+    send: (file: File) => sendWorkspaceFile("w1", file),
+    url: "/api/workspaces/w1/files?name=my%20shot.png",
+    path: "/data/w1.files/my-shot.png",
+    tooBig: "too big",
+  },
+])("$name", ({ send, url, path, tooBig }) => {
   it("posts the file itself as the body, its name in the query, and gives back the path it was kept at", async () => {
-    const fetch = vi.fn(async () => json(201, { path: "/data/terminals/t1.files/my-shot.png" }));
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => json(201, { path }));
     vi.stubGlobal("fetch", fetch);
     const file = new File(["png"], "my shot.png", { type: "image/png" });
 
-    expect(await sendFile("t1", file)).toBe("/data/terminals/t1.files/my-shot.png");
-    expect(fetch).toHaveBeenCalledWith("/api/terminals/t1/files?name=my%20shot.png", { method: "POST", body: file });
+    expect(await send(file)).toBe(path);
+    expect(fetch).toHaveBeenCalledWith(url, { method: "POST", body: file });
+    expect(fetch.mock.calls[0][1].body).toBe(file);
   });
 
-  it("refuses with the daemon's text and its status", async () => {
-    answer(json(413, { error: "a file sent to a terminal is at most 25 MB" }));
-    const error = await sendFile("t1", new File(["x"], "big.bin")).catch((e: unknown) => e);
-    expect((error as ApiError).message).toBe("a file sent to a terminal is at most 25 MB");
-    expect((error as ApiError).status).toBe(413);
+  it("gives back a path with spaces as it came", async () => {
+    answer(json(201, { path: " /data/my files/a shot.png " }));
+    expect(await send(new File(["x"], "a shot.png"))).toBe(" /data/my files/a shot.png ");
+  });
+
+  it("refuses with the daemon's text, its status, its reason and its field", async () => {
+    answer(json(413, { error: tooBig, reason: "too_big", field: "file" }));
+    const error = await send(new File(["x"], "big.bin")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ message: tooBig, status: 413, reason: "too_big", field: "file" });
+  });
+
+  it("says the daemon could not be reached when the file never gets there", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(send(new File(["x"], "a.png"))).rejects.toThrow(`Can't reach the daemon at ${location.host}. Check your connection, then try again.`);
+  });
+
+  it.each([
+    ["truncated JSON", '{"path":"/data/kept.png'],
+    ["an empty body", ""],
+    ["a null body", "null"],
+    ["no path", '{"kept":"/data/kept.png"}'],
+    ["a null path", '{"path":null}'],
+    ["a path that is a number", '{"path":7}'],
+    ["a path that is a list", '{"path":["/data/kept.png"]}'],
+    ["an empty path", '{"path":""}'],
+    ["a path of only whitespace", '{"path":" \\t\\n"}'],
+  ])("fails on a 201 with %s, and does not repeat the body", async (_, body) => {
+    answer(new Response(body, { status: 201 }));
+    const error = await send(new File(["x"], "a.png")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ message: "The daemon's answer did not say where it kept the file. Try again.", status: 201 });
   });
 });
 
-describe("sendWorkspaceFile", () => {
-  it("posts the file itself as the body to the workspace, its name in the query, and gives back the path it was kept at", async () => {
-    const fetch = vi.fn(async () => json(201, { path: "/data/w1.files/my-shot.png" }));
+describe("sendWorkspaceFile when cancelled", () => {
+  it("passes the caller's signal to fetch, and fails with the abort while the answer is still arriving", async () => {
+    const fetch = vi.fn(
+      async (_url: string, init: RequestInit) =>
+        new Response(new ReadableStream({ start: (body) => init.signal?.addEventListener("abort", () => body.error(new DOMException("aborted", "AbortError"))) }), { status: 201 }),
+    );
     vi.stubGlobal("fetch", fetch);
-    const file = new File(["png"], "my shot.png", { type: "image/png" });
-
-    expect(await sendWorkspaceFile("w1", file)).toBe("/data/w1.files/my-shot.png");
-    expect(fetch).toHaveBeenCalledWith("/api/workspaces/w1/files?name=my%20shot.png", { method: "POST", body: file });
-  });
-
-  it("refuses with the daemon's text and its status", async () => {
-    answer(json(413, { error: "too big" }));
-    const error = await sendWorkspaceFile("w1", new File(["x"], "big.bin")).catch((e: unknown) => e);
-    expect((error as ApiError).message).toBe("too big");
-    expect((error as ApiError).status).toBe(413);
+    const stop = new AbortController();
+    const sent = sendWorkspaceFile("w1", new File(["x"], "a.png"), stop.signal);
+    await new Promise((settle) => setTimeout(settle, 0));
+    stop.abort();
+    await expect(sent).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch.mock.calls[0][1].signal).toBe(stop.signal);
   });
 });
 
