@@ -230,12 +230,16 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
 }
 
 #[tokio::test]
-async fn the_switch_refuses_codex_before_any_account_is_looked_at() {
+async fn a_shut_switch_refuses_codex_before_any_account_is_looked_at() {
     let machine = Machine::new().await;
     machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
     let session = machine.interrupted(Provider::Codex);
-    for worker in [Worker::Start(machine.id), Worker::Resume(session)] {
-        let (status, said) = answer(&machine.api, worker, body("codex")).await;
+    let sent = body("codex");
+    for refused in [
+        crate::api::factory::start(&machine.api, machine.id, &sent, false).await,
+        crate::api::factory::resume(&machine.api, session, &sent, false).await,
+    ] {
+        let (status, said) = self::said(refused).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
         assert!(said.contains("This build cannot run Codex yet."), "{said}");
     }
