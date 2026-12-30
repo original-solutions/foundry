@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE};
+use foundry_proto::messages::{
+    COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE,
+};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use crate::factory::config;
@@ -755,7 +757,10 @@ impl Gate<'_, '_> {
             )?;
         }
         self.keep_council_start();
-        match ctx.worker()?.start_council(workspace, start) {
+        match ctx
+            .worker()?
+            .start_council(workspace, ctx.council_start_for(req.machine_id(), start))
+        {
             Ok(()) => {
                 self.write(
                     &Step::CouncilStarted { k: req.k },
@@ -816,7 +821,10 @@ impl Gate<'_, '_> {
             }
             Err(error) => return Err(error),
         };
-        match self.ctx.worker()?.start_council(workspace, start) {
+        match self.ctx.worker()?.start_council(
+            workspace,
+            self.ctx.council_start_for(req.machine_id(), start),
+        ) {
             Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Waiting { reason }),
             Err(error) => could_not(&self.ctx.council_refused(error)),
         }
@@ -2061,10 +2069,24 @@ impl RunContext<'_> {
             title,
             pull_request_body,
             findings: record.standing(),
-            closed: Vec::new(),
+            closed: record.closed(),
             next_free: of.next_free,
             seats: self.council_seats(shared),
         })
+    }
+
+    pub(in crate::factory::runs) fn council_start_for(
+        &self,
+        machine: Option<MachineId>,
+        mut start: CouncilReviewStart,
+    ) -> CouncilReviewStart {
+        let reopens = machine
+            .and_then(|machine| self.view.protocol(Target::Machine(machine)))
+            .is_some_and(|speaks| speaks >= COUNCIL_REOPENS_SINCE);
+        if !reopens {
+            start.closed.clear();
+        }
+        start
     }
 
     pub(in crate::factory::runs) fn council_record(

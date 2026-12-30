@@ -260,9 +260,10 @@ fn within(mut steps: Vec<Step>, given: &Given, newer: bool, record: &council::Re
             closed.retain(|id| !newer && given.open.contains(id));
             if newer {
                 open.retain(|id| {
-                    record
-                        .get(id)
-                        .is_none_or(|held| held.state != council::State::Closed)
+                    !given.open.contains(id)
+                        || record
+                            .get(id)
+                            .is_none_or(|held| held.state != council::State::Closed)
                 });
             }
         }
@@ -553,10 +554,10 @@ impl Driver<'_, '_> {
             };
             self.write(&shadow.run, &asked)?;
         }
-        let sent = self
-            .ctx
-            .worker()?
-            .start_council(workspace, kept.start.clone());
+        let sent = self.ctx.worker()?.start_council(
+            workspace,
+            self.ctx.council_start_for(kept.machine, kept.start.clone()),
+        );
         match sent {
             Ok(()) => {
                 kept.sent = Some(Sent {

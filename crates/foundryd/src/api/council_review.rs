@@ -983,16 +983,22 @@ impl Job {
         if let Err(read) = self.unchanged(worktree, &before, 1).await {
             return read;
         }
-        let open: Vec<String> = self
-            .start
-            .findings
-            .iter()
-            .filter(|finding| finding.state == CouncilFindingState::Open)
-            .map(|finding| finding.id.clone())
-            .collect();
+        let held = |state: CouncilFindingState| -> Vec<String> {
+            self.start
+                .findings
+                .iter()
+                .filter(|finding| finding.state == state)
+                .map(|finding| finding.id.clone())
+                .collect()
+        };
+        let open = held(CouncilFindingState::Open);
+        let settled = held(CouncilFindingState::Settled);
+        let ids_with =
+            |given: &[String]| Ids::of(&open, given).and_not_open(&self.start.closed, &settled);
+        let ids = ids_with(&[]);
         let parsed: Vec<Result<Verdict, NoVerdict>> = one
             .iter()
-            .map(|message| council::parse(&redact(message), &Ids::of(&open, &[])))
+            .map(|message| council::parse(&redact(message), &ids))
             .collect();
         if let Some(read) = no_verdict(&parsed, 1) {
             return read;
@@ -1024,7 +1030,7 @@ impl Job {
         let new_ids: Vec<String> = (self.start.next_free..after_one)
             .map(|n| format!("c{n}"))
             .collect();
-        let ids = Ids::of(&open, &new_ids);
+        let ids = ids_with(&new_ids);
         let parsed: Vec<Result<Verdict, NoVerdict>> = two
             .iter()
             .map(|message| council::parse(&redact(message), &ids))

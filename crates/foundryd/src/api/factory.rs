@@ -1123,7 +1123,7 @@ async fn release_manager_stop(api: &Api, id: WorkspaceId) -> Result<Response, Ap
 }
 
 const COUNCIL_FIELDS: &str = "project, repo, pull_request, run, review, base, head, \
-     issue_body, title, pull_request_body, findings, next_free and seats";
+     issue_body, title, pull_request_body, findings, closed, next_free and seats";
 
 async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     let me = api.peers.me();
