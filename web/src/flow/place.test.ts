@@ -5,6 +5,7 @@ import type { RunQueue } from "../generated/wire";
 import { fleet, withFactory } from "../fleet";
 import { runDead } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
+import { todosOf } from "./asks";
 import { COLUMNS, type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable, topBlocker, unlocks, upNextGroups } from "./place";
 
 const SETTINGS = settings({
@@ -690,6 +691,18 @@ describe("placement", () => {
 
     it.each(["fac/12-1-r1", "fac/12-1-g1", "fac/12-1-s1"])("is in Need you when it is named %s", (name) => {
       expect(card(build({ records: left("idle", name), prs }), "w1").column).toBe("need");
+    });
+
+    it("says in Need you that its pull request is still open", () => {
+      expect(todosOf(card(build({ records: left("idle"), prs }), "w1"))).toEqual(["No run lists this factory workspace; its pull request is still open."]);
+    });
+
+    it.each([
+      ["a draft", shipping("open", true)],
+      ["closed", shipping("closed")],
+      ["not read yet", "pending" as const],
+    ])("says in Need you that no pull request is ready for review when its own is %s", (_name, read) => {
+      expect(todosOf(card(build({ records: left("idle"), prs: { w1: read } }), "w1"))).toEqual(["Nothing runs here, and no pull request is ready for review."]);
     });
 
     it("keeps its pull request link", () => {

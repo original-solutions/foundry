@@ -61,6 +61,7 @@ export interface FlowCard {
   issueUrl?: string;
   prUrl?: string;
   prReadFailed?: true;
+  unlistedPrOpen?: true;
   title: string;
   run?: FlowRun;
   resumable?: true;
@@ -392,12 +393,12 @@ const waitKey = ({ session, state, since }: { session: string; state: SessionSta
 
 const waitsOf = (terminals: FlowTerminal[]) => sessionsOf({ terminals }).filter((t) => NEEDING.includes(t.state));
 
-function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; shipped: boolean } {
+function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; unlistedOpen: boolean; shipped: boolean } {
   const read = card.kind === "manual" ? prs[card.key] : undefined;
   const factoryMade = card.workspaces.some(({ workspace }) => namesRun(workspace.name));
-  const open = !factoryMade && typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
+  const ready = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
   const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0 && read.at_head === true;
-  return { open, shipped };
+  return { open: ready && !factoryMade, unlistedOpen: ready && factoryMade, shipped };
 }
 
 function reasonsOf(card: Draft, prs: FlowInput["prs"]): string[] {
@@ -497,7 +498,7 @@ export function flowBoard(input: FlowInput): FlowBoard {
     const reasons = all.filter((key) => !gone.has(key));
     const hidden = all.filter((key) => gone.has(key));
     const column = placeOf(draft, input.prs, reasons.length > 0);
-    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }) };
+    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }), ...(prOf(draft, input.prs).unlistedOpen && { unlistedPrOpen: true as const }) };
     delete rest.gating;
     const dismissedWaits = waitsOf(draft.terminals).filter((t) => hidden.includes(waitKey(t)));
     if (hidden.length > 0) {
