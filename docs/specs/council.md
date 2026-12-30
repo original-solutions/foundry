@@ -10,6 +10,8 @@ Amended on 2026-12-30 (#2574): the seats are a list of any length, and several s
 
 Amended on 2026-12-30 (#2585): a seat that names a closed finding opens it again, and a settled id on a `STILL-OPEN` line is left out (CN3, CN5). This replaces the version 4 rule that rejected closed ids like unknown ones.
 
+Amended on 2026-12-30 (#2605): each seat is told to raise a defect once, under one id, in words that are true of the commit under review (CN3). The parser is unchanged.
+
 Version 6 changes, from the cross-spec alignment pass:
 
 - where another spec says `review_gate` is on, it reads as the effective `review` (CN11);
@@ -164,7 +166,7 @@ STILL-OPEN: none | <id>, <id>, ...
 
 - `FINDING` lines are zero to 20. `new` asks for a new finding; `-` marks a finding with no single site. An id repeats a finding the seat still holds.
 - A site that is neither `-` nor `<path>:<positive whole number>` does not make the block malformed. The finding has no site, and its text becomes `<site as written, trimmed>: <text>`, cut as below. An empty site adds nothing to the text. The finding counts as any other does.
-- `STILL-OPEN` is required when the pull request has open findings from an earlier review, listing those the seat finds not fixed, or `none`.
+- `STILL-OPEN` is required when the pull request has open findings from an earlier review, listing those the seat finds not fixed, except the ids the four rules below leave out, or `none`.
 - Only an id that is open or closed on the pull request, or was given in turn 1 of this review, may appear. A closed id is read as an open one is: it stays in the verdict, the verdict is not ready, and the finding is open again once the review is saved, with what a `FINDING` line newly says of it kept as a finding of its own (CN5). Seats are shown open and settled findings only, so a seat meets a closed id in another finding's text.
 - A settled id on a `STILL-OPEN` line is left out and the rest of the line is read: a person closed that finding, and no seat opens it again. A `yes` whose `STILL-OPEN` names only settled ids is ready. A `no` that names nothing else has no finding, so it is no verdict.
 - These still make the block malformed: an id the pull request has no finding for and turn 1 did not give, a `FINDING` line with a settled id, a turn-1 id of this review on a `STILL-OPEN` line, an id named twice on that line, and `none` beside an id.
@@ -172,6 +174,13 @@ STILL-OPEN: none | <id>, <id>, ...
 - A finding's text is cut at 500 characters, and known secrets are hidden before anything is posted or sent back.
 - `COUNCIL-READY: yes` with any finding or any still-open id counts as `no`.
 - A missing or malformed block is no verdict (CN6).
+
+The brief and the turn-2 message both give each seat four rules about its findings. They are instructions to the seat, not checks: a text that breaks one still parses and is recorded as written, so no review is lost to its wording.
+
+- **One defect is one finding.** When several ids name the same defect, the seat keeps the lowest id that is open or was given in turn 1, and leaves the others off both the `FINDING` lines and the `STILL-OPEN` line. An open id whose text is no longer wholly true of the diff is never the one to keep, even when it is the lowest. The ids no seat names are closed (CN5).
+- **The text states the defect itself.** It never names another finding's id, and never says only that the seat agrees.
+- **An open finding from an earlier review is checked against the diff as it is now.** When its text is still true, the seat keeps the id. When only part of the defect is left, or the text describes an earlier commit, the seat leaves the old id out and raises what is left as `new`, in current words. When turn 1 already gave what is left an id, the seat uses that id on a `FINDING` line instead of `new`, so the seats do not give one defect several new ids in turn 2.
+- **A true text is never reworded under a new id.** A finding whose text is still true is not raised again as `new` only to reword it: the new id would make a review that found nothing new look like progress, and hide `review-no-progress` (CN5).
 
 ### A council review
 
@@ -261,6 +270,8 @@ Where another spec says `review_gate` is on (gate-session, P2b, arbiter A1, dire
 With `shadow`, review-gate stays the review. On every head review-gate reviews, which leaves out a head whose review was carried through a resolved conflict (`P2b-review-stage.md`, "Feedback rounds"), a council review also runs on the same head, on its own, in its own detached workspace at that head, made as the arbiter's is (arbiter, A13), with its own hardened repository copy for the patch and the diff facts, and archived when the shadow review ends. It finishes on that head even after review-gate has finished, the head has moved or the pull request has merged. Its record is kept in its run's ledger while that run is open; a shadow review that outlives its run keeps only its comment. It never sends findings to the build session, never changes a label or a run's step, never merges, and never delays the run. A shadow review that cannot run is recorded as incomplete, and its comment says it could not run and why. Its finding ids are its own, kept apart from any review's. While an earlier shadow review of the pull request has no recorded result, the next one leaves room for every id that review could still raise, counted from the seats it started with.
 
 Its comment is headed "Shadow council: decides nothing", gives the diff's line count, and says whether the pull request would have merged with `review: council` and `autonomy: merge` assumed on, counting CN8's conditions 1, 2, 4, 5, 6 and 7, with condition 7 judged as if the pull request had been marked ready, and lists conditions 3 and 8 to 12 as they stood. Conditions 3, 8, 10 and 12 are read as a merge reads them, and each shows with its result. A read that fails is tried again on later passes before the comment is posted, and says it could not be read only when it keeps failing.
+
+On a project whose merge queue is on, with `merge_queue` at `press` or `auto` as the comment is written, the comment holds only the heading, the line count, the seats and the open findings. The would-merge part, its verdict and the list of conditions, is left out because it can say nothing useful there: condition 8 needs a ruleset that requires up-to-date branches, the queue refuses to run with one ([merge-queue.md](merge-queue.md)), and the second exit criterion below, which that part serves, does not apply to such a project. The reads that feed only that part are not made, so none of them can hold the comment back. The comment of a shadow review that could not run is the same with the queue on or off.
 
 Two exit criteria, each judged by Tom from the shadow comments:
 

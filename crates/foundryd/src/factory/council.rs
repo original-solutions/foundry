@@ -440,7 +440,7 @@ pub fn follow_up_line(seats: usize) -> String {
 
 fn instructions() -> String {
     format!(
-        "## Your verdict\n\nEnd your answer with these lines as plain text, not in a fence, in this order and with nothing after them:\n\n{VERDICT_BLOCK}\n\n- `COUNCIL-READY: yes` only when you would ship the diff exactly as it is. A `no` names at least one finding, or an open id on the STILL-OPEN line.\n- Give zero to 20 FINDING lines. Each text is at most 500 characters. A finding the body file lists as open keeps its id; any other is `new`.\n- The STILL-OPEN line names each open finding of the body file that the diff still does not fix, or `none`. Give it whenever the body file lists an open finding.\n"
+        "## Your verdict\n\nEnd your answer with these lines as plain text, not in a fence, in this order and with nothing after them:\n\n{VERDICT_BLOCK}\n\n- `COUNCIL-READY: yes` only when you would ship the diff exactly as it is. A `no` names at least one finding, or an open id on the STILL-OPEN line.\n- Give zero to 20 FINDING lines. Each text is at most 500 characters. A finding the body file lists as open keeps its id, unless a rule below leaves that id out; any other is `new`, unless turn 1 already gave it an id.\n- The STILL-OPEN line names each open finding of the body file that the diff still does not fix, unless a rule below leaves its id out, or `none`. Give it whenever the body file lists an open finding.\n- One defect is one finding. When several ids name the same defect, keep the lowest id that is open or was given in turn 1, and leave the others off both the FINDING lines and the STILL-OPEN line. An open id whose text is no longer wholly true of the diff is never the one to keep, even when it is the lowest.\n- A finding's text states the defect itself. It never names another finding's id, and never says only that you agree.\n- Before you keep an open finding from an earlier review, check it against the diff as it is now. When its text is still true, keep its id. When only part of the defect is left, or the text describes an earlier commit, leave the old id out and raise what is left as `new`, in current words. When turn 1 already gave what is left an id, use that id on a FINDING line instead of `new`.\n- Never raise a finding whose text is still true again as `new` only to reword it.\n"
     )
 }
 
@@ -1439,24 +1439,45 @@ pub fn shadow_text(
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
-    let files = facts
-        .diff_facts
-        .as_deref()
-        .and_then(|raw| diff_facts(raw).ok());
-    let lines = match &files {
-        Some(files) => format!("This change is {} lines.", line_total(files)),
-        None => "This change's line count could not be read.".to_owned(),
-    };
     let passed = !seats.is_empty() && seats.iter().all(|seat| seat.ready) && open.is_empty();
     let mut text = format!(
-        "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
+        "{SHADOW_HEADING}\n{}\n{WOULD_MERGE} {}\nAs they stood:\n{}",
+        shadow_line_count(facts.diff_facts.as_deref()),
         would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
-    seat_lines(&mut text, seats, hide);
-    text.push_str("\n\n");
-    open_lines(&mut text, open, hide);
+    shadow_seats_and_findings(&mut text, seats, open, hide);
     text
+}
+
+pub fn shadow_text_while_queued(
+    raw_diff_facts: Option<&[u8]>,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) -> String {
+    let mut text = format!("{SHADOW_HEADING}\n{}", shadow_line_count(raw_diff_facts));
+    shadow_seats_and_findings(&mut text, seats, open, hide);
+    text
+}
+
+fn shadow_line_count(raw_diff_facts: Option<&[u8]>) -> String {
+    match raw_diff_facts.and_then(|raw| diff_facts(raw).ok()) {
+        Some(files) => format!("This change is {} lines.", line_total(&files)),
+        None => "This change's line count could not be read.".to_owned(),
+    }
+}
+
+fn shadow_seats_and_findings(
+    text: &mut String,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) {
+    text.push_str("\n\nThe seats:\n");
+    seat_lines(text, seats, hide);
+    text.push_str("\n\n");
+    open_lines(text, open, hide);
 }
 
 fn would_merge(facts: &MergeFacts, passed: bool, hide: &dyn Fn(&str) -> String) -> String {
@@ -3598,6 +3619,217 @@ mod tests {
                 saved_of(&steps),
                 Step::CouncilSaved { clean: false, .. }
             ));
+        }
+    }
+
+    mod one_finding_for_one_defect {
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+
+        const RULES: [&str; 6] = [
+            "- Give zero to 20 FINDING lines. Each text is at most 500 characters. A finding the body file lists as open keeps its id, unless a rule below leaves that id out; any other is `new`, unless turn 1 already gave it an id.\n",
+            "- The STILL-OPEN line names each open finding of the body file that the diff still does not fix, unless a rule below leaves its id out, or `none`. Give it whenever the body file lists an open finding.\n",
+            "- One defect is one finding. When several ids name the same defect, keep the lowest id that is open or was given in turn 1, and leave the others off both the FINDING lines and the STILL-OPEN line. An open id whose text is no longer wholly true of the diff is never the one to keep, even when it is the lowest.\n",
+            "- A finding's text states the defect itself. It never names another finding's id, and never says only that you agree.\n",
+            "- Before you keep an open finding from an earlier review, check it against the diff as it is now. When its text is still true, keep its id. When only part of the defect is left, or the text describes an earlier commit, leave the old id out and raise what is left as `new`, in current words. When turn 1 already gave what is left an id, use that id on a FINDING line instead of `new`.\n",
+            "- Never raise a finding whose text is still true again as `new` only to reword it.\n",
+        ];
+
+        fn lacks(text: &str) -> Vec<&'static str> {
+            RULES
+                .into_iter()
+                .filter(|rule| !text.contains(rule))
+                .collect()
+        }
+
+        fn reviewed(record: &Record, last: &[String]) -> Vec<Step> {
+            let ids = Ids::new(record, &[]);
+            let turns: Vec<Verdict> = last
+                .iter()
+                .map(|message| parse(message, &ids).unwrap())
+                .collect();
+            let (seats, _) = number(&turns, record.next_free());
+            complete(
+                record,
+                &Completed {
+                    review: 2,
+                    head: NEXT.to_owned(),
+                    base: BASE.to_owned(),
+                    given_closed: record.closed(),
+                    next_free: record.next_free(),
+                    passed_in_turn_one: false,
+                    turn_one: Vec::new(),
+                    seats,
+                },
+            )
+        }
+
+        fn listed(record: &Record) -> String {
+            let open: Vec<&Held> = record
+                .open()
+                .iter()
+                .map(|id| record.get(id).unwrap())
+                .collect();
+            let text = record_text(
+                &Posted {
+                    repo: REPO,
+                    review: 2,
+                    head: NEXT,
+                    base: BASE,
+                    seats: &[],
+                    open: &open,
+                    passed: false,
+                },
+                &str::to_owned,
+            );
+            text[text.find("Open findings:").unwrap()..].to_owned()
+        }
+
+        #[test]
+        fn every_agents_turn_one_brief_gives_the_four_rules() {
+            let worktree = Path::new("/data/worktrees/two");
+            for lens in CouncilLens::ALL {
+                for (agent, text) in [
+                    ("claude", brief(lens)),
+                    ("codex", codex_brief(lens, worktree)),
+                    ("antigravity", antigravity_brief(lens, worktree)),
+                    ("grok", grok_brief(lens, worktree)),
+                ] {
+                    assert_eq!(lacks(&text), Vec::<&str>::new(), "{agent} {lens:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_turn_two_message_gives_the_four_rules() {
+            let blocks = vec!["COUNCIL-READY: yes\nWIN: high\nRISK: low".to_owned(); 3];
+            assert_eq!(lacks(&follow_up(&blocks)), Vec::<&str>::new());
+        }
+
+        #[test]
+        fn a_seat_that_keeps_the_lowest_id_and_rewords_the_stale_one_leaves_two_open_findings() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "a failed save loses the row"),
+                    raised("c2", "the row is gone when the save fails"),
+                    raised("c3", "neither the save nor the read has a test"),
+                    saved(1, &["c1", "c2", "c3"], &[], &[]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let first = block(&[
+                "COUNCIL-READY: no",
+                "WIN: high",
+                "RISK: low",
+                "FINDING: c1 | - | a failed save loses the row",
+                "FINDING: new | src/read.rs:7 | the read has no test",
+                "STILL-OPEN: c1",
+            ]);
+            let other = block(&[
+                "COUNCIL-READY: no",
+                "WIN: high",
+                "RISK: low",
+                "STILL-OPEN: c1",
+            ]);
+            let steps = reviewed(&record, &[first, other.clone(), other]);
+            write(&ledger, &attempt(1), &steps);
+
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.open(), ["c1", "c4"]);
+            assert_eq!(after.closed(), ["c2", "c3"]);
+            assert_eq!(
+                listed(&after),
+                "Open findings:\n\n\
+                 - c1 | - | a failed save loses the row\n\
+                 - c4 | src/read.rs:7 | the read has no test\n\n\
+                 Outcome: the council found open findings."
+            );
+        }
+
+        #[test]
+        fn what_is_left_of_a_stale_finding_keeps_the_id_turn_one_gave_it_and_the_stale_one_closes()
+        {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "neither the save nor the read has a test"),
+                    saved(1, &["c1"], &[], &[]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let says = |id: &str| {
+                let found = format!("FINDING: {id} | src/read.rs:7 | the read has no test");
+                block(&[
+                    "COUNCIL-READY: no",
+                    "WIN: high",
+                    "RISK: low",
+                    &found,
+                    "STILL-OPEN: none",
+                ])
+            };
+            let first = parse(&says("new"), &Ids::new(&record, &[])).unwrap();
+            let (turn_one, next_free) = number(&[first], record.next_free());
+            let last = parse(&says("c2"), &Ids::new(&record, &owned(&["c2"]))).unwrap();
+            let steps = complete(
+                &record,
+                &Completed {
+                    review: 2,
+                    head: NEXT.to_owned(),
+                    base: BASE.to_owned(),
+                    given_closed: record.closed(),
+                    next_free,
+                    passed_in_turn_one: false,
+                    turn_one: turn_one[0].findings.clone(),
+                    seats: vec![last; 3],
+                },
+            );
+            write(&ledger, &attempt(1), &steps);
+
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.open(), ["c2"]);
+            assert_eq!(after.closed(), ["c1"]);
+            assert_eq!(
+                listed(&after),
+                "Open findings:\n\n\
+                 - c2 | src/read.rs:7 | the read has no test\n\n\
+                 Outcome: the council found open findings."
+            );
+        }
+
+        #[test]
+        fn a_text_that_names_another_id_still_parses_and_is_recorded_as_written() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "one"),
+                    raised("c5", "five"),
+                    saved(1, &["c1", "c5"], &[], &[]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let last = block(&[
+                "COUNCIL-READY: no",
+                "WIN: high",
+                "RISK: low",
+                "FINDING: new | - | same as c5",
+                "FINDING: new | - | c1 is right, and c99 too",
+                "STILL-OPEN: none",
+            ]);
+            let steps = reviewed(&record, &[last]);
+            write(&ledger, &attempt(1), &steps);
+
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.open(), ["c6", "c7"]);
+            assert_eq!(after.get("c6").unwrap().text, "same as c5");
+            assert_eq!(after.get("c7").unwrap().text, "c1 is right, and c99 too");
         }
     }
 
