@@ -180,6 +180,37 @@ describe("CliUpdates", () => {
       expect(row("studio Codex").textContent).not.toContain("Not sent");
     });
 
+    it.each([
+      { change: "a newer version", entry: { ...codex, latest: "0.181.0" } },
+      { change: "a step on the way", entry: { ...codex, installed: "0.179.5" } },
+    ])("stops saying Updating… once the record shows $change, and can be sent again", async ({ entry }) => {
+      const view = show({ [ME]: holding(codex) });
+      press();
+      await answer(0, started());
+      view.update({ [ME]: holding(entry) });
+      expect(row("studio Codex").textContent).not.toContain("Updating…");
+      expect(sendButton()?.disabled).toBe(false);
+    });
+
+    it("keeps Up to date on a row whose machine then goes offline", async () => {
+      const view = show({ [ME]: holding(codex) });
+      press();
+      await answer(0, started());
+      view.update({ [ME]: holding() });
+      view.update({ [ME]: holding() }, [OTHER]);
+      expect(row("studio Codex").textContent).toContain("Up to date");
+      expect(row("studio Codex").textContent).not.toContain("Offline");
+    });
+
+    it("drops the row of a machine removed after its call was sent", () => {
+      const held = { [ME]: holding(codex) };
+      const view = render(<CliUpdates machines={machinesOf([ME, OTHER])} held={held} />);
+      press();
+      const removed = machinesOf([ME, OTHER]).map((m) => (m.id === ME ? { ...m, listed: false } : m));
+      view.rerender(<CliUpdates machines={removed} held={held} />);
+      expect(within(section()).queryByRole("listitem", { name: "studio Codex" })).toBeNull();
+    });
+
     it("cannot send a row that is going out, was just started, or is running", async () => {
       const view = show({ [ME]: holding(codex) });
       const locked = () => [box("studio Codex")?.disabled, sendButton()?.disabled];
@@ -240,6 +271,18 @@ describe("CliUpdates", () => {
       expect(calls).toHaveLength(2);
     });
 
+    it("shows the same words again when the only change seen was that it ran", async () => {
+      const running: Entry = { ...failed, running: true };
+      const view = show({ [ME]: holding(failed) });
+      press();
+      await answer(0, started());
+      view.update({ [ME]: holding(running) });
+      expect(row("studio Codex").textContent).toContain("Updating…");
+      view.update({ [ME]: holding(failed) });
+      expect(row("studio Codex").textContent).toContain("npm exited 1");
+      expect(sendButton()?.disabled).toBe(false);
+    });
+
     it("shows a failure that came before the answer, and keeps it when the 202 lands", async () => {
       const view = show({ [ME]: holding(codex) });
       press();
@@ -296,6 +339,19 @@ describe("CliUpdates", () => {
       show({ [ME]: holding({ ...codex, failed: "npm exited 1" }) });
       expect(row("studio Codex").textContent).toContain("npm exited 1");
       expect(sendButton()?.disabled).toBe(false);
+    });
+
+    it("still shows that failure when another machine's page was open in between", async () => {
+      const failed = () => holding({ ...codex, failed: "npm exited 1" });
+      const pageOf = (id: string, held: Held) => render(<MachineCliUpdates machine={machinesOf([ME, OTHER]).find((m) => m.id === id)!} held={held} />);
+      const before = { [ME]: failed(), [OTHER]: holding(grok) };
+      const mine = pageOf(ME, before);
+      fireEvent.click(screen.getByRole("button", { name: "Update Codex" }));
+      await answer(0, started());
+      mine.unmount();
+      pageOf(OTHER, before).unmount();
+      pageOf(ME, { ...before, [ME]: failed() });
+      expect(screen.getByRole("listitem", { name: "studio Codex" }).textContent).toContain("npm exited 1");
     });
   });
 
