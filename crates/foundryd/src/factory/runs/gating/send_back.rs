@@ -357,6 +357,7 @@ impl Gate<'_, '_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn failure_message(
         &self,
         seen: &Seen,

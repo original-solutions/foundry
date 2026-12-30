@@ -240,6 +240,7 @@ pub(super) enum RoundStep {
     Stuck { code: StuckCode, stop: Stop },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn carry_on(
     ctx: &RunContext<'_>,
     run: &RunId,
