@@ -6,7 +6,7 @@ import type { Change, Refusal } from "./reviewDiff";
 
 export function useLeaveGuard(dirty: boolean) {
   useBlocker({
-    shouldBlockFn: () => !window.confirm("You have unsaved changes. Leave and lose them?"),
+    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !window.confirm("You have unsaved changes. Leave and lose them?"),
     disabled: !dirty,
     enableBeforeUnload: dirty,
   });
