@@ -883,6 +883,7 @@ pub struct Completed {
     pub head: String,
     pub base: String,
     pub given_open: Vec<String>,
+    pub next_free: u64,
     pub passed_in_turn_one: bool,
     pub seats: Vec<Verdict>,
 }
@@ -898,11 +899,12 @@ fn said_under_a_closed_id<'a>(record: &Record, review: &'a Completed) -> Vec<(u6
         })
         .collect();
     let after_named = named.iter().map(|(n, _)| n + 1).max().unwrap_or(1);
-    let mut next = record.next_free().max(after_named);
+    let first = review.next_free.max(after_named);
+    let mut next = first;
     let mut said: BTreeMap<u64, &Finding> = BTreeMap::new();
     for (n, found) in named {
         let adds = record.held.get(&n).is_some_and(|held| {
-            held.state == State::Closed
+            matches!(held.state, State::Open | State::Closed)
                 && !review.given_open.contains(&held.id)
                 && (held.site != found.site || held.text != found.text)
         });
@@ -912,14 +914,20 @@ fn said_under_a_closed_id<'a>(record: &Record, review: &'a Completed) -> Vec<(u6
     }
     said.into_values()
         .map(|found| {
-            let written = record.held.range(after_named..).find(|(_, held)| {
+            let written = record.held.range(first..).find(|(_, held)| {
                 held.state == State::Pending
                     && held.head == review.head
                     && held.site == found.site
                     && held.text == found.text
             });
-            let n = written.map_or(next, |(n, _)| *n);
-            next = next.max(n + 1);
+            if let Some((n, _)) = written {
+                return (*n, found);
+            }
+            while record.held.contains_key(&next) {
+                next += 1;
+            }
+            let n = next;
+            next += 1;
             (n, found)
         })
         .collect()
@@ -2966,6 +2974,7 @@ mod tests {
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
                     given_open: first.open(),
+                    next_free: first.next_free(),
                     passed_in_turn_one: false,
                     seats: turn,
                 },
@@ -2999,6 +3008,7 @@ mod tests {
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
                     given_open: second.open(),
+                    next_free: second.next_free(),
                     passed_in_turn_one: false,
                     seats: turn,
                 },
@@ -3083,6 +3093,7 @@ mod tests {
                     head: HEAD.to_owned(),
                     base: BASE.to_owned(),
                     given_open: record.open(),
+                    next_free: record.next_free(),
                     passed_in_turn_one: true,
                     seats: vec![verdict(Vec::new(), Some(&[]))],
                 },
@@ -3133,6 +3144,7 @@ mod tests {
                 head: NEXT.to_owned(),
                 base: BASE.to_owned(),
                 given_open: Vec::new(),
+                next_free: 1,
                 passed_in_turn_one,
                 seats,
             }
@@ -3446,6 +3458,7 @@ mod tests {
                         head: NEXT.to_owned(),
                         base: BASE.to_owned(),
                         given_open: record.open(),
+                        next_free: record.next_free(),
                         passed_in_turn_one: false,
                         seats: vec![quiet.clone(), seat, quiet],
                     },
@@ -3480,6 +3493,7 @@ mod tests {
                 head: NEXT.to_owned(),
                 base: BASE.to_owned(),
                 given_open: owned(&["c1", "c2"]),
+                next_free: record.next_free(),
                 passed_in_turn_one: false,
                 seats: blocks
                     .iter()
@@ -3665,6 +3679,7 @@ mod tests {
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
                     given_open: record.open(),
+                    next_free: record.next_free(),
                     passed_in_turn_one: true,
                     seats: vec![verdict(Vec::new(), Some(still_open))],
                 },
@@ -4011,6 +4026,7 @@ mod tests {
                     head: NEXT.to_owned(),
                     base: BASE.to_owned(),
                     given_open: record.open(),
+                    next_free: record.next_free(),
                     passed_in_turn_one: false,
                     seats: vec![verdict(Vec::new(), Some(&["c1"]))],
                 },

@@ -940,6 +940,7 @@ impl Gate<'_, '_> {
             head: req.sha.clone(),
             base: council.base.clone(),
             given_open: record.open(),
+            next_free: done.next_free,
             passed_in_turn_one: done.clean_pass,
             seats: verdicts,
         };
