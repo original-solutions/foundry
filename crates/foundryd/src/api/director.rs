@@ -156,6 +156,10 @@ impl Directors {
         session_job::at_work_on(&self.jobs, workspace, Some(run), head)
     }
 
+    pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        self.jobs.stop(workspace)
+    }
+
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: DirectorStart) {
         let key = (start.run.clone(), start.head.clone());
         session_job::begin(&self.jobs, workspace, key, |stopped| {
@@ -1036,6 +1040,25 @@ mod tests {
             }
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
             assert!(rig.directors.running(WS, "9-2-d1", HEAD));
+        }
+
+        #[tokio::test]
+        async fn stopping_a_director_ends_its_running_session_and_writes_no_result() {
+            let rig = rig(Script::RunsOn);
+            rig.directors.begin(WS, start());
+            rig.wait_for_start(1).await;
+
+            assert!(rig.directors.stop(WS));
+
+            for _ in 0..2000 {
+                if rig.host.ended.load(Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert!(!rig.directors.has(WS, "9-1-d1", HEAD));
+            assert!(!rig.tree.path.join(RESULT_PATH).exists());
         }
 
         #[tokio::test]

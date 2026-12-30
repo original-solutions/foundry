@@ -821,9 +821,7 @@ pub(super) fn start_refused(e: SessionError) -> ApiError {
 
 async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     owned_here(api, id).await?;
-    api.rounds.stop(id);
-    api.arbiters.stop(id);
-    api.councils.stop(id);
+    api.stop_jobs(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
