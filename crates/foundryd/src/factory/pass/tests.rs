@@ -28442,6 +28442,7 @@ mod a_starting_ask {
     }
 
     mod feedback_a_stuck_run_left {
+        use super::an_attempt_written_at_once::{resumed_events, written};
         use super::*;
         use crate::factory::runs::progress::read_progress;
 
@@ -28551,6 +28552,35 @@ mod a_starting_ask {
                 }],
             );
             assert_eq!(carried(&resume(&mut rig, &run)), 0);
+        }
+
+        #[test]
+        fn is_carried_once_by_a_resume_cut_short_before_or_after_writing_it() {
+            for wrote_it in [false, true] {
+                let mut rig = Rig::new();
+                let run = stuck_with_left(&rig, &["pr-comment:2"], vec![]);
+                let next = next_run(&run);
+                let since_ms = read_progress(&rig.ledger.read(&run).unwrap())
+                    .feedback_left_since
+                    .unwrap();
+                let mut begun = resumed_events(&next, Some(&run));
+                begun.pop();
+                if wrote_it {
+                    begun.push(Event::FeedbackLeft {
+                        items: vec!["pr-comment:2".into()],
+                        since_ms,
+                    });
+                }
+                written(&rig, &next, &begun);
+                let events = resume(&mut rig, &run);
+                assert_eq!(carried(&events), 1, "{wrote_it}");
+                assert_eq!(
+                    read_progress(&events).feedback_left,
+                    ["pr-comment:2"],
+                    "{wrote_it}"
+                );
+                assert_eq!(resume_calls(&rig).len(), 0, "{wrote_it}");
+            }
         }
     }
 
@@ -29685,7 +29715,7 @@ mod a_starting_ask {
             "state_changed",
         ];
 
-        fn resumed_events(run: &RunId, resumed_from: Option<&RunId>) -> Vec<Event> {
+        pub(super) fn resumed_events(run: &RunId, resumed_from: Option<&RunId>) -> Vec<Event> {
             vec![
                 Event::Claimed {
                     machine: Target::Machine(builder_machine()).to_string(),
@@ -29724,7 +29754,7 @@ mod a_starting_ask {
             ]
         }
 
-        fn written(rig: &Rig, run: &RunId, events: &[Event]) {
+        pub(super) fn written(rig: &Rig, run: &RunId, events: &[Event]) {
             let cause = Cause::new(CauseStep::Start, "resumed");
             for event in events {
                 rig.ledger.write(run, event, &cause).unwrap();
