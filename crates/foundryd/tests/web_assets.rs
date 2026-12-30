@@ -2,6 +2,13 @@
 
 use foundryd::api::assets::WebAssets;
 
+fn entry_script(html: &str) -> &str {
+    html.split("src=\"/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("index.html loads a script")
+}
+
 #[test]
 fn the_built_web_ui_is_embedded() {
     let index = WebAssets::get("index.html").expect("index.html is embedded");
@@ -12,11 +19,7 @@ fn the_built_web_ui_is_embedded() {
         "index.html is the unbuilt source: {html}"
     );
 
-    let script = html
-        .split("src=\"/")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("index.html loads a script");
+    let script = entry_script(&html);
     assert!(
         WebAssets::get(script).is_some(),
         "the script index.html loads, {script}, is embedded"
@@ -29,11 +32,7 @@ fn the_settings_page_is_not_in_the_script_the_page_opens_with() {
 
     let index = WebAssets::get("index.html").expect("index.html is embedded");
     let html = String::from_utf8_lossy(&index.data);
-    let entry = html
-        .split("src=\"/")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("index.html loads a script");
+    let entry = entry_script(&html);
 
     let holders: Vec<String> = WebAssets::iter()
         .filter(|name| name.ends_with(".js"))
@@ -53,4 +52,15 @@ fn the_settings_page_is_not_in_the_script_the_page_opens_with() {
         1,
         "one other script holds it, found {holders:?}"
     );
+}
+
+#[test]
+fn each_page_loaded_when_it_is_needed_has_its_own_script() {
+    for page in ["DirectorPage", "Machines", "MachineStorage", "SettingsPage"] {
+        let prefix = format!("assets/{page}-");
+        assert!(
+            WebAssets::iter().any(|name| name.starts_with(&prefix) && name.ends_with(".js")),
+            "no script of its own for {page}"
+        );
+    }
 }
