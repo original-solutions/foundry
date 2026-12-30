@@ -638,13 +638,7 @@ impl Councils {
     }
 
     pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
-        self.jobs
-            .with(workspace, |(held_run, held_head), done| {
-                held_run == run
-                    && held_head.eq_ignore_ascii_case(head)
-                    && !done.load(Ordering::SeqCst)
-            })
-            .unwrap_or(false)
+        session_job::at_work_on(&self.jobs, workspace, Some(run), head)
     }
 
     pub(crate) fn remembered(

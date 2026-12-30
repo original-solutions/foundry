@@ -44,10 +44,7 @@ impl VimsWorker<'_> {
         let runs: Vec<(RunId, Vec<(u64, u64)>)> = self
             .snapshot()
             .iter()
-            .map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                (host.run.clone(), vims.excused.clone())
-            })
+            .map(|host| (host.run.clone(), host.vims().excused.clone()))
             .collect();
         for (run, recorded) in runs {
             let spans = self.state.excused(&run, now);
@@ -450,7 +447,7 @@ impl VimsWorker<'_> {
             let held = self.snapshot();
             let mut found = held.iter().filter(|host| host.run == *run);
             found.next().map_or_else(Default::default, |host| {
-                let HostRunBody::Vims(vims) = &host.body;
+                let vims = host.vims();
                 (vims.workspaces.clone(), vims.excused.clone())
             })
         };
@@ -566,17 +563,9 @@ impl VimsWorker<'_> {
         };
         // A step waits on a refusal while its workspace is not ending.
         let waits = runs.iter().find_map(|run| {
-            let live: Vec<WorkspaceId> = records
-                .iter()
-                .filter(|host| host.run == *run)
-                .flat_map(|host| {
-                    let HostRunBody::Vims(vims) = &host.body;
-                    vims.workspaces
-                        .iter()
-                        .filter(|w| !ending(w))
-                        .map(|w| workspace_id(run, w.role))
-                        .collect::<Vec<_>>()
-                })
+            let live: Vec<WorkspaceId> = Self::workspaces_of(&records)
+                .filter(|(held, w)| *held == run && !ending(w))
+                .map(|(_, w)| workspace_id(run, w.role))
                 .collect();
             self.state.refused_reason(&live)
         });

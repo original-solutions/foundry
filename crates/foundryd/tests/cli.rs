@@ -37,6 +37,36 @@ fn foundryd(args: &[&str]) -> Output {
 }
 
 #[test]
+fn a_command_with_no_data_directory_exits_1_and_says_what_to_set() {
+    for (args, named) in [
+        (vec!["keys", "show"], "keys show"),
+        (vec!["secret", "set", "gateway"], "secret set"),
+        (vec!["secret", "clear", "gateway"], "secret clear"),
+        (vec!["github", "default", "softfac-bot"], "github default"),
+        (vec!["factory", "export", "out"], "factory export"),
+        (vec!["lessons", "write-here", "on"], "lessons write-here"),
+        (vec!["join", "100.64.0.1", "a-code"], "join"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_foundryd"))
+            .args(&args)
+            .env("FOUNDRY_SECRETS", "file")
+            .env_remove("FOUNDRY_HOME")
+            .env_remove("FOUNDRY_PORT")
+            .env_remove("HOME")
+            .stdin(Stdio::null())
+            .output()
+            .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        assert_eq!(
+            words(&out.stderr),
+            format!("foundryd {named}: set FOUNDRY_HOME or HOME"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn version_prints_the_crate_version() {
     let out = foundryd(&["--version"]);
 

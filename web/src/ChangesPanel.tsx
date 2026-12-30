@@ -8,6 +8,7 @@ import { CodeLine } from "./CodeLine";
 import { branchOf, type FactoryRun, type SessionView } from "./fleet";
 import { CloseIcon } from "./icons";
 import { couldNot, plural } from "./labels";
+import { LineCounts } from "./LineCounts";
 import { anchor, onLine, type Anchor, type Note } from "./notes";
 import { lineName, NoteBox, NoteRow, SendBar } from "./LineNotes";
 import { button, useReturnFocus } from "./Modal";
@@ -280,7 +281,7 @@ function Summary({ changes }: { changes: Changes }) {
   return (
     <>
       <span className="font-mono">
-        <span className="text-emerald-400">+{t.added}</span> <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>
+        <LineCounts added={t.added} removed={t.removed} />
       </span>
       <span>{plural(t.files, "file")}</span>
       {t.uncommitted > 0 && <span className="text-amber-300">{t.uncommitted} uncommitted</span>}
@@ -329,7 +330,7 @@ function Counts({ file }: { file: FileChange }) {
   if (file.added === null) return <span className="text-neutral-500">binary</span>;
   return (
     <span className="whitespace-nowrap font-mono">
-      <span className="text-emerald-400">+{file.added}</span> <span className={file.removed ? "text-red-400" : "text-neutral-600"}>−{file.removed}</span>
+      <LineCounts added={file.added} removed={file.removed} />
     </span>
   );
 }
@@ -430,7 +431,7 @@ function CommitHead({ commit, n, of, changes, onPick }: { commit: Commit; n: num
       {t && (
         <span className="flex shrink-0 gap-2 text-neutral-400">
           <span className="font-mono">
-            <span className="text-emerald-400">+{t.added}</span> <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>
+            <LineCounts added={t.added} removed={t.removed} />
           </span>
           {plural(t.files, "file")}
         </span>

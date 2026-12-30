@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::{HostRun, HostRunBody, Power, RunId};
+use foundry_proto::factory::{HostRun, Power, RunId};
 use serde::{Deserialize, Serialize};
 
 use super::ids::workspace_id;
@@ -291,8 +291,7 @@ impl Count {
     pub fn read(records: &[HostRun], listing: Option<&[Listed]>) -> Self {
         let mut count = Count::default();
         for host in records {
-            let HostRunBody::Vims(vims) = &host.body;
-            for entry in &vims.workspaces {
+            for entry in &host.vims().workspaces {
                 let workspace = workspace_id(&host.run, entry.role).to_string();
                 let vcpu = entry.vcpu.unwrap_or(UNSIZED_VCPU);
                 if entry.vcpu.is_none() {
@@ -1901,7 +1900,7 @@ mod granted {
     #[test]
     fn an_unsized_workspace_is_sized_by_what_its_template_gives_else_at_the_limit() {
         let mut record = host_run(RUN, Some("wsp_1"), json!({ "create": 1 }));
-        let HostRunBody::Vims(vims) = &mut record.body;
+        let foundry_proto::factory::HostRunBody::Vims(vims) = &mut record.body;
         vims.workspaces[0].vcpu = None;
         let mut count = Count::read(std::slice::from_ref(&record), None);
         count.size_unsized(|_, _| Some(8), 16);

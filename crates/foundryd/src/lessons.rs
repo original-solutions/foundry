@@ -782,8 +782,7 @@ pub fn set_write_here(data: &Path, on: bool) -> io::Result<()> {
 }
 
 pub fn write_here_command(on: bool) -> std::process::ExitCode {
-    let Some(data) = crate::home::home() else {
-        eprintln!("foundryd lessons write-here: set FOUNDRY_HOME or HOME");
+    let Some(data) = crate::home::for_command("lessons write-here") else {
         return std::process::ExitCode::FAILURE;
     };
     match private_folder::make(&data).and_then(|()| set_write_here(&data, on)) {

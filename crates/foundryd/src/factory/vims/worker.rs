@@ -1651,10 +1651,9 @@ impl<'a> VimsWorker<'a> {
     }
 
     fn workspaces_of(records: &[HostRun]) -> impl Iterator<Item = (&RunId, &VimsWorkspace)> {
-        records.iter().flat_map(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces.iter().map(move |w| (&host.run, w))
-        })
+        records
+            .iter()
+            .flat_map(|host| host.vims().workspaces.iter().map(move |w| (&host.run, w)))
     }
 
     /// Whether the newest record of any run holds a workspace that `pick` matches.
@@ -1702,10 +1701,7 @@ impl<'a> VimsWorker<'a> {
         self.memo().running.clear();
         let mut runs = self.snapshot();
         let mut body = match runs.iter().find(|host| host.run == *run) {
-            Some(host) => {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.clone()
-            }
+            Some(host) => host.vims().clone(),
             None => VimsRun {
                 placed_by: Some(self.scope.me),
                 ..VimsRun::default()
@@ -2529,7 +2525,7 @@ impl<'a> VimsWorker<'a> {
             .iter()
             .find(|host| host.run == *run)
             .and_then(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
+                let vims = host.vims();
                 round_at(vims).map(|at| {
                     let round = &vims.workspaces[at];
                     (round.gate_source.clone(), round.gate_path.clone())
@@ -3607,7 +3603,7 @@ impl HostWorker for VimsWorker<'_> {
                 .iter()
                 .find(|host| host.run == *run)
                 .is_some_and(|host| {
-                    let HostRunBody::Vims(vims) = &host.body;
+                    let vims = host.vims();
                     round_at(vims).is_some_and(|at| vims.workspaces[at].gate_source.is_none())
                         && !vims.workspaces.iter().any(|w| w.role == Role::Gate(k))
                 });
@@ -3751,7 +3747,7 @@ impl VimsView {
         // The turns are read only while Vims answers; otherwise from what this holder knows.
         let reading = vims.filter(|_| online);
         for host in runs {
-            let HostRunBody::Vims(vims) = &host.body;
+            let vims = host.vims();
             for w in &vims.workspaces {
                 let id = workspace_id(&host.run, w.role);
                 let terminal = setup_terminal(&host.run, w.role);

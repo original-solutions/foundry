@@ -1128,10 +1128,7 @@ impl VimsWorker<'_> {
         self.snapshot()
             .iter()
             .find(|host| host.run == *run)
-            .and_then(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.placed_by
-            })
+            .and_then(|host| host.vims().placed_by)
     }
 
     fn skills_polled(
@@ -1333,17 +1330,9 @@ impl VimsWorker<'_> {
     /// hold of a workspace whose turn runs, a workspace Vims put to sleep with a turn unfinished,
     /// and Claude Code's session id once turn 1 has reported it.
     pub(super) fn tidy_turns(&self) {
-        let held: Vec<(RunId, Role)> = self
-            .snapshot()
-            .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .filter(|w| !is_gate(w.role) && newest(w) > 0 && !ending(w))
-                    .map(|w| (host.run.clone(), w.role))
-                    .collect::<Vec<_>>()
-            })
+        let held: Vec<(RunId, Role)> = Self::workspaces_of(&self.snapshot())
+            .filter(|(_, w)| !is_gate(w.role) && newest(w) > 0 && !ending(w))
+            .map(|(run, w)| (run.clone(), w.role))
             .collect();
         let Ok(vims) = self.client() else {
             return;

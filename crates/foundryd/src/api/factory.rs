@@ -1626,8 +1626,7 @@ impl View {
     }
 
     fn ledger_hide(&self) -> crate::factory::ledger::Hide {
-        let secrets = self.secrets.clone();
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets))
+        secrets::hiding(self.secrets.clone())
     }
 
     /// Where an edit that needs the acting coordinator's own secret store is made: on that
@@ -2255,10 +2254,7 @@ async fn settle_here(
     };
     fleet_settles(view, &run).await?;
     let reason = council::settle_reason(&view.hidden_text(ask.reason.trim().to_owned()).await?);
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ledger = ledger_here(view, generation);
     let ms = ledger.now_ms();
     let asked: Vec<CouncilSettleRecord> = ask
         .ids
@@ -2892,10 +2888,12 @@ struct QueueHere {
 }
 
 fn ledger_here(view: &View, generation: u64) -> Ledger {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    Ledger::new(view.store.clone(), view.peers.me(), generation, hide)
+    Ledger::new(
+        view.store.clone(),
+        view.peers.me(),
+        generation,
+        view.ledger_hide(),
+    )
 }
 
 fn queue_here(
@@ -3264,10 +3262,7 @@ async fn stop_here(
     guard: Arc<dyn Guard>,
     generation: u64,
 ) -> Result<Response, ApiError> {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ledger = ledger_here(view, generation);
     let id = run.to_string();
     let asked = blocking(move || stop::request(&ledger, &*guard, &run)).await?;
     match asked {

@@ -611,17 +611,9 @@ impl VimsWorker<'_> {
         if self.guard.check().is_err() {
             return;
         }
-        let owed: Vec<(RunId, Role)> = self
-            .snapshot()
-            .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .filter(|w| end_recorded(w))
-                    .map(|w| (host.run.clone(), w.role))
-                    .collect::<Vec<_>>()
-            })
+        let owed: Vec<(RunId, Role)> = Self::workspaces_of(&self.snapshot())
+            .filter(|(_, w)| end_recorded(w))
+            .map(|(run, w)| (run.clone(), w.role))
             .collect();
         for (run, role) in owed {
             if let Err(error) = self.end(&run, role) {
@@ -640,30 +632,20 @@ impl VimsWorker<'_> {
     /// The workspaces that are ending, as the records stand now, each with what is still owed
     /// on it: `None` once every step asked has been done.
     pub fn to_remove(&self) -> Vec<HostWorkspace> {
-        let ending_any = self.snapshot().iter().any(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces.iter().any(ending)
-        });
+        let ending_any = self.any_held(|_, w| ending(w));
         let listing = if ending_any { self.listing() } else { None };
         let listing = listing.as_deref().map(Vec::as_slice);
-        self.snapshot()
-            .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .filter(|w| ending(w))
-                    .map(|w| HostWorkspace {
-                        kind: HostKind::Vims,
-                        run: host.run.clone(),
-                        name: workspace_name(&host.run, w.role),
-                        waits_on: self
-                            .state
-                            .owed(workspace_id(&host.run, w.role))
-                            .unwrap_or_else(|| Some(NOT_YET.to_owned())),
-                        on_host: Some(self.on_host(&host.run, w, listing)),
-                    })
-                    .collect::<Vec<_>>()
+        Self::workspaces_of(&self.snapshot())
+            .filter(|(_, w)| ending(w))
+            .map(|(run, w)| HostWorkspace {
+                kind: HostKind::Vims,
+                run: run.clone(),
+                name: workspace_name(run, w.role),
+                waits_on: self
+                    .state
+                    .owed(workspace_id(run, w.role))
+                    .unwrap_or_else(|| Some(NOT_YET.to_owned())),
+                on_host: Some(self.on_host(run, w, listing)),
             })
             .collect()
     }

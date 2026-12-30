@@ -15,6 +15,7 @@ import { FlowBoardContext } from "./flow/useFlowBoard";
 import { machineQuery } from "./api";
 import { buildingNow } from "./factory";
 import { KeyboardButton, Keyboards } from "./HostRunCard";
+import { LineCounts } from "./LineCounts";
 import { useWidth } from "./media";
 import { pollEvery } from "./poll";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -244,7 +245,7 @@ function ChangesButton({ workspace, onClick, worded }: { workspace: string; onCl
       <span className={worded ? undefined : "sr-only"}>Changes</span>
       {t && t.files > 0 && (
         <span className="font-mono">
-          <span className="text-emerald-400">+{t.added}</span> <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>
+          <LineCounts added={t.added} removed={t.removed} />
         </span>
       )}
     </button>
