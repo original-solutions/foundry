@@ -259,6 +259,7 @@ impl Daemon {
                     "--script".into(),
                     script_path.to_string_lossy().into_owned(),
                 ]),
+                latest: None,
                 installers: Some(crate::cli_install::Installers::stand_in(
                     &home.path().join("install.sh"),
                 )),
