@@ -164,8 +164,8 @@ function ReviewStage({ reviewers, config, council }: { reviewers: Reviewer[]; co
                         )}
                       </p>
                     </div>
-                    <div className="shrink-0 md:mr-[84px] md:w-20">
-                      <span data-role={r.decides ? "decides" : "advises"} className={`inline-block rounded-[5px] px-2 py-[3px] align-top text-[12px] leading-[normal] font-semibold ${r.decides ? "bg-(--set-accent)/15 text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
+                    <div className="flex shrink-0 md:mr-[84px] md:w-20">
+                      <span data-role={r.decides ? "decides" : "advises"} className={`rounded-[5px] px-2 py-[3px] text-[12px] leading-[normal] font-semibold ${r.decides ? "bg-(--set-accent)/15 text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
                         {r.decides ? "Decides" : "Advises"}
                       </span>
                     </div>
@@ -276,11 +276,11 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
       }
       trail={
         <>
-          <span className="whitespace-pre-wrap max-md:hidden">
+          <span className="max-md:hidden">
             <Link to="/settings/$category" params={{ category: "projects" }} className="hover:underline">
               Projects
             </Link>
-            {`  /  ${project.name}  /  `}
+            {` / ${project.name} / `}
           </span>
           What runs on each ticket, in order
         </>
