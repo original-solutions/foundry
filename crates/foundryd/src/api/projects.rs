@@ -1832,6 +1832,61 @@ mod tests {
             }
         }
 
+        mod the_gate_and_the_review {
+            use super::*;
+
+            async fn answer(text: Option<&str>) -> Value {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD).holding(text);
+                let (status, body) = served.read().await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str(&body).unwrap()
+            }
+
+            #[tokio::test]
+            async fn a_config_that_loads_answers_how_many_gate_commands_it_runs() {
+                let one = answer(Some(CONFIG)).await;
+                assert_eq!(one["gate"], json!({ "commands": 1, "in_ci": false }), "{one}");
+                let two = answer(Some(CHANGED)).await;
+                assert_eq!(two["gate"], json!({ "commands": 2, "in_ci": false }), "{two}");
+            }
+
+            #[tokio::test]
+            async fn a_config_whose_gate_is_ci_says_so() {
+                let text = format!("{CONFIG}  gate_in_ci: true\n  required_checks: [check]\n");
+                let json = answer(Some(&text)).await;
+                assert_eq!(json["errors"], json!([]), "{json}");
+                assert_eq!(json["gate"]["in_ci"], true, "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_that_loads_answers_the_review_it_resolves_to() {
+                for (line, review) in [
+                    ("", "off"),
+                    ("  review: off\n", "off"),
+                    ("  review_gate: true\n", "review-gate"),
+                    ("  review: review-gate\n", "review-gate"),
+                    ("  review: council\n", "council"),
+                    ("  review: shadow\n", "shadow"),
+                ] {
+                    let json = answer(Some(&format!("{CONFIG}{line}"))).await;
+                    assert_eq!(json["errors"], json!([]), "{line}: {json}");
+                    assert_eq!(json["review"], review, "{line}: {json}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_config_that_is_missing_or_does_not_load_answers_neither() {
+                let asks = format!("{BROKEN}  review: council\n");
+                for text in [None, Some(asks.as_str())] {
+                    let json = answer(text).await;
+                    assert_ne!(json["errors"], json!([]), "{json}");
+                    assert!(json.get("gate").is_none(), "{json}");
+                    assert!(json.get("review").is_none(), "{json}");
+                }
+            }
+        }
+
         mod the_merge_notes {
             use super::*;
 
