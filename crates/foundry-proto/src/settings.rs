@@ -210,6 +210,15 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub dismissed_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub fleet_limits: Option<Limits>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub fleet_limits_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1254,6 +1263,21 @@ impl SharedSettings {
         copy
     }
 
+    pub fn limits_in_effect(&self) -> BTreeMap<MachineId, Limits> {
+        let Some(fleet) = &self.fleet_limits else {
+            return self.limits.clone();
+        };
+        self.machines
+            .iter()
+            .map(|machine| machine.id)
+            .chain(self.limits.keys().copied())
+            .map(|id| {
+                let own = self.limits.get(&id).unwrap_or(&Limits::NONE);
+                (id, own.or(fleet))
+            })
+            .collect()
+    }
+
     pub fn seen_of(&self, family: Family) -> &BTreeMap<MachineId, u64> {
         match family {
             Family::Factory => &self.factory_seen,
@@ -1270,6 +1294,7 @@ impl SharedSettings {
             Family::Codex => &self.codex_seen,
             Family::Queue => &self.queue_seen,
             Family::Dismissed => &self.dismissed_seen,
+            Family::FleetLimits => &self.fleet_limits_seen,
         }
     }
 
@@ -1289,6 +1314,7 @@ impl SharedSettings {
             Family::Codex => &mut self.codex_seen,
             Family::Queue => &mut self.queue_seen,
             Family::Dismissed => &mut self.dismissed_seen,
+            Family::FleetLimits => &mut self.fleet_limits_seen,
         }
     }
 
@@ -1319,6 +1345,7 @@ impl SharedSettings {
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
             Family::Dismissed => self.dismissed.clear(),
+            Family::FleetLimits => self.fleet_limits = None,
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
             Family::Codex => {
@@ -1455,6 +1482,7 @@ pub enum SettingKey {
     Away,
     ProjectQueue(ProjectId),
     Dismissed(String),
+    FleetLimits,
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1479,10 +1507,11 @@ pub enum Family {
     Codex,
     Queue,
     Dismissed,
+    FleetLimits,
 }
 
 impl Family {
-    pub const ALL: [Family; 14] = [
+    pub const ALL: [Family; 15] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1497,6 +1526,7 @@ impl Family {
         Family::Codex,
         Family::Queue,
         Family::Dismissed,
+        Family::FleetLimits,
     ];
 
     pub fn since(self) -> u16 {
@@ -1514,6 +1544,7 @@ impl Family {
             Family::Codex => crate::messages::AGENT_PROVIDERS_SINCE,
             Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
             Family::Dismissed => crate::messages::DISMISSED_SINCE,
+            Family::FleetLimits => crate::messages::FLEET_LIMITS_SINCE,
         }
     }
 
@@ -1533,6 +1564,7 @@ impl Family {
             Family::Codex => "Codex account",
             Family::Queue => "merge queue",
             Family::Dismissed => "dismissed card",
+            Family::FleetLimits => "fleet limit",
         }
     }
 }
@@ -1560,6 +1592,7 @@ impl SettingKey {
             Self::Away => Some(Family::Away),
             Self::ProjectQueue(_) => Some(Family::Queue),
             Self::Dismissed(_) => Some(Family::Dismissed),
+            Self::FleetLimits => Some(Family::FleetLimits),
         }
     }
 
@@ -1659,6 +1692,7 @@ impl fmt::Display for SettingKey {
             Self::Away => f.write_str("away"),
             Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
             Self::Dismissed(card) => write!(f, "dismissed:{card}"),
+            Self::FleetLimits => f.write_str("fleet_limits"),
         }
     }
 }
@@ -1676,6 +1710,7 @@ impl FromStr for SettingKey {
             "director" => return Ok(Self::Director),
             "council" => return Ok(Self::Council),
             "away" => return Ok(Self::Away),
+            "fleet_limits" => return Ok(Self::FleetLimits),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -2057,6 +2092,10 @@ pub enum Edit {
         card: String,
         dismissed: bool,
     },
+    SetFleetLimits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<Limits>,
+    },
 }
 
 impl Edit {
@@ -2104,6 +2143,7 @@ impl Edit {
             Self::SetCouncil { .. } => SettingKey::Council,
             Self::SetAway { .. } => SettingKey::Away,
             Self::SetDismissed { card, .. } => SettingKey::Dismissed(card.clone()),
+            Self::SetFleetLimits { .. } => SettingKey::FleetLimits,
         };
         StampKey::Setting(setting)
     }
@@ -2154,6 +2194,9 @@ impl Edit {
                 EditValue::Sets(SettingValue::Council(settings.clone()))
             }
             Self::SetAway { settings } => EditValue::Sets(SettingValue::Away(settings.clone())),
+            Self::SetFleetLimits {
+                limits: Some(limits),
+            } => EditValue::Sets(SettingValue::Limits(limits.clone())),
             Self::SetDismissed {
                 dismissed: true, ..
             } => EditValue::Sets(SettingValue::Dismissed),
@@ -2173,6 +2216,7 @@ impl Edit {
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::SetPaused { paused: false, .. }
+            | Self::SetFleetLimits { limits: None }
             | Self::SetDismissed {
                 dismissed: false, ..
             }
@@ -2469,6 +2513,31 @@ impl Limits {
     pub const NO_MAX_SESSIONS: u32 = u32::MAX;
     pub const NO_MAX_LOAD_PER_CORE: f64 = f64::MAX;
     pub const NO_MIN_FREE_DISK: Bytes = Bytes(0);
+    pub const NONE: Limits = Limits {
+        max_sessions: Self::NO_MAX_SESSIONS,
+        max_load_per_core: Self::NO_MAX_LOAD_PER_CORE,
+        min_free_disk: Self::NO_MIN_FREE_DISK,
+    };
+
+    pub fn or(&self, fleet: &Limits) -> Limits {
+        Limits {
+            max_sessions: if self.max_sessions == Self::NO_MAX_SESSIONS {
+                fleet.max_sessions
+            } else {
+                self.max_sessions
+            },
+            max_load_per_core: if self.max_load_per_core == Self::NO_MAX_LOAD_PER_CORE {
+                fleet.max_load_per_core
+            } else {
+                self.max_load_per_core
+            },
+            min_free_disk: if self.min_free_disk == Self::NO_MIN_FREE_DISK {
+                fleet.min_free_disk
+            } else {
+                self.min_free_disk
+            },
+        }
+    }
 }
 
 #[cfg(test)]

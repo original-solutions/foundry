@@ -128,8 +128,8 @@ pub const COUNCIL_LIST_SINCE: u16 = 79;
 pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
-
-pub const COUNCIL_MEMBERS_SINCE: u16 = 83;
+pub const FLEET_LIMITS_SINCE: u16 = 83;
+pub const COUNCIL_MEMBERS_SINCE: u16 = 84;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2353,12 +2353,23 @@ mod project_defaults {
 }
 
 #[cfg(test)]
+mod fleet_limits {
+    use super::*;
+
+    #[test]
+    fn the_fleets_limits_are_newer_than_the_projects_defaults() {
+        assert_eq!(FLEET_LIMITS_SINCE, PROJECT_DEFAULTS_SINCE + 1);
+        const { assert!(PROTOCOL >= FLEET_LIMITS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod council_members {
     use super::*;
 
     #[test]
     fn the_councils_members_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_MEMBERS_SINCE, PROJECT_DEFAULTS_SINCE + 1);
+        assert_eq!(COUNCIL_MEMBERS_SINCE, FLEET_LIMITS_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_MEMBERS_SINCE);
     }
 }

@@ -13,6 +13,6 @@ People open the page over a machine's plain-http Tailscale address. That is not 
 ## Code
 
 - `web/src/projectApi.ts`: `newId`
-- `web/src/SettingsMachines.tsx`: `AddMachine`
+- `web/src/AddMachine.tsx`: `AddMachine`
 - `web/src/useCopyCommand.ts`: `useCopyCommand`
 - `web/src/flow/CopyLink.tsx`: `CopyLink`

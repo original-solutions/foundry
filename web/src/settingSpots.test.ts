@@ -127,6 +127,17 @@ describe("settingsToFind", () => {
     expect(named(settingsToFind({ ...base, theme: "system" }), "Theme")?.value).toBe("System");
   });
 
+  it("lists the fleet's limits under All machines, each opening its field on the list page", () => {
+    const fleetLimits = { max_sessions: 6, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 50_000_000_000 };
+    const listed = (all: Setting[]) => all.filter((s) => s.where === "Machines › All machines").map((s) => [s.label, s.value, s.href]);
+    expect(listed(settingsToFind({ ...base, fleetLimits }))).toEqual([
+      ["Max sessions", "6", "/settings/machines#max_sessions"],
+      ["Max load per core", "No limit", "/settings/machines#max_load_per_core"],
+      ["Min free disk (GB)", "50", "/settings/machines#min_free_disk_gb"],
+    ]);
+    expect(listed(settingsToFind(base)).map((s) => s[1])).toEqual(["No limit", "No limit", "No limit"]);
+  });
+
   it("makes each one findable by its page, its help and its value, and opens each in its own place", () => {
     const all = settingsToFind({ ...base, factory, machines: [machine("m1", "studio"), machine("m2", "mini")] });
     expect(new Set(all.map((s) => s.href)).size).toBe(all.length);

@@ -76,9 +76,16 @@ pub struct Tally {
     pub gate_retries: u64,
     pub review_rounds: u64,
     pub last_review: Option<Open>,
+    pub repeated: bool,
 }
 
 impl Tally {
+    pub fn repeats(&self, open: &Open) -> bool {
+        self.last_review
+            .as_ref()
+            .is_some_and(|last| open.same_findings_as(last))
+    }
+
     pub fn spend(&mut self, event: Event, limits: &Limits) -> Spend {
         match event {
             Event::SuiteRed(suite) => {
@@ -110,18 +117,16 @@ impl Tally {
             }
             Event::ReviewOpen(open) => {
                 self.review_rounds += 1;
+                let repeats = self.repeats(&open);
                 let stuck = if self.review_rounds >= limits.review_rounds {
                     Some(Stuck::ReviewRoundsSpent)
-                } else if self
-                    .last_review
-                    .as_ref()
-                    .is_some_and(|last| open.same_findings_as(last))
-                {
+                } else if repeats && self.repeated {
                     Some(Stuck::ReviewNoProgress)
                 } else {
                     None
                 };
                 self.last_review = Some(open);
+                self.repeated = repeats;
                 Spend {
                     counter: Some(Counter::ReviewRounds),
                     stuck,
@@ -359,6 +364,14 @@ mod tests {
         );
     }
 
+    fn stops(reviews: &[&[&str]]) -> Vec<Option<Stuck>> {
+        let mut t = Tally::default();
+        reviews
+            .iter()
+            .map(|ids| t.spend(Event::ReviewOpen(open(ids)), &limits()).stuck)
+            .collect()
+    }
+
     #[test]
     fn the_first_review_is_never_no_progress() {
         let mut t = Tally::default();
@@ -369,22 +382,26 @@ mod tests {
     }
 
     #[test]
-    fn the_same_open_ids_are_no_progress() {
-        let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
+    fn the_same_open_ids_are_no_progress_at_the_third_review() {
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits()),
-            review(Some(Stuck::ReviewNoProgress))
+            stops(&[&["f1"], &["f1"], &["f1"]]),
+            [None, None, Some(Stuck::ReviewNoProgress)]
         );
     }
 
     #[test]
-    fn the_same_open_ids_in_another_order_are_no_progress() {
-        let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
+    fn each_new_set_of_open_ids_gets_its_own_second_try() {
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(&["f2", "f1"])), &limits()),
-            review(Some(Stuck::ReviewNoProgress))
+            stops(&[&["f1"], &["f1"], &["f2"], &["f2"]]),
+            [None, None, None, None]
+        );
+    }
+
+    #[test]
+    fn the_same_open_ids_in_another_order_are_no_progress_at_the_third_review() {
+        assert_eq!(
+            stops(&[&["f1", "f2"], &["f2", "f1"], &["f1", "f2"]]),
+            [None, None, Some(Stuck::ReviewNoProgress)]
         );
     }
 
@@ -465,15 +482,45 @@ mod tests {
     }
 
     #[test]
-    fn a_receipt_failure_between_two_equal_reviews_does_not_hide_no_progress() {
+    fn a_receipt_failure_between_equal_reviews_does_not_hide_no_progress() {
+        for failed_after in [1, 2] {
+            let mut t = Tally::default();
+            for sent in 1..=2 {
+                assert_eq!(
+                    t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
+                    review(None)
+                );
+                if sent == failed_after {
+                    t.spend(Event::ReceiptFailed, &limits());
+                }
+                assert_eq!(t.last_review, Some(open(&["f1"])));
+            }
+            assert_eq!(
+                t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
+                review(Some(Stuck::ReviewNoProgress))
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeat_with_one_round_left_is_rounds_spent() {
+        let limits = Limits {
+            review_rounds: 3,
+            ..limits()
+        };
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
-        t.spend(Event::ReceiptFailed, &limits());
-        assert_eq!(t.last_review, Some(open(&["f1"])));
-        assert_eq!(
-            t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
-            review(Some(Stuck::ReviewNoProgress))
-        );
+        for stuck in [None, None, Some(Stuck::ReviewRoundsSpent)] {
+            assert_eq!(
+                t.spend(Event::ReviewOpen(open(&["f1"])), &limits),
+                review(stuck)
+            );
+        }
+    }
+
+    #[test]
+    fn three_rounds_with_no_ids_recorded_are_never_no_progress() {
+        assert_eq!(stops(&[&[], &[], &[]]), [None, None, None]);
+        assert_eq!(stops(&[&["f1"], &["f1"], &[]]), [None, None, None]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MachineGateway, urlSource } from "./MachineGateway";
 import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
@@ -6,7 +7,8 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
+import { button, compactButton, compactDangerButton, lostFocus, primaryButton } from "./Modal";
+import { SettingInput } from "./SettingSelect";
 import { Section } from "./SettingsRow";
 import { SignInWithGithub } from "./SignInWithGithub";
 
@@ -44,17 +46,81 @@ function Line({ result }: { result: Result }) {
   );
 }
 
-export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; login?: string }) {
-  const { machine, held, capabilities, here, login } = props;
+export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; login?: string; open?: string }) {
+  const { machine, held, capabilities, here, login, open } = props;
   const access = machineAccess(machine, capabilities, here).kept;
   return (
-    <Section title="Kept on this machine">
+    <Section title="Kept on this machine" sub={`Secrets stay on ${machine.name} and are never shared.`}>
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
-      <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
-      <Keys machine={machine} held={held} editable={access.editable} />
-      <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
+      <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} landed={open === "github"} />
+      <Keys machine={machine} held={held} editable={access.editable} open={open} />
+      <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} open={open} />
       <NotifyWebhook machine={machine} held={held} editable={access.editable} capabilities={capabilities} here={here} />
+      <Gateway machine={machine} held={held} capabilities={capabilities} here={here} />
+      <p className="pt-3 text-[12px] text-(--set-dim)">Session keys: {sessionKeysText(held?.session_keys)}</p>
     </Section>
+  );
+}
+
+function KeyIcon() {
+  return (
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-(--set-muted)">
+      <circle cx="9.6" cy="5.4" r="3.9" />
+      <path d="M6.8 8.2 1.5 13.5h2.6v-1.7h1.7v-1.7h1.1M10.6 4.4h.01" />
+    </svg>
+  );
+}
+
+function UnsetIcon() {
+  return (
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2.6 1.9" className="shrink-0 text-(--set-warn)">
+      <circle cx="7.5" cy="7.5" r="6" />
+    </svg>
+  );
+}
+
+function useDisclosed(landed: boolean) {
+  const [open, setOpen] = useState(landed);
+  const [was, setWas] = useState(landed);
+  if (was !== landed) {
+    setWas(landed);
+    if (landed) setOpen(true);
+  }
+  return [open, setOpen] as const;
+}
+
+function KeptRow({ title, state, unset = false, action, children }: { title: string; state: ReactNode; unset?: boolean; action?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="border-b border-(--set-border) py-2">
+      <div className="flex min-h-[34px] items-center gap-3">
+        {unset ? <UnsetIcon /> : <KeyIcon />}
+        <span className="min-w-0 flex-1 text-[13px] text-(--set-text) @3xl:max-w-[33%]">{title}</span>
+        <span className={`min-w-0 truncate font-flow-mono text-[12px] @3xl:flex-1 ${unset ? "text-(--set-warn)" : "text-(--set-muted)"}`}>{state}</span>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const panel = "pb-2 pl-[27px]";
+
+const RowAction = ({ label, name, disabled, onClick }: { label: string; name?: string; disabled?: boolean; onClick: () => void }) => (
+  <button type="button" aria-label={name} disabled={disabled} onClick={onClick} className={`${compactButton} shrink-0`}>
+    {label}
+  </button>
+);
+
+function Gateway({ machine, held, capabilities, here }: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
+  const [open, setOpen] = useState(false);
+  const url = urlSource(machine, held, here);
+  const state = url === undefined ? "unknown" : url === "none" ? "off" : "on";
+  return (
+    <KeptRow title="Model gateway" state={state} action={<RowAction label={open ? "Close" : "Change"} name={open ? "Close model gateway" : "Change model gateway"} onClick={() => setOpen(!open)} />}>
+      <div className={`${panel} empty:hidden`}>
+        <MachineGateway machine={machine} held={held} capabilities={capabilities} here={here} open={open} />
+      </div>
+    </KeptRow>
   );
 }
 
@@ -69,50 +135,45 @@ function Banner({ machine, reason }: { machine: MachineView; reason?: "offline" 
   );
 }
 
-function Sub({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="mt-3">
-      <h4 className="text-xs font-semibold text-neutral-300">{title}</h4>
-      {children}
-    </div>
-  );
-}
-
-function Logins({ machine, held, editable, here, prefill }: { machine: MachineView; held?: MachineHeld; editable: boolean; here?: string; prefill?: string }) {
+function Logins({ machine, held, editable, here, prefill, landed }: { machine: MachineView; held?: MachineHeld; editable: boolean; here?: string; prefill?: string; landed: boolean }) {
+  const [open, setOpen] = useDisclosed(landed);
   const logins = held?.logins ?? [];
   const def = held?.default ?? null;
+  const orphan = def !== null && !logins.includes(def) ? def : undefined;
+  const none = held !== undefined && logins.length === 0;
+  const state = !held ? "unknown" : none ? "not set" : [...logins].sort((a, b) => Number(b === def) - Number(a === def)).join(", ");
+  const shown = editable && open;
   return (
-    <Sub title="GitHub logins">
-      {!held ? (
-        <p className="mt-1 text-xs text-neutral-400">unknown</p>
-      ) : logins.length === 0 && !def ? (
-        <p className="mt-1 text-xs text-neutral-400">None</p>
-      ) : (
-        <ul className="mt-1 flex flex-col gap-1">
+    <KeptRow title="GitHub login" state={state} unset={none} action={editable && <RowAction label={open ? "Close" : "Add login"} name={open ? "Close GitHub login" : undefined} onClick={() => setOpen(!open)} />}>
+      {(logins.length > 0 || orphan !== undefined) && (
+        <ul aria-label="GitHub logins" className={`${panel} flex flex-col gap-1 empty:hidden`}>
           {logins.map((login) => (
-            <LoginRow key={login} machine={machine} login={login} isDefault={def === login} editable={editable} />
+            <LoginRow key={login} machine={machine} login={login} isDefault={def === login} editable={editable} listed={logins.length > 1 || shown || orphan !== undefined} />
           ))}
-          {def && !logins.includes(def) && (
-            <li className="text-xs text-neutral-200">
-              <span className="font-mono">{def}</span> <span className="text-neutral-400">default, no token held</span>
+          {orphan !== undefined && (
+            <li className="text-[12px] text-(--set-text)">
+              <span className="font-flow-mono">{orphan}</span> <span className="text-(--set-muted)">default, no token held</span>
             </li>
           )}
         </ul>
       )}
-      <SignInWithGithub machine={machine} editable={editable} here={here} />
-      <AddToken machine={machine} editable={editable} logins={logins} defaultLogin={def} prefill={prefill} />
-    </Sub>
+      <div className={`${panel} empty:hidden`}>
+        <SignInWithGithub machine={machine} editable={shown} here={here} />
+        <AddToken machine={machine} editable={shown} logins={logins} defaultLogin={def} prefill={prefill} />
+      </div>
+    </KeptRow>
   );
 }
 
-function LoginRow({ machine, login, isDefault, editable }: { machine: MachineView; login: string; isDefault: boolean; editable: boolean }) {
+function LoginRow({ machine, login, isDefault, editable, listed }: { machine: MachineView; login: string; isDefault: boolean; editable: boolean; listed: boolean }) {
   const send = useSend(machine.name);
   if (isDefault && send.result?.tone === "ok") send.forget();
+  if (!listed && !send.result) return null;
   return (
     <li className="text-xs text-neutral-200">
       <span className="font-mono">{login}</span>
       {isDefault && <span className="ml-2 text-neutral-400">default</span>}
-      {editable && !isDefault && (
+      {editable && listed && !isDefault && (
         <button
           type="button"
           className={`${button} ml-2`}
@@ -174,12 +235,10 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         );
       }}
     >
-      <label className="text-xs text-neutral-300">
+      <label className="flex flex-col gap-1 text-xs text-neutral-300">
         Login
-        <input
-          className={field}
-          autoComplete="off"
-          spellCheck={false}
+        <SettingInput
+          compact
           value={login}
           onChange={(e) => {
             send.forget();
@@ -193,10 +252,10 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         </p>
       )}
       {heldAs !== undefined && <p className="text-xs text-amber-300">{heldAs} already has a token here; Add token replaces it.</p>}
-      <label className="text-xs text-neutral-300">
+      <label className="flex flex-col gap-1 text-xs text-neutral-300">
         Token
-        <input
-          className={field}
+        <SettingInput
+          compact
           type="password"
           autoComplete="new-password"
           value={token}
@@ -223,44 +282,36 @@ function sessionKeysText(keys: MachineHeld["session_keys"]) {
   return `${keys.mode === "issued" ? "issued by the gateway" : "issued or static"}, epoch ${keys.epoch ?? "unknown"}`;
 }
 
-function Keys({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
+function Keys({ machine, held, editable, open }: { machine: MachineView; held?: MachineHeld; editable: boolean; open?: string }) {
   const gateway = held?.gateway ?? null;
   const unused = held?.session_keys?.mode === "issued";
   return (
-    <Sub title="Keys">
-      <p className="mt-1 text-xs text-neutral-200">Session keys: {sessionKeysText(held?.session_keys)}</p>
-      <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable unused={unused} />
-        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable unused={unused} />
-      </div>
-    </Sub>
+    <>
+      <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable unused={unused} landed={open === gatewayKeys.key} />
+      <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable unused={unused} landed={open === gatewayKeys.management} />
+    </>
   );
 }
 
-function HostTokens({ machine, held, capabilities, here }: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
+function HostTokens({ machine, held, capabilities, here, open }: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; open?: string }) {
   const section = machineAccess(machine, capabilities, here).kept;
-  return (
-    <Sub title="Integration tokens">
-      <div className="mt-1 flex flex-col gap-2">
-        {integrations.map((integration) => {
-          const access = hostTokenAccess(machine, capabilities, here, integration, held);
-          const flag = held ? integration.held(held) : undefined;
-          return (
-            <KeyRow
-              key={integration.id}
-              machine={machine}
-              title={`${integration.label} token`}
-              name={integration.token}
-              flag={typeof flag === "boolean" ? flag : undefined}
-              editable={access.editable}
-              proper
-              lock={!access.editable && section.editable ? <Older machine={machine} /> : undefined}
-            />
-          );
-        })}
-      </div>
-    </Sub>
-  );
+  return integrations.map((integration) => {
+    const access = hostTokenAccess(machine, capabilities, here, integration, held);
+    const flag = held ? integration.held(held) : undefined;
+    return (
+      <KeyRow
+        key={integration.id}
+        machine={machine}
+        title={`${integration.label} token`}
+        name={integration.token}
+        flag={typeof flag === "boolean" ? flag : undefined}
+        editable={access.editable}
+        proper
+        landed={open === integration.token}
+        lock={!access.editable && section.editable ? <Older machine={machine} /> : undefined}
+      />
+    );
+  });
 }
 
 function NotifyWebhook({ machine, held, editable, capabilities, here }: { machine: MachineView; held?: MachineHeld; editable: boolean; capabilities: Record<string, Capabilities>; here?: string }) {
@@ -274,21 +325,7 @@ function NotifyWebhook({ machine, held, editable, capabilities, here }: { machin
   ) : (
     <Unknown>{machine.name} did not report whether it holds a webhook.</Unknown>
   );
-  return (
-    <Sub title="Notification webhook">
-      <div className="mt-1">
-        <KeyRow
-          machine={machine}
-          title="Notification webhook"
-          name="notify-webhook"
-          flag={flag}
-          editable={editable && takes}
-          lock={editable && !takes ? why : undefined}
-          stored="Stored. Only the acting coordinator posts."
-        />
-      </div>
-    </Sub>
-  );
+  return <KeyRow machine={machine} title="Notification webhook" name="notify-webhook" flag={flag} editable={editable && takes} lock={editable && !takes ? why : undefined} stored="Stored. Only the acting coordinator posts." />;
 }
 
 function Older({ machine }: { machine: MachineView }) {
@@ -315,7 +352,8 @@ async function clearKey(machine: MachineView, name: string) {
 const clearWarning = (lower: string, machine: string, name: string) =>
   `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, unused, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; unused?: boolean; stored?: string }) {
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, unused, landed = false, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; unused?: boolean; landed?: boolean; stored?: string }) {
+  const [open, setOpen] = useDisclosed(landed);
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
@@ -334,15 +372,21 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
     }
     wasConfirming.current = confirming;
   }, [confirming]);
-  const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
+  const state = flag === undefined ? "unknown" : flag ? "set" : "not set";
   const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
+  const shown = editable && open;
+  const close = () => {
+    setValue("");
+    setConfirming(false);
+    setOpen(false);
+  };
   return (
     <form
       role="group"
       aria-label={title}
       data-land={name}
-      className="text-xs text-neutral-200"
+      className="text-[12px] text-(--set-text)"
       onSubmit={(e) => {
         e.preventDefault();
         if (!value || send.pending) return;
@@ -351,79 +395,103 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
           () => setValue(""),
           async () => {
             const { healthCheckNext } = await storeSecret(machine.id, name, sent);
+            setOpen(false);
             if (name === gatewayKeys.key) return SESSIONS;
             return healthCheckNext ? "The next health check uses the new key." : stored;
           },
         );
       }}
     >
-      <span>{title}</span> <span className="text-neutral-400">{unused ? `${state}, not used` : state}</span>
-      {editable && (
-        <div className="mt-1 flex gap-2">
-          <input
-            ref={keyField}
-            className={`w-full rounded ${fieldLook} px-2 py-1 text-sm`}
-            type="password"
-            autoComplete="new-password"
-            aria-label={`New ${lower}`}
-            value={value}
-            onChange={(e) => {
-              send.forget();
-              setValue(e.target.value);
-            }}
-          />
-          <button type="submit" className={button} aria-label={`${verb} ${lower}`} disabled={!value || send.pending}>
-            {verb}
-          </button>
-          {clearable && flag && !confirming && (
-            <button
-              ref={clearRef}
-              type="button"
-              className={button}
-              aria-label={`Clear ${lower}`}
-              disabled={send.pending}
+      <KeptRow
+        title={title}
+        state={unused ? `${state}, not used` : state}
+        unset={flag === false && !unused}
+        action={
+          editable && (
+            <RowAction
+              label={open ? "Close" : verb}
+              name={open ? `Close ${lower}` : `${verb} ${lower}`}
               onClick={() => {
                 send.forget();
-                setConfirming(true);
+                if (open) close();
+                else setOpen(true);
               }}
-            >
-              Clear
-            </button>
-          )}
-        </div>
-      )}
-      {editable && clearable && flag && confirming && (
-        <div className="mt-1 flex flex-wrap items-center gap-2">
-          <span id={warning} className="text-amber-200">
-            {clearWarning(lower, machine.name, name)}
-          </span>
-          <button ref={cancelRef} type="button" className={button} aria-describedby={warning} onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className={dangerButton}
-            aria-label={`Confirm clear ${lower}`}
-            aria-describedby={warning}
-            disabled={send.pending}
-            onClick={() => {
-              setConfirming(false);
-              void send.run(
-                () => setValue(""),
-                async () => {
-                  await clearKey(machine, name);
-                  return `${title} cleared.`;
-                },
-                "clear",
-              );
-            }}
-          >
-            Clear
-          </button>
-        </div>
-      )}
-      {lock}
-      <Line result={send.result} />
+            />
+          )
+        }
+      >
+        {(shown || lock || send.result) && (
+          <div className={panel}>
+            {shown && (
+              <div className="flex gap-2">
+                <SettingInput
+                  compact
+                  ref={keyField}
+                  autoFocus
+                  type="password"
+                  autoComplete="new-password"
+                  aria-label={`New ${lower}`}
+                  value={value}
+                  onChange={(e) => {
+                    send.forget();
+                    setValue(e.target.value);
+                  }}
+                />
+                <button type="submit" className={compactButton} aria-label={`Save ${lower}`} disabled={!value || send.pending}>
+                  Save
+                </button>
+                {clearable && flag && !confirming && (
+                  <button
+                    ref={clearRef}
+                    type="button"
+                    className={compactButton}
+                    aria-label={`Clear ${lower}`}
+                    disabled={send.pending}
+                    onClick={() => {
+                      send.forget();
+                      setConfirming(true);
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+            {shown && clearable && flag && confirming && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span id={warning} className="text-(--set-warn)">
+                  {clearWarning(lower, machine.name, name)}
+                </span>
+                <button ref={cancelRef} type="button" className={compactButton} aria-describedby={warning} onClick={() => setConfirming(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={compactDangerButton}
+                  aria-label={`Confirm clear ${lower}`}
+                  aria-describedby={warning}
+                  disabled={send.pending}
+                  onClick={() => {
+                    setConfirming(false);
+                    void send.run(
+                      () => setValue(""),
+                      async () => {
+                        await clearKey(machine, name);
+                        return `${title} cleared.`;
+                      },
+                      "clear",
+                    );
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+            {lock}
+            <Line result={send.result} />
+          </div>
+        )}
+      </KeptRow>
     </form>
   );
 }

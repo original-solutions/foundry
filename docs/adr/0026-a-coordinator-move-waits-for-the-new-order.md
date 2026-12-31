@@ -8,8 +8,8 @@ The coordinator list reorders only when the new settings arrive. A second move c
 
 ## Decision
 
-After a move is accepted, `CoordinatorOrder` holds further moves until the shown order differs from the order at acceptance. It then forgets that order, so the old order coming back later does not start the wait again.
+After a move is accepted, `useMachineOrder` holds further moves until the shown order differs from the order at acceptance. It then forgets that order, so the old order coming back later does not start the wait again.
 
 ## Code
 
-- `web/src/SettingsMachines.tsx`: `CoordinatorOrder`
+- `web/src/useMachineOrder.ts`: `useMachineOrder`

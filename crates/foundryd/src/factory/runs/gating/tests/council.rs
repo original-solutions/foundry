@@ -2112,6 +2112,9 @@ mod passing {
 mod sending_back {
     use super::*;
 
+    const LATER: &str = "0000000000000000000000000000000000000003";
+    const SAME_FINDINGS: &str = "These are the same findings as the last review: your last push did not close them. Read each one's fix again. Finish it, or dispute it as below. Fix each finding you agree with";
+
     #[test]
     fn open_findings_go_to_the_build_session_with_the_records_link() {
         let mut flow = begin(Review::Council);
@@ -2152,10 +2155,18 @@ mod sending_back {
     }
 
     #[test]
-    fn the_same_findings_open_again_stop_as_no_progress() {
+    fn the_same_findings_open_a_third_time_stop_as_no_progress() {
         let mut flow = begin(Review::Council);
         flow.sent_back(&["c1", "c2"]);
         flow.pushes(NEXT);
+        let step = flow.reviewed(holds(&["c1", "c2"]));
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        let told: Vec<bool> = sends(&flow.rig)
+            .iter()
+            .map(|sent| format!("{sent:?}").contains(SAME_FINDINGS))
+            .collect();
+        assert_eq!(told, [false, true]);
+        flow.pushes(LATER);
         let step = flow.reviewed(holds(&["c1", "c2"]));
         stuck_as(
             &flow,
@@ -2173,6 +2184,8 @@ mod sending_back {
         flow.pushes(NEXT);
         let step = flow.reviewed(holds(&["c1"]));
         assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        let last = format!("{:?}", sends(&flow.rig).last());
+        assert!(!last.contains(SAME_FINDINGS), "{last}");
     }
 }
 
