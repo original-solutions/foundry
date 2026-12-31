@@ -115,16 +115,25 @@ describe("ProjectWorkflow", () => {
   });
 
   it.each([
-    ["paused", { ...on, paused: true }, ["The Director is paused", "A run that stops waits for a person."]],
-    ["off", { ...on, needs_info: "off", stuck_retry: "off", disputed_finding: "off" }, ["The Director is off", "A run that stops waits for a person."]],
-    ["never set", undefined, ["The Director is off", "A run that stops waits for a person."]],
-    ["ruling only", { ...on, needs_info: "off", stuck_retry: "off", disputed_finding: "rule" }, ["Director", "Rules on a finding a run disputes. A person can always step in."]],
-    ["answering stuck runs only", { ...on, needs_info: "off", stuck_retry: "draft" }, ["Director", "Drafts an answer when a run stops. A person can always step in."]],
-    ["answering questions only", { ...on, needs_info: "draft", stuck_retry: "off" }, ["Director", "Drafts an answer when a run stops. A person can always step in."]],
-    ["sending retries", { ...on, stuck_retry: "send" }, ["Director", "Answers when a run stops. A person can always step in."]],
-  ] as const)("reads the Director %s", async (_, director, lines) => {
+    ["paused", { ...on, paused: true }, "paused", ["The Director is paused", "A run that stops waits for a person."]],
+    ["paused with nothing to do", { ...on, needs_info: "off", stuck_retry: "off", disputed_finding: "off", paused: true }, "paused", ["The Director is paused", "A run that stops waits for a person."]],
+    ["running with nothing to do", { ...on, needs_info: "off", stuck_retry: "off", disputed_finding: "off" }, "needs_info", ["The Director is set to do nothing", "A run that stops waits for a person."]],
+    ["never set", undefined, "needs_info", ["The Director is set to do nothing", "A run that stops waits for a person."]],
+    ["ruling only", { ...on, needs_info: "off", stuck_retry: "off", disputed_finding: "rule" }, "paused", ["Director", "Rules on a finding a run disputes. A person can always step in."]],
+    ["drafting both", on, "paused", ["Director", "Drafts an answer when a run stops. A person can always step in."]],
+    ["drafting answers only", { ...on, stuck_retry: "off" }, "paused", ["Director", "Drafts an answer when a run needs info. A person can always step in."]],
+    ["drafting retries only", { ...on, needs_info: "off" }, "paused", ["Director", "Drafts a retry when a run is stuck on a fault that is not its own. A person can always step in."]],
+    ["sending retries only", { ...on, needs_info: "off", stuck_retry: "send" }, "paused", ["Director", "Sends a retry when a run is stuck on a fault that is not its own. A person can always step in."]],
+    [
+      "drafting answers and sending retries",
+      { ...on, stuck_retry: "send" },
+      "paused",
+      ["Director", "Drafts an answer when a run needs info. Sends a retry when a run is stuck on a fault that is not its own. A person can always step in."],
+    ],
+  ] as const)("reads the Director %s, and links to what makes it so", async (_, director, spot, lines) => {
     await open({ settings: { director } });
     expect(words("Recover")).toEqual(lines);
+    expect(link(stage("Recover"), "Director")).toBe(`/settings/director#${spot}`);
   });
 
   it("says in words that a project has no review, no queue and a paused Director, with no empty row", async () => {
@@ -227,8 +236,8 @@ describe("ProjectWorkflow's links land on the setting", () => {
     "GET /api/projects/p2/merge-queue": () => json(200, { open: true }),
     "GET /api/projects/p2/vims-login": () => json(200, {}),
   };
-  const follow = async (at: string, name: string) => {
-    const view = await open({ routes, read: { review: "shadow" } });
+  const follow = async (at: string, name: string, shared: Partial<SharedSettings> = {}) => {
+    const view = await open({ routes, read: { review: "shadow" }, settings: shared });
     await settled();
     fireEvent.click(within(stage(at)).getByRole("link", { name }));
     return view;
@@ -264,6 +273,18 @@ describe("ProjectWorkflow's links land on the setting", () => {
     await follow("Gate", "Factory config");
     await waitFor(() => expect((document.activeElement as HTMLElement | null)?.dataset.land).toBe("project:p2/factory-config"));
     expect(within(document.activeElement as HTMLElement).getByRole("heading", { name: "Factory config" })).toBeDefined();
+  });
+
+  it("focuses the factory config, with the reason it cannot be read, from the alert", async () => {
+    await open({ routes: { ...routes, [CONFIG]: () => json(502, { error: "GitHub answered 500 for o/foundry" }) } });
+    fireEvent.click(within(await screen.findByRole("alert")).getByRole("link", { name: "Factory config" }));
+    await waitFor(() => expect((document.activeElement as HTMLElement | null)?.dataset.land).toBe("project:p2/factory-config"));
+    expect(document.activeElement?.textContent).toContain("GitHub answered 500 for o/foundry");
+  });
+
+  it("focuses the first mode from Recover when the Director is set to do nothing", async () => {
+    await follow("Recover", "Director", { director: { ...on, needs_info: "off", stuck_retry: "off" } });
+    await waitFor(() => expect(document.activeElement?.closest("[data-land]")?.getAttribute("data-land")).toBe("needs_info"));
   });
 
   it("focuses the pause switch from Recover", async () => {
