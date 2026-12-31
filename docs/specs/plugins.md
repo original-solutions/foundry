@@ -411,7 +411,7 @@ tc-roadmap serves the contract itself, so there is no connector to run or host. 
 |---|---|---|
 | The person assigned the blocking ticket | "ISS-41 is holding up ISS-52" | When a ready ticket starts waiting on it |
 | The person assigned the waiting ticket | "ISS-52 is waiting on Sam's ISS-41" | At the same time |
-| A roadmap admin | "ISS-52 has been blocked for 2 days" | Still blocked after 2 working days |
+| A roadmap admin | "ISS-52 has been blocked for 24 hours" | Still blocked after 24 hours, the default, which a roadmap admin can change |
 
 - A notice is sent only for a ready ticket whose blocker no connected Foundry will build.
 - One person gets one notice for a blocking ticket, which lists everything it holds up. It is sent once for each time the block starts, and clears when the block ends.
@@ -539,6 +539,5 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 None block the first two parts. For Tom, before part 3:
 
 1. Ready may be pressed by the assigned person or a roadmap admin. This is the spec's choice, not yet confirmed.
-2. The admin notice comes after 2 working days. The number is a guess.
 
 Later, and only if someone asks: may a check be the one that decides? Tom's rule of one gate would then make it replace Review Gate or the council on that project.
