@@ -5495,6 +5495,7 @@ mod arrived_as_sent {
             director_token_missing: vec![],
             app_to_install: None,
             council: None,
+            config_unread: false,
             queue: None,
         })
     }

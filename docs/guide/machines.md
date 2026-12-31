@@ -58,7 +58,7 @@ While a project is switched to Vims in [Settings → Projects](settings.md#proje
 - One row for each workspace: its name, its power state (`running`, `paused`, `asleep`, `stopped` or `unknown`), its project, its role, its vCPU, and when it was made.
 - `3 workspaces · 2 sessions` at the foot.
 
-When the card cannot count everything, it says so beside the chip instead of **Vims has room**: a project it has no status from yet, a project with no lease holder heard from, a workspace with no vCPU known, or `Vims cannot be reached, so these counts may be out of date`. With no workspaces it says **No workspaces on Vims**.
+When the card cannot count everything, it says so beside the chip instead of **Vims has room**: a project it has no status from yet, a project with no lease holder heard from, a project whose config was not read, a workspace with no vCPU known, or `Vims cannot be reached, so these counts may be out of date`. With no workspaces it says **No workspaces on Vims**.
 
 ## Utilisation
 

@@ -38,7 +38,11 @@ const vimsProjects = (settings: SharedSettings) =>
 
 export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
   const switchedOn = vimsProjects(settings);
-  return { unheard: switchedOn.filter((id) => !statuses[id]), unheld: switchedOn.filter((id) => statuses[id] && !statuses[id].holds) };
+  return {
+    unheard: switchedOn.filter((id) => !statuses[id]),
+    unheld: switchedOn.filter((id) => statuses[id] && !statuses[id].holds),
+    unread: switchedOn.filter((id) => statuses[id]?.holds && statuses[id].config_unread),
+  };
 }
 
 export function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
@@ -100,10 +104,11 @@ export function VimsPool({
   const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, hostSessions);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
-  const missing = statuses ? uncounted(statuses, settings) : { unheard: [], unheld: [] };
+  const missing = statuses ? uncounted(statuses, settings) : { unheard: [], unheld: [], unread: [] };
   const unheard = missing.unheard.map(projectName);
   const unheld = missing.unheld.map(projectName);
-  const partial = unheard.length > 0 || unheld.length > 0 || unsized.length > 0 || unreachable;
+  const unread = missing.unread.map(projectName);
+  const partial = unheard.length > 0 || unheld.length > 0 || unread.length > 0 || unsized.length > 0 || unreachable;
   return (
     <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5">
@@ -121,6 +126,9 @@ export function VimsPool({
         )}
         {unheld.length > 0 && (
           <span className="text-neutral-400">{`No lease holder heard from for ${unheld.join(", ")}, so ${unheld.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
+        )}
+        {unread.length > 0 && (
+          <span className="text-neutral-400">{`Config not read for ${unread.join(", ")}, so ${unread.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
         )}
         {unsized.length > 0 && (
           <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>

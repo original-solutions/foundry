@@ -194,6 +194,36 @@ mod the_council_a_project_uses {
         rig.pass();
         assert_eq!(rig.status().council, None);
     }
+
+    #[test]
+    fn a_status_says_when_no_pass_has_read_the_projects_config() {
+        let refused = status_with("  review: shadow\n  autonomy: nonsense\n");
+        assert!(refused.config_unread);
+
+        let mut rig = Rig::new();
+        rig.hub.fail("git/ref/heads/main", 1);
+        rig.pass();
+        let failed = rig.status();
+        assert!(failed.holds);
+        assert_eq!(failed.idle, None);
+        assert!(failed.config_unread);
+
+        rig.pass();
+        assert!(!rig.status().config_unread);
+    }
+
+    #[test]
+    fn an_idle_status_that_repeats_a_read_config_does_not_say_it_was_unread() {
+        let mut rig = Rig::new();
+        rig.pass();
+        assert!(!rig.status().config_unread);
+        rig.hub.fail("git/ref/heads/main", 3);
+        for _ in 0..3 {
+            rig.pass();
+        }
+        assert!(rig.status().idle.is_some());
+        assert!(!rig.status().config_unread);
+    }
 }
 
 #[test]

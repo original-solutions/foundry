@@ -110,15 +110,25 @@ describe("SettingsPlugins", () => {
   });
 
   it("says where the council's use is not known, for a project whose config could not be read", async () => {
-    const unread = status("p2", { holds: true, idle: ".dw/config.yml: factory.gate is missing" });
+    const unread = status("p2", { holds: true, config_unread: true });
     await show({}, { factory: { ...quiet(), ...role("p1", "decides"), ...unread } });
     expect(cells("Council")[1]).toEqual(["demo, not known yet for other"]);
 
     await show({}, { factory: { ...quiet(), ...unread } });
     expect(cells("Council")[1]).toEqual(["Not known yet"]);
 
-    await show({}, { factory: { ...quiet(), ...status("p2", { holds: true, idle: "waiting for Vims", council: "advises" }) } });
-    expect(cells("Council")[1]).toEqual(["other"]);
+    await show({}, { factory: { ...quiet(), ...status("p2", { holds: true, idle: ".dw/config.yml: factory.gate is missing", config_unread: true }) } });
+    expect(cells("Council")[1]).toEqual(["Not known yet"]);
+  });
+
+  it("does not take an idle factory for one whose config could not be read", async () => {
+    const idle = "its Factory switch is off, so it claims only for Vims";
+    const vimsOnly = { project_factory: { p1: { ...on, on: false } }, project_host: { p1: host(true) } };
+    await show(vimsOnly, { factory: status("p1", { holds: true, idle }) });
+    expect(cells("Council")[1]).toEqual(["No projects"]);
+
+    await show(vimsOnly, { factory: status("p1", { holds: true, idle, council: "advises" }) });
+    expect(cells("Council")[1]).toEqual(["demo"]);
   });
 
   it("leaves out a project whose factory is off, and one that is no longer in the fleet", async () => {
@@ -143,6 +153,7 @@ describe("SettingsPlugins", () => {
   it.each([
     ["no status", {}, "some not counted"],
     ["no lease holder", unheld("p1"), "some not counted"],
+    ["no config read", status("p1", { holds: true, config_unread: true }), "some not counted"],
     ["a workspace of no known size", status("p1", { runs: [onVims({ workspaces: [{ name: "fac-1", role: "build", power: "running", created: "2026-12-31T00:00:00Z" }] })] }), "some not counted"],
     ["Vims out of reach", status("p1", { runs: [onVims({ unreachable: true })] }), "may be out of date"],
   ])("warns that the vCPU count is not sure with %s", async (_, factory, says) => {

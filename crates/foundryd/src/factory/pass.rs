@@ -881,6 +881,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
+            results.config_unread = true;
             results.to_remove = world
                 .worker
                 .host()
@@ -1093,10 +1094,10 @@ fn failed(
     memo.failures = memo.failures.saturating_add(1);
     memo.failed = Some(error.clone());
     report.generation = Some(generation);
-    let mut results = memo
-        .last
-        .clone()
-        .unwrap_or_else(|| PassResults::new(world.project.id));
+    let mut results = memo.last.clone().unwrap_or_else(|| PassResults {
+        config_unread: true,
+        ..PassResults::new(world.project.id)
+    });
     results.pass = pass;
     results.generation = generation;
     // The host's workspaces as the worker's records hold them now, which needs no read of

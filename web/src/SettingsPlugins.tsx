@@ -58,8 +58,7 @@ function councilUse(state: FleetState): string {
   });
   const unknown = namesOf(state, (project) => {
     const status = factory[project];
-    const unread = Boolean(status?.idle) && status?.council === undefined;
-    return runs(project) && (!status?.holds || unread);
+    return runs(project) && (!status?.holds || status.config_unread === true);
   });
   if (!unknown) return uses || "No projects";
   return uses ? `${uses}, not known yet for ${unknown}` : "Not known yet";
@@ -78,8 +77,8 @@ function vimsStanding(state: FleetState): Standing {
     return host !== undefined && overflowReads(host);
   });
   const { inUse, unsized, unreachable } = pooled(factory, hostWorkspaces, hostSessions);
-  const { unheard, unheld } = uncounted(factory, settings);
-  const missing = unheard.length > 0 || unheld.length > 0 || unsized.length > 0;
+  const { unheard, unheld, unread } = uncounted(factory, settings);
+  const missing = unheard.length > 0 || unheld.length > 0 || unread.length > 0 || unsized.length > 0;
   const doubt = missing ? ", some not counted" : unreachable ? ", may be out of date" : "";
   const used = `${inUse} of ${vimsSettings(settings.host).vcpu_limit} vCPU in use${doubt}`;
   const shown = usedBy || "No projects";

@@ -448,6 +448,7 @@ pub(crate) fn status() -> FactoryStatus {
         director_token_missing: vec![],
         app_to_install: None,
         council: None,
+        config_unread: false,
         queue: None,
     }
 }
@@ -2061,6 +2062,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     director_token_missing: vec![],
                     app_to_install: None,
                     council: None,
+                    config_unread: false,
                     queue: None,
                 }),
             },
@@ -4177,6 +4179,20 @@ mod council_role {
         json["council"] = "chairs".into();
         let read: FactoryStatus = serde_json::from_value(json).unwrap();
         assert_eq!(read.council, Some(CouncilRole::Unknown));
+    }
+
+    #[test]
+    fn an_unread_config_round_trips_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().config_unread);
+        let status = FactoryStatus {
+            config_unread: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["config_unread"],
+            true
+        );
     }
 }
 

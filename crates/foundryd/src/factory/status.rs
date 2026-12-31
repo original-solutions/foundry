@@ -119,6 +119,7 @@ pub struct PassResults {
     pub director_token_missing: Vec<RunId>,
     pub queue: Option<QueueLine>,
     pub council: Option<CouncilRole>,
+    pub config_unread: bool,
 }
 
 impl PassResults {
@@ -146,6 +147,7 @@ impl PassResults {
             director_token_missing: Vec::new(),
             queue: None,
             council: None,
+            config_unread: false,
         }
     }
 }
@@ -176,6 +178,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         director_token_missing,
         queue,
         council,
+        config_unread,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -205,6 +208,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         director_token_missing,
         queue,
         council,
+        config_unread,
     }
 }
 
@@ -244,6 +248,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         director_token_missing: Vec::new(),
         app_to_install: None,
         council: None,
+        config_unread: false,
         queue: None,
     }
 }
@@ -839,6 +844,7 @@ mod tests {
             idle: Some("gh failed three passes running".into()),
             owner_ignored: true,
             council: None,
+            config_unread: false,
             ready: ready.clone(),
             feedback_waiting: feedback_waiting.clone(),
             runs: runs.clone(),
@@ -884,6 +890,7 @@ mod tests {
                 director_token_missing: vec![run(12)],
                 app_to_install: None,
                 council: None,
+                config_unread: false,
                 queue: None,
             }
         );
@@ -980,6 +987,7 @@ mod tests {
                 director_token_missing: vec![],
                 app_to_install: None,
                 council: None,
+                config_unread: false,
                 queue: None,
             }
         );
