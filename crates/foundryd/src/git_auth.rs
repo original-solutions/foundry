@@ -1136,6 +1136,32 @@ mod tests {
         assert!(!data.path().join(ASKPASS).exists());
     }
 
+    mod a_login_in_another_case {
+        use super::*;
+
+        #[test]
+        fn the_token_held_under_the_other_spelling_is_the_one_used() {
+            let data = tempfile::tempdir().unwrap();
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let auth = GitAuth::for_login(&secrets, "fm_bot", data.path()).unwrap();
+            assert!(auth.token == TOKEN, "git is given another token");
+            let usable = usable_token(&secrets, "fm_bot").unwrap();
+            assert!(usable.as_deref() == Some(TOKEN), "no usable token");
+        }
+
+        #[test]
+        fn another_login_is_still_refused() {
+            let data = tempfile::tempdir().unwrap();
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let error = GitAuth::for_login(&secrets, "octocat", data.path()).unwrap_err();
+            assert!(
+                matches!(&error, NoToken::Unset { login } if login == "octocat"),
+                "{error:?}"
+            );
+            assert!(usable_token(&secrets, "octocat").unwrap().is_none());
+        }
+    }
+
     /// A store whose every read fails.
     struct Unreadable;
 

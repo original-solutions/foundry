@@ -375,3 +375,61 @@ mod a_login_github_confirmed {
         assert!(secrets.entries().unwrap().is_empty());
     }
 }
+
+mod a_token_looked_up_in_another_case {
+    use super::*;
+
+    fn token(secrets: &dyn Secrets, login: &str) -> Option<String> {
+        github_token(secrets, login).unwrap()
+    }
+
+    #[test]
+    fn the_one_spelling_held_gives_its_token() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        assert_eq!(token(&secrets, "fm_bot").as_deref(), Some("t1"));
+        assert_eq!(github_logins(&secrets).unwrap(), vec!["FM_BOT"]);
+    }
+
+    #[test]
+    fn each_spelling_held_gives_its_own_and_a_third_gives_the_first_in_order() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:fm_bot", "t2").unwrap();
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        assert_eq!(token(&secrets, "FM_BOT").as_deref(), Some("t1"));
+        assert_eq!(token(&secrets, "fm_bot").as_deref(), Some("t2"));
+        assert_eq!(token(&secrets, "Fm_Bot").as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn another_account_gives_none() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        for login in ["fm-bot", "fm_bot2", "fm_bo", "fm_bot ", ""] {
+            assert_eq!(token(&secrets, login), None, "{login:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_gives_only_the_exact_spelling() {
+        let secrets = Unlisted::default();
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        assert_eq!(token(&secrets, "fm_bot"), None);
+        assert_eq!(token(&secrets, "FM_BOT").as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn names_that_cannot_be_read_are_an_error_and_not_a_missing_token() {
+        let secrets = ListFails(MemorySecrets::default());
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        let why = github_token(&secrets, "fm_bot").unwrap_err();
+        assert!(matches!(why, SecretsError::Io { .. }), "{why:?}");
+    }
+
+    #[test]
+    fn a_login_held_exactly_is_found_without_listing_the_names() {
+        let secrets = ListFails(MemorySecrets::default());
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        assert_eq!(token(&secrets, "FM_BOT").as_deref(), Some("t1"));
+    }
+}

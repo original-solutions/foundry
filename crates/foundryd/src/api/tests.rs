@@ -6707,6 +6707,8 @@ mod gateway_url;
 
 mod clearing_gateway_keys;
 
+mod login_in_another_case;
+
 mod login_underscore {
     use super::*;
 
