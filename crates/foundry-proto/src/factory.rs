@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::away::{AwayPost, ScheduleEvent};
 use crate::director_thread::{
-    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
+    DirectorAction, DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+    place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
@@ -473,6 +474,8 @@ pub enum FactoryBody {
     Queue(QueueRecord),
     #[serde(rename = "run_answer")]
     RunAnswer(RunAnswerRecord),
+    #[serde(rename = "director_action")]
+    DirectorAction(DirectorAction),
 }
 
 impl FactoryBody {
@@ -498,6 +501,7 @@ impl FactoryBody {
             Self::CouncilSettle(_) => "council_settle",
             Self::Queue(_) => "queue",
             Self::RunAnswer(_) => "run_answer",
+            Self::DirectorAction(_) => "director_action",
         }
     }
 
@@ -516,6 +520,7 @@ impl FactoryBody {
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
+            Self::DirectorAction(_) => crate::messages::DIRECTOR_ACTS_SINCE,
             Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)
@@ -531,6 +536,7 @@ impl FactoryBody {
             Self::DirectorReply(reply) => Some(reply.place),
             Self::DirectorSummary(summary) => Some(summary.place),
             Self::DirectorSaved(_)
+            | Self::DirectorAction(_)
             | Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)
@@ -595,6 +601,12 @@ impl FactoryRecord {
             }
             FactoryBody::Queue(queue) => format!("{}/{}", queue.project, queue.generation),
             FactoryBody::RunAnswer(answer) => format!("{}/{}", answer.run, answer.generation),
+            FactoryBody::DirectorAction(action) => format!(
+                "{}/{:05}/{}",
+                place_key(&action.reply),
+                action.index,
+                self.owner
+            ),
         };
         FactoryKey {
             kind: self.body.kind(),

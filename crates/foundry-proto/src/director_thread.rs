@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::RunId;
+use crate::factory::{GivenAnswer, RunId};
 use crate::ids::{MachineId, ProjectId};
 use crate::settings::Stamp;
 
@@ -97,6 +97,101 @@ pub struct DirectorReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub work: Option<DirectorWork>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<DirectorAct>>", optional)
+    )]
+    pub actions: Vec<DirectorAct>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<u32>", optional))]
+    pub left: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
+    pub follow_up: bool,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum DirectorAct {
+    Retry {
+        run: RunId,
+    },
+    Resume {
+        run: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        message: Option<String>,
+    },
+    Answer {
+        run: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(as = "Option<Vec<GivenAnswer>>", optional)
+        )]
+        answers: Vec<GivenAnswer>,
+    },
+    Stop {
+        run: RunId,
+    },
+    Label {
+        repo: String,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        issue: u64,
+        label: String,
+    },
+    NotTaken {
+        name: String,
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorAction {
+    pub message: DirectorMessageId,
+    pub reply: Stamp,
+    pub index: u32,
+    pub at: String,
+    pub act: DirectorAct,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub before: Option<String>,
+    #[serde(flatten)]
+    pub state: DirectorActionState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorActionState {
+    Asked,
+    Done,
+    Refused {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+    #[serde(other)]
+    Later,
+}
+
+impl DirectorActionState {
+    pub fn ended(&self) -> bool {
+        !matches!(self, Self::Asked)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +314,9 @@ mod tests {
             at: "2026-12-22T09:02:00.000Z".into(),
             answer,
             work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         }
     }
 
@@ -697,7 +795,9 @@ pub(crate) mod director_acts {
             message: message(),
             place: place(),
             at: "2026-12-31T10:00:00.000Z".into(),
-            answer: DirectorAnswer::Answered { text: "Yes.".into() },
+            answer: DirectorAnswer::Answered {
+                text: "Yes.".into(),
+            },
             work: None,
             actions: Vec::new(),
             left: 0,

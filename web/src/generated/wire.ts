@@ -56,6 +56,10 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: number, label: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+
+export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+
 export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
 export type DirectorEventKind = { "kind": "draft_made" } | { "kind": "draft_edited" } | { "kind": "draft_sent" } | { "kind": "draft_left" } | { "kind": "draft_refused" } | { "kind": "ruling_asked" } | { "kind": "ruling_saved" } | { "kind": "ruling_ended", answer?: RulingEnd, } | { "kind": "conversation_rebuilt", reason: string, } | { "kind": "unknown" };
@@ -68,7 +72,7 @@ export type DirectorMessageId = string;
 
 export type DirectorQuote = { event: Stamp, text: string, };
 
-export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorSaved = { summary: Stamp, proposal: number, };
 
