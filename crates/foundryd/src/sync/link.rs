@@ -622,6 +622,14 @@ async fn hello(
             "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
         ));
     }
+    let mut open = Open {
+        peer: machine,
+        speak,
+        sent: versions.get(&inner.me).copied().unwrap_or(0),
+        factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
+        newer_kinds,
+    };
+    raise_own_versions(inner, &mut open).await?;
     let asks = match asked {
         Some(asks) => asks,
         None => {
@@ -634,14 +642,6 @@ async fn hello(
         }
     };
     let catching = factory::Catching::new(&asks, speak, factory_versions.get(&machine).copied());
-    let mut open = Open {
-        peer: machine,
-        speak,
-        sent: versions.get(&inner.me).copied().unwrap_or(0),
-        factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
-        newer_kinds,
-    };
-    raise_own_versions(inner, &mut open).await?;
     Ok((open, catching))
 }
 
