@@ -27,7 +27,7 @@ impl fmt::Display for Act {
             ),
             Self::Edit { ticket } => write!(
                 f,
-                "Change the title or the body of {}, and save it.",
+                "Change both the title and the body of {}, and save it.",
                 plain(ticket)
             ),
             Self::Assign {

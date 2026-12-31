@@ -196,7 +196,7 @@ impl Suite<'_> {
         let act = Act::Edit {
             ticket: first.clone(),
         };
-        let edited = self.person(&act, first, |ticket| ticket.revision != old.revision)?;
+        let edited = self.person(&act, first, |ticket| all_new(&old, ticket))?;
         self.report.saw(
             2,
             edited.ready.is_none(),
@@ -459,7 +459,7 @@ impl Suite<'_> {
         let act = Act::Edit {
             ticket: first.clone(),
         };
-        let after = self.person(&act, first, |ticket| ticket.revision != before.revision)?;
+        let after = self.person(&act, first, |ticket| all_new(&before, ticket))?;
         self.kept_text(&after, held, "it kept that text after an edit");
         self.presses.extend(after.ready.map(|ready| ready.id));
         Ok(())
@@ -974,4 +974,8 @@ fn outcome<T>(result: &Result<T, Kind>, taken: &str) -> String {
         Err(Kind::Refused { status }) => format!("was answered {status}"),
         Err(kind) => format!("failed: {kind}"),
     }
+}
+
+fn all_new(old: &Ticket, now: &Ticket) -> bool {
+    old.revision != now.revision && old.title != now.title && old.body != now.body
 }
