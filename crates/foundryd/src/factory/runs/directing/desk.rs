@@ -13,8 +13,9 @@ use super::super::gating::read_required_checks;
 use super::super::progress::{RunNames, read_progress, run_names};
 use super::{
     APP_UNKNOWN, APPROVAL_GONE, BEING_SENT, COMMENTED, KIND_OFF, LABEL_GONE, MERGED, NEWER_RUN,
-    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_UNKNOWN, SENT,
-    STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT, edit_length, happened, trimmed_edit,
+    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_UNKNOWN,
+    POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT, edit_length,
+    happened, trimmed_edit,
 };
 use crate::factory::director;
 use crate::factory::director_records::{
@@ -305,6 +306,13 @@ impl Desk<'_> {
             ))));
         }
         match self.record(run) {
+            Ok(record) if record.state == DirectorState::Dead && record.comment.is_some() => {
+                let reason = record.reason.clone();
+                let reason = reason.unwrap_or_else(|| not_sendable(&record));
+                Ok(Err(NotSent::Unanswered(format!(
+                    "{POSTED_NOT_READIED} {reason}"
+                ))))
+            }
             Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
                 let reason = record.reason.clone();
                 Ok(Err(reason.unwrap_or_else(|| not_sendable(&record)).into()))

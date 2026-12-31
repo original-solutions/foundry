@@ -4170,6 +4170,13 @@ mod sending {
         assert_eq!(hand.posts(), 0);
     }
 
+    fn posted_only(reason: &str) -> String {
+        format!(
+            "The Director's comment was posted on the issue, but the issue was not set to \
+             factory:ready. {reason}"
+        )
+    }
+
     #[test]
     fn each_failed_read_before_the_label_move_kills_the_record_after_the_post() {
         for (name, change, reason) in changes() {
@@ -4177,7 +4184,7 @@ mod sending {
             let (run, hand) = sendable(&mut rig);
             hand.faults().after_post = Some(Box::new(change));
 
-            assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
+            assert_eq!(send(&rig, &run), Err(posted_only(reason)), "{name}");
 
             let dead = record(&rig, &run).unwrap();
             assert_eq!(
@@ -4200,7 +4207,7 @@ mod sending {
         });
         let (run, hand) = sendable_with(&mut rig, gh);
 
-        assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
+        assert_eq!(send(&rig, &run), Err(posted_only(APPROVAL_GONE)));
 
         assert_eq!(
             state_of(&rig, &run),
@@ -6131,6 +6138,29 @@ mod sending {
                 );
                 assert_eq!(hand.posts(), 1, "{more}");
                 assert_eq!(record(&rig, &run).unwrap().state, state, "{more}");
+            }
+        }
+
+        #[test]
+        fn a_draft_that_dies_once_its_comment_is_posted_is_unanswered_and_says_it_was_posted() {
+            for (name, change, reason) in super::changes() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                hand.faults().after_post = Some(Box::new(change));
+
+                let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(super::posted_only(reason))),
+                    "{name}"
+                );
+                assert_eq!(
+                    super::state_of(&rig, &run),
+                    Some(("dead", Some(reason.into()))),
+                    "{name}"
+                );
+                assert_eq!((hand.posts(), hand.moves()), (1, 0), "{name}");
             }
         }
 

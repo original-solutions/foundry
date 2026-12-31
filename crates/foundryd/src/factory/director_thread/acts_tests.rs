@@ -1135,6 +1135,40 @@ mod a_takeover_in_the_middle {
     }
 
     #[test]
+    fn a_draft_posted_and_then_dead_is_unknown_with_the_reason_of_the_card() {
+        let mut me = Machine::with(
+            ME,
+            &github(&["factory:needs-info"]),
+            Pressed::Answered {
+                status: 504,
+                body: json!({ "error": "It was posted, and the issue was not set." }),
+            },
+            shown(),
+            |store| {
+                Some(Box::new(move || {
+                    let dead = drafted(DirectorState::Dead, None);
+                    let mut store = store.lock().unwrap();
+                    store.write_own_factory(machine(ME), dead).unwrap();
+                }))
+            },
+            false,
+        );
+        let waiting = drafted(DirectorState::Drafted, None);
+        me.store
+            .lock()
+            .unwrap()
+            .write_own_factory(machine(ME), waiting)
+            .unwrap();
+        me.asked_to(&json!([{ "do": "answer", "run": run(1) }]));
+        me.settle();
+        assert_eq!(
+            me.states(),
+            [unknown("It was posted, and the issue was not set.")]
+        );
+        assert_eq!(me.presses().len(), 1);
+    }
+
+    #[test]
     fn an_answer_that_was_kept_and_then_failed_is_refused_with_its_reason() {
         let case = cases().remove(2);
         let failed = writes(|| run_answer("b", false, Some(post_failed(false))));
