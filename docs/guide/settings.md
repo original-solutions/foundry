@@ -68,7 +68,7 @@ Update every machine in the fleet before you set builds to Codex. Until then Fou
 
 ## Director
 
-The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself. [The Director](../specs/director.md) says what it does.
+The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself, or you ask the Director to act and it answers the run itself. [The Director](../specs/director.md) says what it does.
 
 **Run the Director** is a switch at the top. It is on while the Director works, and reads **Running**. Turn it off to pause the Director: it then reads an amber **Paused**. It saves the moment you press it, not through the bar. While it is off, drafts stay, nothing is sent, no label is moved and no ruling is asked. A retry held under **Send** when the switch is turned off, or when **Stuck** leaves **Send**, becomes a drafted retry that a person sends or leaves. If the save fails, the switch goes back and the reason shows beside it.
 
