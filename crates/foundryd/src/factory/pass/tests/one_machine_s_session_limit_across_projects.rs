@@ -24,7 +24,7 @@ impl Commenting for Meanwhile<'_> {
     fn post_claim(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         run: &RunId,
         target: &Target,
         mode: foundry_proto::factory::TurnMode,

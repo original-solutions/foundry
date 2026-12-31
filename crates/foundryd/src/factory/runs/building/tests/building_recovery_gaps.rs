@@ -565,7 +565,7 @@ fn issue_detail(rig: &Rig) -> crate::factory::github::IssueDetail {
     rig.ctx()
         .tracker()
         .unwrap()
-        .issue(rig.ctx().repo(), ISSUE)
+        .issue(rig.ctx().repo(), ISSUE.into())
         .unwrap()
 }
 

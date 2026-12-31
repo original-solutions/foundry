@@ -30,7 +30,7 @@ fn said(rig: &Rig) -> Vec<String> {
 }
 
 fn runs(rig: &Rig) -> u32 {
-    rig.ledger.next_attempt(REPO, 7).unwrap() - 1
+    rig.ledger.next_attempt(REPO, 7.into()).unwrap() - 1
 }
 
 fn is_held(rig: &Rig, comments: usize) {

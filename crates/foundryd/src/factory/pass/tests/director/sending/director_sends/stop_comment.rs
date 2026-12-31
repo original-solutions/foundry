@@ -331,7 +331,12 @@ fn a_comment_the_factory_did_not_write_after_the_stop_ends_the_draft() {
 fn each_kind_of_comment_the_factory_writes_after_the_stop_leaves_the_draft_alone() {
     let noted = format!(
         "{}\n\n<!-- softfac -->",
-        messages::dropped_comment(REPO, 5, "9", messages::CommentDropReason::Unverifiable)
+        messages::dropped_comment(
+            REPO,
+            5.into(),
+            "9",
+            messages::CommentDropReason::Unverifiable
+        )
     );
     for kind in KINDS {
         for (author, text) in [
@@ -343,7 +348,10 @@ fn each_kind_of_comment_the_factory_writes_after_the_stop_leaves_the_draft_alone
             (LOGIN, "Held.\n\n<!-- foundry:held 5 -->".to_string()),
             (LOGIN, format!("<!-- foundry-council 5-1 r1 {SHA} -->")),
             (LOGIN, format!("<!-- foundry-merged 5-1 {SHA} -->")),
-            (DIRECTOR, format!("Go on.\n\n{}", director::marker(5, 7))),
+            (
+                DIRECTOR,
+                format!("Go on.\n\n{}", director::marker(5.into(), 7)),
+            ),
         ] {
             let mut rig = Rig::new();
             let gh = github(&mut rig, kind.state());
@@ -365,7 +373,7 @@ fn a_directors_comment_for_the_same_run_still_ends_its_draft() {
         say(
             &gh,
             DIRECTOR,
-            &format!("Go on.\n\n{}", director::marker(5, 1)),
+            &format!("Go on.\n\n{}", director::marker(5.into(), 1)),
         );
         let run = drafted(&rig, kind, 1, vec![kind.commenting(0)]);
         is_dead(&gh, &rig, &run, kind, COMMENTED, &format!("{kind:?}"));

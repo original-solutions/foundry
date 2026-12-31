@@ -19,7 +19,7 @@ fn under_press(pr: u64) -> Queue {
 
 fn open_issue(number: u64) -> SnapshotIssue {
     SnapshotIssue {
-        number,
+        number: number.into(),
         title: "Open".into(),
         body: "Do it.\n".into(),
         updated_at: LABELED_AT.into(),

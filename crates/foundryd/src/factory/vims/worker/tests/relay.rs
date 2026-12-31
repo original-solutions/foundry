@@ -2902,7 +2902,7 @@ mod vims_token {
     use crate::factory::messages::{self, host_token_sentence, token_sentence};
 
     fn launch() -> Message {
-        messages::launch("acme/widgets", 7, "tomkaczocha", None, BODY_PATH)
+        messages::launch("acme/widgets", 7.into(), "tomkaczocha", None, BODY_PATH)
     }
 
     fn says_vims(body: &str) {
@@ -3914,7 +3914,7 @@ mod a_session_ended_without_a_result {
 
         fn label_is_removed_and_the_snapshot_trails_it(&mut self) {
             let mut trailing = snapshot_holding(&["factory:building"], &[LOGIN], LABELED_AT);
-            Arc::get_mut(&mut trailing).unwrap().issues[0].number = ISSUE;
+            Arc::get_mut(&mut trailing).unwrap().issues[0].number = ISSUE.into();
             self.rig.snapshot = Some(trailing);
             self.rig.fake.set_labels(REPO, ISSUE, &[]);
         }
@@ -3974,7 +3974,7 @@ mod a_session_ended_without_a_result {
                 let mut at = progress_from(&run(), CauseStep::Advance, &seen, State::Building);
                 let cut = go_stuck(
                     ctx,
-                    ISSUE,
+                    ISSUE.into(),
                     &mut at,
                     code,
                     Stop::new(reason),

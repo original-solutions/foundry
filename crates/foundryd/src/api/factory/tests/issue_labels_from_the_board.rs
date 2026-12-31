@@ -2,6 +2,7 @@ use super::*;
 use crate::factory::github::fake::{FakeIssue, Op};
 use crate::factory::github::{OtherKind, Retried, TrackerError};
 use crate::factory::pass::{POSTPONED, PRIORITY_HIGH};
+use foundry_proto::factory::IssueKey;
 
 const ISSUE: u64 = 8;
 
@@ -55,7 +56,7 @@ impl IssueHost for Refusing {
     fn retry_stuck(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
         IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
@@ -64,7 +65,7 @@ impl IssueHost for Refusing {
     fn set_issue_label(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         label: &str,
         on: bool,
     ) -> Result<(), TrackerError> {

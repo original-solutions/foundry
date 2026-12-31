@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts, type Workspace } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type IssueKey, type ProjectFactory, type RunParts, type Workspace } from "./api";
 import { plural } from "./labels";
 import { localTimes } from "./localTimes";
 import { RETRY_EVERY } from "./poll";
@@ -52,7 +52,33 @@ export function runParts(item: { run?: string | null; parts?: RunParts }): RunPa
   return item.parts ?? (item.run ? parseRun(item.run) : undefined);
 }
 
-const count = /^(0|[1-9][0-9]*)$/;
+const COUNT = "0|[1-9][0-9]*";
+const KEY = `(?:[A-Z][A-Z0-9]{0,9}-)?(?:${COUNT})`;
+
+const count = new RegExp(`^(${COUNT})$`);
+const wholeKey = new RegExp(`^${KEY}$`);
+
+export function readIssue(text: string): IssueKey | undefined {
+  if (!wholeKey.test(text)) return undefined;
+  return count.test(text) ? Number(text) : text;
+}
+
+export const issueShown = (issue: IssueKey): string => (typeof issue === "number" ? `#${issue}` : issue);
+
+export const inRepo = (repo: string | null | undefined, issue: IssueKey): string => (repo ? `${repo}${typeof issue === "number" ? "" : " "}${issueShown(issue)}` : issueShown(issue));
+
+function keyParts(issue: IssueKey): [string, number] {
+  if (typeof issue === "number") return ["", issue];
+  const dash = issue.indexOf("-");
+  return [issue.slice(0, dash), Number(issue.slice(dash + 1))];
+}
+
+export function byIssue(a: IssueKey, b: IssueKey): number {
+  const [left, first] = keyParts(a);
+  const [right, second] = keyParts(b);
+  if (left !== right) return left < right ? -1 : 1;
+  return first - second;
+}
 
 export function parseRun(id: string): RunParts | undefined {
   const first = id.indexOf("__");
@@ -65,23 +91,25 @@ export function parseRun(id: string): RunParts | undefined {
   const head = rest.slice(0, last);
   const middle = head.lastIndexOf("__");
   if (middle < 0) return undefined;
-  const issue = head.slice(middle + 2);
+  const issue = readIssue(head.slice(middle + 2));
   const repo = head.slice(0, middle);
-  if (!owner || !repo || !count.test(issue) || !count.test(attempt)) return undefined;
-  return { owner, repo, issue: Number(issue), attempt: Number(attempt) };
+  if (!owner || !repo || issue === undefined || !count.test(attempt)) return undefined;
+  return { owner, repo, issue, attempt: Number(attempt) };
 }
 
-export function runWorkspace(run: { issue: number; attempt: number }): string {
+export function runWorkspace(run: { issue: IssueKey; attempt: number }): string {
   return `fac/${run.issue}-${run.attempt}`;
 }
 
-const RUN_NAME = /^fac\/(\d+)-/;
+const RUN_NAME = new RegExp(`^fac/(${KEY})-`);
 
-const BRANCH_ISSUE = [/^t3\/(\d+)/, RUN_NAME];
+const T3_BRANCH = /^t3\/(\d+)/;
 
-export function branchIssue(branch: string): number | undefined {
-  const found = BRANCH_ISSUE.map((pattern) => pattern.exec(branch)?.[1]).find((n) => n !== undefined);
-  return found === undefined ? undefined : Number(found);
+export function branchIssue(branch: string): IssueKey | undefined {
+  const t3 = T3_BRANCH.exec(branch)?.[1];
+  if (t3 !== undefined) return Number(t3);
+  const run = RUN_NAME.exec(branch)?.[1];
+  return run === undefined ? undefined : readIssue(run);
 }
 
 export function namesRun(name: string): boolean {
@@ -94,21 +122,25 @@ export function workspaceName({ name, branch }: Pick<Workspace, "name" | "branch
   return name === RELEASE_MANAGER_WORKSPACE && branch === "" ? "Release Manager" : name;
 }
 
-const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
+const GATE_WORKSPACE = new RegExp(`^(fac/${KEY}-\\d+)-g(\\d+)$`);
 
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {
   const parts = GATE_WORKSPACE.exec(name);
   return parts ? { run: parts[1], gate: Number(parts[2]) } : undefined;
 }
 
-const SHADOW_WORKSPACE = /^(fac\/(\d+)-\d+)-s(\d+)$/;
+const SHADOW_WORKSPACE = new RegExp(`^(fac/(${KEY})-\\d+)-s(\\d+)$`);
 
-export function shadowWorkspace(name: string): { run: string; issue: number; shadow: number } | undefined {
+export function shadowWorkspace(name: string): { run: string; issue: IssueKey; shadow: number } | undefined {
   const parts = SHADOW_WORKSPACE.exec(name);
-  return parts ? { run: parts[1], issue: Number(parts[2]), shadow: Number(parts[3]) } : undefined;
+  const issue = parts ? readIssue(parts[2]) : undefined;
+  return parts && issue !== undefined ? { run: parts[1], issue, shadow: Number(parts[3]) } : undefined;
 }
 
-export function issueUrl(of: Repo & { issue: number }): string {
+export function issueUrl(of: Repo & { issue: number }): string;
+export function issueUrl(of: Repo & { issue: IssueKey }): string | undefined;
+export function issueUrl(of: Repo & { issue: IssueKey }): string | undefined {
+  if (typeof of.issue !== "number") return undefined;
   return `https://github.com/${of.owner}/${of.repo}/issues/${of.issue}`;
 }
 

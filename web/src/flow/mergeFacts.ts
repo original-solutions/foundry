@@ -1,4 +1,5 @@
 import type { Project, PullFile, ReadyPull } from "../api";
+import { inRepo } from "../factory";
 import { plural } from "../labels";
 import { heldBackBy } from "./asks";
 import { attemptOf, blockerKeys, type FlowCard, liveOf } from "./place";
@@ -84,6 +85,6 @@ export function unlockedBy(card: FlowCard, next: FlowCard[], projects: Project[]
   const key = `${card.project}#${card.issue}`;
   const waiting = heldBackBy(card, next, projects)
     .filter((one) => one.ready?.postponed !== true)
-    .map((one) => ({ card: one, also: (one.ready?.blocked_by ?? []).filter((ref) => !blockerKeys(one, ref, projects).includes(key)).map((ref) => `${ref.repo ?? ""}#${ref.number}`) }));
+    .map((one) => ({ card: one, also: (one.ready?.blocked_by ?? []).filter((ref) => !blockerKeys(one, ref, projects).includes(key)).map((ref) => inRepo(ref.repo, ref.number)) }));
   return [...waiting.filter(({ also }) => also.length === 0), ...waiting.filter(({ also }) => also.length > 0)];
 }

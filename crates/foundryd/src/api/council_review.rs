@@ -12,8 +12,8 @@ use tokio::time::Instant;
 
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::session_job::{
-    self, Look, Running, Unprepared, first_lines, holds_result, look_at, plain_factory, put_result,
-    remove_stale, write_new,
+    self, Failed, Look, Running, Unprepared, first_lines, holds_result, look_at, plain_factory,
+    put_result, remove_stale, write_new,
 };
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
@@ -30,7 +30,7 @@ use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{CouncilStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
-use crate::workspaces::{REVIEW_LIMIT, WorkspaceError, Workspaces};
+use crate::workspaces::{REVIEW_LIMIT, Workspaces};
 
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
     match run.rsplit_once("-s") {
@@ -150,9 +150,7 @@ fn refused(failed: Failed, provider: Provider) -> Refused {
         Failed::Session(SessionError::Account { reason, .. }) => {
             Refused::Account(reason.to_owned())
         }
-        Failed::Session(error) => Refused::Other(redact(&error.to_string())),
-        Failed::Workspace(error) => Refused::Other(redact(&error.to_string())),
-        Failed::Unwritten(_, why) => Refused::Other(why),
+        failed => Refused::Other(failed.said(STOPPED)),
     }
 }
 
@@ -160,18 +158,6 @@ pub(crate) struct LiveCouncil {
     workspaces: Arc<Workspaces>,
     sessions: Arc<Sessions>,
     copies: PathBuf,
-}
-
-enum Failed {
-    Workspace(WorkspaceError),
-    Session(SessionError),
-    Unwritten(PathBuf, String),
-}
-
-impl From<WorkspaceError> for Failed {
-    fn from(error: WorkspaceError) -> Self {
-        Failed::Workspace(error)
-    }
 }
 
 impl LiveCouncil {
@@ -214,20 +200,7 @@ impl CouncilHost for LiveCouncil {
                     }
                 })
                 .await
-                .map_err(|failed: Failed| match failed {
-                    Failed::Unwritten(worktree, why) => Unprepared {
-                        worktree: Some(worktree),
-                        why,
-                    },
-                    Failed::Workspace(error) => Unprepared {
-                        worktree: None,
-                        why: redact(&error.to_string()),
-                    },
-                    Failed::Session(error) => Unprepared {
-                        worktree: None,
-                        why: redact(&error.to_string()),
-                    },
-                })
+                .map_err(|failed: Failed| failed.unprepared(STOPPED))
         })
     }
 
@@ -1841,6 +1814,37 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    mod a_prefixed_key {
+        use super::*;
+
+        #[test]
+        fn a_council_and_a_shadow_council_of_its_run_are_read_back() {
+            let run = RunId::new(
+                "acme/widgets",
+                "ISS-123"
+                    .parse::<foundry_proto::factory::IssueKey>()
+                    .unwrap(),
+                1,
+            )
+            .unwrap();
+            for name in ["ISS-123-1-s2", "ISS-123-1-a2"] {
+                assert_eq!(
+                    run_name("acme/widgets", name),
+                    Some((run.clone(), 2)),
+                    "{name}"
+                );
+            }
+            for bad in [
+                "ISS-123-s2",
+                "iss-123-1-s2",
+                "ISS-0123-1-s2",
+                "ISS-123-1-s02",
+            ] {
+                assert_eq!(run_name("acme/widgets", bad), None, "{bad}");
+            }
+        }
     }
 
     struct Repo {

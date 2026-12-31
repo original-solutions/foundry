@@ -11,7 +11,7 @@
 //! cannot parse at all is an error, never skipped, since a run with an event left out reads
 //! as another run.
 
-use foundry_proto::factory::{CouncilSettleRecord, ResumeAsk, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, IssueKey, ResumeAsk, RunEvent, RunId};
 use serde_json::Value;
 
 use super::Ledger;
@@ -50,11 +50,15 @@ impl Ledger {
         Ok(self.live_resume_ask(run)?.is_some_and(|ask| ask.starting()))
     }
 
-    pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+    pub fn issue_events(&self, repo: &str, issue: IssueKey) -> Result<Vec<RunEvent>, StoreError> {
         issue_events(&self.lock(), repo, issue)
     }
 
-    pub fn council_history(&self, repo: &str, issue: u64) -> Result<CouncilHistory, StoreError> {
+    pub fn council_history(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<CouncilHistory, StoreError> {
         council_history(&self.lock(), repo, issue)
     }
 }
@@ -64,7 +68,7 @@ pub type CouncilHistory = (Vec<RunEvent>, Vec<CouncilSettleRecord>);
 pub fn council_history(
     store: &Store,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
 ) -> Result<CouncilHistory, StoreError> {
     Ok((
         issue_events(store, repo, issue)?,
@@ -72,7 +76,11 @@ pub fn council_history(
     ))
 }
 
-pub fn issue_events(store: &Store, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+pub fn issue_events(
+    store: &Store,
+    repo: &str,
+    issue: IssueKey,
+) -> Result<Vec<RunEvent>, StoreError> {
     let mut read = Vec::new();
     for run in store.runs_of_issue(repo, issue)? {
         read.extend(events(store, &run)?);
@@ -739,7 +747,7 @@ mod tests {
             write(&attempt("rawphp/softfac", 7, 1), "other issue");
             write(&attempt("rawphp/other", 8, 1), "other repo");
             let read: Vec<(u32, Option<String>)> = ledger
-                .issue_events("rawphp/softfac", 8)
+                .issue_events("rawphp/softfac", 8.into())
                 .unwrap()
                 .into_iter()
                 .map(|event| {
@@ -765,7 +773,7 @@ mod tests {
             .map(|(attempt, step)| (attempt, step.map(str::to_owned)))
             .collect();
             assert_eq!(read, wanted);
-            assert_eq!(ledger.issue_events("rawphp/softfac", 9).unwrap(), []);
+            assert_eq!(ledger.issue_events("rawphp/softfac", 9.into()).unwrap(), []);
         }
     }
 

@@ -7,6 +7,7 @@ use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use super::binding;
+use super::faults::Faults;
 use super::gating::{
     COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
     reviewed_by_review_gate,
@@ -35,7 +36,7 @@ const NOT_SHOWN: &str = "its workspace is not in the fleet";
 #[derive(Debug, Default)]
 pub struct Shadows {
     kept: BTreeMap<String, Kept>,
-    faults: BTreeMap<String, String>,
+    faults: Faults,
     unseen: BTreeMap<String, u32>,
     unread: BTreeMap<String, u32>,
     missing: BTreeMap<String, u32>,
@@ -303,24 +304,19 @@ impl Driver<'_, '_> {
     }
 
     fn settled(&self, about: &str, done: Result<(), RunError>) -> Result<(), RunError> {
-        let error = match done {
-            Ok(()) => {
-                self.ctx.reads().shadows.faults.remove(about);
-                return Ok(());
-            }
-            Err(error @ RunError::LeaseLost(_)) => return Err(error),
-            Err(error) => self.ctx.hide(&error.to_string()),
-        };
-        let mut reads = self.ctx.reads();
-        if reads.shadows.faults.get(about) != Some(&error) {
-            tracing::warn!(
-                project = %self.ctx.project.id,
-                shadow = about,
-                "factory: a shadow review waits for a later pass: {error}"
-            );
-            reads.shadows.faults.insert(about.to_owned(), error);
-        }
-        Ok(())
+        Faults::settle(
+            self.ctx,
+            |reads| &mut reads.shadows.faults,
+            about,
+            done,
+            |error| {
+                tracing::warn!(
+                    project = %self.ctx.project.id,
+                    shadow = about,
+                    "factory: a shadow review waits for a later pass: {error}"
+                );
+            },
+        )
     }
 
     fn forget_ended(&self, live: &[Shadow], unfinished: &[RunId]) {
@@ -330,10 +326,10 @@ impl Driver<'_, '_> {
             kept.asked() || shown.contains(name.as_str()) || unfinished.contains(&kept.run)
         });
         let kept = &shadows.kept;
-        shadows.faults.retain(|about, _| {
-            shown.contains(about.as_str())
+        shadows.faults.keep(|about| {
+            shown.contains(about)
                 || kept.contains_key(about)
-                || unfinished.iter().any(|run| run.to_string() == *about)
+                || unfinished.iter().any(|run| run.to_string() == about)
         });
         shadows.missing.retain(|name, _| {
             !shown.contains(name.as_str())
@@ -1153,4 +1149,40 @@ fn settled(shadow: &council::Record, events: &[RunEvent]) -> bool {
                 _ => false,
             },
         )
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod a_shadow_name_read_back {
+    use foundry_proto::factory::IssueKey;
+
+    use super::*;
+
+    const REPO: &str = "acme/widgets";
+
+    #[test]
+    fn of_either_key_it_is_its_run_and_its_number() {
+        for key in ["123", "ISS-123"] {
+            let run = RunId::new(REPO, key.parse::<IssueKey>().unwrap(), 2).unwrap();
+            assert_eq!(worker_run(&run, 3), format!("{key}-2-s3"));
+            assert_eq!(
+                named(REPO, &format!("fac/{key}-2-s3")),
+                Some((run.clone(), 3))
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_it_would_not_write_is_none() {
+        for name in [
+            "fac/iss-123-2-s3",
+            "fac/ISS-0123-2-s3",
+            "fac/ISS123-2-s3",
+            "fac/ISS-123-s3",
+            "fac/ISS-123-2-s03",
+            "fac/ISS-123-2",
+        ] {
+            assert_eq!(named(REPO, name), None, "{name}");
+        }
+    }
 }

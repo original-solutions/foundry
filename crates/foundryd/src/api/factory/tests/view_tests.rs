@@ -2882,6 +2882,7 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         trackers: None,
                         checks: Vec::new(),
                         checks_unable: None,
+                        scripts: Vec::new(),
                         notify_webhook: None,
                     }),
                 },

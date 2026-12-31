@@ -1454,6 +1454,27 @@ describe("Up next queue", () => {
   });
 });
 
+describe("an issue key with a prefix", () => {
+  const same = (extra: Partial<FactoryWaiting> = {}) => [1, "ISS-1", "ABC-1"].map((issue) => waitingIssue({ issue, ...extra }));
+
+  it("gives a run's card its key and no GitHub link", () => {
+    const [card] = all(build({ statuses: runs(liveRun({ run: "o__r__ISS-12__1" })) }));
+    expect(card.issue).toBe("ISS-12");
+    expect(card.issueUrl).toBeUndefined();
+  });
+
+  it("puts one card in Up next for each key with the same number", () => {
+    const board = build({ statuses: statuses(status("p1", { ready: same() })) });
+    expect(board.columns.next.map((card) => card.key).sort()).toEqual(["p1#1", "p1#ABC-1", "p1#ISS-1"]);
+  });
+
+  it("names a blocker by its key, and by its repo when it is in another one", () => {
+    const top = (blocked_by: FactoryWaiting["blocked_by"]) => topBlocker(upNextGroups(build({ statuses: statuses(status("p1", { ready: [waitingIssue({ issue: 5, blocked_by })] })) }).columns.next).waiting);
+    expect(top([{ number: "ISS-7" }])).toEqual({ blocker: "ISS-7", count: 1 });
+    expect(top([{ repo: "a/b", number: "ISS-7" }])).toEqual({ blocker: "a/b ISS-7", count: 1 });
+  });
+});
+
 describe("the model version a session ran, on a card", () => {
   it("is on a live session's row and on a stuck run's settled one", () => {
     const gone = session(ME, "s1", "w1", "t1", "failed", { version: 5, since: Date.now() - MIN, ran_model: "claude-opus-5-6" });

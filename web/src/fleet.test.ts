@@ -740,6 +740,15 @@ describe("factoryRuns", () => {
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 
+  it("marks a prefixed run's workspaces with its key and no link, apart from the same number on GitHub", () => {
+    const runOf = factoryRuns(factoryStatus("p1", { "acme__foundry__ISS-9__3": ["w1"], "acme__foundry__9__3": ["w2"] }));
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w1", "fac/ISS-9-3")).toMatchObject({ run: "acme__foundry__ISS-9__3", issue: "ISS-9" });
+    expect(at("w1", "fac/ISS-9-3")).not.toHaveProperty("url");
+    expect(at("w8", "fac/ISS-9-3-g1")).toMatchObject({ run: "acme__foundry__ISS-9__3", gate: true });
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ run: "acme__foundry__9__3", issue: 9, gate: true });
+  });
+
   it("carries the title the daemon sent for a live run, a held run and the run's gate workspaces", () => {
     const statuses = factoryStatus("p1", { o__r__9__3: ["w1"] }, { o__r__12__1: { kind: "stuck", workspaces: ["w2"] }, o__r__14__1: { kind: "stuck", workspaces: ["w3"] } });
     statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix the cart" };

@@ -5,7 +5,7 @@ use foundry_proto::settings::{SettingKey, Stamp, StampKey};
 
 use super::*;
 use crate::factory::github::FakePull;
-use crate::factory::github::fake::{FakeIssue, Op};
+use crate::factory::github::fake::Op;
 use crate::factory::ledger::events::Outcome;
 use crate::factory::worker::{LeaseLost, Lost};
 
@@ -128,15 +128,7 @@ fn pull_with(machine: &Served, sha: &str, labels: &[&str]) {
     machine
         .hub
         .put_pull(REPO, FakePull::new(PR, "fac/8-1", sha));
-    machine.hub.put_issue(
-        REPO,
-        PR,
-        FakeIssue {
-            title: "t".into(),
-            labels: labels.iter().map(|label| label.to_string()).collect(),
-            ..FakeIssue::default()
-        },
-    );
+    machine.hub.put_pull_labels(REPO, PR, labels);
 }
 
 async fn one_ready(labels: &[&str]) -> Vec<Served> {
@@ -209,7 +201,7 @@ async fn an_add_takes_the_label_off_and_stores_the_head_and_the_other_keys() {
         .await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["added"], json!(true), "{answer}");
-    assert_eq!(holder.hub.labels(REPO, PR), ["bug"]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), ["bug"]);
     assert_eq!(
         record(holder),
         Some(QueueRecord {
@@ -245,7 +237,7 @@ async fn an_add_for_a_head_the_gate_did_not_pass_or_the_pull_left_is_409() {
     assert_eq!(status, 409, "{answer}");
     assert!(error_of(&answer).contains("is not open"), "{answer}");
 
-    assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
     assert_eq!(label_writes(holder), []);
     assert_eq!(record(holder), None);
 }
@@ -266,14 +258,14 @@ async fn an_add_for_a_run_with_no_gate_pass_is_409() {
 async fn an_add_whose_label_stays_on_stores_nothing() {
     let fleet = one_ready(&[OUT]).await;
     let holder = &fleet[0];
-    holder.hub.fail(Op::SetIssueLabel, 1);
+    holder.hub.fail(Op::SetPullLabel, 1);
     let (status, answer) = holder.post(&queue_path(), add(HEAD, &["title"])).await;
     assert!(status >= 400, "{status} {answer}");
     assert!(
         error_of(&answer).ends_with(", so the pull request was not added to the merge queue"),
         "{answer}"
     );
-    assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
     assert_eq!(record(holder), None);
 }
 
@@ -324,11 +316,11 @@ async fn a_take_out_makes_the_label_when_the_repo_lacks_it_and_puts_it_on() {
     assert_eq!(
         label_writes(holder),
         [
-            (Op::CreateLabel, OUT.to_owned()),
-            (Op::SetIssueLabel, format!("{PR} {OUT} true")),
+            (Op::CreatePullLabel, OUT.to_owned()),
+            (Op::SetPullLabel, format!("{PR} {OUT} true")),
         ]
     );
-    assert_eq!(holder.hub.labels(REPO, PR), ["bug", OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), ["bug", OUT]);
 
     pull_with(holder, HEAD, &[]);
     let (status, answer) = holder.post(&queue_path(), take_out()).await;
@@ -338,12 +330,12 @@ async fn a_take_out_makes_the_label_when_the_repo_lacks_it_and_puts_it_on() {
         3,
         "a label the repository has is not made again"
     );
-    assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_take_out_github_refuses_is_not_done() {
-    for op in [Op::CreateLabel, Op::SetIssueLabel] {
+    for op in [Op::PullLabelNames, Op::CreatePullLabel, Op::SetPullLabel] {
         let fleet = one_ready(&[]).await;
         let holder = &fleet[0];
         holder.hub.fail(op, 1);
@@ -354,8 +346,20 @@ async fn a_take_out_github_refuses_is_not_done() {
                 .ends_with(", so the pull request was not taken out of the merge queue"),
             "{op:?} {answer}"
         );
-        assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+        assert_eq!(holder.hub.pull_labels(REPO, PR), Vec::<String>::new());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_take_out_never_asks_the_issue_host() {
+    let fleet = one_ready(&[]).await;
+    let holder = &fleet[0];
+    for op in [Op::LabelNames, Op::CreateLabel] {
+        holder.hub.fail(op, 1);
+    }
+    let (status, answer) = holder.post(&queue_path(), take_out()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -491,13 +495,13 @@ async fn a_lease_lost_between_the_two_writes_says_which_was_made() {
                 ),
                 "{answer}"
             );
-    assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+    assert_eq!(holder.hub.pull_labels(REPO, PR), Vec::<String>::new());
     assert_eq!(record(holder), None);
 
     lost_after(holder, 2);
     let (status, answer) = holder.post(&queue_path(), take_out()).await;
     assert_eq!(status, 409, "{answer}");
-    assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+    assert_eq!(holder.hub.pull_labels(REPO, PR), Vec::<String>::new());
 
     held(holder, 3);
     let (status, answer) = holder.post(&queue_path(), add(HEAD, &["title"])).await;
@@ -511,7 +515,7 @@ async fn a_lease_lost_between_the_two_writes_says_which_was_made() {
                 ),
                 "{answer}"
             );
-    assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
     assert_eq!(record(holder).unwrap().presses, [press(HEAD, &["title"])]);
 }
 
@@ -527,7 +531,7 @@ async fn a_take_out_removes_the_runs_press_and_its_next_mark() {
     let (status, answer) = holder.post(&queue_path(), take_out()).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["out"], json!(true), "{answer}");
-    assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
     assert_eq!(
         record(holder),
         Some(QueueRecord::new(project_id(), 3)),
@@ -578,7 +582,7 @@ async fn a_record_a_later_holder_wrote_refuses_every_ask_and_stays_as_it_is() {
         let (status, answer) = holder.post(&path, body).await;
         assert_eq!(status, 409, "{answer}");
         assert!(error_of(&answer).ends_with(said), "{answer}");
-        assert_eq!(holder.hub.labels(REPO, PR), labels);
+        assert_eq!(holder.hub.pull_labels(REPO, PR), labels);
     }
     assert_eq!(record(holder), Some(theirs.clone()));
     assert_eq!(records(holder, later), [(1, theirs)]);
@@ -693,7 +697,7 @@ async fn an_ask_elsewhere_is_carried_to_the_lease_holder() {
             ..QueueRecord::new(project_id(), 3)
         })
     );
-    assert_eq!(first.hub.labels(REPO, PR), [OUT]);
+    assert_eq!(first.hub.pull_labels(REPO, PR), [OUT]);
     assert_eq!(label_writes(second), []);
     assert_eq!(records(second, second.me), []);
 }

@@ -27,6 +27,7 @@ use crate::factory::github::{
     CheckState, Commenting, DirectorPoster, FactoryIdentity, Hider, Hiding, IssueComment, NoPoster,
     TrackerError, marked, newest_opening, own_among,
 };
+use crate::factory::issue_comment_name;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
@@ -594,11 +595,7 @@ impl Desk<'_> {
             .find(|comment| posted_for(comment, sending, &known, poster.login()));
         match found {
             Some(comment) => {
-                let url = format!(
-                    "{}#issuecomment-{}",
-                    crate::factory::issue_url(self.repo, run.issue()),
-                    comment.id
-                );
+                let url = issue_comment_name(self.repo, run.issue(), comment.id);
                 let posted = Move {
                     comment: Some(url),
                     ..Move::to(DirectorState::Posted)
@@ -923,11 +920,12 @@ fn posted_for(
 ) -> bool {
     let run = &record.run;
     let author = comment.author.as_deref();
-    let recorded = record
-        .comment
-        .as_deref()
-        .and_then(|url| url.rsplit_once("#issuecomment-"))
-        .is_some_and(|(_, id)| id == comment.id.to_string());
+    let recorded = record.comment.as_deref().is_some_and(|recorded| {
+        recorded == issue_comment_name(run.repo(), run.issue(), comment.id)
+            || recorded
+                .rsplit_once("#issuecomment-")
+                .is_some_and(|(_, id)| id == comment.id.to_string())
+    });
     (recorded
         || known.is_own_comment(author)
         || author.is_some_and(|author| author.eq_ignore_ascii_case(poster)))
@@ -1091,5 +1089,54 @@ impl Counter<'_> {
                 "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod an_issue_key_with_a_prefix {
+    use super::*;
+    use foundry_proto::factory::IssueKey;
+
+    fn found(recorded: &str, id: u64) -> bool {
+        let run = RunId::new("acme/site", "ISS-123".parse::<IssueKey>().unwrap(), 2).unwrap();
+        let comment = IssueComment {
+            id,
+            author: Some("renamed".into()),
+            body: format!("An answer.\n\n{}", director::marker(run.issue(), 2)),
+            created_at: "2026-07-26T10:00:00Z".into(),
+        };
+        let record = DirectorRecord {
+            run,
+            generation: 1,
+            stop: DirectorStop::NeedsInfo {
+                mode: NeedsInfoMode::Draft,
+            },
+            title_digest: String::new(),
+            body_digest: String::new(),
+            approved_at: String::new(),
+            approved_by: String::new(),
+            state: DirectorState::Posted,
+            reason: None,
+            draft: None,
+            comment: Some(recorded.into()),
+            decision: None,
+            decided: None,
+            posted_by: None,
+            apps: Vec::new(),
+            refused_label: None,
+        };
+        let nobody = FactoryIdentity {
+            logins: Vec::new(),
+            bots: Vec::new(),
+        };
+        posted_for(&comment, &record, &nobody, "director")
+    }
+
+    #[test]
+    fn finds_the_recorded_comment_by_the_name_it_was_kept_under() {
+        assert!(found("comment 42 on ISS-123", 42));
+        assert!(!found("comment 42 on ISS-123", 2));
+        assert!(!found("comment 42 on ISS-12", 42));
     }
 }

@@ -1,5 +1,6 @@
 use super::direct::{joins_and_waits, that_wait};
 use super::*;
+use crate::test_log::Logged;
 
 #[test]
 fn a_ready_pull_request_joins_with_a_step_and_its_card_says_its_place() {
@@ -156,6 +157,51 @@ fn a_run_whose_state_moved_on_leaves() {
         "{:?}",
         queue.steps(12)
     );
+}
+
+#[test]
+fn a_fault_is_logged_once_until_a_pass_without_it() {
+    let queue = that_wait(&[12]);
+    queue.pass();
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    let said = || {
+        logged
+            .text()
+            .matches("the merge queue waits for a later pass")
+            .count()
+    };
+    let fails = || {
+        queue.rig.fake.fail(Op::HasPullLabel, 1);
+        queue.try_pass().unwrap();
+        assert_eq!(queue.faults().len(), 1, "{:?}", queue.faults());
+    };
+    fails();
+    fails();
+    assert_eq!(said(), 1, "{}", logged.text());
+    queue.pass();
+    fails();
+    assert_eq!(said(), 2, "{}", logged.text());
+}
+
+#[test]
+fn a_fault_is_kept_and_logged_with_its_secrets_hidden() {
+    let mut queue = that_wait(&[12]);
+    queue.pass();
+    queue.rig.tracker = Hiding::new(
+        queue.rig.fake.clone(),
+        Arc::new(|text: &str| text.replace("injected failure", "[hidden]")),
+    )
+    .with_council_poster(queue.rig.fake.council_posting());
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    queue.rig.fake.fail(Op::HasPullLabel, 1);
+    queue.try_pass().unwrap();
+    let kept = queue.faults().into_values().collect::<Vec<_>>().join("\n");
+    for text in [kept, logged.text()] {
+        assert!(text.contains("[hidden]"), "{text}");
+        assert!(!text.contains("injected failure"), "{text}");
+    }
 }
 
 #[test]

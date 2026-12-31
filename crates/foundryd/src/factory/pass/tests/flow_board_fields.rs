@@ -11,7 +11,10 @@ fn waiting_of(report: &PassReport, issue: u64) -> Waiting {
 }
 
 fn ours(number: u64) -> IssueRef {
-    IssueRef { repo: None, number }
+    IssueRef {
+        repo: None,
+        number: number.into(),
+    }
 }
 
 fn rig_blocked_by_2() -> Rig {
@@ -137,7 +140,7 @@ fn a_depends_on_blocker_in_another_repo_names_its_repo_and_the_reason_keeps_its_
                 ours(2),
                 IssueRef {
                     repo: Some("other/repo".into()),
-                    number: 3
+                    number: 3.into()
                 }
             ],
             "{report:?}"
@@ -174,13 +177,13 @@ fn a_later_read_that_finds_it_clear_empties_its_blockers_and_leaving_ready_drops
     assert!(waiting.reason.contains("no machine"), "{report:?}");
     assert!(waiting.blocked_by.is_empty(), "{report:?}");
     assert!(waiting.blockers_read, "{report:?}");
-    assert!(rig.memo.blockers.contains_key(&5));
+    assert!(rig.memo.blockers.contains_key(&5.into()));
 
     rig.hub
         .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
     rig.clock.advance(SNAPSHOT_EVERY);
     rig.pass();
-    assert!(!rig.memo.blockers.contains_key(&5));
+    assert!(!rig.memo.blockers.contains_key(&5.into()));
 }
 
 mod stage_times {
