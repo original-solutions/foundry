@@ -583,7 +583,7 @@ describe("DirectorPage actions", () => {
         said(1, asked, "Ask them."),
         acted({
           actions: [
-            { act: { do: "message", session: live, text: "Which port?", answer: true }, answer: "Port 7000.\nIt is free.", state: "done" },
+            { act: { do: "message", session: live, text: "Which port?", answer: true }, answer: "Port **7000**.\n\nIt is `free`.", state: "done" },
             { act: { do: "message", session: gone, text: "Go on." }, state: "refused", reason: "No live session has that id." },
           ],
         }),
@@ -591,9 +591,11 @@ describe("DirectorPage actions", () => {
       [{ id: OTHER, name: "laptop", workspaces: [{ sessions: [{ id: live, name: "Fix the port", terminal: "t9" }] }] }],
     );
     const shown = await lines();
-    expect(shown.map((line) => line.textContent)).toEqual(["Message a sessionFix the portDoneWhich port?Port 7000.\nIt is free.", "Message a session7c2a1d8fRefused: No live session has that id.Go on."]);
+    expect(shown.map((line) => line.textContent)).toEqual(["Message a sessionFix the portDoneWhich port?Port 7000.It is free.", "Message a session7c2a1d8fRefused: No live session has that id.Go on."]);
     expect(within(shown[0]).getByRole("link").getAttribute("href")).toBe("/terminals/t9");
-    expect(within(shown[0]).getByRole("blockquote", { name: "The session's answer" }).textContent).toBe("Port 7000.\nIt is free.");
+    const answer = within(shown[0]).getByRole("blockquote", { name: "The session's answer" });
+    expect(answer.querySelector("strong")?.textContent).toBe("7000");
+    expect(answer.querySelector("code")?.textContent).toBe("free");
     expect(within(shown[1]).queryByRole("link")).toBeNull();
     expect(within(shown[1]).queryByRole("blockquote")).toBeNull();
   });

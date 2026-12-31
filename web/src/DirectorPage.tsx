@@ -254,8 +254,8 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
       </p>
       {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
       {line.answer !== undefined && (
-        <blockquote aria-label="The session's answer" className="border-l-2 border-neutral-700 pl-3 whitespace-pre-line break-words text-neutral-300">
-          {line.answer}
+        <blockquote aria-label="The session's answer" className="border-l-2 border-neutral-700 pl-3">
+          <ReplyText text={line.answer} />
         </blockquote>
       )}
     </li>
