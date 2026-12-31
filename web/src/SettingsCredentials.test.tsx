@@ -76,6 +76,7 @@ const account = (name: RegExp) => within(screen.getByRole("list", { name: "GitHu
 const bar = (name: RegExp) => [...account(name).querySelectorAll("[data-segment]")].map((s) => s.getAttribute("data-segment"));
 const list = () => screen.getByRole("list", { name: "Machine access" });
 const row = (name: string) => within(list()).getByRole("listitem", { name });
+const linked = (name: string) => within(row(name)).queryByRole("link", { name })?.getAttribute("href");
 const choices = () => screen.getByRole("list", { name: "Choose machines" });
 const choice = (name: string) => within(choices()).getByRole("listitem", { name });
 const boxes = () => within(choices()).getAllByRole<HTMLInputElement>("checkbox");
@@ -168,6 +169,39 @@ describe("the chosen account", () => {
     await show();
     expect(within(row("studio")).getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
     for (const name of ["laptop", "attic", "old"]) expect(within(row(name)).queryByRole("link")).toBeNull();
+  });
+
+  it("links a machine that last reported the token though it cannot be reached or needs an update", async () => {
+    await show({ held: { [ATTIC]: holding(["octo"]), [OLD]: holding(["octo"]) } });
+    expect(within(row("attic")).getByText("Offline")).toBeTruthy();
+    expect(linked("attic")).toBe(`/settings/machines/${ATTIC}`);
+    expect(within(row("old")).getByText("Update needed")).toBeTruthy();
+    expect(linked("old")).toBe(`/settings/machines/${OLD}`);
+    expect(linked("studio")).toBeUndefined();
+  });
+
+  it.each([
+    ["Save failed", () => refusal("The store is locked.")],
+    ["Not confirmed", () => json(504, { error: "no answer" })],
+  ])("links a machine that still holds the earlier token when its replacement reads %s, and not one that holds none", async (word, answer) => {
+    await show({ machines: [studio, laptop], held: { [ME]: holding(["octo"]) }, answers: [answer(), answer()] });
+    press("Add token");
+    fireEvent.click(box("studio"));
+    await send();
+    for (const name of ["studio", "laptop"]) expect(within(row(name)).getByText(word)).toBeTruthy();
+    expect(linked("studio")).toBe(`/settings/machines/${ME}`);
+    expect(linked("laptop")).toBeUndefined();
+  });
+
+  it("links a machine whose save no report has confirmed yet, also once it is offline", async () => {
+    const { relist } = await show({ machines: [studio, laptop], held: {}, answers: [stored(), stored()] });
+    press("Add token");
+    await send();
+    expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
+    expect(linked("laptop")).toBe(`/settings/machines/${OTHER}`);
+    await relist([studio, { ...laptop, status: "offline" }]);
+    expect(within(row("laptop")).getByText("Offline")).toBeTruthy();
+    expect(linked("laptop")).toBe(`/settings/machines/${OTHER}`);
   });
 
   it("names the machines that can receive the login", async () => {
