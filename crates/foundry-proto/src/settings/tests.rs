@@ -4573,3 +4573,27 @@ mod seat_accounts {
         }
     }
 }
+
+mod the_gate_in_effect {
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_projects_own_gate_wins_and_an_empty_one_follows_the_default() {
+        let project = ProjectId(Uuid::from_u128(7));
+        let mut settings = SharedSettings::default();
+        assert_eq!(settings.council_gate(project), CouncilGate::Off);
+        settings.council.gate = CouncilGate::Advises;
+        assert_eq!(settings.council_gate(project), CouncilGate::Advises);
+        settings
+            .project_factory
+            .insert(project, ProjectFactory::default());
+        assert_eq!(settings.council_gate(project), CouncilGate::Advises);
+        for own in [CouncilGate::Off, CouncilGate::Decides] {
+            let held = settings.project_factory.entry(project).or_default();
+            held.council_gate = Some(own);
+            assert_eq!(settings.council_gate(project), own);
+        }
+    }
+}
