@@ -3752,3 +3752,322 @@ mod council_decisions {
         assert_eq!(after.lenses, council.lenses);
     }
 }
+
+mod scripts_on_real_runs {
+    use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
+    use foundry_proto::script::ScriptRun;
+    use foundry_proto::units::EpochMs;
+    use serde_json::json;
+
+    use super::*;
+
+    const NAME: &str = "holds-on";
+    const REPO: &str = "octo/demo";
+
+    const HANGS_WITH_A_CHILD: &str = "
+import subprocess, os, time
+child = subprocess.Popen(['sleep', '63.2847'])
+with open(os.environ['HOME'] + '/starts', 'a') as out:
+    out.write(f'{os.getppid()} {os.getpid()} {child.pid}\\n')
+time.sleep(63.2847)
+";
+
+    const ENDS_THE_DAEMON: &str = "
+import subprocess, os, signal, time
+home = os.environ['HOME']
+keeper = os.getppid()
+daemon = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(keeper)]))
+with open(home + '/starts', 'a') as out:
+    out.write(f'{keeper} {os.getpid()} {daemon}\\n')
+while not os.path.exists(home + '/end-the-daemon'):
+    time.sleep(0.02)
+os.kill(daemon, signal.SIGKILL)
+time.sleep(63.2847)
+";
+
+    struct Rig {
+        fixture: Fixture,
+        project: ProjectId,
+        me: MachineId,
+    }
+
+    impl Rig {
+        fn new(code: &str) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let mut fixture = Fixture {
+                home,
+                user: tempfile::tempdir().unwrap(),
+                port: free_port(),
+                shell: PathBuf::from("/bin/sh"),
+                gateway_url: None,
+                path_first: None,
+                env: Vec::new(),
+                daemon: None,
+            }
+            .with_tailscale_answering();
+            FileSecrets::new(fixture.home.path().join("secrets.json"))
+                .set("github:octocat", "ghp_daemon_scripts_0123456789")
+                .unwrap();
+            fixture.path_first = Some(programs(fixture.user.path()));
+            let mut project = fixture.project();
+            let origins = fixture.user.path().join("origins/octo");
+            fs::create_dir_all(&origins).unwrap();
+            fs::rename(&project.repo, origins.join("demo.git")).unwrap();
+            project.repo = format!("https://github.com/{REPO}.git");
+            let id = project.id;
+            fixture.seed(|settings| {
+                settings.projects.push(project);
+                settings.project_factory.insert(
+                    id,
+                    ProjectFactory {
+                        on: true,
+                        logins: vec!["octocat".into()],
+                        paused: false,
+                        ..Default::default()
+                    },
+                );
+            });
+            let rig = Self {
+                fixture,
+                project: id,
+                me: MachineId::random(),
+            };
+            rig.add(code);
+            rig
+        }
+
+        fn add(&self, code: &str) {
+            let folder = self.fixture.user.path().join(NAME);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("main.py"), code).unwrap();
+            let manifest = json!({
+                "kind": "script",
+                "contract": 1,
+                "name": NAME,
+                "version": "0.1.0",
+                "about": "Holds on until it is ended.",
+                "run": ["python3", "main.py"],
+                "minutes": 5,
+                "events": ["build.pull_request"],
+            });
+            fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+            let added = self
+                .fixture
+                .command(
+                    self.fixture.port,
+                    &["plugin", "add", folder.to_str().unwrap(), "--yes"],
+                )
+                .output()
+                .unwrap();
+            assert!(added.status.success(), "{added:?}");
+        }
+
+        fn turned_on_for_a_pull_request(code: &str) -> Self {
+            let mut rig = Self::new(code);
+            rig.fixture.start();
+            wait_for("the machine to say it holds the script", || {
+                let (status, body) = rig.fixture.call(
+                    "POST",
+                    &format!("/api/scripts/{NAME}/on"),
+                    Some(json!({ "projects": [rig.project] })),
+                );
+                assert!([200, 409].contains(&status), "{status} {body}");
+                (status == 200).then_some(())
+            });
+            rig.me = machine(&rig.fixture);
+            assert_eq!(rig.fixture.stop(), Some(0));
+            rig.opens_a_pull_request();
+            rig
+        }
+
+        fn store(&self) -> Store {
+            Store::open(self.fixture.home.path().join("store.sqlite")).unwrap()
+        }
+
+        fn opens_a_pull_request(&self) {
+            let mut store = self.store();
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            store
+                .write_own_factory(
+                    self.me,
+                    FactoryBody::RunEvent(RunEvent {
+                        run: run(),
+                        generation: 1,
+                        ts: "2027-01-01T00:00:00Z".into(),
+                        ms: u64::try_from(ms).unwrap(),
+                        event: "pr_opened".into(),
+                        data: json!({ "pr": 5, "url": format!("https://github.com/{REPO}/pull/5") }),
+                        cause: None,
+                    }),
+                )
+                .unwrap();
+        }
+
+        fn starts(&self) -> Vec<[i32; 3]> {
+            fs::read_to_string(self.fixture.user.path().join("starts"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let pids: Vec<i32> = line.split(' ').map(|pid| pid.parse().unwrap()).collect();
+                    pids.try_into().unwrap()
+                })
+                .collect()
+        }
+
+        fn start_number(&self, n: usize) -> [i32; 3] {
+            wait_for(&format!("start {n} of the script"), || {
+                self.starts().get(n - 1).copied()
+            })
+        }
+
+        fn kept(&self) -> ScriptRun {
+            let mut records = self.store().script_runs(&run()).unwrap();
+            assert_eq!(records.len(), 1, "{records:?}");
+            records.remove(0).record
+        }
+
+        fn next_try(&mut self, tried: u32) {
+            self.fixture.start();
+            wait_for("the cut-off start to be kept as a try", || {
+                let entry = self.kept().entry.unwrap();
+                entry.running.is_none().then_some(())
+            });
+            assert_eq!(self.tries(), [tried]);
+            assert_eq!(self.fixture.stop(), Some(0));
+            assert_eq!(self.starts().len(), tried as usize);
+
+            let mut record = self.kept();
+            for tries in record.entry.as_mut().unwrap().tries.values_mut() {
+                assert!(tries.retry_at.is_some());
+                tries.retry_at = Some(EpochMs(1));
+            }
+            self.store()
+                .write_own_factory(self.me, FactoryBody::ScriptRun(record))
+                .unwrap();
+            self.fixture.start();
+        }
+
+        fn tries(&self) -> Vec<u32> {
+            let entry = self.kept().entry.expect("the record has no entry");
+            entry.tries.values().map(|tries| tries.count).collect()
+        }
+    }
+
+    fn programs(user: &Path) -> PathBuf {
+        let bin = user.join("programs");
+        fs::create_dir(&bin).unwrap();
+        let found = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(found.stdout).unwrap();
+        let git = format!(
+            "#!/bin/sh\nif [ -n \"${{GIT_ALLOW_PROTOCOL+set}}\" ]; then\n  GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\n  export GIT_ALLOW_PROTOCOL\nfi\nexec '{}' -c 'url.{}/.insteadOf=https://github.com/' \"$@\"\n",
+            real.trim(),
+            user.join("origins").display(),
+        );
+        for (name, text) in [
+            ("git", git.as_str()),
+            ("gh", "#!/bin/sh\necho 'no GitHub here' >&2\nexit 1\n"),
+        ] {
+            fs::write(bin.join(name), text).unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        bin
+    }
+
+    fn run() -> RunId {
+        RunId::new(REPO, 7, 1).unwrap()
+    }
+
+    fn machine(fixture: &Fixture) -> MachineId {
+        wait_for("a machine sample", || {
+            fixture
+                .state()?
+                .into_iter()
+                .find_map(|record| match record {
+                    AnyRecord::MachineSample(sample) => Some(sample.owner),
+                    _ => None,
+                })
+        })
+    }
+
+    fn lives(pid: i32) -> bool {
+        kill(Pid::from_raw(pid), None).is_ok()
+    }
+
+    #[test]
+    fn a_killed_daemon_takes_the_script_and_its_child_along_and_the_next_one_counts_a_try() {
+        let mut rig = Rig::turned_on_for_a_pull_request(HANGS_WITH_A_CHILD);
+        rig.fixture.start();
+        let [_, script, child] = rig.start_number(1);
+        assert!(lives(script) && lives(child));
+
+        rig.fixture.stop_with(Signal::SIGKILL);
+        wait_for("the script and its child to be gone", || {
+            (!lives(script) && !lives(child)).then_some(())
+        });
+        assert_eq!(rig.starts().len(), 1);
+
+        rig.next_try(1);
+        rig.start_number(2);
+
+        assert!(!lives(script) && !lives(child));
+        assert_eq!(rig.tries(), [2]);
+        rig.fixture.stop();
+    }
+
+    #[test]
+    fn a_killed_keeper_ends_the_script_and_its_child_and_the_daemon_goes_on() {
+        let mut rig = Rig::turned_on_for_a_pull_request(HANGS_WITH_A_CHILD);
+        rig.fixture.start();
+        let [keeper, script, child] = rig.start_number(1);
+
+        kill(Pid::from_raw(keeper), Signal::SIGKILL).unwrap();
+
+        wait_for("the script and its child to be gone", || {
+            (!lives(script) && !lives(child)).then_some(())
+        });
+        wait_for("the try to be kept as ended", || {
+            let entry = rig.kept().entry.unwrap();
+            entry.running.is_none().then_some(())
+        });
+        assert_eq!(rig.tries(), [1]);
+        assert_eq!(rig.fixture.stop(), Some(0));
+    }
+
+    #[test]
+    fn a_script_that_ends_the_daemon_each_time_is_started_five_times_and_no_more() {
+        let mut rig = Rig::turned_on_for_a_pull_request(ENDS_THE_DAEMON);
+        let end = rig.fixture.user.path().join("end-the-daemon");
+        for tried in 0..5 {
+            if tried == 0 {
+                rig.fixture.start();
+            } else {
+                rig.next_try(tried);
+            }
+            let [_, script, _] = rig.start_number(tried as usize + 1);
+            fs::write(&end, "").unwrap();
+            let mut daemon = rig.fixture.daemon.take().unwrap();
+            wait_for("the script to end the daemon", || {
+                daemon.try_wait().unwrap()
+            });
+            wait_for("the script to be gone", || (!lives(script)).then_some(()));
+            fs::remove_file(&end).unwrap();
+        }
+
+        rig.fixture.start();
+
+        let dropped = wait_for("the event to be dropped", || {
+            rig.kept().dropped.first().cloned()
+        });
+        assert_eq!(dropped.event, "build.pull_request");
+        assert_eq!(rig.starts().len(), 5);
+        assert_eq!(rig.fixture.stop(), Some(0));
+        assert_eq!(rig.starts().len(), 5);
+    }
+}
