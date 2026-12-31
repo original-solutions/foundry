@@ -16,7 +16,7 @@ Some rules were also still written out in several modules, after the decisions t
 
 ## Decision
 
-- `sign_in_terminal.rs` holds a sign-in of any kind. `SignInsHeld` keeps each sign-in and decides under one lock whether it can still be cancelled. A sign-in that began keeping its login is too late to cancel, and one that was cancelled never begins. Each kind of sign-in says what its own outcomes mean through `Reaches`.
+- `sign_in_terminal.rs` holds a sign-in of any kind. `SignInsHeld` keeps each sign-in and decides under one lock whether it can still be cancelled. A sign-in that began keeping its login is too late to cancel, and a first sign-in that was cancelled never begins. A repeat sign-in, to a Codex or Grok account already here, is different: once its CLI has written the new login that login stands, even after a cancel that `SignInsHeld` accepted. `accounts.rs` decides this after `SignInsHeld`, and the cancel then answers that it came too late. Each kind of sign-in says what its own outcomes mean through `Reaches`.
 - `lacks_program` is in `process.rs`, and `make_own` is in `private_folder.rs`. A GitHub sign-in and the factory no longer name `accounts`.
 - `start_unless_stopped` starts a job's session, and ends it when the job was stopped meanwhile. `Failed` words why a start failed. A review round and a council review use them, but a council seat's start does not look at the stop, because the review ends its seats itself.
 - `Faults::settle` keeps a pass's faults. A lost lease is not a fault, so it is returned.

@@ -185,6 +185,26 @@ fn a_fault_is_logged_once_until_a_pass_without_it() {
 }
 
 #[test]
+fn a_fault_is_kept_and_logged_with_its_secrets_hidden() {
+    let mut queue = that_wait(&[12]);
+    queue.pass();
+    queue.rig.tracker = Hiding::new(
+        queue.rig.fake.clone(),
+        Arc::new(|text: &str| text.replace("injected failure", "[hidden]")),
+    )
+    .with_council_poster(queue.rig.fake.council_posting());
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    queue.rig.fake.fail(Op::HasPullLabel, 1);
+    queue.try_pass().unwrap();
+    let kept = queue.faults().into_values().collect::<Vec<_>>().join("\n");
+    for text in [kept, logged.text()] {
+        assert!(text.contains("[hidden]"), "{text}");
+        assert!(!text.contains("injected failure"), "{text}");
+    }
+}
+
+#[test]
 fn a_read_that_fails_keeps_the_place_of_one_in_the_queue_and_lets_no_other_join() {
     let queue = that_wait(&[12]);
     queue.pass();
