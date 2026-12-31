@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeySheet, keyGroups, useHelpKey } from "./KeySheet";
@@ -75,9 +75,9 @@ describe("keyGroups", () => {
     expect(keyGroups.some((g) => g.where === "The workspaces list")).toBe(false);
   });
 
-  it("says ? opens this list only while the keyboard is not in a field or a terminal, since there ? is typed", () => {
+  it("says ? opens every key only while the keyboard is not in a field or a terminal, since there ? is typed", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(anywhere.keys.find(([keys]) => keys[0] === "?")?.[1]).toBe("This list, while the keyboard is not in a field or a terminal");
+    expect(anywhere.keys.find(([keys]) => keys[0] === "?")?.[1]).toBe("Every key, while the keyboard is not in a field or a terminal");
   });
 
   it("lists the Flow board's keys that the peek's footer names: space, enter, J and K", () => {
@@ -136,16 +136,27 @@ describe("keyGroups for a terminal", () => {
 });
 
 describe("SettingsKeyboard", () => {
-  it("renders every group of keyGroups, read-only", () => {
+  it("lists the keys of the group Anywhere, and of no other group", () => {
     render(<SettingsKeyboard {...pageProps()} />);
-    for (const group of keyGroups) expect(screen.getByRole("heading", { name: group.where })).toBeDefined();
-    expect(screen.getByText("Settings, while the keyboard is not in a field or a terminal")).toBeDefined();
-    expect(screen.queryByRole("button")).toBeNull();
+    const section = within(screen.getByRole("region", { name: "Keyboard" }));
+    expect(section.getByText("Anywhere in Foundry. Press ? for every key, grouped by where it works.")).toBeDefined();
+    const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
+    expect(section.getAllByRole("definition").map((d) => d.textContent)).toEqual(anywhere.keys.map(([, what]) => what));
+    expect(section.getAllByRole("term").map((t) => t.querySelectorAll("kbd").length)).toEqual(anywhere.keys.map(([keys]) => keys.length));
   });
 
-  it("says the keys cannot be changed here, so nobody hunts for an edit control", () => {
+  it("sets the keys in two columns, and in one below 720px", () => {
     render(<SettingsKeyboard {...pageProps()} />);
-    expect(screen.getByText(/You cannot change them here\./)).toBeDefined();
+    const list = screen.getAllByRole("definition")[0].closest("dl")!;
+    expect(list.className.split(" ")).toContain("min-[720px]:grid-cols-2");
+    expect(list.className.split(" ")).not.toContain("grid-cols-2");
+  });
+
+  it("opens the sheet that ? opens from All shortcuts", () => {
+    const onKeys = vi.fn();
+    render(<SettingsKeyboard {...pageProps({ onKeys })} />);
+    fireEvent.click(screen.getByRole("button", { name: "All shortcuts →" }));
+    expect(onKeys).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -171,7 +182,7 @@ describe("the Settings key's row says it is off in a field or a terminal", () =>
     expect(row?.[1]).toBe("Settings, while the keyboard is not in a field or a terminal");
   });
 
-  it("shows the same text in the ? sheet and on Settings › Keyboard", () => {
+  it("shows the same text in the ? sheet and on Settings › This browser", () => {
     render(<Harness />);
     fireEvent.keyDown(document.body, { key: "?" });
     expect(screen.getByRole("dialog", { name: "Keyboard" }).textContent).toContain("Settings, while the keyboard is not in a field or a terminal");

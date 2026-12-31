@@ -130,6 +130,7 @@ const busy = { p1: status("p1", { runs: [holding(1)] }) };
 
 const noShell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},
@@ -1498,6 +1499,20 @@ describe("selecting a card and the peek", () => {
     });
   });
 
+  it.each(["checkbox", "radio"])("leaves Space and Enter to a focused %s, and still takes J", async (type) => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const input = document.createElement("input");
+    input.type = type;
+    document.body.append(input);
+    expect(press(" ", input)).toBe(true);
+    expect(press("Enter", input)).toBe(true);
+    expect(peeked()).toBe("o__r__1__1");
+    press("j", input);
+    expect(selected()).toEqual(["two"]);
+    input.remove();
+  });
+
   it("ignores the keys in a dialog", async () => {
     await showBoard();
     fireEvent.click(card("one"));
@@ -1643,6 +1658,32 @@ describe("likely times in the peek", () => {
     expect(stages[2]).toContain("in ~20m");
     expect(stages[3]).toContain("in ~40m");
     expect(within(peek).getByText("demo usually takes 30m to a pull request and 50m to ready for merge")).toBeDefined();
+  });
+});
+
+describe("Esc in select mode with a peek open", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
+
+  it("leaves select mode from a focused checkbox and keeps the peek, which the next Esc closes", async () => {
+    const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10)] }) };
+    await showFlow(fleet({ factory }));
+    fireEvent.contextMenu(screen.getByRole("article", { name: "issue 10" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Select…" }));
+    const box = await screen.findByRole("checkbox", { name: "Select issue 10" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(screen.getByRole("article", { name: "one" }));
+    await screen.findByRole("complementary", { name: "Peek at one" });
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("checkbox", { name: "Select issue 10" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Peek at one" })).toBeDefined();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Peek at one" })).toBeNull());
   });
 });
 

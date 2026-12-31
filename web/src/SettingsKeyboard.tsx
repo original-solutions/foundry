@@ -1,11 +1,15 @@
 import type { FC } from "react";
-import { KeyList } from "./KeySheet";
-import { Page, type PageProps } from "./SettingsRow";
+import { KeyRows, keyGroups } from "./KeySheet";
+import { linkButton } from "./Modal";
+import { Section, type PageProps } from "./SettingsRow";
 
-export const SettingsKeyboard: FC<PageProps> = () => (
-  <Page title="Keyboard" intro="Every key Foundry answers, by where it works. You cannot change them here. Press ? anywhere to see this list in a sheet.">
-    <div className="space-y-4 text-sm">
-      <KeyList />
-    </div>
-  </Page>
+const anywhere = keyGroups.find((group) => group.where === "Anywhere")!.keys;
+
+export const SettingsKeyboard: FC<PageProps> = ({ onKeys }) => (
+  <Section title="Keyboard" sub="Anywhere in Foundry. Press ? for every key, grouped by where it works." land="keyboard">
+    <KeyRows keys={anywhere} className="mt-3 grid gap-x-8 gap-y-2 text-[13px] min-[720px]:grid-cols-2" />
+    <button type="button" className={`mt-4 ${linkButton}`} onClick={onKeys}>
+      All shortcuts →
+    </button>
+  </Section>
 );

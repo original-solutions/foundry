@@ -82,7 +82,7 @@ export function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest("[role=dialog], [role=menu]")) return false;
-  if ((event.key === " " || event.key === "Enter") && target?.closest("a, button, summary, [role=button], [role=menuitem], [role=link]")) return false;
+  if ((event.key === " " || event.key === "Enter") && target?.closest("a, button, input, summary, [role=button], [role=menuitem], [role=link]")) return false;
   return true;
 }
 
