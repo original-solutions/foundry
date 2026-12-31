@@ -235,7 +235,7 @@ A tracker with no claim or no such Ready of its own needs a small service in fro
 |---|---|
 | `401` | The token is not good. A person has to connect again |
 | `409` | The ticket is not as Foundry read it. It reads the ticket again |
-| `429`, `500` to `599`, or none in 30 seconds | It tries again later, with the same idempotency key |
+| `429`, `500` to `599`, or none in 30 seconds | It tries again later, with the same idempotency key. On a `429` it waits at least the whole seconds that `Retry-After` gives |
 | Any other `4xx`, a redirect, or a body that does not parse | The call failed |
 
 Foundry never puts the text of an answer in an error or a log.
@@ -247,10 +247,11 @@ Foundry never puts the text of an answer in an error or a log.
 You need:
 
 - a scope made for testing
-- two open tickets in it that nobody needs. Neither may be claimed, or wait for a ticket other than the two. The check changes only these two. It leaves comments on the first, and it closes both
+- two open tickets in it that nobody needs. Neither may be claimed. The check changes only these two. It leaves comments on the first, and it closes both. The order of the two `--ticket` flags matters: the first ticket may not wait for any open ticket, and the second may wait only for the first
 - a token of the tracker
 - a person signed in to the tracker who may press Ready on both tickets
 - a second person in the scope, for the first ticket to be assigned to for a while
+- a person who may not press Ready on the first ticket, to write a comment on it. The second person will do, when they may not press it
 
 ```sh
 foundryd tracker check https://tracker.example.com/api/foundry \
@@ -268,6 +269,8 @@ DO     Press Ready on ISS-1. If it is Ready now, take that back first.
 
 It asks for the same thing more than once, since most promises need a new press. In a test suite, a script can read these lines and act on the tracker as a signed-in person would.
 
+When the tracker answers `429` or `500` to `599`, or does not answer, the check repeats the call for up to 2 minutes. It stops at once when `Retry-After` asks for longer than that.
+
 At the end it prints a line for each promise, with what it saw:
 
 ```text
@@ -278,9 +281,11 @@ FAIL  2. Ready is for one text and one person: it stayed after an edit
 | Exit code | Meaning |
 |---|---|
 | `0` | Every promise was kept |
-| `1` | A promise was broken or not checked, or the check stopped before its end. `The check stopped:` says why |
+| `1` | A promise was broken or not checked, or the check stopped before its end. `The check stopped:` says why. It is also `1` when every promise was kept and the check could not clean up after itself: `Left behind:` says what is still there |
 | `2` | The command was not complete. Nothing was sent to the tracker |
 
-When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. When it cannot, `Left behind:` says what is still there.
+When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. It takes up to 2 minutes for that. When it cannot, `Left behind:` says what is still there. A second Ctrl-C ends the check at once, and may leave a claim.
 
 The check shows that its own token cannot press Ready. It cannot show that for every other token, so that part is your word.
+
+In a scope where everybody may press Ready, nobody can write the comment of a person who may not. The check then asks for a comment that says only `nobody`, and a `Not checked:` line says that it did not see that part of promise 6. The exit code stays as it is.
