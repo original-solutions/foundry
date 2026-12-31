@@ -44,7 +44,10 @@ fn claude() -> CouncilSeat {
 }
 
 fn set(settings: CouncilSettings) -> Edit {
-    Edit::SetCouncil { settings }
+    Edit::SetCouncil {
+        settings,
+        keeps: foundry_proto::settings::KeptCouncil::default(),
+    }
 }
 
 fn stored(council: CouncilSettings) -> SharedSettings {

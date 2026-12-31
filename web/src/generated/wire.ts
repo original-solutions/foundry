@@ -10,7 +10,9 @@ export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "un
 
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
 
-export type AgentCan = { can?: boolean, why?: string, };
+export type AddedLens = { id: LensId, name: string, question: string, };
+
+export type AgentCan = { can?: boolean, why?: string, account_only?: boolean, };
 
 export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, };
 
@@ -48,11 +50,13 @@ export type CompactAt = number;
 
 export type ConnectionId = string;
 
-export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown";
+export type CouncilGate = "advises" | "decides" | "off";
 
-export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
+export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown" | `${string}-${string}`;
 
-export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, };
+export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
+
+export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, members?: Array<CouncilSeat>, lenses?: Array<AddedLens>, gate?: CouncilGate, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
@@ -148,7 +152,9 @@ export type KeysMode = "issued" | "issued_or_static" | "static";
 
 export type Learning = { text: string, };
 
-export type LensSeat = { lens: CouncilLens, model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
+export type LensId = string;
+
+export type LensSeat = { lens: CouncilLens, model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 
@@ -206,7 +212,7 @@ export type Project = { id: ProjectId, name: string, repo: string, };
 
 export type ProjectDefaults = { login: string, on: boolean, priority: Priority, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, builder?: string, follows?: Follows, tracker?: TrackerConnection, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, builder?: string, follows?: Follows, tracker?: TrackerConnection, council_gate?: CouncilGate, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 

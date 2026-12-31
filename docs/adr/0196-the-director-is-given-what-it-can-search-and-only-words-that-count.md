@@ -1,4 +1,4 @@
-# 195. The Director is given what it can search, and only words that count
+# 196. The Director is given what it can search, and only words that count
 
 Status: accepted, 2026-12-31
 

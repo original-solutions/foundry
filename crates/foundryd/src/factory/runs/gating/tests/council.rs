@@ -1002,6 +1002,7 @@ mod start {
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
+                account: None,
             },
         );
         flow.started();
@@ -1026,6 +1027,7 @@ mod start {
                 seat: AgentCan {
                     can: true,
                     why: None,
+                    account_only: false,
                 },
                 build: AgentCan::default(),
                 signed_in: None,
@@ -1063,6 +1065,7 @@ mod start {
                 }),
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
+                account: None,
             },
         );
     }
@@ -1081,6 +1084,7 @@ mod start {
         held.agents[0].seat = AgentCan {
             can: false,
             why: Some("codex sandbox exited with code 1".into()),
+            account_only: false,
         };
         held
     }
@@ -3337,6 +3341,7 @@ mod seat_agent {
             model: Some("sonnet".into()),
             effort: Some("low".into()),
             codex: None,
+            account: None,
         }
     }
 
@@ -3422,6 +3427,7 @@ mod seat_agent {
         signed_out.agents[1].seat = AgentCan {
             can: false,
             why: Some("Antigravity is not signed in.".into()),
+            account_only: false,
         };
         for (held, because) in [
             (with_a_codex_seat(), "Antigravity is not installed on"),

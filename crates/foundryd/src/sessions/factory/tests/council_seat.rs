@@ -61,6 +61,7 @@ mod on_codex {
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
                 codex,
+                account: None,
             },
         );
         settings
@@ -1187,6 +1188,7 @@ fn a_seat_with_its_model_and_effort_set_runs_on_both() {
             codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
+            account: None,
         },
     );
 
@@ -1213,6 +1215,7 @@ fn a_seat_with_only_a_model_takes_its_effort_from_the_factory() {
             codex: None,
             model: Some("sonnet".into()),
             effort: None,
+            account: None,
         },
     );
 
@@ -1238,6 +1241,7 @@ fn a_seat_with_neither_set_takes_both_from_the_factory_or_its_defaults() {
             codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
+            account: None,
         },
     );
 
