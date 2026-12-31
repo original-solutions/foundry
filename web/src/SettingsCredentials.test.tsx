@@ -432,6 +432,30 @@ describe("sending", () => {
     expect(screen.getByText("1 saved · 1 failed")).toBeTruthy();
   });
 
+  it("drops each old refusal as the retry starts", async () => {
+    const first = pending();
+    await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), refusal("no"), first.promise, stored()] });
+    press("Add token");
+    await send();
+    press("Retry failed machines");
+    await send();
+    expect(within(choice("laptop")).getByText("Storing…")).toBeTruthy();
+    expect(within(choice("tower")).getByText("Add token")).toBeTruthy();
+    await first.resolve(stored());
+    expect(screen.getByText("Token saved on 2 machines")).toBeTruthy();
+  });
+
+  it("drops a refusal once the machine reports that it holds the login after all", async () => {
+    const { report } = await show({ machines: [studio, laptop], answers: [refusal("no")] });
+    press("Add token");
+    await send();
+    await report({ [OTHER]: holding(["Work-Bot"]) });
+    expect(within(row("laptop")).getByText("Save failed")).toBeTruthy();
+    await report({ [OTHER]: holding(["Work-Bot", "octo"]) });
+    expect(within(row("laptop")).getByText("Token stored")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("reads Not confirmed for a save with no answer, in neither number, until the machine reports again", async () => {
     const { report, client } = await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), json(504, { error: "no answer" }), refusal("no")] });
     press("Add token");
