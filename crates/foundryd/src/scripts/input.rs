@@ -9,38 +9,57 @@ use crate::public_event::Payload;
 pub(crate) type Settings = BTreeMap<String, Value>;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub(crate) enum Input {
     Event {
+        #[cfg_attr(test, schemars(extend("const" = crate::public_event::CONTRACT)))]
         contract: u32,
         event: Payload,
+        #[cfg_attr(test, schemars(with = "BTreeMap<String, SettingValue>"))]
         settings: Settings,
     },
     Press {
+        #[cfg_attr(test, schemars(extend("const" = crate::public_event::CONTRACT)))]
         contract: u32,
         action: Press,
         run: PressedRun,
+        #[cfg_attr(test, schemars(with = "BTreeMap<String, SettingValue>"))]
         settings: Settings,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Press {
     pub(crate) id: String,
     pub(crate) press: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct PressedRun {
     pub(crate) id: String,
     pub(crate) project: String,
     pub(crate) repo: String,
     pub(crate) issue: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub(crate) pull_request: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub(crate) head: Option<String>,
     pub(crate) link: String,
+}
+
+#[cfg(test)]
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum SettingValue {
+    Switch(bool),
+    Number(i64),
+    Text(String),
 }
 
 pub(crate) fn settings(manifest: &ScriptManifest, set: &Settings) -> Settings {

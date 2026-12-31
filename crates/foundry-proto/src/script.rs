@@ -19,6 +19,11 @@ pub const TEXT_MAX: usize = 500;
 pub const NUMBER_MAX: i64 = 9_007_199_254_740_991;
 pub const NUMBER_MIN: i64 = -NUMBER_MAX;
 
+#[cfg(feature = "schema")]
+pub const ONE_LINE: &str = r"^[^\u0000-\u001f\u007f-\u009f]+$";
+#[cfg(feature = "schema")]
+pub const WEB_ADDRESS: &str = r"^[Hh][Tt][Tt][Pp][Ss]?://([^\s/?#\u0000-\u001f\u007f-\u009f]*@)?[^\s/?#@:\u0000-\u001f\u007f-\u009f][^\s\u0000-\u001f\u007f-\u009f]*$";
+
 const fn one_minute() -> u32 {
     1
 }
@@ -58,10 +63,13 @@ pub struct ScriptManifest {
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "String", length(min = 1, max = ABOUT_MAX))
+        schemars(with = "String", length(min = 1, max = ABOUT_MAX), regex(pattern = ONE_LINE))
     )]
     pub about: Option<String>,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(
+            length(min = 1),
+            extend("prefixItems" = [{ "type": "string", "minLength": 1 }])
+        ))]
     pub run: Vec<String>,
     #[serde(default = "one_minute")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MINUTES_MAX)))]
@@ -106,11 +114,11 @@ pub struct ScriptManifest {
 pub struct ScriptAction {
     #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[A-Za-z0-9_-]+$")))]
     pub id: String,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1), regex(pattern = ONE_LINE)))]
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1), regex(pattern = ONE_LINE)))]
     pub confirm: Option<String>,
 }
 
@@ -118,11 +126,11 @@ pub struct ScriptAction {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ScriptLink {
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1), regex(pattern = ONE_LINE)))]
     pub label: String,
     #[cfg_attr(
         feature = "schema",
-        schemars(regex(pattern = r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s]+$"))
+        schemars(regex(pattern = WEB_ADDRESS))
     )]
     pub url: String,
 }
@@ -133,18 +141,18 @@ pub struct ScriptLink {
 pub struct ScriptSetting {
     #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[A-Za-z0-9_]+$")))]
     pub id: String,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = LABEL_MAX)))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = LABEL_MAX), regex(pattern = ONE_LINE)))]
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "String", length(min = 1, max = HELP_MAX))
+        schemars(with = "String", length(min = 1, max = HELP_MAX), regex(pattern = ONE_LINE))
     )]
     pub help: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1), regex(pattern = ONE_LINE)))]
     pub section: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
@@ -167,7 +175,7 @@ pub enum ScriptControl {
             schemars(
                 length(min = OPTIONS_MIN, max = OPTIONS_MAX),
                 extend("uniqueItems" = true),
-                inner(length(min = 1, max = OPTION_MAX))
+                inner(length(min = 1, max = OPTION_MAX), regex(pattern = ONE_LINE))
             )
         )]
         options: Vec<String>,
@@ -182,7 +190,7 @@ pub enum ScriptControl {
         max: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-        #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1)))]
+        #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1), regex(pattern = ONE_LINE)))]
         unit: Option<String>,
         #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         #[cfg_attr(feature = "schema", schemars(range(min = NUMBER_MIN, max = NUMBER_MAX)))]

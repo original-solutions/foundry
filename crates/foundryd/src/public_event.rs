@@ -52,6 +52,17 @@ impl PublicEvent {
     }
 }
 
+#[cfg(test)]
+impl schemars::JsonSchema for PublicEvent {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PublicEvent".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "enum": Self::ALL.map(Self::name) })
+    }
+}
+
 impl Serialize for PublicEvent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.name())
@@ -59,7 +70,9 @@ impl Serialize for PublicEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Payload {
+    #[cfg_attr(test, schemars(extend("const" = CONTRACT)))]
     pub contract: u32,
     pub id: String,
     pub event: PublicEvent,
@@ -70,10 +83,13 @@ pub struct Payload {
     pub issue: String,
     pub run: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub head: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub pull_request: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub code: Option<String>,
     pub link: String,
 }

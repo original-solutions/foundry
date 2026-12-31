@@ -12,6 +12,7 @@ pub(crate) const FACT_VALUE_MAX: usize = 120;
 pub(crate) const MESSAGE_MAX: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Tone {
     Neutral,
@@ -21,26 +22,36 @@ pub(crate) enum Tone {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Badge {
+    #[cfg_attr(test, schemars(length(min = 1, max = BADGE_MAX), regex(pattern = foundry_proto::script::ONE_LINE)))]
     pub(crate) text: String,
     pub(crate) tone: Tone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Fact {
+    #[cfg_attr(test, schemars(length(min = 1, max = FACT_NAME_MAX), regex(pattern = foundry_proto::script::ONE_LINE)))]
     pub(crate) name: String,
+    #[cfg_attr(test, schemars(length(max = FACT_VALUE_MAX)))]
     pub(crate) value: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String", regex(pattern = foundry_proto::script::WEB_ADDRESS)))]
     pub(crate) link: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Answer {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<Badge>"))]
     pub(crate) badge: Option<Option<Badge>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Vec<Fact>", length(max = FACTS_MAX)))]
     pub(crate) facts: Option<Vec<Fact>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "String", length(max = MESSAGE_MAX)))]
     pub(crate) message: Option<String>,
 }
 
