@@ -10,8 +10,10 @@ use std::time::Duration;
 use url::{Host, Position, Url};
 
 use super::relay::relay;
+use crate::interfaces::interface_addresses;
 use crate::lock::lock;
 use crate::private_folder;
+use crate::removal::gone;
 
 type Resolve = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync;
 type Dial = dyn Fn(SocketAddr) -> io::Result<TcpStream> + Send + Sync;
@@ -39,15 +41,7 @@ impl Reach {
         Self {
             resolve: Arc::new(|name, port| Ok((name, port).to_socket_addrs()?.collect())),
             dial: Arc::new(|to| TcpStream::connect_timeout(&to, WAIT)),
-            own: Arc::new(|| {
-                let networks = sysinfo::Networks::new_with_refreshed_list().ok()?;
-                Some(
-                    networks
-                        .values()
-                        .flat_map(|network| network.ip_networks().iter().map(|ip| ip.addr))
-                        .collect(),
-                )
-            }),
+            own: Arc::new(interface_addresses),
         }
     }
 }
@@ -109,7 +103,9 @@ impl Drop for Proxy {
         {
             let _ = listening.join();
         }
-        let _ = std::fs::remove_dir_all(&self.folder);
+        if let Err(error) = gone(std::fs::remove_dir_all(&self.folder)) {
+            tracing::warn!("cannot remove a check's proxy folder: {error}");
+        }
     }
 }
 

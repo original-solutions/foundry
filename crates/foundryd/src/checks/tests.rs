@@ -338,6 +338,48 @@ mod the_cage {
     }
 }
 
+mod hiding {
+    use super::*;
+
+    #[test]
+    fn output_cut_at_the_limit_keeps_no_part_of_a_secret() {
+        for (printed, kept) in [
+            ("said K9v-Tq27-L", "said "),
+            ("said xK9v-Tq27x", "said "),
+            ("said K9v-join", "said "),
+            ("said short-w", "said "),
+            ("said aXbYbZ", "said "),
+            ("said short-word", "said ***"),
+            ("said K9v-join more", "said *** more"),
+        ] {
+            let values = [
+                "K9v-Tq27-Lm4",
+                "xK9v-Tq27x",
+                "K9v-join",
+                "join-Zr81",
+                "short-word",
+                "short-w",
+                "aXbY",
+                "YbZq",
+            ];
+            let secrets = values.iter().map(|value| (*value, *value)).collect();
+            let text = Hidden::of(&secrets).text(printed.as_bytes(), true);
+            assert_eq!(text, kept, "{printed}");
+        }
+    }
+
+    #[test]
+    fn output_that_ended_by_itself_is_kept_to_its_last_character() {
+        let secrets = [("A", "xK9v-Tq27x"), ("B", "é9v-Tq27é")].into();
+        let hidden = Hidden::of(&secrets);
+        assert_eq!(hidden.text(b"said xK9v-Tq27x", false), "said ***");
+        assert_eq!(hidden.text("said é9v-Tq27é".as_bytes(), false), "said ***");
+        assert_eq!(hidden.text(b"a box", false), "a box");
+        assert_eq!(hidden.text("said é9v-Tq27é".as_bytes(), true), "said ");
+        assert_eq!(hidden.text(&"said é".as_bytes()[..6], true), "said ");
+    }
+}
+
 mod the_proxy {
     use std::collections::BTreeSet;
     use std::io::{self, Read as _, Write as _};

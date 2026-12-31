@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -90,10 +90,31 @@ fn is_wanted() -> bool {
     wanted
 }
 
+fn is_public(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    let is_shared = a == 100 && b & 0xc0 == 64;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || is_shared)
+}
+
 fn own_address() -> String {
-    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
-    socket.connect("192.0.2.1:9").unwrap();
-    socket.local_addr().unwrap().ip().to_string()
+    let networks = sysinfo::Networks::new_with_refreshed_list().unwrap();
+    let public = networks
+        .values()
+        .flat_map(|network| network.ip_networks())
+        .find_map(|found| match found.addr {
+            IpAddr::V4(ip) if is_public(ip) => Some(ip.to_string()),
+            _ => None,
+        });
+    public.unwrap_or_else(|| {
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.connect("192.0.2.1:9").unwrap();
+        let own = socket.local_addr().unwrap().ip().to_string();
+        eprintln!(
+            "check_sandbox: NOT PROVED HERE: no interface of this machine has a public IPv4 \
+             address, so the machine's own address is tried as {own}, which is refused as private"
+        );
+        own
+    })
 }
 
 fn machine() -> Machine {

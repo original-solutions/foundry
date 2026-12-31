@@ -8,7 +8,7 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 
 ## Decision
 
-- The runner starts `bwrap` with an argument list. The sandbox holds the check's folder, the checkout and the diff, the system's programs and libraries, an empty `HOME` and a temporary folder. The first four are read-only. Nothing else of the machine is mounted, so there is no list of secrets to keep up to date.
+- The runner starts `bwrap` with an argument list. The sandbox holds the check's folder, the checkout and the diff, the system's programs and libraries, an empty `HOME` and a temporary folder. The first four are read-only. So are the few entries of `/etc` that programs need (the linker's cache, the alternatives, the certificates and OpenSSL's configuration) and the `foundryd` binary, at `/run/foundryd`. With `network: true` the proxy's socket is the one further mount. Nothing else of the machine is mounted, so there is no list of secrets to keep up to date.
 - The first program in the sandbox is `foundryd check-start`. It reads the secrets and the input from its standard input, then starts the check's command with a cleared environment. So a secret is on no command line and not in the environment of `bwrap`.
 - `check-start` writes a fixed line before it starts the check. An end without that line is a sandbox that did not start, and is never read as the check's own answer.
 - The check has its own process namespace. When the runner ends the sandbox, the kernel ends every process in it, one that made its own session included. The runner also asks for the sandbox to end with the thread that started it, so a run blocks its thread until it is over.
@@ -33,6 +33,7 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - `crates/foundryd/src/checks/cage.rs`: `Cage`, `arguments`
 - `crates/foundryd/src/checks/start.rs`: `STARTED`, `handed`, `command`
 - `crates/foundryd/src/checks/proxy.rs`: `Proxy`, `Reach`, `is_refused`
+- `crates/foundryd/src/interfaces.rs`: `interface_addresses`
 - `crates/foundryd/src/checks/answer.rs`: `Finding`
 - `crates/foundryd/src/git_auth.rs`: `with_only_path`
 - `crates/foundryd/tests/check_sandbox.rs`

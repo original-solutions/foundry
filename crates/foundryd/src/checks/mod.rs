@@ -289,7 +289,7 @@ fn judged(
             ..
         } => (code, stdout, stderr, truncated),
     };
-    let said = hidden.text(&stderr);
+    let said = hidden.text(&stderr, truncated);
     let Some(answer) = stdout.strip_prefix(start::STARTED) else {
         return Err(Failed {
             printed: said,
@@ -297,7 +297,7 @@ fn judged(
         });
     };
     let failed = |reason, detail: String| Failed {
-        printed: format!("{said}{}", hidden.text(answer)),
+        printed: format!("{said}{}", hidden.text(answer, truncated)),
         ..Failed::new(reason, detail)
     };
     if truncated || answer.len() > ANSWER_AT_MOST {
@@ -363,17 +363,37 @@ impl Hidden {
         }
     }
 
-    fn text(&self, printed: &[u8]) -> String {
-        let partial = self
+    fn text(&self, printed: &[u8], truncated: bool) -> String {
+        let end = if truncated {
+            self.end_before_a_part(printed)
+        } else {
+            printed.len()
+        };
+        self.hider.hide(&String::from_utf8_lossy(&printed[..end]))
+    }
+
+    fn end_before_a_part(&self, printed: &[u8]) -> usize {
+        let part = self
             .values
             .iter()
             .flat_map(|value| {
-                (1..value.len()).filter(|at| printed.ends_with(&value.as_bytes()[..*at]))
+                (1..value.len()).filter(|len| printed.ends_with(&value.as_bytes()[..*len]))
             })
             .max()
             .unwrap_or_default();
-        let whole = &printed[..printed.len() - partial];
-        self.hider.hide(&String::from_utf8_lossy(whole))
+        let mut end = printed.len() - part;
+        while let Some(start) = self
+            .values
+            .iter()
+            .flat_map(|value| {
+                (end.saturating_sub(value.len() - 1)..end)
+                    .filter(|at| printed[*at..].starts_with(value.as_bytes()))
+            })
+            .min()
+        {
+            end = start;
+        }
+        end
     }
 
     fn finding(&self, finding: &Finding) -> Finding {
