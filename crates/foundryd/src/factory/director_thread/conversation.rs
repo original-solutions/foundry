@@ -4444,6 +4444,26 @@ mod tests {
         }
 
         #[test]
+        fn text_read_late_goes_when_the_instructors_who_approved_it_do() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            rig.answered(1, 10);
+            clock.advance(Duration::from_secs(200));
+            let both = [(7, "A title", "A body"), (8, "SECRET TITLE", "SECRET BODY")];
+            approved(&hub, &both, &rig);
+            let late = again(&mut rig, 2);
+            assert!(late.iter().any(|file| file.text.contains("SECRET BODY")));
+            let other = CONFIG.replace("[tom]", "[ann]");
+            hub.put_file(REPO, ".dw/config.yml", "c0", &other);
+
+            clock.advance(Duration::from_secs(100));
+            let gone = again(&mut rig, 3);
+
+            assert!(gone.iter().all(|file| !file.text.contains("SECRET")));
+        }
+
+        #[test]
         fn an_issue_that_was_not_read_is_tried_again_after_thirty_seconds() {
             let (mut rig, hub) = rig_with(shown());
             let clock = clocked(&mut rig);
@@ -4517,6 +4537,28 @@ mod tests {
             let issues = lines(&start, ISSUES);
             assert_eq!(issues.len(), 20);
             assert!(issues.iter().all(|line| line["not_read"] == NO_TIME));
+        }
+
+        #[test]
+        fn an_issue_read_after_nineteen_seconds_is_still_in_the_message() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            let (arrived, release) = hub.hold(Call::ClaimedApproval);
+            let (answered, waits) = std::sync::mpsc::channel::<()>();
+            let github = std::thread::spawn(move || {
+                arrived.blocking_recv().unwrap();
+                clock.advance(Duration::from_secs(19));
+                let waited = waits.recv_timeout(Duration::from_millis(400)).is_err();
+                drop(release);
+                waited
+            });
+
+            let start = asked(&mut rig);
+            let _ = answered.send(());
+
+            assert!(github.join().unwrap());
+            assert_eq!(lines(&start, ISSUES)[0]["body"], "A body");
         }
 
         #[test]
