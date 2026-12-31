@@ -2702,3 +2702,53 @@ mod council_list {
         assert_eq!(side.flow.count("council-seats "), 1);
     }
 }
+
+mod the_council_gate {
+    use super::super::who_stays::{ends_review_gate, left_with_a_council_finding, starts_at};
+    use super::*;
+    use foundry_proto::settings::CouncilGate;
+
+    #[test]
+    fn a_council_that_advises_comments_and_leaves_review_gates_pass_alone() {
+        let mut side = Side::asked_of(starts_at(CouncilGate::Advises));
+        side.starts();
+        side.reads(finds(&["c1"]));
+        let comment = side.only_comment();
+        assert!(comment.contains("the c1 fault"), "{comment}");
+        assert_eq!(
+            ends_review_gate(&mut side.flow, 0),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(side.flow.count("council-requested "), 0);
+    }
+
+    #[test]
+    fn a_council_that_is_off_is_never_asked() {
+        let mut side = Side::asked_of(starts_at(CouncilGate::Off));
+        side.drives();
+        assert_eq!(
+            ends_review_gate(&mut side.flow, 0),
+            GateStep::Passed { pr: 12 }
+        );
+        side.drives();
+        assert!(side.created().is_empty());
+        assert!(side.flow.starts().is_empty());
+        assert!(side.comments().is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_that_stays_with_the_council_gets_no_shadow() {
+        let mut flow = left_with_a_council_finding();
+        flow.rig.config = flow.rig.config.clone().with_gate(CouncilGate::Advises);
+        assert_eq!(flow.rig.config.review, Review::Shadow);
+        let started = flow.starts().len();
+        let mut side = Side {
+            flow,
+            live: Vec::new(),
+            gone: None,
+        };
+        side.drives();
+        assert!(side.created().is_empty());
+        assert_eq!(side.flow.starts().len(), started);
+    }
+}

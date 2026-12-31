@@ -10,7 +10,7 @@ use foundry_proto::settings::CouncilGate;
 
 const TO_THE_COUNCIL: [CouncilGate; 2] = [CouncilGate::Off, CouncilGate::Advises];
 
-fn starts_at(gate: CouncilGate) -> Flow {
+pub(super) fn starts_at(gate: CouncilGate) -> Flow {
     let mut flow = begin(Review::Off);
     turned(&mut flow, gate);
     flow
@@ -33,7 +33,7 @@ fn reviewer_under(flow: &Flow, gate: CouncilGate) -> Review {
         .review
 }
 
-fn ends_review_gate(flow: &mut Flow, open: u64) -> GateStep {
+pub(super) fn ends_review_gate(flow: &mut Flow, open: u64) -> GateStep {
     let before = flow.count("review-saved ");
     flow.until("review-session-started ", 0);
     flow.gate_is(SessionState::Finished);
@@ -79,7 +79,7 @@ fn ends_review_gate(flow: &mut Flow, open: u64) -> GateStep {
     last
 }
 
-fn left_with_a_council_finding() -> Flow {
+pub(super) fn left_with_a_council_finding() -> Flow {
     let mut flow = starts_at(CouncilGate::Decides);
     flow.sent_back(&["c1"]);
     flow
