@@ -87,6 +87,7 @@ pub mod runs;
 pub mod status;
 pub mod stuck_rounds;
 pub mod text;
+pub mod tracker;
 pub mod vims;
 pub mod worker;
 
