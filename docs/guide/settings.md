@@ -517,9 +517,9 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 **Settings → Plugins** lists what the factory can use. **Built in** holds the three plugins that are part of Foundry: **Director**, **Council** and **Vims**. They cannot be installed or removed. Each row says what the plugin does, whether it is turned on for the fleet or for each project, the projects that use it, or `No projects`, and its status:
 
-- **Director** reads `Running` or `Paused`, with a count such as `2 drafts to review` while some wait for you.
-- **Council** reads `Ready`, with how many voting members it has. It lists the projects where the council advises on reviews or decides them.
-- **Vims** reads `On` once a project has **Overflow to Vims** on, else `Off`, with the vCPU in use, such as `0 of 8 vCPU in use`.
+- **Director** reads `Running` or `Paused`, with a count such as `2 drafts to review` while some wait for you. A project whose factory is off is not counted.
+- **Council** reads `Ready`, with how many voting members it has. It lists the projects where the council advises on reviews or decides them. While Foundry has no word from the machine that runs a project's factory, it reads `not known yet for <project>`, or `Not known yet` when no other project uses it.
+- **Vims** reads `On` once a project has **Overflow to Vims** on, else `Off`, with the vCPU in use, such as `0 of 8 vCPU in use`. It adds `some not counted` when part of the count is missing, and `may be out of date` when Vims cannot be reached. [Machines](machines.md#vims-pool) says which part.
 
 Click a row to change that plugin's settings. Each also has an entry of its own in the list on the left. On a narrow screen a row shows only the name and one line of values.
 
