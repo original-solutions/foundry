@@ -747,6 +747,17 @@ mod time_limits {
     }
 
     #[test]
+    fn the_end_does_not_ask_again_before_the_tracker_allows() {
+        let began = Instant::now();
+
+        let (board, report) = interrupted_while_limited(4, 1, 8);
+
+        assert!(began.elapsed() >= Duration::from_secs(3));
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "four answers that ask to wait");
+    }
+
+    #[test]
     fn a_tracker_that_always_asks_to_wait_does_not_hold_the_end_of_the_check() {
         let began = Instant::now();
 
