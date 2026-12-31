@@ -11,6 +11,7 @@ use crate::factory::{
 };
 use crate::hex::Hex;
 use crate::ids::{LensId, LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
+use crate::script::{FleetScript, ScriptChange};
 use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -225,6 +226,21 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub fleet_limits_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<String, FleetScript>>")
+    )]
+    pub scripts: BTreeMap<String, FleetScript>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub scripts_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub script_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1355,6 +1371,7 @@ impl SharedSettings {
             Family::Queue => &self.queue_seen,
             Family::Dismissed => &self.dismissed_seen,
             Family::FleetLimits => &self.fleet_limits_seen,
+            Family::Script => &self.script_seen,
         }
     }
 
@@ -1375,6 +1392,7 @@ impl SharedSettings {
             Family::Queue => &mut self.queue_seen,
             Family::Dismissed => &mut self.dismissed_seen,
             Family::FleetLimits => &mut self.fleet_limits_seen,
+            Family::Script => &mut self.script_seen,
         }
     }
 
@@ -1407,6 +1425,10 @@ impl SharedSettings {
             Family::Pause => self.paused.clear(),
             Family::Dismissed => self.dismissed.clear(),
             Family::FleetLimits => self.fleet_limits = None,
+            Family::Script => {
+                self.scripts.clear();
+                self.scripts_stopped = false;
+            }
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
             Family::Codex => {
@@ -1544,6 +1566,8 @@ pub enum SettingKey {
     ProjectQueue(ProjectId),
     Dismissed(String),
     FleetLimits,
+    Script(String),
+    ScriptsStopped,
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1569,10 +1593,11 @@ pub enum Family {
     Queue,
     Dismissed,
     FleetLimits,
+    Script,
 }
 
 impl Family {
-    pub const ALL: [Family; 15] = [
+    pub const ALL: [Family; 16] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1588,6 +1613,7 @@ impl Family {
         Family::Queue,
         Family::Dismissed,
         Family::FleetLimits,
+        Family::Script,
     ];
 
     pub fn since(self) -> u16 {
@@ -1606,6 +1632,7 @@ impl Family {
             Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
             Family::Dismissed => crate::messages::DISMISSED_SINCE,
             Family::FleetLimits => crate::messages::FLEET_LIMITS_SINCE,
+            Family::Script => crate::messages::SCRIPTS_SINCE,
         }
     }
 
@@ -1626,6 +1653,7 @@ impl Family {
             Family::Queue => "merge queue",
             Family::Dismissed => "dismissed card",
             Family::FleetLimits => "fleet limit",
+            Family::Script => "script",
         }
     }
 }
@@ -1654,6 +1682,7 @@ impl SettingKey {
             Self::ProjectQueue(_) => Some(Family::Queue),
             Self::Dismissed(_) => Some(Family::Dismissed),
             Self::FleetLimits => Some(Family::FleetLimits),
+            Self::Script(_) | Self::ScriptsStopped => Some(Family::Script),
         }
     }
 
@@ -1705,6 +1734,10 @@ impl SettingKey {
         self.family().is_none()
     }
 
+    pub fn is_script(&self) -> bool {
+        self.family() == Some(Family::Script)
+    }
+
     pub fn since(&self) -> u16 {
         self.family()
             .map_or(crate::messages::MIN_PROTOCOL, Family::since)
@@ -1754,6 +1787,8 @@ impl fmt::Display for SettingKey {
             Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
             Self::Dismissed(card) => write!(f, "dismissed:{card}"),
             Self::FleetLimits => f.write_str("fleet_limits"),
+            Self::Script(name) => write!(f, "script:{name}"),
+            Self::ScriptsStopped => f.write_str("scripts_stopped"),
         }
     }
 }
@@ -1772,6 +1807,7 @@ impl FromStr for SettingKey {
             "council" => return Ok(Self::Council),
             "away" => return Ok(Self::Away),
             "fleet_limits" => return Ok(Self::FleetLimits),
+            "scripts_stopped" => return Ok(Self::ScriptsStopped),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1781,6 +1817,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "paused" => Ok(Self::Paused(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "script" if !rest.is_empty() => Ok(Self::Script(rest.to_owned())),
             "dismissed" if !rest.is_empty() => Ok(Self::Dismissed(rest.to_owned())),
             "merge_queue" => Ok(Self::ProjectQueue(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
@@ -1929,6 +1966,8 @@ pub enum SettingValue {
     Away(AwaySettings),
     ProjectQueue(ProjectQueue),
     Dismissed,
+    Script(FleetScript),
+    ScriptsStopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2166,6 +2205,16 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<Limits>,
     },
+    ChangeScript {
+        name: String,
+        change: ScriptChange,
+    },
+    RemoveScript {
+        name: String,
+    },
+    SetScriptsStopped {
+        stopped: bool,
+    },
 }
 
 impl Edit {
@@ -2214,6 +2263,10 @@ impl Edit {
             Self::SetAway { .. } => SettingKey::Away,
             Self::SetDismissed { card, .. } => SettingKey::Dismissed(card.clone()),
             Self::SetFleetLimits { .. } => SettingKey::FleetLimits,
+            Self::ChangeScript { name, .. } | Self::RemoveScript { name } => {
+                SettingKey::Script(name.clone())
+            }
+            Self::SetScriptsStopped { .. } => SettingKey::ScriptsStopped,
         };
         StampKey::Setting(setting)
     }
@@ -2270,6 +2323,9 @@ impl Edit {
             Self::SetDismissed {
                 dismissed: true, ..
             } => EditValue::Sets(SettingValue::Dismissed),
+            Self::SetScriptsStopped { stopped: true } => {
+                EditValue::Sets(SettingValue::ScriptsStopped)
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -2277,7 +2333,8 @@ impl Edit {
             | Self::ExportLesson { .. }
             | Self::AppendAccount { .. }
             | Self::DisableAccount { .. }
-            | Self::RemoveAccount { .. } => EditValue::AdjustsHeld,
+            | Self::RemoveAccount { .. }
+            | Self::ChangeScript { .. } => EditValue::AdjustsHeld,
             Self::RemoveLesson { .. }
             | Self::RemoveLearning { .. }
             | Self::RemoveSkill { .. }
@@ -2286,6 +2343,8 @@ impl Edit {
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::SetPaused { paused: false, .. }
+            | Self::RemoveScript { .. }
+            | Self::SetScriptsStopped { stopped: false }
             | Self::SetFleetLimits { limits: None }
             | Self::SetDismissed {
                 dismissed: false, ..

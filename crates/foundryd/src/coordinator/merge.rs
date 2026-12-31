@@ -11,6 +11,7 @@ use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE,
     RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
+use foundry_proto::script::FleetScript;
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
     ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
@@ -19,6 +20,7 @@ use foundry_proto::settings::{
 use serde::Serialize;
 
 use crate::factory::UnmetToBeOn;
+use crate::scripts::listed::{Refused, changed};
 use crate::secrets::same_logins;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
@@ -29,6 +31,12 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     let mut next = held.clone();
     let key = edit.key();
     let value = match edit.value() {
+        EditValue::AdjustsHeld if matches!(edit, Edit::ChangeScript { .. }) => {
+            match script_of(held, edit) {
+                Some(Ok(script)) => Some(Value::Setting(SettingValue::Script(script))),
+                _ => return held.clone(),
+            }
+        }
         EditValue::AdjustsHeld => match get(held, &key) {
             Some(value) => Some(value),
             None => return held.clone(),
@@ -107,6 +115,16 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+pub(super) fn script_of(
+    held: &SharedSettings,
+    edit: &Edit,
+) -> Option<Result<FleetScript, Refused>> {
+    let Edit::ChangeScript { name, change } = edit else {
+        return None;
+    };
+    Some(changed(name, held.scripts.get(name), change))
 }
 
 fn own(factory: &ProjectFactory) -> (&str, &str, &str, Follows) {
@@ -1129,6 +1147,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::FleetLimits
         | SettingKey::Council
         | SettingKey::Away
+        | SettingKey::Script(_)
+        | SettingKey::ScriptsStopped
         | SettingKey::ProjectQueue(_) => {}
     }
 }
@@ -1216,6 +1236,10 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         }
         Family::Dismissed => copy.dismissed.clone_from(&held.dismissed),
         Family::FleetLimits => copy.fleet_limits.clone_from(&held.fleet_limits),
+        Family::Script => {
+            copy.scripts.clone_from(&held.scripts);
+            copy.scripts_stopped = held.scripts_stopped;
+        }
         Family::Queue => {
             for (project, theirs) in &mut copy.project_factory {
                 let ours = held.project_factory.get(project);
@@ -1618,6 +1642,9 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         dismissed_seen: _,
         fleet_limits,
         fleet_limits_seen: _,
+        scripts,
+        scripts_stopped,
+        script_seen: _,
         council,
         council_seen: _,
         away,
@@ -1651,6 +1678,8 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && paused == &b.paused
         && dismissed == &b.dismissed
         && fleet_limits == &b.fleet_limits
+        && scripts == &b.scripts
+        && scripts_stopped == &b.scripts_stopped
         && council == &b.council
         && away == &b.away
 }
@@ -1818,6 +1847,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         dismissed_seen: _,
         fleet_limits,
         fleet_limits_seen: _,
+        scripts,
+        scripts_stopped,
+        script_seen: _,
         council,
         council_seen: _,
         away,
@@ -1877,6 +1909,10 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if fleet_limits.is_some() {
         plain.push(SettingKey::FleetLimits);
+    }
+    plain.extend(scripts.keys().cloned().map(SettingKey::Script));
+    if *scripts_stopped {
+        plain.push(SettingKey::ScriptsStopped);
     }
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
@@ -1958,6 +1994,14 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .then(|| SettingValue::Council(settings.council.clone())),
         SettingKey::Away => settings.away.clone().map(SettingValue::Away),
         SettingKey::FleetLimits => settings.fleet_limits.clone().map(SettingValue::Limits),
+        SettingKey::Script(name) => settings
+            .scripts
+            .get(name)
+            .cloned()
+            .map(SettingValue::Script),
+        SettingKey::ScriptsStopped => settings
+            .scripts_stopped
+            .then_some(SettingValue::ScriptsStopped),
         SettingKey::Learning(project, n) => settings
             .learnings
             .get(project)
@@ -2150,6 +2194,18 @@ pub(super) fn put(
                 _ => None,
             };
         }
+        StampKey::Setting(SettingKey::Script(name)) => match value {
+            Some(Value::Setting(SettingValue::Script(script))) => {
+                settings.scripts.insert(name.clone(), script);
+            }
+            _ => {
+                settings.scripts.remove(name);
+            }
+        },
+        StampKey::Setting(SettingKey::ScriptsStopped) => {
+            settings.scripts_stopped =
+                matches!(value, Some(Value::Setting(SettingValue::ScriptsStopped)));
+        }
         StampKey::Setting(SettingKey::Away) => {
             settings.away = match value {
                 Some(Value::Setting(SettingValue::Away(away))) => Some(away),
@@ -2251,7 +2307,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 28] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 30] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -2387,6 +2443,11 @@ mod settings_comparison_tests {
             s.dismissed.insert("workspace_idle:a".into());
         }),
         ("fleet_limits", |s| s.fleet_limits = Some(Limits::NONE)),
+        ("scripts", |s| {
+            s.scripts
+                .insert("ticket".into(), crate::scripts::listed::tests::script());
+        }),
+        ("scripts_stopped", |s| s.scripts_stopped = true),
         ("council", |s| {
             s.council = CouncilSettings::of(vec![LensSeat {
                 lens: CouncilLens::Intent,
@@ -2445,6 +2506,7 @@ mod settings_comparison_tests {
             Family::Queue => SettingKey::ProjectQueue(ProjectId::random()),
             Family::Dismissed => SettingKey::Dismissed("workspace_idle:a".into()),
             Family::FleetLimits => SettingKey::FleetLimits,
+            Family::Script => SettingKey::Script("ticket".into()),
         }
     }
 

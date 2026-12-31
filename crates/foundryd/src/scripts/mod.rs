@@ -1,6 +1,7 @@
 pub(crate) mod answer;
 pub mod command;
 pub(crate) mod input;
+pub(crate) mod listed;
 pub mod manifest;
 pub mod new;
 pub mod package;

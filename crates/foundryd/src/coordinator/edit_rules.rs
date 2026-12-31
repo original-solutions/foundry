@@ -14,6 +14,7 @@ use foundry_proto::messages::{
     PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
     SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
+use foundry_proto::script::ScriptChange;
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
     LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule, SettingKey,
@@ -27,10 +28,11 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{UnmetToBeOn, github_repo};
+use crate::scripts::listed::Refused;
 use crate::secrets::same_logins;
 use crate::store::{Store, StoreError};
 
-use super::merge::{defaults_of, follows_next, still_followed, take_builder};
+use super::merge::{defaults_of, follows_next, script_of, still_followed, take_builder};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 const BUILDER_NAME_REFUSED: &str = "names a build workflow the skills hub cannot hold: a skill's \
@@ -138,6 +140,9 @@ pub(super) fn breaks(
     if let Some(verdict) = dismissed_verdict(edit) {
         return Ok(verdict);
     }
+    if let Some(verdict) = script_verdict(held, edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -159,6 +164,32 @@ pub(super) fn breaks(
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
+    })
+}
+
+fn script_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
+    let named: &[ProjectId] = match edit {
+        Edit::ChangeScript { change, .. } => match change {
+            ScriptChange::TurnOn { projects, .. } => projects.as_deref().unwrap_or_default(),
+            ScriptChange::AddProject { project, .. }
+            | ScriptChange::SetValues {
+                project: Some(project),
+                ..
+            } => std::slice::from_ref(project),
+            _ => &[],
+        },
+        Edit::RemoveScript { .. } | Edit::SetScriptsStopped { .. } => {
+            return Some(Verdict::Holds(edit.clone()));
+        }
+        _ => return None,
+    };
+    if named.iter().any(|id| held.project(*id).is_none()) {
+        let why = "has no project with that id".to_owned();
+        return Some(Verdict::Breaks(Refusal::of(why, Some("project"))));
+    }
+    Some(match script_of(held, edit)? {
+        Ok(_) => Verdict::Holds(edit.clone()),
+        Err(Refused(why)) => Verdict::Breaks(Refusal::of(why, Some("script"))),
     })
 }
 

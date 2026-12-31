@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DIRECTOR_ACTS_SINCE;
+pub const PROTOCOL: u16 = SCRIPTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -134,6 +134,7 @@ pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
+pub const SCRIPTS_SINCE: u16 = 89;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2500,6 +2501,17 @@ mod director_acts {
     #[test]
     fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
-        assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
+        const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod scripts {
+    use super::*;
+
+    #[test]
+    fn a_fleet_s_scripts_need_the_protocol_that_is_today_s() {
+        assert_eq!(SCRIPTS_SINCE, DIRECTOR_ACTS_SINCE + 1);
+        assert_eq!(PROTOCOL, SCRIPTS_SINCE);
     }
 }

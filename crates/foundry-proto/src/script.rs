@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
 
 use crate::factory::CheckSecret;
-use crate::ids::MachineId;
+use crate::ids::{MachineId, ProjectId};
 
 pub const SCRIPT_KIND: &str = "script";
 pub const SCRIPT_CONTRACT: u32 = 1;
@@ -57,6 +61,99 @@ pub struct HeldScript {
         ts(optional, as = "Option<Vec<CheckSecret>>")
     )]
     pub secrets: Vec<CheckSecret>,
+}
+
+pub type ScriptValues = BTreeMap<String, Value>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct FleetScript {
+    pub digest: String,
+    pub manifest: ScriptManifest,
+    #[serde(default)]
+    pub on: bool,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    pub added: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, unknown>")
+    )]
+    pub values: ScriptValues,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, Record<string, unknown>>")
+    )]
+    pub project_values: BTreeMap<ProjectId, ScriptValues>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, ScriptProject>>")
+    )]
+    pub projects: BTreeMap<ProjectId, ScriptProject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ScriptProject {
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, number>")
+    )]
+    pub since: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ScriptCopy {
+    pub digest: String,
+    pub manifest: ScriptManifest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "do", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum ScriptChange {
+    TurnOn {
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
+        id: Uuid,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        at: u64,
+        copy: ScriptCopy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        projects: Option<Vec<ProjectId>>,
+    },
+    TurnOff,
+    AddProject {
+        project: ProjectId,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
+        id: Uuid,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        at: u64,
+    },
+    RemoveProject {
+        project: ProjectId,
+    },
+    SetValues {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        project: Option<ProjectId>,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
+        values: ScriptValues,
+    },
+    UseVersion {
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
+        id: Uuid,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        at: u64,
+        copy: ScriptCopy,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

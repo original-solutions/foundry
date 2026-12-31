@@ -603,6 +603,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
+            SettingKey::Script(name) => format!("the script {name}"),
+            SettingKey::ScriptsStopped => "the safe mode of scripts".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
                 match named {
@@ -1265,6 +1267,12 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Council(council)) => council_line(council),
         Some(SettingValue::Away(away)) => away_line(away),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
+        Some(SettingValue::Script(script)) => format!(
+            "version {} \u{b7} {}",
+            script.manifest.version,
+            if script.on { "on" } else { "off" }
+        ),
+        Some(SettingValue::ScriptsStopped) => "every script stopped".to_owned(),
     }
 }
 
