@@ -864,6 +864,20 @@ mod placed {
         assert!(side.created().is_empty());
     }
 
+    #[test]
+    fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once() {
+        let mut side = Side::asked();
+        side.flow.settings.council = side.flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::Intent,
+            foundry_proto::settings::CouncilSeat {
+                account: Some(foundry_proto::factory::IdentityKey::new("key", "gone")),
+                ..foundry_proto::settings::CouncilSeat::default()
+            },
+        );
+        side.drives();
+        side.incomplete("no machine can run the council's seats: gone is not signed in");
+    }
+
     const NOT_SHOWN: &str = "its workspace is not in the fleet";
 
     #[test]

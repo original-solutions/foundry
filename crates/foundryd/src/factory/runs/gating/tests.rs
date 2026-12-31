@@ -687,6 +687,11 @@ fn gate_machine(view: FleetViewBuilder) -> FleetViewBuilder {
                 logins: vec![LOGIN.into()],
                 skill: true,
                 sandbox: Some(true),
+                gateway: Some(foundry_proto::factory::GatewayKeys {
+                    key: true,
+                    management: false,
+                    url: foundry_proto::factory::GatewayUrlSource::Stored,
+                }),
                 ..Default::default()
             },
         )

@@ -409,6 +409,11 @@ fn builder_held() -> MachineHeld {
         logins: vec![LOGIN.into()],
         skill: true,
         sandbox: Some(true),
+        gateway: Some(foundry_proto::factory::GatewayKeys {
+            key: true,
+            management: false,
+            url: foundry_proto::factory::GatewayUrlSource::Stored,
+        }),
         ..Default::default()
     }
 }

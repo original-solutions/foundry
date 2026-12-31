@@ -3788,6 +3788,15 @@ mod council_list {
     }
 
     #[test]
+    fn seats_on_two_added_lenses_are_told_apart_by_number() {
+        let added = || CouncilLens::Added(LensId::random());
+        assert_eq!(
+            CouncilLens::labels(&[added(), CouncilLens::Intent, added()]),
+            ["added 1", "intent", "added 2"]
+        );
+    }
+
+    #[test]
     fn a_lens_from_a_later_build_reads_as_unknown_and_keeps_the_rest_of_the_copy() {
         let held = settings_with_council();
         let mut sent = serde_json::to_value(&held).unwrap();
