@@ -1,15 +1,17 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { PlusIcon } from "./accountIcons";
 import { accentButton, plainButton } from "./AddAccount";
-import type { MachineHeld } from "./api";
 import { useFactoryOverview } from "./factory";
+import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, holds, keyOf, settle, storing, targetsOf, type Account, type Answer, type Held, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
+import { accountsOf, afterReport, begin, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { heldSpelling, KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
 import { MD, useMediaQuery } from "./media";
+import { lostFocus } from "./Modal";
+import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 
@@ -42,7 +44,7 @@ const SEGMENT: Record<Segment, string> = {
 const saved = (outcome: Outcome | undefined) => outcome?.kind === "saved";
 
 function useTransfers(held: Held) {
-  const [transfers, setTransfers] = useState<Transfers>({});
+  const [transfers, setTransfers] = useState<Transfers>(new Map());
   const [seen, setSeen] = useState(held);
   if (seen !== held) {
     setSeen(held);
@@ -54,28 +56,37 @@ function useTransfers(held: Held) {
 export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) => {
   const overview = useFactoryOverview(state.factory, state.settings.seq);
   const [transfers, setTransfers] = useTransfers(state.held);
-  const [added, setAdded] = useState<Record<string, string>>({});
+  const [added, setAdded] = useState<ReadonlyMap<string, string>>(new Map());
   const [selected, setSelected] = useState<string>();
   const [seq, setSeq] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [sending, setSending] = useState(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  const closed = useRef(false);
+  useEffect(() => {
+    if (closed.current && lostFocus()) title.current?.focus();
+    closed.current = false;
+  }, [seq]);
 
   const targets = targetsOf(machines, state.capabilities, here);
   const accounts = accountsOf(targets, state.held, overview.data?.settings.project_defaults?.login ?? "", added);
-  const auto = state.synced && !overview.isPending && accounts.length === 0;
+  const auto = state.synced && overview.data !== undefined && accounts.length === 0;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
-  const draftKey = open ? keyOf(open.login) : undefined;
+  const draftKey = open ? loginKey(open.login) : undefined;
   const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === selected) ?? accounts[0]);
   const key = open ? draftKey! : (chosen?.key ?? "");
-  const transfer = transfers[key];
+  const transfer = transfers.get(key);
 
   const confirmed = (target: Target, account: string) => !target.lock && holds(state.held[target.id], account);
-  const has = (target: Target, account: string) => holds(state.held[target.id], account) || saved(transfers[account]?.outcomes[target.id]);
+  const spelled = (target: Target, login: string) => heldSpelling(state.held[target.id]?.logins ?? [], state.held[target.id]?.default ?? null, login);
+  const has = (target: Target, login: string) => spelled(target, login) !== undefined || saved(transfers.get(loginKey(login))?.outcomes[target.id]);
+  const name = open?.login.trim() ?? "";
+  const already = (target: Target) => LOGIN.test(name) && has(target, name);
   const picked = (target: Target) => {
     if (!open || target.lock) return false;
     if (sending) return transfer?.run.includes(target.id) ?? false;
-    const usual = open.pick === "missing" ? !(LOGIN.test(open.login.trim()) && has(target, key)) : open.pick !== "none" && open.pick.includes(target.id);
+    const usual = open.pick === "missing" ? !already(target) : open.pick !== "none" && open.pick.includes(target.id);
     return open.chosen[target.id] ?? usual;
   };
 
@@ -84,19 +95,20 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     setDraft({ id: seq + 1, kind, login, pick, chosen: {}, focus: true });
   };
   const close = () => {
+    closed.current = true;
     setSeq(seq + 1);
     setDraft(null);
   };
   const segments = (account: string, inForm: boolean) =>
     targets.map((target): Segment => {
       if (inForm && picked(target)) return "checked";
-      if (transfers[account]?.outcomes[target.id]?.kind === "failed") return "failed";
+      if (!target.lock && transfers.get(account)?.outcomes[target.id]?.kind === "failed") return "failed";
       return confirmed(target, account) ? "confirmed" : "none";
     });
   const note = (account: Account) => {
     if (account.isDefault) return "Project default";
-    if (added[account.key] === undefined) return "Available for project overrides";
-    const reached = targets.some((target) => has(target, account.key));
+    if (!added.has(account.key)) return "Available for project overrides";
+    const reached = targets.some((target) => has(target, account.login));
     return reached ? "Added to the fleet" : "New account";
   };
   const entry = (account: Account) => ({
@@ -126,7 +138,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
       {state.synced && (
         <div className="grid items-start gap-5 lg:grid-cols-[337px_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
-            <Accounts entries={accounts.map(entry)} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: open.login.trim(), segments: segments(key, true) } : undefined} />
+            <Accounts entries={accounts.map(entry)} unread={overview.isError && overview.data === undefined} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: name, segments: segments(key, true) } : undefined} />
             <div className={`${card} flex gap-3 p-4`}>
               <span className="pt-0.5">
                 <KeyIcon />
@@ -140,9 +152,9 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
           {open ? (
             <TokenForm
               key={open.id}
+              titleRef={title}
               draft={open}
-              rows={targets.map((target) => ({ ...target, has: LOGIN.test(open.login.trim()) && has(target, key), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
-              held={state.held}
+              rows={targets.map((target) => ({ ...target, login: spelled(target, name) ?? name, has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
@@ -152,7 +164,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
                 setDraft(open);
                 setSending(true);
                 setSelected(key);
-                if (!chosen) setAdded((now) => ({ ...now, [key]: open.login.trim() }));
+                if (!chosen) setAdded((now) => new Map(now).set(key, name));
                 setTransfers((now) => begin(now, key, run, targets.some((target) => target.lock)));
               }}
               onStoring={(id) => setTransfers((now) => storing(now, key, id, state.held))}
@@ -165,8 +177,9 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
           ) : (
             chosen && (
               <Chosen
+                titleRef={title}
                 account={chosen}
-                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen.key), outcome: transfer?.outcomes[target.id] }))}
+                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen.key), missing: !target.lock && !has(target, chosen.login), outcome: transfer?.outcomes[target.id] }))}
                 transfer={transfer}
                 onOpen={(pick) => start("token", chosen.login, pick)}
               />
@@ -188,7 +201,7 @@ interface Entry {
   onOpen: () => void;
 }
 
-function Accounts({ entries, adding, disabled }: { entries: Entry[]; adding?: { login: string; segments: Segment[] }; disabled: boolean }) {
+function Accounts({ entries, unread, adding, disabled }: { entries: Entry[]; unread: boolean; adding?: { login: string; segments: Segment[] }; disabled: boolean }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className={`${card} overflow-hidden`}>
@@ -201,6 +214,7 @@ function Accounts({ entries, adding, disabled }: { entries: Entry[]; adding?: { 
         ))}
         {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} onOpen={() => {}} />}
       </ul>
+      {unread && <p className={`px-4 py-3 ${quiet} ${entries.length > 0 ? "border-t border-(--set-border)" : ""}`}>The project default login could not be read.</p>}
       <div className="border-t border-(--set-border) px-4 py-3">
         <Link to="/settings/$category" params={{ category: "projects" }} className={textLink}>
           Project login settings →
@@ -233,25 +247,25 @@ function AccountRow({ login, note, segments, count, current, disabled, onOpen }:
   );
 }
 
-type StatusRow = Target & { holds: boolean; outcome: Outcome | undefined };
+type StatusRow = Target & { holds: boolean; missing: boolean; outcome: Outcome | undefined };
 
 function statusOf({ lock, holds, outcome }: StatusRow): { word: string; mark: MarkKind; reason?: string } {
+  if (lock) return { word: lock, mark: "locked" };
   if (outcome?.kind === "failed") return { word: "Save failed", mark: "failed", reason: outcome.text };
   if (outcome?.kind === "unconfirmed") return { word: "Not confirmed", mark: "unsure", reason: outcome.text };
-  if (lock) return { word: lock, mark: "locked" };
   if (outcome?.kind === "saved") return { word: "Token saved", mark: "stored" };
   return holds ? { word: "Token stored", mark: "stored" } : { word: "No token", mark: "none" };
 }
 
-function Chosen({ account, rows, transfer, onOpen }: { account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void }) {
+function Chosen({ titleRef, account, rows, transfer, onOpen }: { titleRef: Ref<HTMLHeadingElement>; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void }) {
   const id = useId();
-  const missing = rows.filter((row) => !row.lock && !row.holds && !saved(row.outcome));
+  const missing = rows.filter((row) => row.missing);
   const retry = rows.filter((row) => !row.lock && row.outcome?.kind === "failed").map((row) => row.id);
   return (
     <section aria-labelledby={id} className={card}>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
         <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
-          <h3 id={id} className="font-flow-mono text-[16px] leading-[normal] font-semibold break-words text-(--set-text)">
+          <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[16px] outline-none leading-[normal] font-semibold break-words text-(--set-text)">
             {account.login}
           </h3>
           <p className={quiet}>
@@ -298,12 +312,12 @@ function Chosen({ account, rows, transfer, onOpen }: { account: Account; rows: S
                 <span className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text)">{row.name}</span>
               )}
               <span className={`shrink-0 text-[12px] ${WORD[mark]}`}>{word}</span>
-              {row.outcome?.kind === "failed" && !row.lock && (
+              {mark === "failed" && (
                 <button type="button" aria-label={`Retry ${row.name}`} className={plainButton} onClick={() => onOpen([row.id])}>
                   Retry
                 </button>
               )}
-              {reason && <p className={`basis-full pl-[30px] break-words ${quiet}`}>{reason}</p>}
+              {reason && <p role={mark === "unsure" ? "alert" : undefined} className={`basis-full pl-[30px] break-words ${quiet}`}>{reason}</p>}
             </li>
           );
         })}
@@ -320,11 +334,14 @@ function Chosen({ account, rows, transfer, onOpen }: { account: Account; rows: S
 
 function Notice({ account, rows, missing, transfer }: { account: Account; rows: StatusRow[]; missing: StatusRow[]; transfer: Transfer | undefined }) {
   const stored = rows.filter((row) => transfer?.run.includes(row.id) && saved(row.outcome)).length;
-  const failed = rows.filter((row) => row.outcome?.kind === "failed").map((row) => row.name);
+  const refused = rows.filter((row) => row.outcome?.kind === "failed");
+  const failed = refused.map((row) => row.name);
+  const retry = refused.filter((row) => !row.lock).map((row) => row.name);
+  const those = retry.length < failed.length ? listed(retry) : failed.length === 1 ? "that machine" : "those machines";
   if (failed.length > 0)
     return (
       <Banner tone="failed" title={`${stored} saved · ${failed.length} failed`}>
-        {listed(failed)} did not save the token. Enter it again to retry only {failed.length === 1 ? "that machine" : "those machines"}.
+        {listed(failed)} did not save the token.{retry.length > 0 && ` Enter it again to retry only ${those}.`}
       </Banner>
     );
   if (stored > 0)
@@ -363,14 +380,19 @@ function Banner({ tone, title, children }: { tone: keyof typeof BANNER; title: s
   );
 }
 
-type FormRow = Target & { has: boolean; picked: boolean; outcome: Outcome | undefined };
+type FormRow = Target & { login: string; has: boolean; picked: boolean; outcome: Outcome | undefined };
 
 const SENDING: Record<Outcome["kind"], string> = { storing: "Storing…", saved: "Token saved", failed: "Save failed", unconfirmed: "Not confirmed" };
 
+function heard(outcome: Outcome | undefined) {
+  if (!outcome) return undefined;
+  return outcome.kind === "failed" || outcome.kind === "unconfirmed" ? "alert" : "status";
+}
+
 function TokenForm({
+  titleRef,
   draft,
   rows,
-  held,
   sending,
   onTouch,
   onLogin,
@@ -381,9 +403,9 @@ function TokenForm({
   onAnswer,
   onDone,
 }: {
+  titleRef: Ref<HTMLHeadingElement>;
   draft: Draft;
   rows: FormRow[];
-  held: Record<string, MachineHeld>;
   sending: boolean;
   onTouch: () => void;
   onLogin: (login: string) => void;
@@ -412,7 +434,7 @@ function TokenForm({
 
   async function send() {
     value.current = token;
-    const run = picked.map((row) => ({ id: row.id, name: row.name, login: heldSpelling(held[row.id]?.logins ?? [], held[row.id]?.default ?? null, name) ?? name }));
+    const run = picked.map((row) => ({ id: row.id, name: row.name, login: row.login }));
     onStart(run.map((target) => target.id));
     for (const target of run) {
       const secret = value.current;
@@ -443,7 +465,7 @@ function TokenForm({
         }}
       >
         <div className="flex flex-col gap-1 p-4">
-          <h3 id={`${id}-title`} className={`text-[16px] leading-[normal] font-semibold break-words text-(--set-text) ${title === draft.login ? "font-flow-mono" : ""}`}>
+          <h3 id={`${id}-title`} ref={titleRef} tabIndex={-1} className={`text-[16px] outline-none leading-[normal] font-semibold break-words text-(--set-text) ${title === draft.login ? "font-flow-mono" : ""}`}>
             {title}
           </h3>
           <p className={quiet}>Enter the token once. Only checked machines will receive it.</p>
@@ -489,7 +511,9 @@ function TokenForm({
               <label className={`flex items-center gap-3 px-4 py-3 ${row.lock ? "" : "cursor-pointer"}`}>
                 {row.lock ? <LockIcon /> : <input type="checkbox" className="size-4 shrink-0 accent-(--set-accent)" disabled={sending} checked={row.picked} onChange={(e) => onPick(row.id, e.target.checked)} />}
                 <span className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text)">{row.name}</span>
-                <span className="shrink-0 text-[12px] text-(--set-muted)">{row.lock ?? (row.outcome ? SENDING[row.outcome.kind] : row.has ? "Already stored" : "Add token")}</span>
+                <span role={row.lock ? undefined : heard(row.outcome)} className="shrink-0 text-[12px] text-(--set-muted)">
+                  {row.lock ?? (row.outcome ? SENDING[row.outcome.kind] : row.has ? "Already stored" : "Add token")}
+                </span>
               </label>
             </li>
           ))}
@@ -510,6 +534,8 @@ function TokenForm({
   );
 }
 
+const DASH = "M5.3 8h5.4";
+
 type MarkKind = "stored" | "locked" | "none" | "failed" | "unsure";
 
 const WORD: Record<MarkKind, string> = {
@@ -521,22 +547,18 @@ const WORD: Record<MarkKind, string> = {
 };
 
 const MARK: Record<MarkKind, { box: string; path?: string }> = {
-  stored: { box: "bg-(--set-ok)/15 text-(--set-ok-text)", path: "M5.5 9.3 8 11.7l4.6-5" },
-  locked: { box: "bg-(--set-raised) text-(--set-muted)", path: "M6 9h6" },
+  stored: { box: "bg-(--set-ok)/15 text-(--set-ok-text)", path: TICK },
+  locked: { box: "bg-(--set-raised) text-(--set-muted)", path: DASH },
   none: { box: "border-[1.5px] border-(--set-muted)" },
-  failed: { box: "bg-(--set-err)/15 text-(--set-err)", path: "m6.4 6.4 5.2 5.2m0-5.2-5.2 5.2" },
-  unsure: { box: "border-[1.5px] border-(--set-warn) text-(--set-warn)", path: "M6 9h6" },
+  failed: { box: "bg-(--set-err)/15 text-(--set-err)", path: CROSS },
+  unsure: { box: "border-[1.5px] border-(--set-warn) text-(--set-warn)", path: DASH },
 };
 
 function Mark({ kind }: { kind: MarkKind }) {
   const { box, path } = MARK[kind];
   return (
     <span aria-hidden="true" data-mark={kind} className={`flex size-[18px] shrink-0 items-center justify-center rounded-full ${box}`}>
-      {path && (
-        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-          <path d={path} />
-        </svg>
-      )}
+      {path && <StatusMark path={path} className="" />}
     </span>
   );
 }
