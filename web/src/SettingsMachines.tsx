@@ -13,7 +13,6 @@ import { machineProviders } from "./machineFacts";
 import { FollowMark, limitBlock, limitColumn, MachineRow, providerColumn } from "./MachineRow";
 import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
-import { compactButton, Modal } from "./Modal";
 import { StackIcon } from "./overrideIcons";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -21,7 +20,6 @@ import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { changeMark, Section, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
-import { TokenEverywhere } from "./TokenEverywhere";
 import { UpdateChecklist, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
 import { useSamples } from "./useSamples";
@@ -39,8 +37,12 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
     <div className="mt-9 flex flex-col gap-8">
       <Release state={state} machines={machines} here={here} />
       <OtherHosts host={state.settings.host} />
-      <Section title="GitHub tokens" sub="Store one GitHub login's token on the machines you choose. A machine's own page still sets a token for that machine alone.">
-        <Tokens state={state} machines={machines} here={here} />
+      <Section title="Credentials" sub="Enter a token once and choose which machines should store it.">
+        <div className="pt-3.5">
+          <Link to="/settings/$category" params={{ category: "credentials" }} className="text-[13px] font-medium text-(--set-accent-text) hover:underline">
+            Manage accounts →
+          </Link>
+        </div>
       </Section>
     </div>
   </MachinesPage>
@@ -221,21 +223,5 @@ function OtherHosts({ host }: { host: PageProps["state"]["settings"]["host"] }) 
         ))}
       </ul>
     </Section>
-  );
-}
-
-function Tokens({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
-  const [open, setOpen] = useState(false);
-  const [sending, setSending] = useState(false);
-  return (
-    <div className="pt-3.5">
-      <Modal open={open} onOpenChange={(next) => setOpen(next || sending)} wide trigger={
-          <button type="button" className={compactButton}>
-            Store a token
-          </button>
-        } title="Token on every machine" description="One GitHub login's token, on the machines you choose.">
-        <TokenEverywhere machines={machines} held={state.held} capabilities={state.capabilities} here={here} onSending={setSending} />
-      </Modal>
-    </div>
   );
 }

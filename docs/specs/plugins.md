@@ -526,7 +526,7 @@ This spec adds one thing that one does not have: checks from outside, which only
   | Operations | Factory, Projects, Schedules, Machines |
   | Intelligence | AI accounts, Skills, Director, Council |
   | Review Gates | Review Gate, Council Review Gate |
-  | Integrations | Plugins, Vims, then each script |
+  | Integrations | Credentials, Plugins, Vims, then each script |
   | Personal | This browser, Labs |
 
   The pages keep their addresses, so a saved link still opens. `/settings/integrations`, which listed only Vims, opens the Plugins page.
@@ -565,7 +565,7 @@ Designed in `~/Documents/foundry-board.pen` and exported to [plugins/](plugins/)
 
 Where this spec and a frame disagree on looks, the frame wins. Where they disagree on behaviour, this spec wins. Names, versions and counts in the frames are samples.
 
-- The drawn menu is not the app's. The groups and entries under [Settings](#settings) are: where a frame puts Director, Council and Vims under Plugins, that table wins. Credentials is not part of it.
+- The drawn menu is not the app's. The groups and entries under [Settings](#settings) are: where a frame puts Director, Council and Vims under Plugins, that table wins.
 - `check-findings` is drawn as a page of its own. The app shows a run in a peek, so its content goes there.
 - Not drawn: a script's page and the Scripts section, which [plugin-architecture.md](plugin-architecture.md) has drawn before their issues are filed, and the confirmations for disconnecting a tracker and for going back to GitHub Issues.
 

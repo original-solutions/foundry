@@ -50,7 +50,7 @@ export const overflowReads = (h: Switch): boolean => h.on && !h.paused;
 
 export const overflowSwitch = (turnOn: boolean): Switch => ({ on: turnOn, paused: false });
 
-const loginKey = (login: string) => login.trim().toLowerCase();
+export const loginKey = (login: string) => login.trim().toLowerCase();
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 

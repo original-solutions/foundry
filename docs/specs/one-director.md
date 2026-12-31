@@ -63,7 +63,7 @@ In this order, because a build from before this change refuses a project whose a
 
 1. Remove `factory.arbiter: true` from foundry's `.dw/config.yml`. No ruling has been posted, so nothing is lost.
 2. Merge cut items 2 to 6, and bring all seven machines to a build that has all of them. The mode's default is `off`, so no ruling is asked between the login change and the waiting rule landing.
-3. Name `foundry-arbiter` as foundry's Director login, and set its token on every machine. Settings → Machines stores a token on every chosen machine from one form (#1848, on `main`). Setting it page by page is how the token was missed on 2026-12-19. The coverage line (M5) shows when that is done.
+3. Name `foundry-arbiter` as foundry's Director login, and set its token on every machine. Settings → Credentials stores a token on every chosen machine from one form (#1848, given its own page by #2824). Setting it page by page is how the token was missed on 2026-12-19. The coverage line (M5) shows when that is done.
 4. Set **Disputed finding** to `Rule`, and not before every machine has items 5 and 6. On a build without them a missing token is still a failed ruling and the run goes stuck.
 
 The card and the peek already show a ruling (#1842, on `main`). M10's change of words follows it.
@@ -95,7 +95,7 @@ The card and the peek already show a ruling (#1842, on `main`). M10's change of 
 ## Risks
 
 - **One token in more places.** The Director's token travels to a worker for a ruling's post, and every fleet machine can already become coordinator and hold it at rest. It is read for a ruling, or for a person's decision on one, only: no answer and no `factory:ready` is posted with it ([director.md](director.md), D10). Moving the settle post to the coordinator, which Scope leaves out, is the fix if this must change.
-- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token machine by machine is the likely cause, and the one form in Settings → Machines (#1848) removes it.
+- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token machine by machine is the likely cause, and the one form in Settings → Credentials (#1848, #2824) removes it.
 
 ## Where the council stands, 2026-12-19
 
