@@ -90,7 +90,10 @@ fn passes(schema: &Validator, value: &Value) {
 
 fn with(mut value: Value, pointer: &str, to: Value) -> Value {
     let (parent, key) = pointer.rsplit_once('/').unwrap();
-    value.pointer_mut(parent).unwrap()[key] = to;
+    match value.pointer_mut(parent).unwrap() {
+        Value::Array(items) => items[key.parse::<usize>().unwrap()] = to,
+        object => object[key] = to,
+    }
     value
 }
 
