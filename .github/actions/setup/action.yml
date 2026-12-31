@@ -5,7 +5,7 @@ description: >-
   action. The test job does not, because it runs the archive test-build built.
 inputs:
   save-cache:
-    description: Whether this job saves the cargo cache. Matrix jobs share one cache; one saves it.
+    description: Whether this job saves the cargo cache. Only a run on main saves. Matrix jobs share one cache; one saves it.
     default: 'true'
 runs:
   using: composite
@@ -23,7 +23,7 @@ runs:
 
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        save-if: ${{ inputs.save-cache }}
+        save-if: ${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/main' }}
 
     - name: npm --prefix web ci
       shell: bash

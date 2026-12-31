@@ -1052,7 +1052,6 @@ mod a_repo_whose_owner_has_capitals {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
-    use foundry_proto::factory::Provider;
     use foundry_proto::ids::TerminalId;
     use foundry_proto::record::AnyRecord;
     use foundry_proto::settings::{Machine, Project};
@@ -1194,24 +1193,14 @@ mod a_repo_whose_owner_has_capitals {
             assert!(store.apply_settings(settings).unwrap());
             let version = store.own_next_version().unwrap();
             let body = Session {
-                provider: Provider::Claude,
                 id: session,
                 workspace,
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Idle,
-                name: None,
-                since: None,
-                folder: None,
                 conversation: Some("conversation-1".into()),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(run.clone()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             };
             let record = AnyRecord::Session(Record {
                 owner: me,

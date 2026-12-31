@@ -6,7 +6,7 @@ import type { DesktopStatus } from "./AlertsBell";
 import { directorDefaults } from "./directorApi";
 import { factoryKey } from "./factory";
 import { factoryFields, factorySpots, factoryTexts } from "./factoryFields";
-import { ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, GROK_SEATS_OPEN } from "./generated/limits";
+import { ANTIGRAVITY_SEATS_OPEN } from "./generated/limits";
 import type { MachineView } from "./fleet";
 import type { AccountSettings, CouncilLens, CouncilSeat, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
@@ -159,17 +159,14 @@ const partAgent: Record<Exclude<CouncilPart, "agent">, SessionProvider> = {
 };
 
 export function seatAgents(): SessionProvider[] {
-  const open: Record<SessionProvider, boolean> = { claude: true, codex: CODEX_OPEN.seats, grok: GROK_SEATS_OPEN, antigravity: ANTIGRAVITY_SEATS_OPEN };
-  return (["claude", "codex", "grok", "antigravity"] as const).filter((agent) => open[agent]);
+  return (["claude", "codex", "grok", "antigravity"] as const).filter((agent) => agent !== "antigravity" || ANTIGRAVITY_SEATS_OPEN);
 }
-
-export const seatsChooseAgent = () => seatAgents().length > 1;
 
 export const seatAgent = (texts: CouncilTexts, id: string): SessionProvider => seatAgents().find((agent) => agent === texts[`${id}_agent`]) ?? "claude";
 
 export const onSeat = (texts: CouncilTexts, field: { id: string; part: CouncilPart }) => field.part === "agent" || partAgent[field.part] === seatAgent(texts, field.id);
 
-const partOpen = (part: CouncilPart) => (part === "agent" ? seatsChooseAgent() : seatAgents().includes(partAgent[part]));
+const partOpen = (part: CouncilPart) => part === "agent" || seatAgents().includes(partAgent[part]);
 
 const seatId = new RegExp(`^(seats_\\d+|${councilLenses.map((l) => l.lens).join("|")})$`);
 

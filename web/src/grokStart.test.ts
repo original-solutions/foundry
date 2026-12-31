@@ -7,17 +7,8 @@ import type { AccountRecord, AgentHeld, Provider } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { json, mockFetch } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ grok: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  ANTIGRAVITY_OPEN: false,
-  get GROK_OPEN() {
-    return opened.grok;
-  },
-}));
 
 afterEach(() => {
-  opened.grok = true;
   vi.unstubAllGlobals();
 });
 
@@ -58,24 +49,13 @@ describe("grokOn", () => {
   it("does not call Grok missing where the machine could not read it", () => {
     expect(grokOn(fleet({ held: { m1: holds([], ["grok"]) } }), "m1", "m1")).toBeUndefined();
   });
-
-  it("knows nothing while Grok is closed", () => {
-    opened.grok = false;
-    for (const id of ["m1", "m2"]) expect(grokOn(fleet(), "m1", id)).toBeUndefined();
-    expect(grokOn(fleet({ protocols: { m2: 1 } }), "m1", "m2")).toBeUndefined();
-  });
 });
 
 describe("agentsOn with Grok", () => {
   it("offers it last, or says why it does not", () => {
-    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex, grok }, offered: ["claude", "codex", "grok"], missing: [] });
-    expect(agentsOn(fleet(), "m1", "m2", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: ["Grok is not installed on studio."] });
-    expect(agentsOn(fleet({ protocol: GROK_SINCE - 1 }), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: [OLDER] });
-  });
-
-  it("answers what it did before Grok while it is closed", () => {
-    opened.grok = false;
-    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: [] });
+    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex, grok }, offered: ["claude", "codex", "grok"], missing: ["Antigravity is not installed on studio."] });
+    expect(agentsOn(fleet(), "m1", "m2", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: ["Antigravity is not installed on studio.", "Grok is not installed on studio."] });
+    expect(agentsOn(fleet({ protocol: GROK_SINCE - 1 }), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: ["Antigravity is not installed on studio.", OLDER] });
   });
 });
 
@@ -133,11 +113,6 @@ describe("accountsSummary with Grok", () => {
     expect(accountsSummary(records, undefined)).toBe("Grok · 2 accounts");
     expect(accountsSummary([...records, account("5", "a", { provider: "claude" })], undefined)).toBe("Claude and Grok · 3 accounts");
     expect(accountsSummary([...records, account("5", "a", { provider: "claude" }), account("6", "b", { provider: "codex" })], undefined)).toBe("Claude, Codex and Grok · 4 accounts");
-  });
-
-  it("counts none while Grok is closed", () => {
-    opened.grok = false;
-    expect(accountsSummary(records, undefined)).toBe("None");
   });
 });
 

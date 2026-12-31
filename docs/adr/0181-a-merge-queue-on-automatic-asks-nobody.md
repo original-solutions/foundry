@@ -35,5 +35,5 @@ The holds stopped finished work. #2559 had passed its gate and scored 5/5, and i
 - `crates/foundryd/src/factory/queue/entry.rs`: `judge`, `may_join`, `Facts`, `Hold`, `Press`
 - `crates/foundryd/src/factory/queue/drive.rs`: `judge`
 - `crates/foundryd/src/factory/runs/feedback.rs`: `waiting`, `feedback_window`
-- `crates/foundryd/src/factory/council.rs`: `changes_condition`
+- `crates/foundryd/src/factory/council/merge_rule.rs`: `changes_condition`
 - `web/src/flow/QueueActions.tsx`: `personLine`, `besidePress`

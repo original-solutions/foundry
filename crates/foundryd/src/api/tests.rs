@@ -3543,24 +3543,12 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
         version,
         deleted: false,
         body: Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
             model: MODEL.into(),
-            ran_model: None,
             state,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         },
     })
 }

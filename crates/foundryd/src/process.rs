@@ -20,6 +20,8 @@ pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
+const OUTPUT_AT_MOST: usize = 128 << 20;
+
 #[derive(Debug)]
 pub enum Ran {
     Exit {
@@ -236,8 +238,8 @@ pub async fn output_within(
     let waited = tokio::time::timeout(limit, async {
         let (status, out, err) = tokio::join!(
             child.wait(),
-            read_all(stdout.as_mut()),
-            read_all(stderr.as_mut())
+            read_all(stdout.as_mut(), OUTPUT_AT_MOST),
+            read_all(stderr.as_mut(), OUTPUT_AT_MOST)
         );
         Ok(Output {
             status: status?,
@@ -316,10 +318,18 @@ pub(crate) async fn exit_code_within(
 
 async fn read_all<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<&mut R>,
+    at_most: usize,
 ) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if let Some(pipe) = pipe {
-        tokio::io::AsyncReadExt::read_to_end(pipe, &mut bytes).await?;
+        let mut kept = tokio::io::AsyncReadExt::take(&mut *pipe, at_most as u64);
+        tokio::io::AsyncReadExt::read_to_end(&mut kept, &mut bytes).await?;
+        let dropped = tokio::io::copy(pipe, &mut tokio::io::sink()).await?;
+        if dropped > 0 {
+            return Err(std::io::Error::other(format!(
+                "the output is over {at_most} bytes"
+            )));
+        }
     }
     Ok(bytes)
 }
@@ -987,5 +997,63 @@ mod tests {
             matches!(&ran, Ran::NotStarted(error) if error.kind() == std::io::ErrorKind::NotFound),
             "{ran:?}"
         );
+    }
+
+    mod a_pipe_kept_up_to_its_cap {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_pipe_that_holds_more_than_its_cap_is_an_error() {
+            let mut pipe: &[u8] = b"abcde";
+            let read = read_all(Some(&mut pipe), 4).await;
+            assert!(read.is_err(), "{read:?}");
+        }
+
+        #[tokio::test]
+        async fn a_pipe_that_holds_exactly_its_cap_is_kept_whole() {
+            let mut pipe: &[u8] = b"abcd";
+            assert_eq!(read_all(Some(&mut pipe), 4).await.unwrap(), b"abcd");
+        }
+
+        #[tokio::test]
+        async fn a_pipe_well_over_its_cap_is_read_to_its_end() {
+            let held = vec![b'x'; 200_000];
+            let mut pipe = held.as_slice();
+            let read = read_all(Some(&mut pipe), 1000).await;
+            assert!(read.is_err());
+            assert_eq!(pipe.len(), 0, "the pipe was left unread");
+        }
+
+        async fn printed(bytes: usize, to: &str) -> std::io::Result<Output> {
+            let mut command = tokio::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("head -c {bytes} /dev/zero {to}"));
+            output_within(&mut command, Duration::from_secs(60))
+                .await
+                .expect("the command was not left to end")
+        }
+
+        #[tokio::test]
+        async fn a_command_that_prints_over_the_cap_on_stdout_is_an_error() {
+            let whole = printed(OUTPUT_AT_MOST, "").await.unwrap();
+            assert_eq!(whole.stdout.len(), OUTPUT_AT_MOST);
+            drop(whole);
+            assert!(printed(OUTPUT_AT_MOST + 1, "").await.is_err());
+        }
+
+        #[tokio::test]
+        async fn a_command_that_prints_over_the_cap_on_stderr_is_an_error() {
+            let whole = printed(OUTPUT_AT_MOST, ">&2").await.unwrap();
+            assert_eq!(whole.stderr.len(), OUTPUT_AT_MOST);
+            drop(whole);
+            assert!(printed(OUTPUT_AT_MOST + 1, ">&2").await.is_err());
+        }
+
+        #[test]
+        fn the_cap_is_above_the_most_one_file_read_asks_for() {
+            assert_eq!(OUTPUT_AT_MOST, 128 << 20);
+            assert!(OUTPUT_AT_MOST as u64 > crate::factory::file_read::TEXTS_CAP);
+        }
     }
 }

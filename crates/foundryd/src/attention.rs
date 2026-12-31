@@ -2382,24 +2382,12 @@ mod tests {
             let terminal = TerminalId::random();
             self.terminal(owner, terminal, workspace, None, false);
             let body = Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal,
                 model: "opus".into(),
-                ran_model: None,
                 state,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -7057,24 +7045,12 @@ mod tests {
         let workspace = world.workspace(me, Some(setup));
         world.terminal(me, setup, workspace, Some(Some(1)), false);
         let session = Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace,
             terminal: TerminalId::random(),
             model: "opus".into(),
-            ran_model: None,
             state: SessionState::Working,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -7557,24 +7533,12 @@ mod tests {
             version: 1,
             deleted: false,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: session,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "opus".into(),
-                ran_model: None,
                 state: SessionState::Stuck,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         {
@@ -7605,24 +7569,12 @@ mod tests {
         store.apply_settings(held).unwrap();
         // A stuck session of this machine that it marks as factory.
         let session = Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
             model: "opus".into(),
-            ran_model: None,
             state: SessionState::Stuck,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -10820,24 +10772,13 @@ mod tests {
                 version: 1,
                 deleted: false,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId::random(),
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),
                     model: "opus".into(),
-                    ran_model: None,
                     state: SessionState::Working,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
                     origin: Some(Origin::Scheduled { schedule, slot }),
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             })
         }

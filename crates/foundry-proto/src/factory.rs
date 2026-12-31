@@ -1327,25 +1327,6 @@ impl AgentCan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct CodexOpen {
-    pub sessions: bool,
-    pub seats: bool,
-    pub builds: bool,
-}
-
-pub const CODEX_OPEN: CodexOpen = CodexOpen {
-    sessions: true,
-    seats: true,
-    builds: true,
-};
-
-pub const ANTIGRAVITY_OPEN: bool = true;
-
-pub const GROK_OPEN: bool = true;
-
-pub const GROK_SEATS_OPEN: bool = true;
-
 pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -7902,16 +7883,6 @@ pub(crate) mod tests {
                 assert_eq!(read, older);
             }
         }
-
-        #[test]
-        fn a_person_can_use_grok() {
-            const { assert!(GROK_OPEN) };
-        }
-
-        #[test]
-        fn a_council_seat_can_run_on_grok() {
-            const { assert!(GROK_SEATS_OPEN) };
-        }
     }
 
     mod antigravity {
@@ -7995,11 +7966,6 @@ pub(crate) mod tests {
                 ..held()
             };
             assert_round_trip(&machine);
-        }
-
-        #[test]
-        fn a_person_can_use_antigravity() {
-            const { assert!(ANTIGRAVITY_OPEN) };
         }
     }
 
@@ -8164,14 +8130,6 @@ pub(crate) mod tests {
             assert_eq!(
                 json["codex"],
                 serde_json::json!({ "model": "gpt-5.5-codex", "effort": "high" })
-            );
-        }
-
-        #[test]
-        fn codex_is_open_for_sessions_seats_and_builds() {
-            assert_eq!(
-                serde_json::to_value(CODEX_OPEN).unwrap(),
-                serde_json::json!({ "sessions": true, "seats": true, "builds": true })
             );
         }
     }

@@ -34,7 +34,8 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 
 ## Code
 
-- `crates/foundryd/src/factory/council.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `INSTRUCTOR_WROTE`, `READY_NOT_SHOWN`, `MERGE_LOST`, `merged_marker`
+- `crates/foundryd/src/factory/council/merge_rule.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `INSTRUCTOR_WROTE`, `READY_NOT_SHOWN`, `MERGE_LOST`
+- `crates/foundryd/src/factory/council/comments.rs`: `merged_marker`
 - `crates/foundryd/src/factory/config.rs`: `Autonomy`, `MergeConfig`, `MergeNote`, `read_merge`, `protected_prefix`
 - `crates/foundryd/src/factory/github/write.rs`: `SquashMerge`, `squash_merge`, `squash_message`
 - `crates/foundryd/src/factory/github/read.rs`: `PullHead`, `pull_head`, `InstructorWords`, `instructor_wrote`, `first_ready`

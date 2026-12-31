@@ -1145,7 +1145,7 @@ mod tests {
     };
     use foundry_proto::factory::{
         DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, FactorySettings,
-        ProjectFactory, Provider, RunEvent, RunId,
+        ProjectFactory, RunEvent, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -1405,21 +1405,11 @@ mod tests {
                 id: SessionId(Uuid::from_u128(n)),
                 workspace: WorkspaceId(Uuid::from_u128(501)),
                 terminal: TerminalId(Uuid::from_u128(502)),
-                provider: Provider::Claude,
                 model: "fable".into(),
-                ran_model: None,
                 state,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
                 transcript: Some(path.into()),
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
                 director_thread: true,
-                cut_off: false,
+                ..Session::fixture()
             };
             let kept = ThreadSession {
                 kind: ThreadKind::Conversation,

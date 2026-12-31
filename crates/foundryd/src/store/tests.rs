@@ -56,24 +56,12 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
         version,
         deleted: false,
         body: Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId(uuid::Uuid::from_u128(4)),
             workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
             terminal: TerminalId(uuid::Uuid::from_u128(3)),
             model: "claude-opus-5-5".into(),
-            ran_model: None,
             state: SessionState::Working,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         },
     })
 }
@@ -1205,24 +1193,12 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                 version,
                 deleted: del,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId(uuid::Uuid::from_u128(id)),
                     workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                     terminal: TerminalId(uuid::Uuid::from_u128(3)),
                     model: "opus".into(),
-                    ran_model: None,
                     state,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             })
         };
@@ -5340,24 +5316,12 @@ mod perf_indexes {
                     version,
                     deleted,
                     body: Session {
-                        provider: foundry_proto::factory::Provider::Claude,
                         id: SessionId(uuid::Uuid::from_u128(u128::from(version))),
                         workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                         terminal: TerminalId(uuid::Uuid::from_u128(3)),
                         model: "opus".into(),
-                        ran_model: None,
                         state,
-                        name: None,
-                        since: None,
-                        folder: None,
-                        conversation: None,
-                        transcript: None,
-                        resumed_from: None,
-                        account: None,
-                        run: None,
-                        origin: None,
-                        director_thread: false,
-                        cut_off: false,
+                        ..Session::fixture()
                     },
                 };
                 want += u32::from(record.is_live());
@@ -5918,5 +5882,105 @@ mod thread_revision {
         assert!(store.apply_settings(settings).unwrap());
 
         assert_eq!(revisions(&store).0, before);
+    }
+}
+
+mod raise_own_versions {
+    use super::*;
+
+    fn next_versions(store: &mut Store) -> (u64, u64) {
+        (
+            store.own_next_version().unwrap(),
+            store.own_next_factory_version().unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_next_versions_follow_the_numbers_raised_to_across_a_reopen() {
+        let (dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(next_versions(&mut store), (501, 701));
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(next_versions(&mut store), (502, 702));
+    }
+
+    #[test]
+    fn a_raise_moves_the_very_next_versions_of_the_open_store() {
+        let (_dir, mut store) = open();
+        assert_eq!(next_versions(&mut store), (1, 1));
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        assert_eq!(next_versions(&mut store), (501, 701));
+    }
+
+    #[test]
+    fn a_number_at_or_below_a_counter_leaves_it() {
+        let (_dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        for (records, factory) in [(500, 700), (499, 699), (0, 0)] {
+            assert!(!store.raise_own_versions(records, factory).unwrap());
+        }
+        assert_eq!(next_versions(&mut store), (501, 701));
+    }
+
+    #[test]
+    fn one_counter_rises_when_only_its_number_is_higher() {
+        let (_dir, mut store) = open();
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        assert!(store.raise_own_versions(600, 10).unwrap());
+        assert_eq!(next_versions(&mut store), (601, 701));
+        assert!(store.raise_own_versions(10, 800).unwrap());
+        assert_eq!(next_versions(&mut store), (602, 801));
+    }
+
+    #[test]
+    fn a_raise_that_moves_neither_counter_writes_nothing() {
+        let (_dir, mut store) = open();
+        let unwritten = store.revision().unwrap();
+        assert!(!store.raise_own_versions(0, 0).unwrap());
+        assert_eq!(store.revision().unwrap(), unwritten);
+
+        assert!(store.raise_own_versions(500, 700).unwrap());
+        let raised = store.revision().unwrap();
+        assert_ne!(raised, unwritten);
+        assert!(!store.raise_own_versions(500, 700).unwrap());
+        assert!(!store.raise_own_versions(3, 4).unwrap());
+        assert_eq!(store.revision().unwrap(), raised);
+    }
+    #[test]
+    fn the_records_a_raise_leaves_below_are_this_machines_own_and_only_where_a_counter_rises() {
+        let (_dir, mut store) = open();
+        let (me, other) = (MachineId::random(), MachineId::random());
+        for owner in [me, other] {
+            for version in 1..=2 {
+                let mut record = workspace(owner, version);
+                if let AnyRecord::Workspace(record) = &mut record {
+                    record.body.id = WorkspaceId::random();
+                }
+                assert_eq!(store.apply(&record, owner).unwrap(), Applied::Stored);
+            }
+        }
+        let event = FactoryBody::RunEvent(RunEvent {
+            run: RunId::new("original-solutions/foundry", 2667, 1).unwrap(),
+            generation: 1,
+            ts: "2026-12-31T10:40:00.000Z".into(),
+            ms: 1_798_713_600_000,
+            event: "gate_failed".into(),
+            data: serde_json::json!({}),
+            cause: None,
+        });
+        store.write_own_factory(me, event).unwrap();
+        store.raise_own_versions(2, 3).unwrap();
+
+        assert_eq!(store.own_left_below(me, 3, 4).unwrap(), (2, 1));
+        assert_eq!(store.own_left_below(me, 3, 3).unwrap(), (2, 0));
+        assert_eq!(store.own_left_below(me, 2, 4).unwrap(), (0, 1));
+        assert_eq!(store.own_left_below(me, 2, 3).unwrap(), (0, 0));
+        assert_eq!(
+            store.own_left_below(MachineId::random(), 500, 700).unwrap(),
+            (0, 0)
+        );
     }
 }

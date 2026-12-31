@@ -718,21 +718,10 @@ mod digest {
                             id,
                             workspace: WorkspaceId::random(),
                             terminal,
-                            provider: foundry_proto::factory::Provider::Claude,
                             model: "sonnet".into(),
-                            ran_model: None,
                             state: SessionState::WaitingForYou,
-                            name: None,
-                            since: None,
-                            folder: None,
-                            conversation: None,
-                            transcript: None,
-                            resumed_from: None,
-                            account: None,
-                            run: None,
                             origin,
-                            director_thread: false,
-                            cut_off: false,
+                            ..Session::fixture()
                         },
                     })
                 })

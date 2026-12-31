@@ -12,6 +12,7 @@ function loadedFrom(script: string) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   document.head.innerHTML = "";
   vi.unstubAllGlobals();
 });
@@ -23,7 +24,7 @@ describe("reloadIfStale", () => {
     vi.stubGlobal("fetch", read);
     const reload = vi.fn();
 
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(true);
 
     expect(read).toHaveBeenCalledWith("/", { cache: "no-store" });
     expect(reload).toHaveBeenCalledOnce();
@@ -34,7 +35,7 @@ describe("reloadIfStale", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(page("/assets/index-same.js"), { status: 200 })));
     const reload = vi.fn();
 
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
 
     expect(reload).not.toHaveBeenCalled();
   });
@@ -43,17 +44,45 @@ describe("reloadIfStale", () => {
     const reload = vi.fn();
     loadedFrom("/assets/index-old.js");
     vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "down" })));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("<html></html>", { status: 200 })));
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
 
     document.head.innerHTML = "";
     const read = vi.fn();
     vi.stubGlobal("fetch", read);
-    await reloadIfStale(reload);
+    expect(await reloadIfStale(reload)).toBe(false);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it("waits as long as the answer takes when it is given no signal", async () => {
+    vi.useFakeTimers();
+    loadedFrom("/assets/index-old.js");
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(new Response(page("/assets/index-new.js"), { status: 200 })), 60_000))));
+    const reload = vi.fn();
+    const stale = reloadIfStale(reload);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await stale).toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("ends its request and stays when its signal aborts", async () => {
+    loadedFrom("/assets/index-old.js");
+    const read = vi.fn((_: string, { signal }: RequestInit) => new Promise<Response>((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason))));
+    vi.stubGlobal("fetch", read);
+    const reload = vi.fn();
+    const stop = new AbortController();
+    const stale = reloadIfStale(reload, stop.signal);
+    expect(read).toHaveBeenCalledWith("/", { cache: "no-store", signal: stop.signal });
+
+    stop.abort();
+
+    expect(await stale).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
