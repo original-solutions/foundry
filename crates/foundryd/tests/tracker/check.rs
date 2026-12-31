@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -624,6 +625,19 @@ mod review_findings {
     }
 }
 
+#[test]
+fn what_a_lost_claim_kept_from_being_tried_is_said() {
+    let board = Board::broken(Fault::ReassignEndsClaim).unwrap();
+
+    let report = whole(&board);
+
+    let lines = report.lines();
+    let skipped = lines
+        .iter()
+        .filter(|line| line.starts_with("Not checked: what a person may do on a claimed ticket"));
+    assert_eq!(skipped.count(), 1, "{lines:#?}");
+}
+
 mod time_limits {
     use super::*;
 
@@ -810,6 +824,82 @@ mod time_limits {
         });
 
         nothing_is_left(&board, "an outage in the first half of the end");
+    }
+
+    fn interrupted_with(leave: Duration, trouble: impl Fn(&Board)) -> (Board, Report) {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let pace = Pace {
+            leave,
+            ..pace(Duration::from_secs(5))
+        };
+        let (report, _) = run_at(pace, &board, &plan(&board), &stop, |act, board| {
+            if at_the_claim(act) {
+                trouble(board);
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+        (board, report)
+    }
+
+    #[test]
+    fn a_release_that_fails_for_a_moment_is_sent_again_with_its_key() {
+        let earlier = Cell::new(0);
+
+        let (board, report) = interrupted_with(Duration::from_secs(4), |board| {
+            earlier.set(board.release_keys().len());
+            board.fail_next_releases(2);
+        });
+
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "two releases that failed");
+        let keys = board.release_keys().split_off(earlier.get());
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(|key| *key == keys[0]), "{keys:?}");
+    }
+
+    #[test]
+    fn a_release_whose_answer_is_lost_is_seen_to_be_done() {
+        let (board, report) =
+            interrupted_with(Duration::from_secs(4), Board::lose_the_next_release);
+
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "a release whose answer was lost");
+    }
+
+    #[test]
+    fn the_connections_go_when_the_tickets_cannot_be_read() {
+        let (board, report) = interrupted_with(Duration::from_secs(2), Board::fail_ticket_reads);
+
+        assert!(board.connections().is_empty(), "{:?}", report.left());
+        let left = report.left();
+        assert_eq!(left.len(), 2, "{left:?}");
+        for key in [FIRST, SECOND] {
+            let says = format!("{key} may still be claimed");
+            assert!(left.iter().any(|line| line.contains(&says)), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn a_wait_of_any_length_does_not_end_the_report() {
+        let (_, report) = interrupted_with(Duration::from_secs(2), |board| {
+            board.limit_next(usize::MAX, u64::MAX);
+        });
+
+        assert_eq!(report.stopped(), Some("it was interrupted"));
+        assert_eq!(report.left().len(), 4, "{:?}", report.left());
+    }
+
+    #[test]
+    fn a_slow_tracker_has_time_to_release_at_the_end() {
+        let (board, report) = interrupted_with(Duration::from_secs(6), |board| {
+            board.answer_after(Duration::from_millis(1050));
+        });
+
+        let left = report.left().join("\n");
+        assert!(!left.contains("may still be claimed"), "{left}");
+        assert_eq!(board.ticket(FIRST).unwrap().claim, None);
     }
 
     #[test]

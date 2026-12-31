@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -286,6 +287,11 @@ struct Inner {
     limit: Option<(usize, u64)>,
     press_refusal: Option<StatusCode>,
     press_outage: usize,
+    release_outage: usize,
+    loses_a_release: bool,
+    release_keys: Vec<String>,
+    hides_tickets: bool,
+    slowness: Duration,
     only_the_assigned_press: bool,
     keeps_released_claim: bool,
     disconnect_fails: bool,
@@ -477,6 +483,26 @@ impl Board {
         self.lock().press_outage = calls;
     }
 
+    pub fn fail_next_releases(&self, calls: usize) {
+        self.lock().release_outage = calls;
+    }
+
+    pub fn lose_the_next_release(&self) {
+        self.lock().loses_a_release = true;
+    }
+
+    pub fn release_keys(&self) -> Vec<String> {
+        self.lock().release_keys.clone()
+    }
+
+    pub fn fail_ticket_reads(&self) {
+        self.lock().hides_tickets = true;
+    }
+
+    pub fn answer_after(&self, slowness: Duration) {
+        self.lock().slowness = slowness;
+    }
+
     pub fn keep_a_released_claim(&self) {
         self.lock().keeps_released_claim = true;
     }
@@ -545,6 +571,11 @@ impl Inner {
             limit: None,
             press_refusal: None,
             press_outage: 0,
+            release_outage: 0,
+            loses_a_release: false,
+            release_keys: Vec::new(),
+            hides_tickets: false,
+            slowness: Duration::ZERO,
             only_the_assigned_press: false,
             keeps_released_claim: false,
             disconnect_fails: false,
@@ -679,6 +710,16 @@ impl Inner {
         if call.version.as_deref() != Some(CONTRACT.to_string().as_str()) {
             return Answer::status(StatusCode::BAD_REQUEST);
         }
+        let kind = call.parts.get(2).map(String::as_str);
+        let releases = kind == Some("release");
+        if releases {
+            self.release_keys.extend(call.key.clone());
+        }
+        let reads_a_ticket = call.method == Method::GET && call.parts.len() == 2;
+        if (releases && self.release_outage > 0) || (reads_a_ticket && self.hides_tickets) {
+            self.release_outage -= usize::from(releases);
+            return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
+        }
         if call.method == Method::GET {
             return self.read(call, connection).unwrap_or_else(Answer::status);
         }
@@ -697,8 +738,8 @@ impl Inner {
         }
         let answer = self.write(call, connection).unwrap_or_else(Answer::status);
         self.answers.insert(kept, answer.clone());
-        let kind = call.parts.get(2).map(String::as_str);
-        if self.loses_answers && matches!(kind, Some("claim" | "comments")) {
+        let lost = releases && std::mem::take(&mut self.loses_a_release);
+        if lost || self.loses_answers && matches!(kind, Some("claim" | "comments")) {
             return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
         }
         answer
@@ -1069,9 +1110,15 @@ async fn answer(
     bytes: Bytes,
 ) -> Response {
     let call = Call::new(method, &uri, &headers, bytes);
-    let hangs = lock(&inner).hangs;
+    let (hangs, slowness) = {
+        let inner = lock(&inner);
+        (inner.hangs, inner.slowness)
+    };
     if hangs {
         std::future::pending::<()>().await;
+    }
+    if !slowness.is_zero() {
+        tokio::time::sleep(slowness).await;
     }
     let answer = lock(&inner).call(&call);
     let mut response = (
