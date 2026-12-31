@@ -160,6 +160,32 @@ fn none_failed(cleanups: &u32) -> bool {
 }
 
 #[cfg(any(test, feature = "fixtures"))]
+impl Session {
+    pub fn fixture() -> Self {
+        Self {
+            id: SessionId(uuid::Uuid::nil()),
+            workspace: WorkspaceId(uuid::Uuid::nil()),
+            terminal: TerminalId(uuid::Uuid::nil()),
+            model: String::new(),
+            ran_model: None,
+            state: SessionState::Starting,
+            name: None,
+            since: None,
+            folder: None,
+            conversation: None,
+            transcript: None,
+            resumed_from: None,
+            account: None,
+            run: None,
+            origin: None,
+            provider: Provider::Claude,
+            director_thread: false,
+            cut_off: false,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fixtures"))]
 impl MachineSample {
     pub fn fixture() -> Self {
         Self {
@@ -341,24 +367,14 @@ pub(crate) mod tests {
             version: 12,
             deleted: true,
             body: Session {
-                provider: Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::WaitingForYou,
                 name: Some("tidy the cart".into()),
                 since: Some(1_764_547_200_000),
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         }
     }
@@ -956,24 +972,12 @@ pub(crate) mod tests {
                     version: 5,
                     deleted: false,
                     body: Session {
-                        provider: Provider::Claude,
                         id: SessionId(id(a)),
                         workspace: WorkspaceId(id(b)),
                         terminal: TerminalId(id(c)),
                         model: "m".into(),
-                        ran_model: None,
                         state: SessionState::WaitingForYou,
-                        name: None,
-                        since: None,
-                        folder: None,
-                        conversation: None,
-                        transcript: None,
-                        resumed_from: None,
-                        account: None,
-                        run: None,
-                        origin: None,
-                        director_thread: false,
-                        cut_off: false,
+                        ..Session::fixture()
                     },
                 }),
             ),
@@ -1181,24 +1185,12 @@ pub(crate) mod tests {
                 version: 1,
                 deleted,
                 body: Session {
-                    provider: Provider::Claude,
                     id: SessionId::random(),
                     workspace,
                     terminal: TerminalId::random(),
                     model: "sonnet".into(),
-                    ran_model: None,
                     state,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             }
         }

@@ -3613,24 +3613,12 @@ mod field_lessons {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id,
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),
                     model: MODEL.into(),
-                    ran_model: None,
                     state: SessionState::Finished,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -4214,24 +4202,17 @@ mod unsettle {
 
     pub(super) fn ended(f: &Fixture) -> Session {
         Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
             model: "old-model".into(),
-            ran_model: None,
             state: SessionState::Finished,
             name: Some("kept".into()),
             since: Some(now_ms()),
             folder: Some(f.worktree.path().to_string_lossy().into_owned()),
             conversation: Some("conv-a".into()),
             transcript: Some(transcript(f)),
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         }
     }
 
@@ -6812,24 +6793,18 @@ mod resume_on_its_account {
         let transcript = f.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let body = Session {
-            provider: Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
             model: "old-model".into(),
-            ran_model: None,
             state: SessionState::Finished,
             name: Some("kept".into()),
             since: Some(now_ms()),
             folder: Some(f.worktree.path().to_string_lossy().into_owned()),
             conversation: Some("conv-a".into()),
             transcript: Some(transcript.to_string_lossy().into_owned()),
-            resumed_from: None,
             account,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();
@@ -12611,20 +12586,14 @@ mod scheduled {
                     workspace: WorkspaceId::random(),
                     terminal: foundry_proto::ids::TerminalId::random(),
                     model: "old-model".into(),
-                    ran_model: None,
                     state: SessionState::Finished,
                     name: Some("kept".into()),
                     since: Some(crate::wall::system_ms()),
                     folder: Some(f.worktree.path().to_string_lossy().into_owned()),
                     conversation: Some("conv-a".into()),
                     transcript: Some(transcript.to_string_lossy().into_owned()),
-                    resumed_from: None,
-                    account: None,
-                    provider: foundry_proto::factory::Provider::Claude,
-                    run: None,
                     origin: Some(origin()),
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -15758,24 +15727,15 @@ mod limit {
                         id: run.id,
                         workspace,
                         terminal,
-                        provider: foundry_proto::factory::Provider::Claude,
                         model: MODEL.into(),
-                        ran_model: None,
                         state: SessionState::Finished,
-                        name: None,
                         since: Some(T0),
-                        folder: None,
                         conversation: Some("conv-a".into()),
-                        transcript: None,
-                        resumed_from: None,
-                        account: None,
-                        run: None,
                         origin: Some(Origin::Scheduled {
                             schedule: run.schedule,
                             slot: run.slot,
                         }),
-                        director_thread: false,
-                        cut_off: false,
+                        ..Session::fixture()
                     },
                 })
             });

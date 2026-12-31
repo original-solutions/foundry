@@ -3105,24 +3105,12 @@ pub(crate) mod testing {
             version: 1,
             deleted: false,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace,
                 terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
                 model: "opus".into(),
-                ran_model: None,
                 state,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         }
     }

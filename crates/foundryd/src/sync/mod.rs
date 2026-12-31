@@ -725,24 +725,13 @@ mod tests {
             version: 3,
             deleted: false,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId(uuid::Uuid::from_u128(1)),
                 workspace: WorkspaceId(uuid::Uuid::from_u128(2)),
                 terminal: TerminalId(uuid::Uuid::from_u128(3)),
                 model: "opus".into(),
-                ran_model: None,
                 state: SessionState::Working,
-                name: None,
                 since: Some(1_764_547_200_000),
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         })
     }

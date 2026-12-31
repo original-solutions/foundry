@@ -639,24 +639,12 @@ mod tests {
             version,
             deleted,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         store.apply(&record, owner).unwrap();

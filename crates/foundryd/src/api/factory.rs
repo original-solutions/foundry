@@ -11293,24 +11293,15 @@ mod view_tests {
 
         fn a_session(since: Option<u64>, conversation: Option<&str>) -> Session {
             Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: session_id(),
                 workspace: workspace_id(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Idle,
-                name: None,
                 since,
-                folder: None,
                 conversation: conversation.map(str::to_owned),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(run_id()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             }
         }
 
@@ -17375,21 +17366,9 @@ mod the_owner_of_a_deleted_session {
                 id,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
-                provider: foundry_proto::factory::Provider::Claude,
                 model: "opus".into(),
-                ran_model: None,
                 state: SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         api.store.lock().unwrap().apply(&deleted, owner).unwrap();
@@ -17536,24 +17515,12 @@ mod refusal_log {
             version,
             deleted: false,
             body: foundry_proto::record::Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: foundry_proto::state::SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..foundry_proto::record::Session::fixture()
             },
         });
         store.apply(&record, me).unwrap();

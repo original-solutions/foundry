@@ -1859,21 +1859,11 @@ mod tests {
                         id: SessionId(Uuid::from_u128(0x51)),
                         workspace: WorkspaceId(Uuid::from_u128(0x52)),
                         terminal: TerminalId(Uuid::from_u128(0x53)),
-                        provider: Provider::Claude,
                         model: "fable".into(),
-                        ran_model: None,
                         state,
-                        name: None,
-                        since: None,
-                        folder: None,
-                        conversation: None,
                         transcript: Some(format!("/h/.claude/projects/{folder}/b.jsonl")),
-                        resumed_from: None,
-                        account: None,
-                        run: None,
-                        origin: None,
                         director_thread: true,
-                        cut_off: false,
+                        ..Session::fixture()
                     },
                 });
                 let mut store = served.store.lock().unwrap();

@@ -2684,20 +2684,10 @@ mod tests {
                             workspace: WorkspaceId::random(),
                             terminal: TerminalId::random(),
                             model: "m".into(),
-                            ran_model: None,
                             state: SessionState::Finished,
-                            name: None,
-                            since: None,
-                            folder: None,
                             conversation: Some("conv-a".into()),
-                            transcript: None,
-                            resumed_from: None,
-                            account: None,
-                            run: None,
-                            origin: None,
                             provider,
-                            director_thread: false,
-                            cut_off: false,
+                            ..Session::fixture()
                         },
                     });
                     calling.store.lock().unwrap().apply(&record, owner).unwrap();

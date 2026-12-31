@@ -56,24 +56,12 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
         version,
         deleted: false,
         body: Session {
-            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId(uuid::Uuid::from_u128(4)),
             workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
             terminal: TerminalId(uuid::Uuid::from_u128(3)),
             model: "claude-opus-5-5".into(),
-            ran_model: None,
             state: SessionState::Working,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         },
     })
 }
@@ -1205,24 +1193,12 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                 version,
                 deleted: del,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId(uuid::Uuid::from_u128(id)),
                     workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                     terminal: TerminalId(uuid::Uuid::from_u128(3)),
                     model: "opus".into(),
-                    ran_model: None,
                     state,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             })
         };
@@ -5340,24 +5316,12 @@ mod perf_indexes {
                     version,
                     deleted,
                     body: Session {
-                        provider: foundry_proto::factory::Provider::Claude,
                         id: SessionId(uuid::Uuid::from_u128(u128::from(version))),
                         workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                         terminal: TerminalId(uuid::Uuid::from_u128(3)),
                         model: "opus".into(),
-                        ran_model: None,
                         state,
-                        name: None,
-                        since: None,
-                        folder: None,
-                        conversation: None,
-                        transcript: None,
-                        resumed_from: None,
-                        account: None,
-                        run: None,
-                        origin: None,
-                        director_thread: false,
-                        cut_off: false,
+                        ..Session::fixture()
                     },
                 };
                 want += u32::from(record.is_live());
