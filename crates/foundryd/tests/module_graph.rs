@@ -4252,6 +4252,20 @@ mod rules_still_copied_after_185 {
             "ask SignInsHeld: a cancel and the keeping of a login are decided under one lock"
         );
     }
+
+    #[test]
+    fn a_session_job_starts_and_ends_its_session_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["sessions", ".", "end_factory", "("])),
+            pinned(&[("api/factory/worker.rs", 5), ("api/session_job.rs", 1)]),
+            "ask session_job::start_unless_stopped or end_or_warn; worker.rs answers a route that ends one"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["enum", "Failed"])),
+            pinned(&[("api/session_job.rs", 1)]),
+            "use session_job::Failed, which says why a job's files or session failed"
+        );
+    }
 }
 
 mod cause_words {
