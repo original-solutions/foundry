@@ -306,6 +306,7 @@ impl ProjectEdit {
                 on: sent.on.is_none(),
                 priority: sent.priority.is_none(),
             },
+            council_gate: false,
         }
     }
 

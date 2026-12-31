@@ -720,6 +720,7 @@ mod while_the_queue_is_on {
             model: true,
             effort: true,
             follows: Follows::ALL,
+            council_gate: false,
         };
         let keeps = |named: Value| parsed(named).keeps();
         assert_eq!(keeps(json!({})), all);

@@ -2513,6 +2513,7 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         model: String::new(),
         effort: String::new(),
         follows: Follows::default(),
+        council_gate: None,
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2534,6 +2535,7 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         model: String::new(),
         effort: String::new(),
         follows: Follows::default(),
+        council_gate: None,
     };
     let changed = [
         ProjectFactory {

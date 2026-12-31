@@ -104,6 +104,7 @@ fn read_seat(
         effort,
         codex,
         agent,
+        account: None,
     })
 }
 
@@ -336,6 +337,7 @@ async fn save(
         .coordinator
         .edit(Edit::SetCouncil {
             settings: settings.clone(),
+            keeps: foundry_proto::settings::KeptCouncil::default(),
         })
         .await
     {
@@ -507,6 +509,7 @@ mod tests {
                             codex: None,
                             model: Some("opus".into()),
                             effort: Some("xhigh".into()),
+                            account: None,
                         }
                     )
                     .with(
@@ -516,6 +519,7 @@ mod tests {
                             codex: None,
                             model: None,
                             effort: Some("low".into()),
+                            account: None,
                         }
                     )
                     .with(
@@ -537,6 +541,7 @@ mod tests {
                     codex: None,
                     model: Some("opus".into()),
                     effort: None,
+                    account: None,
                 },
             ));
             let (status, answer) = served.post(&whole()).await;
@@ -582,6 +587,7 @@ mod tests {
                 }),
                 model: Some("opus".into()),
                 effort: None,
+                account: None,
             }
         }
 
@@ -614,6 +620,7 @@ mod tests {
                     codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
+                    account: None,
                 }
             );
         }
@@ -743,6 +750,7 @@ mod tests {
                     codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
+                    account: None,
                 },
             ));
             let mut body = whole();
@@ -763,6 +771,7 @@ mod tests {
                         codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
+                        account: None,
                     }
                 )
             );
@@ -818,6 +827,7 @@ mod tests {
                     codex: None,
                     model: None,
                     effort: Some("ultra".into()),
+                    account: None,
                 },
             ));
             let mut body = whole();

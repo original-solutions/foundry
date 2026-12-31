@@ -61,7 +61,7 @@ pub(super) fn breaks(
     if let Some(verdict) = learning_verdict(held, edit) {
         return Ok(verdict);
     }
-    if let Edit::SetCouncil { settings } = edit
+    if let Edit::SetCouncil { settings, .. } = edit
         && settings
             .seats()
             .iter()
@@ -72,7 +72,7 @@ pub(super) fn breaks(
             Some("council"),
         )));
     }
-    if let Edit::SetCouncil { settings } = edit
+    if let Edit::SetCouncil { settings, .. } = edit
         && let Some((provider, needs)) = adds_seat_agent(held, settings)
         && let Some(why) = behind(
             Runs::Agent(provider),
@@ -89,7 +89,7 @@ pub(super) fn breaks(
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
-    if let Edit::SetCouncil { settings } = edit
+    if let Edit::SetCouncil { settings, .. } = edit
         && !settings.one_per_lens()
         && let Some(why) = behind(
             Runs::SeatList,
@@ -355,7 +355,7 @@ fn adds_seat_agent(held: &SharedSettings, council: &CouncilSettings) -> Option<(
 
 fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     match edit {
-        Edit::SetCouncil { settings } => {
+        Edit::SetCouncil { settings, .. } => {
             sets_codex_seat(held, settings).then_some(CODEX_SEATS_OPEN_SINCE)
         }
         Edit::SetFactory { settings } => {
@@ -368,7 +368,7 @@ fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
 fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     adding_codex_needs(held, edit).or_else(|| {
         let carries = match edit {
-            Edit::SetCouncil { settings } => has_codex_seat(settings),
+            Edit::SetCouncil { settings, .. } => has_codex_seat(settings),
             Edit::SetFactory { settings } => settings.codex.is_some(),
             _ => CODEX_KEYS.contains(edit.key().setting()),
         };
@@ -377,12 +377,12 @@ fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
 }
 
 fn passing_list(edit: &Edit) -> bool {
-    matches!(edit, Edit::SetCouncil { settings } if !settings.one_per_lens())
+    matches!(edit, Edit::SetCouncil { settings, .. } if !settings.one_per_lens())
 }
 
 fn passing_agent(held: &SharedSettings, edit: &Edit) -> Option<(Provider, u16)> {
     match edit {
-        Edit::SetCouncil { settings } => adds_seat_agent(held, settings).or_else(|| {
+        Edit::SetCouncil { settings, .. } => adds_seat_agent(held, settings).or_else(|| {
             let kept = seat_agents(settings).next()?;
             Some((kept, MULTI_PROVIDER_SEATS_SINCE))
         }),

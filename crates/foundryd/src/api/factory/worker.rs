@@ -10,7 +10,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::CouncilLens;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -807,7 +806,7 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
 }
 
 fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
-    if seat.lens == CouncilLens::Unknown {
+    if !seat.lens.is_built_in() {
         return Err(unprocessable(
             "a council seat names a lens this build does not know".to_owned(),
         ));

@@ -10,7 +10,7 @@ use crate::director_thread::{
     DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
+use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -2744,6 +2744,7 @@ pub struct ProjectFactory {
     pub model: String,
     pub effort: String,
     pub follows: Follows,
+    pub council_gate: Option<CouncilGate>,
     pub legacy_login: bool,
 }
 
@@ -2768,6 +2769,7 @@ impl PartialEq for ProjectFactory {
             model,
             effort,
             follows,
+            council_gate,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2782,6 +2784,7 @@ impl PartialEq for ProjectFactory {
             && *model == other.model
             && *effort == other.effort
             && *follows == other.follows
+            && *council_gate == other.council_gate
     }
 }
 
@@ -2866,6 +2869,7 @@ struct ProjectFactoryRead {
     model: String,
     effort: String,
     follows: Follows,
+    council_gate: Option<CouncilGate>,
 }
 
 #[derive(Serialize)]
@@ -2906,6 +2910,9 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Follows::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Follows>"))]
     follows: Follows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    council_gate: Option<CouncilGate>,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -2932,6 +2939,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             model: read.model,
             effort: read.effort,
             follows: read.follows,
+            council_gate: read.council_gate,
             legacy_login: false,
         }
     }
@@ -2968,6 +2976,7 @@ impl Serialize for ProjectFactory {
             model: &self.model,
             effort: &self.effort,
             follows: self.follows,
+            council_gate: self.council_gate,
         }
         .serialize(serializer)
     }

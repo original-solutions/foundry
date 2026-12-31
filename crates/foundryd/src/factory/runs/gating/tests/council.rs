@@ -1002,6 +1002,7 @@ mod start {
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
+                account: None,
             },
         );
         flow.started();
@@ -1063,6 +1064,7 @@ mod start {
                 }),
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
+                account: None,
             },
         );
     }
@@ -3324,6 +3326,7 @@ mod seat_agent {
             model: Some("sonnet".into()),
             effort: Some("low".into()),
             codex: None,
+            account: None,
         }
     }
 

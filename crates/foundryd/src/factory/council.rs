@@ -423,7 +423,9 @@ fn lens_line(lens: CouncilLens) -> &'static str {
         CouncilLens::Intent => {
             "Your lens is intent: does the change do what the issue asked, and nothing else?"
         }
-        CouncilLens::Unknown => "Your lens is one this build does not know.",
+        CouncilLens::Added(_) | CouncilLens::Unknown => {
+            "Your lens is one this build does not know."
+        }
     }
 }
 
@@ -519,7 +521,7 @@ pub fn all_answered(started: Option<&[CouncilSeatStart]>, answered: &[CouncilSea
     match started {
         Some(started) => started.iter().map(|seat| seat.lens).eq(lenses),
         None => {
-            lenses.sort_by_key(|lens| *lens as u8);
+            lenses.sort_by_key(|lens| lens.place());
             lenses == CouncilLens::ALL
         }
     }

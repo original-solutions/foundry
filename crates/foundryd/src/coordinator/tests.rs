@@ -5072,12 +5072,16 @@ mod council {
                 codex: None,
                 model: Some(model.to_owned()),
                 effort: Some("high".to_owned()),
+                account: None,
             },
         )
     }
 
     fn set(settings: CouncilSettings) -> Edit {
-        Edit::SetCouncil { settings }
+        Edit::SetCouncil {
+            settings,
+            keeps: foundry_proto::settings::KeptCouncil::default(),
+        }
     }
 
     fn held() -> SharedSettings {

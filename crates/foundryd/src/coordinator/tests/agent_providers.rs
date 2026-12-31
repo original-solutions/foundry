@@ -777,6 +777,7 @@ mod seats {
                 model: model.into(),
                 effort: effort.into(),
             }),
+            account: None,
         }
     }
 
@@ -788,7 +789,10 @@ mod seats {
     }
 
     fn set(settings: CouncilSettings) -> Edit {
-        Edit::SetCouncil { settings }
+        Edit::SetCouncil {
+            settings,
+            keeps: foundry_proto::settings::KeptCouncil::default(),
+        }
     }
 
     fn one(seat: CouncilSeat) -> CouncilSettings {
