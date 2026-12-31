@@ -580,7 +580,7 @@ mod session {
 
     mod a_ticket_s_stop {
         use super::*;
-        use crate::factory::github::tickets::{BODY, COMMENT, TITLE, Tickets, ticket};
+        use crate::factory::tests::tickets::{BODY, COMMENT, TITLE, Tickets, ticket};
 
         #[test]
         fn is_drafted_from_the_claimed_text_and_the_comments_that_instruct() {
@@ -3898,7 +3898,7 @@ mod sending {
 
     mod a_ticket_s_draft {
         use super::*;
-        use crate::factory::github::tickets::{BODY, TITLE, Tickets, ticket};
+        use crate::factory::tests::tickets::{BODY, TITLE, Tickets, ticket};
 
         fn sent(title: &str, body: &str) -> Result<(), String> {
             let mut rig = Rig::new();

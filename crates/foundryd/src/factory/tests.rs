@@ -18,6 +18,8 @@ use crate::git_auth::usable_token;
 use crate::store::Applied;
 use foundry_proto::hex::Hex;
 
+pub mod tickets;
+
 fn me() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x1))
 }

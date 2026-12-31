@@ -1,6 +1,6 @@
 use super::*;
 use crate::factory::github::fake::FakeGitHub;
-use crate::factory::github::tickets::{EDITED, SECTION, Tickets, ticket};
+use crate::factory::tests::tickets::{EDITED, SECTION, Tickets, ticket};
 use std::sync::Arc;
 
 const REPO: &str = "acme/widgets";

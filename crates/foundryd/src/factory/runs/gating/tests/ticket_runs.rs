@@ -5,11 +5,11 @@ use super::*;
 use crate::factory::config::Review;
 use crate::factory::github::fake::{FakePull, Op};
 use crate::factory::github::read::CheckState;
-use crate::factory::github::tickets::{SECTION, TITLE, Tickets, ticket};
 use crate::factory::messages::Message;
 use crate::factory::review;
 use crate::factory::runs::building::{self, BuildStep};
 use crate::factory::runs::start::{self, ClaimOutcome, StartStep};
+use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
 use crate::factory::worker::ReviewState;
 use crate::sessions::turns::TurnText;
 

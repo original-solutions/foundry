@@ -3990,7 +3990,7 @@ mod project_builder {
 mod a_ticket_s_text {
     use super::*;
     use crate::factory::github::Hiding;
-    use crate::factory::github::tickets::{SECTION, Tickets, ticket};
+    use crate::factory::tests::tickets::{SECTION, Tickets, ticket};
     use std::sync::Arc;
 
     fn asked(feedback: &str) -> String {

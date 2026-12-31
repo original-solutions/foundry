@@ -8165,7 +8165,7 @@ mod first_build_activity {
 mod a_ticket_s_text {
     use super::*;
     use crate::factory::github::Hiding;
-    use crate::factory::github::tickets::{SECTION, Tickets, ticket};
+    use crate::factory::tests::tickets::{SECTION, Tickets, ticket};
     use std::sync::Arc;
 
     #[test]

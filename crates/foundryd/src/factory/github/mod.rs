@@ -17,9 +17,6 @@ pub mod app;
 pub mod fake;
 pub mod gh;
 pub mod read;
-#[cfg(test)]
-#[cfg(not(macos_check))]
-pub mod tickets;
 pub mod write;
 
 use std::collections::BTreeSet;

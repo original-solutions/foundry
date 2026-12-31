@@ -2,8 +2,10 @@ use std::sync::Arc;
 
 use foundry_proto::factory::IssueKey;
 
-use super::fake::{FakeGitHub, FakeIssue, approval_history};
-use super::{CodeHost, Hosts, IssueHost, IssueText, Retried, TrackerError, forward_tracker};
+use crate::factory::github::fake::{FakeGitHub, FakeIssue, approval_history};
+use crate::factory::github::{
+    CodeHost, Hosts, IssueHost, IssueText, Retried, TrackerError, forward_tracker,
+};
 use crate::factory::lifecycle::approval::TextCheck;
 
 pub const ADDRESS: &str = "https://tracker.example/acme/issue/ISS-123";
