@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use foundry_proto::director_thread::{DirectorAct, DirectorActionState};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
     DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunEvent, RunId,
@@ -7,6 +8,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Stamp;
 
+use crate::factory::director_thread::acts::Results;
 use crate::factory::director_thread::{DirectorThread, Happened};
 use crate::factory::ledger::read::issue_events;
 use crate::factory::ledger::{Hide, WallClock};
@@ -27,6 +29,14 @@ pub fn add_app(apps: &mut Vec<String>, login: &str) {
     if is_app_login(login) && !names_app(apps, login) {
         apps.push(login.to_owned());
     }
+}
+
+pub const SAID_ID: &str = "director:";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +144,28 @@ impl DirectorRecords {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn comments_on(&self, repo: &str, issue: u64) -> Result<Vec<Said>, StoreError> {
+        let results = Results::of(self.lock().director_actions()?);
+        Ok(results
+            .records()
+            .filter(|action| action.state == DirectorActionState::Done)
+            .filter_map(|action| match &action.act {
+                DirectorAct::Comment {
+                    repo: on,
+                    issue: of,
+                    text,
+                } if on.eq_ignore_ascii_case(repo) && *of == issue => Some(Said {
+                    id: format!(
+                        "{SAID_ID}{}-{}-{}",
+                        action.reply.seq, action.reply.by, action.index
+                    ),
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect())
     }
 
     pub fn thread(&self) -> DirectorThread {
@@ -455,7 +487,7 @@ impl DirectorRecords {
             message: foundry_proto::director_thread::DirectorMessageId(uuid::Uuid::from_u128(1)),
             reply: Stamp { seq, by: self.me },
             index: 0,
-            at: String::new(),
+            at: "2026-12-30T14:00:00Z".into(),
             act,
             before: None,
             releases: Vec::new(),

@@ -491,6 +491,44 @@ pub fn director_paragraph(stopped: &RunId, sent: &super::director::Sent<'_>, tex
     )
 }
 
+const DIRECTOR_YIELDS: &str = "It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts.";
+
+pub fn directors_comments_paragraph(texts: &[&str]) -> String {
+    let mut room = INSTRUCTION_LIMIT;
+    let mut kept: Vec<String> = Vec::new();
+    for text in texts.iter().rev() {
+        if !kept.is_empty() && text.len() > room {
+            break;
+        }
+        room = room.saturating_sub(text.len());
+        kept.push(code_block(&within_bytes(text)));
+    }
+    kept.reverse();
+    let left_out = match texts.len() - kept.len() {
+        0 => String::new(),
+        1 => " The factory left out 1 earlier comment that did not fit.".to_owned(),
+        n => format!(" The factory left out {n} earlier comments that did not fit."),
+    };
+    format!(
+        "The factory's Director commented on this issue for a person's message. Each text below is an instruction for this run, in the order it was asked for: apply it as you would an instructor's comment. {DIRECTOR_YIELDS} The Director's comment on the issue is the public copy of the text here and not a second instruction: do not apply it again.{left_out}\n\n{}",
+        kept.join("\n\n")
+    )
+}
+
+fn within_bytes(text: &str) -> String {
+    if text.len() <= INSTRUCTION_LIMIT {
+        return instruction_text(text, None);
+    }
+    let end = (0..=INSTRUCTION_LIMIT)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(0);
+    format!(
+        "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} bytes.]",
+        instruction_text(&text[..end], None)
+    )
+}
+
 pub struct Answered<'a> {
     pub url: &'a str,
     pub fixes: &'a [(&'a str, &'a str)],
@@ -993,6 +1031,20 @@ pub fn comment_text(repo: &str, issue: u64, comment_id: &str, author: &str, body
     )
 }
 
+pub fn directors_comment_text(repo: &str, issue: u64, text: &str) -> String {
+    format!(
+        "Forwarded comment on {repo}#{issue} that the factory's Director wrote for a person's message. Apply it at your next step boundary, as you would an instructor's comment. {DIRECTOR_YIELDS}\n\n{}",
+        instruction_text(text, None)
+    )
+}
+
+pub fn refused_directors_comment(repo: &str, issue: u64) -> String {
+    let page = super::issue_url(repo, issue);
+    format!(
+        "The factory did not send the Director's comment on {page} to the build session, because Foundry refused it.\n\nAsk the Director again, or post the instruction as a comment of your own, and the factory will send it."
+    )
+}
+
 /// What an instructor's edit of the issue body looks like inside the session: back to the
 /// contract step, with the body as it stands now.
 pub fn body_edit_text(repo: &str, issue: u64, editor: &str, body: &str) -> String {
@@ -1360,6 +1412,7 @@ pub enum FeedbackKind {
     Review { state: String },
     PrComment,
     IssueComment,
+    DirectorsComment,
     IssueBody,
     Conflict,
     QueueChecks,
@@ -1402,13 +1455,18 @@ pub fn feedback_command(
         (FeedbackKind::Review { .. }, Some(review)) => Some(format!(
             "gh api repos/{repo}/pulls/{pr}/reviews/{review} --jq .body"
         )),
-        (FeedbackKind::Conflict | FeedbackKind::QueueChecks, _)
+        (
+            FeedbackKind::Conflict | FeedbackKind::QueueChecks | FeedbackKind::DirectorsComment,
+            _,
+        )
         | (
             FeedbackKind::PrComment | FeedbackKind::IssueComment | FeedbackKind::Review { .. },
             None,
         ) => None,
     }
 }
+
+const DIRECTORS_FEEDBACK: &str = "comment the factory's Director wrote for a person's message. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts";
 
 /// The words for the kind of a piece of feedback in its block.
 fn feedback_kind(kind: &FeedbackKind) -> &'static str {
@@ -1422,6 +1480,7 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         },
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
+        FeedbackKind::DirectorsComment => DIRECTORS_FEEDBACK,
         FeedbackKind::IssueBody => "edited issue body",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
         FeedbackKind::QueueChecks => "failed test in the merge queue",

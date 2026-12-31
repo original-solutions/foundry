@@ -839,6 +839,11 @@ fn missing(
                 missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
             }
         }
+        for comment_id in super::director_says::had_by(before) {
+            if !at.forwarded.contains(&comment_id) {
+                missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
+            }
+        }
         if at.launch_provider.is_none()
             && let Some(on) = &before.launch_provider
         {

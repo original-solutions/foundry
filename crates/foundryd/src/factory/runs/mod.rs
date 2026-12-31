@@ -36,6 +36,7 @@ mod binding;
 pub mod building;
 mod calls;
 pub mod directing;
+mod director_says;
 pub mod feedback;
 pub mod gating;
 pub mod merging;

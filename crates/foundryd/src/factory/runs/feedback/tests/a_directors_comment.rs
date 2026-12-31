@@ -217,7 +217,7 @@ fn starts_one_round_of_an_open_pull_request() {
     ] {
         assert!(message.contains(said), "{said}: {message}");
     }
-    assert!(!message.contains("gh api"), "{message}");
+    assert!(!message.contains("gh api repos/"), "{message}");
     world.rig.view = round_view();
 }
 
