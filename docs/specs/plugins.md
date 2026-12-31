@@ -551,7 +551,7 @@ Each part ships by itself and is useful without the next. The file splits alread
 | | B | Listeners: settings, secrets, signed delivery, Settings page, guide |
 | 2. Checks at Review | C | The package, `foundryd plugin`, `MachineHeld`, placement |
 | | D | Running a check in its sandbox, with the escape tests |
-| | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. After the gate page of `council-decisions.md` |
+| | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. Also what [council-decisions.md](council-decisions.md) asks of a saved list (its CD5 and CD6, and "Fits with the plugins spec"), with its tests. After issue 5 of that spec |
 | | F | Projects → Workflow, and the guide with an example check |
 | 3. Trackers | G | `IssueHost` and `CodeHost`, with no change in behaviour |
 | | H | `IssueKey` in `RunId`, with every old id unchanged |
