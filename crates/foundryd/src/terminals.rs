@@ -900,7 +900,7 @@ impl Inner {
             }
             return Err(TerminalError::Start { id, reason });
         }
-        if let Err(error) = tokio::fs::write(self.clear(id), b"").await {
+        if let Err(error) = self.mark_clear(id).await {
             tracing::warn!(terminal = %id, %error, "that no line is half typed was not kept");
         }
         self.adopt(body, socket);
@@ -1014,7 +1014,15 @@ impl Inner {
     }
 
     fn clear(&self, id: TerminalId) -> PathBuf {
-        self.dir.join(format!("{id}.clear"))
+        self.dir.with_file_name("clear-lines").join(id.to_string())
+    }
+
+    async fn mark_clear(&self, id: TerminalId) -> std::io::Result<()> {
+        let file = self.clear(id);
+        if let Some(folder) = file.parent() {
+            tokio::fs::create_dir_all(folder).await?;
+        }
+        tokio::fs::write(file, b"").await
     }
 
     async fn note_draft(&self, entry: &Entry, draft: &mut Draft, change: impl FnOnce(&mut Draft)) {
@@ -1023,11 +1031,10 @@ impl Inner {
         if draft.is_clear() == was_clear || !self.is_entry(entry) {
             return;
         }
-        let file = self.clear(entry.id);
         let kept = if was_clear {
-            gone(tokio::fs::remove_file(file).await)
+            gone(tokio::fs::remove_file(self.clear(entry.id)).await)
         } else {
-            tokio::fs::write(file, b"").await
+            self.mark_clear(entry.id).await
         };
         if let Err(error) = kept {
             tracing::warn!(terminal = %entry.id, %error, "whether a line is half typed was not kept");

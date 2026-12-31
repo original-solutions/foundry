@@ -401,6 +401,7 @@ async fn waits_for_the_person(f: &Fx, id: SessionId) {
 
 const ASKS: &str = "\
 - hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit}
 - hook: {event: PermissionRequest, tool_name: Bash, tool_input: {command: ls}}
 - notify: \"Claude needs your permission\"
 ";
