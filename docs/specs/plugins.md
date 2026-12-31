@@ -139,7 +139,7 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 
 | # | Question | Decision |
 |---|---|---|
-| PL1 | One plugin interface or several | For added plugins, three contracts: listener, check, tracker. They share a name, a version and a place in Settings, and nothing else. There is no `Plugin` trait |
+| PL1 | One plugin interface or several | For added plugins, three contracts: listener, check, tracker. They share a name, a version and a place in Settings, and nothing else. There is no `Plugin` trait. A listener or a tracker may also serve one more contract, for what it shows on Foundry's screens ([plugin-ui.md](plugin-ui.md), PU2) |
 | PL2 | How Foundry reaches an added plugin | A listener and a tracker are services that Foundry calls over HTTPS. A check is a program Foundry runs on the worker, since it needs the checkout. So checks are the only plugins that put someone else's code on a machine |
 | PL3 | Which way calls go | Always outward from Foundry. The daemon binds only to Tailscale and localhost, so no plugin calls it. A tracker is polled |
 | PL4 | What a check may do to a run | Advise. It never blocks, and its pass never stands in for the gate or for the reviewer that decides. Making a check the one that decides is left until someone wants it, and would replace the other, never join it |
