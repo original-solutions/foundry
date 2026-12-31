@@ -1875,6 +1875,41 @@ mod plugin {
     }
 
     #[test]
+    fn a_script_is_kept_listed_and_removed_with_its_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "kind": "script",
+            "contract": 1,
+            "name": "acme",
+            "version": "0.1.0",
+            "run": ["./main.py"],
+            "secrets": ["ACME_KEY"]
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(source.path().join("main.py"), "").unwrap();
+        let folder = source.path().to_str().unwrap();
+
+        let (code, out, err) = plugin(&home, &["add", folder], "y\n");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert!(
+            out.contains(
+                "This script runs as you, with no sandbox. It can read and change anything you \
+                 can."
+            ),
+            "{out}"
+        );
+        assert!(secret_set(&home, SECRET, "v\n").status.success());
+        let (_, out, _) = plugin(&home, &["list"], "");
+        assert!(out.starts_with("scripts:\nacme 0.1.0 "), "{out}");
+        assert!(out.ends_with("\n  ACME_KEY: set\n"), "{out}");
+        let (code, _, err) = plugin(&home, &["remove", "acme"], "y\n");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert_eq!(held(&home, SECRET), None);
+        assert!(!home.path().join("scripts/acme").exists());
+    }
+
+    #[test]
     fn help_does_not_say_a_check_runs() {
         let out = foundryd(&["plugin", "--help"]);
         assert!(
