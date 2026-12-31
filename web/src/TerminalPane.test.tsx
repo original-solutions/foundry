@@ -1582,7 +1582,7 @@ describe("an open terminal while the fleet changes", () => {
     vi.useRealTimers();
     const patch = "@@ -1 +1 @@\n-a\n+b";
     fakeDaemon({
-      "GET /api/workspaces/w1/changes": () =>
+      "POST /api/workspaces/w1/changes": () =>
         json(200, { base: "main", commits: [], files: [{ path: "src/version.ts", from: null, status: "modified", added: 1, removed: 1, uncommitted: true, patch }] }),
     });
     const first = callbacks();
