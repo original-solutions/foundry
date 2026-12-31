@@ -4,7 +4,7 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved; 2026-11-25, fourteenth revision. Ten revisions went through two council reviews by four models, and a review loop then revised the tenth before it merged. The thirteenth changed how a turn is run: Claude Code is started in the workspace with `vims exec`, and Vims's own session commands are not used, since a session started that way never took a turn in three trials. This one moves the Vims host to protocol 8, because P3 (`docs/specs/P3-settings.md`) takes 7 for its carried machine-settings routes, and moves Vims's controls into Settings, as the first entry of a new Integrations category, since P3 moves the Projects dialog and the Factory view's settings there. See [docs/specs/README.md](README.md) for build status.
 
-Amended on 2026-12-31. Tom decided that Vims is a plugin, and a built-in one ([plugins.md](plugins.md), PL15). Settings → Plugins lists it as built in. In the menu, Vims is an entry of its own under Integrations, beside Plugins, at the same address. The menu's groups are Operations, Intelligence, Review Gates (Review Gate, then Council Review Gate), Integrations and Personal. There is still no plugin loader and no host API beyond `Worker`, and a person cannot add a host. Nothing else in this spec changes.
+Amended on 2026-12-31. Tom decided that Vims is a plugin, and a built-in one ([plugins.md](plugins.md), PL15). Settings → Plugins lists it as built in, and Vims is an entry of its own beside Plugins in the menu that [plugins.md](plugins.md#settings) gives, at the same address. There is still no plugin loader and no host API beyond `Worker`, and a person cannot add a host. Nothing else in this spec changes.
 
 ## Why
 
