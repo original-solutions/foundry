@@ -48,7 +48,7 @@ Each constant is raised by the issue that makes the thing work, and a setting it
 
 | Constant | Raised by | Gates |
 |---|---|---|
-| `COUNCIL_MEMBERS_SINCE` | issue 1 | saving the members and the added lenses |
+| `COUNCIL_MEMBERS_SINCE` | issue 1 | saving the members and the added lenses, and storing an account on a seat or a member, the council's gate and a project's gate. A machine at it holds these and passes them on, but does not obey them |
 | `COUNCIL_GATE_SINCE` | issue 2 | turning the gate on, a seat on an added lens, and an account on a seat or a member. Issue 2 obeys all three states, so `decides` needs no constant of its own |
 | `COUNCIL_ASK_SINCE` | issue 6 | no setting, only asking a question. While a listed machine is below it, the question goes to the person |
 | `COUNCIL_FIRST_SINCE` | issue 7 | CD3's project setting |
