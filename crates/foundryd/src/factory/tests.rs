@@ -2716,6 +2716,53 @@ mod app_to_install {
             )
         );
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_status_of_a_pass_that_could_not_begin_names_the_app_to_install() {
+        let (dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        rusqlite::Connection::open(dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    "printer",
+                    "unreadable",
+                    me().to_string(),
+                    1000,
+                    r#"{"kind":"printer"}"#
+                ],
+            )
+            .unwrap();
+        let host = fake_host();
+        *host.to_install.lock().unwrap() = Some("original-solutions-foundry".into());
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let said = idle_said(&store, &clock).await;
+        running.abort();
+        let said = said.expect("passes that could not begin leave the project idle");
+        assert!(said.contains("the fleet could not be read"), "{said}");
+        let status = status_of(&store, project(1)).unwrap();
+        assert_eq!(
+            (status.credential, status.app_to_install),
+            (
+                Some(ActingAs::Login {
+                    login: LOGIN.into()
+                }),
+                Some("original-solutions-foundry".into())
+            )
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
