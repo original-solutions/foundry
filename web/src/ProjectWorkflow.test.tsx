@@ -97,7 +97,7 @@ describe("ProjectWorkflow", () => {
   it.each([
     ["review-gate", [["Review Gate", "Built in", "Decides"]]],
     ["council", [["Council", "Built in", "Decides"]]],
-  ])("reads the reviewers of review: %s", async (review, rows) => {
+  ] as const)("reads the reviewers of review: %s", async (review, rows) => {
     await open({ read: { review } });
     await settled();
     expect(reviewers()).toEqual(rows);

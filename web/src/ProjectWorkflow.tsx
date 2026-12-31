@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { useId, type ComponentType, type ReactNode } from "react";
 import type { Project } from "./api";
-import type { FactoryConfig } from "./generated/rest";
-import type { DirectorSettings, ProjectFactory } from "./generated/wire";
+import type { FactoryConfig, ReviewMode } from "./generated/rest";
+import type { DirectorSettings, DisputedFindingMode, NeedsInfoMode, ProjectFactory, StuckRetryMode } from "./generated/wire";
 import { githubRepo } from "./integrations";
 import { projectSpot } from "./landing";
 import { problemLine, useFactoryConfig } from "./ProjectFactoryConfig";
+import { linkButton } from "./Modal";
 import { MERGE_QUEUES } from "./projectFields";
 import { councilSeats } from "./settingSpots";
 import type { PageProps } from "./SettingsRow";
@@ -16,7 +17,7 @@ type Place = { category: string; hash: string; name: string; text: string };
 type Icon = ComponentType<{ className?: string }>;
 type Reviewer = { name: "Review Gate" | "Council"; decides: boolean; beside: boolean };
 
-const reviewersOf: Record<string, Reviewer[]> = {
+const reviewersOf: Record<ReviewMode, Reviewer[]> = {
   off: [],
   "review-gate": [{ name: "Review Gate", decides: true, beside: false }],
   council: [{ name: "Council", decides: true, beside: false }],
@@ -41,19 +42,30 @@ function landWords(own: ProjectFactory | undefined): Words {
   return { value, help: own?.release_manager === false ? "The queue's own rules set the order." : "The Release Manager sets the order." };
 }
 
-function recoverWords(director: DirectorSettings | undefined): Words {
+const QUESTION_WORDS: Record<NeedsInfoMode, string> = { draft: "Drafts an answer when a run needs info.", off: "" };
+const STUCK_WORDS: Record<StuckRetryMode, string> = {
+  draft: "Drafts a retry when a run is stuck on a fault that is not its own.",
+  send: "Sends a retry when a run is stuck on a fault that is not its own.",
+  off: "",
+};
+const RULING_WORDS: Record<DisputedFindingMode, string> = { rule: "Rules on a finding a run disputes.", off: "" };
+
+function directorDoes({ needs_info, stuck_retry, disputed_finding }: DirectorSettings): string {
+  if (needs_info === "draft" && stuck_retry === "draft") return "Drafts an answer when a run stops.";
+  return [QUESTION_WORDS[needs_info], STUCK_WORDS[stuck_retry]].filter(Boolean).join(" ") || RULING_WORDS[disputed_finding ?? "off"];
+}
+
+function recovery(director: DirectorSettings | undefined): { words: Words; hash: string } {
   const waits = "A run that stops waits for a person.";
-  const answers = director !== undefined && (director.needs_info !== "off" || director.stuck_retry !== "off");
-  const rules = director?.disputed_finding === "rule";
-  if (!answers && !rules) return { value: "The Director is off", help: waits };
-  if (director.paused) return { value: "The Director is paused", help: waits };
-  const does = !answers ? "Rules on a finding a run disputes." : director.stuck_retry === "send" ? "Answers when a run stops." : "Drafts an answer when a run stops.";
-  return { value: "Director", help: `${does} A person can always step in.` };
+  if (director?.paused) return { words: { value: "The Director is paused", help: waits }, hash: "paused" };
+  const does = director && directorDoes(director);
+  if (!does) return { words: { value: "The Director is set to do nothing", help: waits }, hash: "needs_info" };
+  return { words: { value: "Director", help: `${does} A person can always step in.` }, hash: "paused" };
 }
 
 const card = "rounded-xl border border-(--set-border) bg-(--set-card)";
 const phoneCard = "max-md:overflow-hidden max-md:rounded-xl max-md:border max-md:border-(--set-border) max-md:bg-(--set-card)";
-const linkButton = "inline-flex h-[34px] shrink-0 items-center justify-center gap-[7px] rounded-md border border-(--set-border) bg-(--set-card) px-3.5 text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) hover:bg-(--set-raised)";
+const plainOnPhone = "max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:hover:bg-transparent";
 const deskRow = "md:flex md:gap-4 md:py-[13px] md:pr-5 md:pl-[18px]";
 const phoneRow = "max-md:relative max-md:flex max-md:items-center max-md:gap-2.5 max-md:px-[15px] max-md:py-3";
 const deskLabel = "md:w-26 md:shrink-0 md:text-[15px] md:font-semibold";
@@ -70,7 +82,7 @@ function Go({ to }: { to: Place }) {
       params={{ category: to.category }}
       hash={to.hash}
       aria-label={to.name}
-      className="shrink-0 text-(--set-muted) max-md:after:absolute max-md:after:inset-0 md:inline-flex md:h-[34px] md:items-center md:justify-center md:gap-[7px] md:rounded-md md:border md:border-(--set-border) md:bg-(--set-card) md:px-3.5 md:text-[13px] md:leading-[normal] md:font-semibold md:whitespace-nowrap md:hover:bg-(--set-raised)"
+      className={`${linkButton} ${plainOnPhone} text-(--set-muted) max-md:h-auto max-md:after:absolute max-md:after:inset-0`}
     >
       <span className="text-(--set-text) max-md:hidden">{to.text}</span>
       <ArrowUpRightIcon className="max-md:hidden" />
@@ -204,7 +216,7 @@ function Notice({ to, lines, listed }: { to?: Place; lines: string[]; listed: bo
           )}
         </div>
         {to && (
-          <Link to="/settings/$category" params={{ category: to.category }} hash={to.hash} className={`${linkButton} max-md:mt-3`}>
+          <Link to="/settings/$category" params={{ category: to.category }} hash={to.hash} className={`${linkButton} text-(--set-text) max-md:mt-3`}>
             {to.text}
             <ArrowUpRightIcon className="text-(--set-muted)" />
           </Link>
@@ -229,7 +241,7 @@ function Frame({ name, title, trail, back, children }: { name: string; title: Re
           params={{ category: "projects" }}
           hash={back.hash}
           aria-label={`Back to ${back.name}`}
-          className="max-w-full shrink-0 max-md:order-first max-md:inline-flex max-md:h-[26px] max-md:items-center max-md:gap-1 max-md:text-[14px] max-md:leading-[normal] max-md:font-semibold max-md:text-(--set-accent-text) md:inline-flex md:h-[34px] md:max-w-[50%] md:items-center md:gap-[7px] md:rounded-md md:border md:border-(--set-border) md:bg-(--set-card) md:px-3.5 md:text-[13px] md:leading-[normal] md:font-semibold md:text-(--set-text) md:hover:bg-(--set-raised)"
+          className={`${linkButton} ${plainOnPhone} max-w-full max-md:order-first max-md:h-[26px] max-md:gap-1 max-md:text-[14px] max-md:text-(--set-accent-text) md:max-w-[50%] md:text-(--set-text)`}
         >
           <ArrowLeftIcon className="text-(--set-muted) max-md:hidden" />
           <ChevronLeftIcon className="md:hidden" />
@@ -262,7 +274,8 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
   const seat = councilSeats(state.settings.council)[0]!;
   const council: Place = { category: "council", hash: `${seat.id}_agent`, name: "Open Council", text: "Open" };
   const gate = read.data?.gate;
-  const reviewers = read.data?.review === undefined || !Object.hasOwn(reviewersOf, read.data.review) ? undefined : reviewersOf[read.data.review];
+  const reviewers = read.data?.review && reviewersOf[read.data.review];
+  const recover = recovery(state.settings.director);
   const known = !read.isError && gate !== undefined && reviewers !== undefined;
   const refusal = !repo ? ["The repository is not on GitHub."] : read.isError ? [read.error.message] : read.data?.errors.length ? read.data.errors.map(problemLine) : ["This daemon does not say what the gate and the review run."];
   const problems = read.data !== undefined && !read.isError && read.data.errors.length > 0;
@@ -311,7 +324,7 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
         </p>
         <div className={phoneCard}>
           <Stage name="Land" icon={GitMergeIcon} leads words={landWords(own)} to={{ category: "projects", hash: projectSpot(project.id, "merge-queue"), name: "Run settings", text: "Run settings" }} />
-          <Stage name="Recover" icon={LifeBuoyIcon} part="last" words={recoverWords(state.settings.director)} to={{ category: "director", hash: "paused", name: "Director", text: "Director" }} />
+          <Stage name="Recover" icon={LifeBuoyIcon} part="last" words={recover.words} to={{ category: "director", hash: recover.hash, name: "Director", text: "Director" }} />
         </div>
       </div>
       <Issues words={repo ? { value: "GitHub Issues", help: `The issues of ${repo.owner}/${repo.repo} on GitHub.` } : { value: "No issues", help: "The repository is not on GitHub." }} />

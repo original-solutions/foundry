@@ -254,7 +254,7 @@ pub(crate) struct FactoryConfig {
     gate: Option<ConfigGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    review: Option<String>,
+    review: Option<config::Review>,
 }
 
 #[derive(Serialize)]
@@ -503,7 +503,7 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 commands: config.gate.len(),
                 in_ci: config.gate_in_ci,
             }),
-            review: Some(config.review.as_str().to_string()),
+            review: Some(config.review),
             text,
             ..read
         },

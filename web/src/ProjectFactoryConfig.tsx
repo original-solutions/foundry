@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { get, post, refused as refusedBy, type Project, type ProjectFactory } from "./api";
 import { PrLink } from "./FactoryMark";
 import { DIRECTOR_MODEL } from "./generated/limits";
-import type { ConfigGate, ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
+import type { ConfigGate, ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, ReviewMode } from "./generated/rest";
 import type { FactorySettings } from "./generated/wire";
 import { projectSpot, readProjectPart, useLanding } from "./landing";
 import { field, primaryButton } from "./Modal";
@@ -22,6 +22,10 @@ const isLimit = (value: unknown): value is ConfigLimit => {
 };
 
 const isGate = (value: unknown): value is ConfigGate => typeof value === "object" && value !== null && typeof (value as ConfigGate).commands === "number" && typeof (value as ConfigGate).in_ci === "boolean";
+
+const REVIEW_MODES: Record<ReviewMode, true> = { off: true, "review-gate": true, council: true, shadow: true };
+
+const isReview = (value: unknown): value is ReviewMode => typeof value === "string" && Object.hasOwn(REVIEW_MODES, value);
 
 const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
 
@@ -62,7 +66,7 @@ async function readFactoryConfig(project: string): Promise<FactoryConfig> {
     ...(Array.isArray(json.limits) ? { limits: json.limits.filter(isLimit) } : {}),
     ...(Array.isArray(json.merge_notes) ? { merge_notes: json.merge_notes.filter((note: unknown): note is string => typeof note === "string") } : {}),
     ...(isGate(json.gate) ? { gate: json.gate } : {}),
-    ...(typeof json.review === "string" ? { review: json.review } : {}),
+    ...(isReview(json.review) ? { review: json.review } : {}),
   };
 }
 
