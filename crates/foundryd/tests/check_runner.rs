@@ -471,6 +471,27 @@ fn a_secret_cut_in_two_by_the_output_limit_leaves_no_part_behind() {
 }
 
 #[test]
+fn a_whole_secret_at_the_end_of_the_output_is_hidden_when_its_ends_overlap() {
+    for (first, second) in [
+        ("xK9v-Tq27-Lm4x", "other"),
+        ("abcK9v-Tq27-Lm4abc", "other"),
+        ("K9v-Tq27-Lm4-join", "join-Zr81-Wp6"),
+    ] {
+        for exit in [0, 1] {
+            let mut fixture = pass_after(&format!(
+                "printf 'said %s' \"$FIRST\" >&2\n[ {exit} = 0 ] || exit {exit}"
+            ));
+            fixture.package.secrets = vec!["FIRST".into(), "SECOND".into()];
+            fixture.secrets = [("FIRST", first), ("SECOND", second)]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into();
+            let outcome = fixture.run();
+            assert_eq!(outcome.output, "said ***", "{first} {exit}");
+        }
+    }
+}
+
+#[test]
 fn the_output_kept_is_64_kib_at_most() {
     let mut fixture = pass_after("head -c 200000 /dev/zero | tr '\\0' 'x' >&2");
     let outcome = fixture.run();

@@ -297,6 +297,10 @@ mod the_cage {
         ] {
             assert!(told.windows(2).any(|words| words == made), "{made:?}");
         }
+        for folder in ["/tmp", "/home/check"] {
+            let made = ["--size", "1073741824", "--tmpfs", folder];
+            assert!(told.windows(4).any(|words| words == made), "{made:?}");
+        }
     }
 
     #[test]
@@ -337,10 +341,11 @@ mod the_cage {
 mod the_proxy {
     use std::collections::BTreeSet;
     use std::io::{self, Read as _, Write as _};
-    use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+    use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::UnixStream;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
     use super::proxy::{Proxy, Reach, is_refused};
@@ -419,6 +424,20 @@ mod the_proxy {
             "2606:4700::1111",
         ] {
             assert!(!is_refused(ip.parse().unwrap(), &own()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn the_addresses_of_this_machine_hold_loopback_and_the_one_it_sends_from() {
+        let own = (Reach::of_this_machine().own)().unwrap();
+        assert!(own.contains(&"127.0.0.1".parse().unwrap()), "{own:?}");
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        match socket.connect("192.0.2.1:9") {
+            Ok(()) => {
+                let from = socket.local_addr().unwrap().ip();
+                assert!(own.contains(&from), "{from} {own:?}");
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::NetworkUnreachable),
         }
     }
 
@@ -684,5 +703,103 @@ mod the_proxy {
         assert!(later.starts_with("HTTP/1.1 400 "), "{later}");
         drop(proxy);
         assert_eq!(all(&mut waiting), "");
+    }
+
+    fn answer(proxy: &Proxy, request: &[u8]) -> String {
+        let mut stream = open(proxy, b"");
+        let _ = stream.write_all(request);
+        all(&mut stream)
+    }
+
+    #[test]
+    fn a_client_past_the_sixty_fourth_is_hung_up_on_until_one_leaves() {
+        let world = world(&[PUBLIC]);
+        let proxy = world.proxy();
+        let mut waiting: Vec<_> = (0..64)
+            .map(|_| open(&proxy, b"CONNECT example.com:443 HTTP/1.1\r\n"))
+            .collect();
+        let past = answer(&proxy, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n");
+        assert_eq!(past, "");
+        assert!(world.dialled().is_empty());
+        waiting.pop();
+        let answered = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            answer(&proxy, b"hello\r\n\r\n").starts_with("HTTP/1.1 400 ")
+        });
+        assert!(answered, "no place was given back");
+    }
+
+    #[test]
+    fn a_request_that_is_over_gives_its_place_back() {
+        let world = world(&[PUBLIC]);
+        let proxy = world.proxy();
+        for count in 0..100 {
+            let said = answer(&proxy, b"hello\r\n\r\n");
+            assert!(said.starts_with("HTTP/1.1 400 "), "{count}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_server_reached_after_the_proxy_is_dropped_is_sent_nothing() {
+        let mut world = world(&[PUBLIC]);
+        let at = world.server.local_addr().unwrap();
+        let (dialling, has_dialled) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        world.reach.dial = Arc::new(move |_| {
+            dialling.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+            TcpStream::connect(at)
+        });
+        let proxy = world.proxy();
+        let _client = open(&proxy, b"GET http://example.com/ HTTP/1.1\r\n\r\n");
+        has_dialled.recv_timeout(Duration::from_secs(20)).unwrap();
+        drop(proxy);
+        release.send(()).unwrap();
+        let (mut served, _) = world.server.accept().unwrap();
+        served
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        assert_eq!(served.read(&mut [0; 8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_name_with_two_addresses_is_reached_at_the_second_when_the_first_does_not_answer() {
+        let mut world = world(&[PUBLIC, "93.184.216.35"]);
+        let reached = world.reach.dial.clone();
+        world.reach.dial = Arc::new(move |to| {
+            let server = reached(to)?;
+            if to.ip().to_string() == PUBLIC {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            Ok(server)
+        });
+        let proxy = world.proxy();
+        let mut client = open(&proxy, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n");
+        let ok = "HTTP/1.1 200 Connection established\r\n\r\n";
+        assert_eq!(some(&mut client, ok.len()), ok.as_bytes());
+        assert_eq!(world.dialled(), ["93.184.216.34:443", "93.184.216.35:443"]);
+        assert_eq!(world.asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_folder_the_proxy_cannot_remove_is_logged() {
+        let world = world(&[PUBLIC]);
+        let proxy = world.proxy();
+        let closed = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(world.scratch.path(), mode).unwrap();
+        };
+        closed(0o500);
+        let logged = crate::test_log::Logged::default();
+        let guard = logged.capture();
+        drop(proxy);
+        drop(guard);
+        closed(0o700);
+        let text = logged.text();
+        assert!(
+            text.contains("cannot remove a check's proxy folder"),
+            "{text}"
+        );
     }
 }
