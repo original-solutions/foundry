@@ -333,6 +333,7 @@ fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>
     let world = World {
         director: "",
         credential: None,
+        app_to_install: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

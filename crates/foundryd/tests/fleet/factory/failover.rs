@@ -290,6 +290,10 @@ impl Host for Rigged {
         self.inner.token_mark(login)
     }
 
+    fn app_to_install(&self, watched: &Watched) -> Option<String> {
+        self.inner.app_to_install(watched)
+    }
+
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
         self.inner.lease(watched)
     }

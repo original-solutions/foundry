@@ -586,8 +586,16 @@ describe("what each problem asks of the reader", () => {
   });
 
   it("asks for the GitHub App when the factory acts as a login, and for a credential when it has none", async () => {
+    const held = await card({ credential: { kind: "login", login: "bot" }, app_to_install: "acme/foundry" });
+    expect(held.textContent).toContain("Install the GitHub App on the repo so the factory acts as its bot, not as bot.");
+    const install = within(held).getByRole("link", { name: "Install the GitHub App" });
+    expect([install.getAttribute("href"), install.getAttribute("target"), install.getAttribute("rel")]).toEqual(["https://github.com/apps/acme%2Ffoundry/installations/new", "_blank", "noreferrer"]);
     const login = await card({ credential: { kind: "login", login: "bot" } });
-    expect(within(login).getByText("Install the GitHub App on the repo so the factory acts as its bot, not as bot.")).toBeDefined();
+    const command = within(login).getByText("foundryd secret set github-app:<owner>");
+    expect(command.tagName).toBe("CODE");
+    expect(command.parentElement?.textContent).toBe("To act as a bot, not as bot, store the GitHub App of the repo's owner on the machine that coordinates with foundryd secret set github-app:<owner>. If it is already stored, Foundry could not check it: see that GitHub answers and accepts its key.");
+    expect(login.textContent).not.toContain("Install the GitHub App");
+    expect(within(login).queryByRole("link")).toBeNull();
     const none = await card({ credential: null });
     expect(within(none).getByText("Install the GitHub App on the repo, or store a token for one of the project's logins.")).toBeDefined();
   });
