@@ -16,7 +16,8 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - The proxy resolves the name, refuses the request when any address it got is refused, and connects to an address it judged. It never resolves a name twice. An IPv4 address written inside an IPv6 one is refused. When the machine's own addresses cannot be listed, everything is refused.
 - The proxy carries HTTP to port 80 and TLS to port 443. A tunnel whose first bytes are not a TLS handshake is closed.
 - A package for another contract version or another stage is refused before anything starts.
-- Each output stream is read up to 1 MiB. A secret's exact value is hidden before anything is kept, logged or returned. In a stream that was cut at the limit, the start of a value at its end is hidden too, wrapped or coloured as the hider reads it. A stream that ended by itself is kept to its last character, whatever the other did.
+- Each output stream is read up to 1 MiB. A secret's exact value is hidden before anything is kept, logged or returned. In a stream that was cut at the limit, the start of a value at its end is hidden too, wrapped or coloured as the hider reads it. Hiding takes nothing off the end of a stream that ended by itself, whatever the other did.
+- What the check printed is kept for a person as one text: its standard error, then, when the check gave no valid answer, its standard output. Only the first 64 KiB of that text is kept, after secrets are hidden. So a long standard error can leave out the standard output, and a missing end does not mean that the check never printed it.
 
 ## Consequences
 
