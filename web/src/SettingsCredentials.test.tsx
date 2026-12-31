@@ -52,10 +52,11 @@ interface Setup {
   fallback?: string;
   answers?: (Response | Promise<Response>)[];
   waiting?: boolean;
+  synced?: boolean;
   factory?: () => Response | Promise<Response>;
 }
 
-async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [], factory = overview(fallback), waiting = false }: Setup = {}) {
+async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [], factory = overview(fallback), waiting = false, synced = true }: Setup = {}) {
   const daemon: FakeDaemon = fakeDaemon({ "GET /api/factory": factory }, ...answers);
   let report: (next: Record<string, MachineHeld>) => void = () => {};
   let fleet: (next: MachineView[]) => void = () => {};
@@ -64,7 +65,7 @@ async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER
     const [listed, setListed] = useState(machines);
     fleet = setListed;
     report = (next) => setNow((was) => ({ ...was, ...next }));
-    const state = { ...emptyState, synced: true, settings: settings(), held: now, capabilities };
+    const state = { ...emptyState, synced, settings: settings(), held: now, capabilities };
     return <SettingsCredentials {...pageProps({ state, machines: listed, here: ME })} />;
   }
   const view = await renderApp(<Shell />, "/settings/credentials");
@@ -1291,6 +1292,12 @@ describe("a project default that is still being read", () => {
     await answer.resolve(overview("octo")());
     await waitFor(() => expect(accounts()).toHaveLength(1));
     expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
+  it("is Loading… with no account listed while the fleet has not synced", async () => {
+    await show({ synced: false });
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "GitHub accounts" })).toBeNull();
   });
 
   it("is not Loading… beside the accounts the machines hold", async () => {
