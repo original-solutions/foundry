@@ -234,8 +234,7 @@ impl Results {
     }
 
     pub fn wants_a_turn(&self, reply: &DirectorReply) -> bool {
-        !reply.follow_up
-            && !self.pending(reply)
+        !self.pending(reply)
             && self
                 .each(reply)
                 .any(|(_, _, state)| *state != DirectorActionState::Done)
