@@ -1172,7 +1172,7 @@ fn grok_seat(
 ) -> AgentCan {
     let machine = account_choice::machine_name(settings, me);
     let too_old = crate::grok_auth::too_old(version, &machine);
-    let account = account_choice::grok_seat_account(accounts, settings, me)
+    let account = account_choice::grok_seat_account(accounts, settings, me, None)
         .err()
         .map(|(refusal, email)| refusal.sentence(&email, &machine));
     let no_bwrap = (!bwrap)

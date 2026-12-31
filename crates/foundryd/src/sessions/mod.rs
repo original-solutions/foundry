@@ -973,7 +973,11 @@ impl Inner {
             ..
         } = parts;
         let scheduled = choice.origin.is_some();
-        let gateway = self.issue_now(id).await?;
+        let named = factory.and_then(|launch| launch.account.as_ref());
+        let gateway = match named {
+            Some(_) => None,
+            None => self.issue_now(id).await?,
+        };
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
                 (Some(_), _) => (None, None),
@@ -990,7 +994,7 @@ impl Inner {
                 }
                 (None, None) => self
                     .login
-                    .choose(choice.account.as_ref(), choice.try_again)
+                    .choose(named.or(choice.account.as_ref()), choice.try_again)
                     .await?
                     .map_or((None, None), |chosen| {
                         (Some(chosen.account), chosen.config_dir)
@@ -1278,8 +1282,9 @@ impl Inner {
                 ));
             }
             None if parts.factory.is_some() => {
+                let named = parts.factory.and_then(|launch| launch.account.as_ref());
                 self.login
-                    .choose_codex_for_factory_work(choice.try_again)
+                    .choose_codex_for_factory_work(named, choice.try_again)
                     .await?
             }
             None => {
@@ -1715,7 +1720,10 @@ impl Inner {
                     "this Grok session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
-            None if parts.factory.is_some() => self.login.choose_grok_for_a_seat().await?,
+            None if parts.factory.is_some() => {
+                let named = parts.factory.and_then(|launch| launch.account.as_ref());
+                self.login.choose_grok_for_a_seat(named).await?
+            }
             None => {
                 self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
@@ -3882,6 +3890,7 @@ mod names_an_update_drops {
             hub: None,
             run: None,
             suite_elsewhere: false,
+            account: None,
         };
         let (argv, env) = launch.command(&cli(), "opus", Some(&build));
         let mut names = dropped_by(&argv);

@@ -87,8 +87,9 @@ impl On<'_> {
     }
 
     fn is_signed_in(&self, provider: Provider, identity: &IdentityKey) -> bool {
-        self.usable(provider)
-            .any(|record| record.identity == *identity)
+        self.usable(provider).any(|record| {
+            record.identity == *identity && account_choice::takes_factory_work(provider, record)
+        })
     }
 
     fn has_an_account(&self, provider: Provider) -> bool {

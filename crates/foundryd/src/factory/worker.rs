@@ -11,12 +11,13 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, HostKind, HostWorkspace, MachineHeld, OnHost, Power, Provider, ResumeFailure,
-    RunId, SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, IdentityKey, MachineHeld, OnHost, Power, Provider,
+    ResumeFailure, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
+use foundry_proto::settings::{AddedLens, CouncilLens};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
@@ -308,6 +309,22 @@ pub struct CouncilSeatStart {
     pub provider: Provider,
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<IdentityKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<AddedLens>,
+}
+
+impl CouncilSeatStart {
+    pub fn knows_its_lens(&self) -> bool {
+        match (self.lens, &self.added) {
+            (CouncilLens::Added(id), Some(added)) => {
+                added.id == id && !added.name.is_empty() && !added.question.is_empty()
+            }
+            (lens, None) => lens.is_built_in(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -6418,6 +6435,8 @@ mod tests {
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),
+                        account: None,
+                        added: None,
                     })
                     .collect(),
             }

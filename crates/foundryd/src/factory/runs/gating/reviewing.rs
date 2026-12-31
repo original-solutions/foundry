@@ -2177,6 +2177,8 @@ impl RunContext<'_> {
                 lens: seat.lens,
                 model: seat.model,
                 effort: seat.effort,
+                account: seat.account,
+                added: seat.added,
             })
             .collect()
     }

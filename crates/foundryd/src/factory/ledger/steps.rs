@@ -2080,7 +2080,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (kind, rest) = rest.split_once(' ')?;
             let (k, json) = rest.split_once(' ')?;
             let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
-            if seats.is_empty() || seats.iter().any(|seat| !seat.lens.is_built_in()) {
+            if seats.is_empty() || !seats.iter().all(CouncilSeatStart::knows_its_lens) {
                 return None;
             }
             Some(Step::CouncilSeats {
@@ -3433,12 +3433,16 @@ mod tests {
                             provider: Provider::Claude,
                             model: "opus".into(),
                             effort: "high".into(),
+                            account: None,
+                            added: None,
                         },
                         crate::factory::worker::CouncilSeatStart {
                             lens: CouncilLens::Correctness,
                             provider: Provider::Codex,
                             model: "gpt-6".into(),
                             effort: String::new(),
+                            account: None,
+                            added: None,
                         },
                     ],
                 },
@@ -4797,6 +4801,42 @@ mod tests {
                 assert_eq!(parsed, step, "{text:?}");
                 assert_eq!(parsed.to_string(), text);
                 assert_eq!(step.to_string(), text);
+            }
+        }
+
+        mod added_lens {
+            use super::*;
+
+            const LENS: &str = "6f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9";
+
+            fn asks(id: &str, question: &str) -> String {
+                format!(
+                    r#"council-seats review 2 [{{"lens":"{LENS}","model":"opus","effort":"high","account":"org/seat@example.com","added":{{"id":"{id}","name":"Security","question":"{question}"}}}}]"#
+                )
+            }
+
+            #[test]
+            fn a_seats_added_lens_keeps_its_id_name_and_question_and_its_account() {
+                let text = asks(LENS, "Can a stranger reach this?");
+                let step = Step::parse(&text);
+                let Step::CouncilSeats { seats, .. } = &step else {
+                    panic!("{step:?}");
+                };
+                let added = seats[0].added.as_ref().unwrap();
+                assert_eq!(added.name, "Security");
+                assert_eq!(added.question, "Can a stranger reach this?");
+                assert!(seats[0].account.is_some());
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn an_added_lens_with_no_question_or_another_lenss_is_not_a_step() {
+                for text in [
+                    asks(LENS, ""),
+                    asks("7f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9", "Can it?"),
+                ] {
+                    assert_eq!(Step::parse(&text), Step::Unknown(text.clone()));
+                }
             }
         }
 

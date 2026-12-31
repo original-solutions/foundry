@@ -216,15 +216,29 @@ fn chosen<'a>(
     })
 }
 
+fn factory_account<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    machine: MachineId,
+    provider: Provider,
+    pick: Option<&IdentityKey>,
+) -> Option<&'a AccountRecord> {
+    first_usable(records, settings, machine, provider, |record| {
+        takes_factory_work(provider, record) && pick.is_none_or(|pick| *pick == record.identity)
+    })
+}
+
+pub(crate) fn takes_factory_work(provider: Provider, record: &AccountRecord) -> bool {
+    provider != Provider::Codex || !record.kind.is_subscription()
+}
+
 pub(crate) fn factory_candidate<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     machine: MachineId,
     provider: Provider,
 ) -> Option<&'a AccountRecord> {
-    first_usable(records, settings, machine, provider, |record| {
-        provider != Provider::Codex || !record.kind.is_subscription()
-    })
+    factory_account(records, settings, machine, provider, None)
 }
 
 pub(crate) fn usable<'a, 's>(
@@ -322,8 +336,10 @@ pub(crate) fn grok_seat_account<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    pick: Option<&IdentityKey>,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
     let record = usable(records, settings, me, Provider::Grok)
+        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .min_by_key(|record| {
             (
                 record.status != AccountStatus::Ready,
@@ -888,6 +904,7 @@ impl Login {
 
     pub(super) async fn choose_codex_for_factory_work(
         &self,
+        pick: Option<&IdentityKey>,
         try_again: bool,
     ) -> Result<codex::Account, SessionError> {
         let none = Refusal::NoFactoryKey;
@@ -896,7 +913,7 @@ impl Login {
         };
         let (records, settings) = held.read().await?;
         let machine = machine_name(&settings, held.me);
-        let candidate = factory_candidate(&records, &settings, held.me, Provider::Codex)
+        let candidate = factory_account(&records, &settings, held.me, Provider::Codex, pick)
             .ok_or_else(|| none.refused("", &machine))?;
         judged(candidate, try_again)
             .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
@@ -950,14 +967,17 @@ impl Login {
         })
     }
 
-    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
+    pub(super) async fn choose_grok_for_a_seat(
+        &self,
+        pick: Option<&IdentityKey>,
+    ) -> Result<SessionAccount, SessionError> {
         let Some(held) = self.held.get() else {
             return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
         };
-        held.look_at_grok(None).await?;
+        held.look_at_grok(pick).await?;
         let (records, settings) = held.read().await?;
         let account =
-            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
+            grok_seat_account(&records, &settings, held.me, pick).map_err(|(refusal, email)| {
                 refusal.refused(&email, &machine_name(&settings, held.me))
             })?;
         Ok(SessionAccount {

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{Provider, RunId};
+use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
@@ -129,7 +129,11 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
-    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>>;
+    fn provider_ready(
+        &self,
+        provider: Provider,
+        account: Option<IdentityKey>,
+    ) -> BoxFuture<'static, Result<(), Refused>>;
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
@@ -253,12 +257,16 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+    fn provider_ready(
+        &self,
+        provider: Provider,
+        account: Option<IdentityKey>,
+    ) -> BoxFuture<'static, Result<(), Refused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             match provider {
-                Provider::Codex => sessions.codex_factory_ready().await,
-                Provider::Grok => sessions.grok_seat_ready().await,
+                Provider::Codex => sessions.codex_factory_ready(account.as_ref()).await,
+                Provider::Grok => sessions.grok_seat_ready(account.as_ref()).await,
                 Provider::Antigravity => sessions.antigravity_factory_ready().await,
                 Provider::Claude | Provider::Unknown => Ok(()),
             }
@@ -874,21 +882,24 @@ impl Job {
             );
         }
         let count = asked.len();
-        let lenses: Vec<CouncilLens> = asked.iter().map(|seat| seat.lens).collect();
-        let labels = CouncilLens::labels(&lenses);
+        let labels = labels(asked);
         for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
-            if !asked.iter().any(|seat| seat.provider == provider) {
-                continue;
-            }
-            match self.host.provider_ready(provider).await {
-                Ok(()) => {}
-                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
-                Err(Refused::Other(why)) => {
-                    return could(
-                        CouncilNoRun::StartFailed,
-                        format!("a {agent} seat's account was not read: {why}"),
-                        None,
-                    );
+            let named: BTreeSet<_> = asked
+                .iter()
+                .filter(|seat| seat.provider == provider)
+                .map(|seat| seat.account.clone())
+                .collect();
+            for account in named {
+                match self.host.provider_ready(provider, account).await {
+                    Ok(()) => {}
+                    Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                    Err(Refused::Other(why)) => {
+                        return could(
+                            CouncilNoRun::StartFailed,
+                            format!("a {agent} seat's account was not read: {why}"),
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -908,7 +919,7 @@ impl Job {
                 }
                 Err(why) => return could(CouncilNoRun::Unprepared, why, None),
             }
-            match self.host.provider_ready(Provider::Antigravity).await {
+            match self.host.provider_ready(Provider::Antigravity, None).await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
@@ -924,14 +935,13 @@ impl Job {
         opening.sort_by_key(|(_, seat)| matches!(seat.provider, Provider::Codex | Provider::Grok));
         let mut opened: Vec<(usize, CouncilSeatStart, SessionId)> = Vec::new();
         for (at, seat) in opening {
-            let lens = seat.lens;
             let brief = match seat.provider {
                 Provider::Codex | Provider::Grok | Provider::Antigravity => {
                     match tokio::fs::canonicalize(worktree).await {
                         Ok(whole) => match seat.provider {
-                            Provider::Codex => council::codex_brief(lens, count, &whole),
-                            Provider::Grok => council::grok_brief(lens, count, &whole),
-                            _ => council::antigravity_brief(lens, count, &whole),
+                            Provider::Codex => council::codex_brief(seat, count, &whole),
+                            Provider::Grok => council::grok_brief(seat, count, &whole),
+                            _ => council::antigravity_brief(seat, count, &whole),
                         },
                         Err(error) => {
                             let why = format!("the worktree is not resolved: {error}");
@@ -939,15 +949,17 @@ impl Job {
                         }
                     }
                 }
-                Provider::Claude | Provider::Unknown => council::brief(lens, count),
+                Provider::Claude | Provider::Unknown => council::brief(seat, count),
             };
             let start = CouncilStart {
                 provider: seat.provider,
                 project: self.start.project,
-                lens,
+                lens: seat.lens,
+                added: seat.added.clone(),
                 label: labels[at].clone(),
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
+                account: seat.account.clone(),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
@@ -1227,6 +1239,18 @@ impl Job {
     }
 }
 
+fn labels(seats: &[CouncilSeatStart]) -> Vec<String> {
+    let lenses: Vec<CouncilLens> = seats.iter().map(|seat| seat.lens).collect();
+    CouncilLens::labels(&lenses)
+        .into_iter()
+        .zip(seats)
+        .map(|(label, seat)| match &seat.added {
+            Some(added) => label.replacen(seat.lens.as_str(), &added.name, 1),
+            None => label,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn done(
     opened: &[(CouncilSeatStart, SessionId)],
@@ -1299,7 +1323,11 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
-        fn provider_ready(&self, _provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(
+            &self,
+            _provider: Provider,
+            _account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -1348,8 +1376,12 @@ pub(crate) mod test_hosts {
             Unfound.start(workspace, start, first)
         }
 
-        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.provider_ready(provider)
+        fn provider_ready(
+            &self,
+            provider: Provider,
+            account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.provider_ready(provider, account)
         }
 
         fn look(
@@ -1731,7 +1763,7 @@ mod live_codex_account {
 
         async fn ready(&self) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .provider_ready(Provider::Codex)
+                .provider_ready(Provider::Codex, None)
                 .await
         }
     }
@@ -1795,7 +1827,7 @@ mod live_antigravity {
         )
         .unwrap();
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Antigravity)
+            .provider_ready(Provider::Antigravity, None)
             .await
     }
 
@@ -1911,6 +1943,8 @@ mod tests {
                     lens,
                     model: format!("model-{}", lens.as_str()),
                     effort: "high".to_owned(),
+                    account: None,
+                    added: None,
                 })
                 .collect(),
         }
@@ -2104,7 +2138,11 @@ mod tests {
             })
         }
 
-        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(
+            &self,
+            provider: Provider,
+            _account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
             let refused = match provider {
                 Provider::Codex => self.0.codex.clone(),
                 Provider::Grok => self.0.grok.clone(),
@@ -3179,6 +3217,8 @@ mod tests {
                     lens: *lens,
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
+                    account: None,
+                    added: None,
                 })
                 .collect();
             start
@@ -4797,7 +4837,11 @@ mod tests {
                 (Provider::Antigravity, Err(refusal("antigravity"))),
                 (Provider::Claude, Ok(())),
             ] {
-                assert_eq!(host.provider_ready(provider).await, answer, "{provider:?}");
+                assert_eq!(
+                    host.provider_ready(provider, None).await,
+                    answer,
+                    "{provider:?}"
+                );
             }
         }
     }
@@ -4923,8 +4967,9 @@ mod tests {
             fn provider_ready(
                 &self,
                 provider: Provider,
+                account: Option<IdentityKey>,
             ) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.provider_ready(provider)
+                self.scripted.provider_ready(provider, account)
             }
 
             fn look(
@@ -5461,7 +5506,7 @@ mod live_grok_account {
             account(gate, gate.me, status);
         }
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Grok)
+            .provider_ready(Provider::Grok, None)
             .await
     }
 
