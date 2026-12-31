@@ -1064,21 +1064,19 @@ impl Suite<'_> {
     fn let_all_go(&mut self, end: Instant) {
         let plan = self.plan;
         let enough = end - self.pace.leave / 4;
-        let mut pause = self.pace.shortest;
-        let mut tickets = VecDeque::from([&plan.first, &plan.second]);
-        while let Some(key) = tickets.pop_front() {
-            let steps = if tickets.is_empty() { 3 } else { 4 };
-            let Err(kept) = self.let_go(key, end, steps) else {
+        let mut backoff = Backoff::new(self.pace);
+        let mut tickets =
+            VecDeque::from([&plan.first, &plan.second].map(|key| (key, WriteKey::new())));
+        while let Some((key, write)) = tickets.pop_front() {
+            let Err(kept) = self.let_go(key, &write, end) else {
                 continue;
             };
-            let now = Instant::now();
-            let asked = kept
+            let pause = kept
                 .again
-                .filter(|asked| now < enough && now + *asked <= end);
-            if let Some(asked) = asked {
-                slept(pause.min(enough - now).max(asked), None);
-                pause = (pause * 4).min(self.pace.retry);
-                tickets.push_back(key);
+                .and_then(|asked| backoff.next(asked, enough, end));
+            if let Some(pause) = pause {
+                slept(pause, None);
+                tickets.push_back((key, write));
                 continue;
             }
             self.report.leave(format!(
@@ -1099,22 +1097,27 @@ impl Suite<'_> {
     ) -> Result<T, CallError> {
         let until = Instant::now() + end.saturating_duration_since(Instant::now()) / steps;
         persist(self.pace, until, end, None, || {
-            call(&self.hurried(by, end, steps))
+            let left = end.saturating_duration_since(Instant::now());
+            call(&self.hurried(by, last_call(left, steps)))
         })
     }
 
-    fn hurried(&self, by: usize, end: Instant, steps: u32) -> Client {
+    fn hurried(&self, by: usize, limit: Duration) -> Client {
         Client::with_timeout(
             self.plan.address.clone(),
             self.plan.token.clone(),
             self.connections[by].connection(),
-            last_call(end.saturating_duration_since(Instant::now()), steps),
+            limit,
         )
     }
 
-    fn let_go(&self, key: &str, end: Instant, steps: u32) -> Result<(), Kept> {
+    fn let_go(&self, key: &str, write: &WriteKey, end: Instant) -> Result<(), Kept> {
+        let limit = || {
+            let left = end.saturating_duration_since(Instant::now());
+            last_call(left - left / 4, 1)
+        };
         let claimed = || {
-            self.hurried(0, end, steps)
+            self.hurried(0, limit())
                 .ticket(key)
                 .map(|ticket| ticket.claim)
         };
@@ -1127,8 +1130,8 @@ impl Suite<'_> {
             ));
         };
         let result = self
-            .hurried(by, end, steps)
-            .release(key, &release(&claim), &WriteKey::new());
+            .hurried(by, limit())
+            .release(key, &release(&claim), write);
         match result {
             Err(error) if error.kind.may_pass() => Err(error.into()),
             result => match (claimed()?, result) {
@@ -1155,6 +1158,31 @@ pub fn last_call(left: Duration, steps: u32) -> Duration {
     (left / steps).clamp(Duration::from_millis(1), CALL_TIMEOUT)
 }
 
+struct Backoff {
+    pause: Duration,
+    longest: Duration,
+}
+
+impl Backoff {
+    fn new(pace: Pace) -> Self {
+        Self {
+            pause: pace.shortest,
+            longest: pace.retry,
+        }
+    }
+
+    fn next(&mut self, asked: Duration, until: Instant, end: Instant) -> Option<Duration> {
+        let now = Instant::now();
+        let left = until.saturating_duration_since(now);
+        if left.is_zero() || asked > end.saturating_duration_since(now) {
+            return None;
+        }
+        let pause = self.pause.min(left).max(asked);
+        self.pause = (self.pause * 4).min(self.longest);
+        Some(pause)
+    }
+}
+
 fn persist<T>(
     pace: Pace,
     until: Instant,
@@ -1162,20 +1190,17 @@ fn persist<T>(
     stop: Option<&AtomicBool>,
     call: impl Fn() -> Result<T, CallError>,
 ) -> Result<T, CallError> {
-    let mut pause = pace.shortest;
+    let mut backoff = Backoff::new(pace);
     loop {
         let error = match call() {
             Err(error) if error.kind.may_pass() => error,
             answer => return answer,
         };
-        let now = Instant::now();
-        let left = until.saturating_duration_since(now);
         let asked = error.wait.unwrap_or_default();
-        let fits = !left.is_zero() && asked <= end.saturating_duration_since(now);
-        if !fits || !slept(pause.min(left).max(asked), stop) {
-            return Err(error);
+        match backoff.next(asked, until, end) {
+            Some(pause) if slept(pause, stop) => {}
+            _ => return Err(error),
         }
-        pause = (pause * 4).min(pace.retry);
     }
 }
 
