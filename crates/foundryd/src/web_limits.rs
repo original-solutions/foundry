@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::api::director_thread::MESSAGE_LIMIT;
 use crate::api::files::MAX_FILE;
+use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
@@ -130,6 +131,7 @@ fn build() -> String {
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),
         ("DIRECTOR_MESSAGE_LIMIT", None, json!(MESSAGE_LIMIT)),
+        ("DIRECTOR_MOST_ACTIONS", None, json!(MOST_ACTIONS)),
         (
             "FACTORY_DEFAULTS",
             Some("FactorySettings"),

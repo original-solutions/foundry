@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::away::{TrailEvent, TrailState};
 use crate::director_thread::{
-    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+    DirectorAction, DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
 };
 use crate::factory::tests::accounts::account;
 use crate::factory::tests::host_sessions::{
@@ -102,6 +102,7 @@ fn decls() -> BTreeMap<String, String> {
     collect.visit::<DirectorReply>();
     collect.visit::<DirectorSummary>();
     collect.visit::<DirectorSaved>();
+    collect.visit::<DirectorAction>();
     collect.visit::<WorkspaceId>();
     collect.visit::<TerminalId>();
     collect.visit::<SessionId>();

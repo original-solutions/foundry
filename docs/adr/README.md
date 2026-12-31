@@ -198,3 +198,4 @@
 - [196. A check is kept by the digest of its folder](0196-a-check-is-kept-by-the-digest-of-its-folder.md)
 - [197. A check runs in a sandbox of its own](0197-a-check-runs-in-a-sandbox-of-its-own.md)
 - [198. The Director is given what it can search, and only words that count](0198-the-director-is-given-what-it-can-search-and-only-words-that-count.md)
+- [199. The Director acts by pressing the card's own buttons](0199-the-director-acts-by-pressing-the-cards-own-buttons.md)
