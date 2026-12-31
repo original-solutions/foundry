@@ -18,6 +18,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::runs::{Stop, StuckStop};
 use crate::factory::worker::CouncilSeatStart;
 use crate::store::Store;
+use crate::store::factory::RunLine;
 
 const A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 const B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
@@ -77,10 +78,14 @@ impl Recorded {
         read::events(&self.store.lock().unwrap(), &self.run).unwrap()
     }
 
+    fn lines(&self) -> Vec<RunLine> {
+        self.store.lock().unwrap().run_lines(&self.run).unwrap()
+    }
+
     fn given(&self) -> Vec<Value> {
-        payloads(&self.events(), PLACE)
+        payloads(&self.lines(), PLACE)
             .into_iter()
-            .map(|payload| serde_json::to_value(payload).unwrap())
+            .map(|given| serde_json::to_value(given.payload).unwrap())
             .collect()
     }
 
@@ -477,18 +482,20 @@ mod a_payload {
     #[test]
     fn has_the_shape_of_the_specs_example() {
         let run = merged_run();
-        let given = payloads(&run.events(), PLACE);
+        let lines = run.lines();
+        let given = payloads(&lines, PLACE);
+        assert_eq!(given[3].place, lines[4].place());
         assert_eq!(
-            serde_json::to_string(&given[3]).unwrap(),
+            serde_json::to_string(&given[3].payload).unwrap(),
             format!(
                 concat!(
-                    r#"{{"contract":1,"id":"rawphp__softfac__8__1:5","event":"gate.failed","#,
+                    r#"{{"contract":1,"id":"rawphp__softfac__8__1/{}/{}","event":"gate.failed","#,
                     r#""seq":5,"at":"2026-10-04T10:13:20.123Z","project":"Softfac","#,
                     r#""repo":"rawphp/softfac","issue":"8","run":"rawphp__softfac__8__1","#,
                     r#""head":"{}","pull_request":"{}","#,
                     r#""link":"https://foundry.example/?card=rawphp__softfac__8__1"}}"#
                 ),
-                A, PULL
+                lines[4].owner, lines[4].version, A, PULL
             )
         );
     }
@@ -571,6 +578,54 @@ mod a_payload {
                 .collect::<BTreeSet<_>>()
                 .len(),
             10
+        );
+    }
+
+    #[test]
+    fn keeps_its_id_when_lines_of_an_older_lease_arrive_late() {
+        let run = Recorded::new(9);
+        let old = MachineId::random();
+        let new = MachineId::random();
+        let write = |owner, version, generation, event: Event| {
+            let (name, data) = event.parts();
+            let ms = T0 + version;
+            put(
+                &run.store, owner, version, &run.run, generation, ms, name, data, None,
+            );
+        };
+        write(new, 1, 2, launched());
+        write(new, 2, 2, opened());
+        let ids = |given: &[Value]| -> Vec<(String, String, u64)> {
+            given
+                .iter()
+                .map(|payload| {
+                    (
+                        text(payload, "event").unwrap(),
+                        text(payload, "id").unwrap(),
+                        payload["seq"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let before = ids(&run.given());
+        let id = |owner, version| format!("{}/{owner}/{version}", run.run);
+        assert_eq!(
+            before,
+            [
+                ("build.started".to_owned(), id(new, 1), 1),
+                ("build.pull_request".to_owned(), id(new, 2), 2),
+            ]
+        );
+        write(old, 1, 1, claimed());
+        write(old, 2, 1, launched());
+        assert_eq!(
+            ids(&run.given()),
+            [
+                ("run.claimed".to_owned(), id(old, 1), 1),
+                ("build.started".to_owned(), id(old, 2), 2),
+                ("build.started".to_owned(), id(new, 1), 3),
+                ("build.pull_request".to_owned(), id(new, 2), 4),
+            ]
         );
     }
 
