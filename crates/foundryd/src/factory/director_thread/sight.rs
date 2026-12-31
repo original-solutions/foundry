@@ -40,7 +40,8 @@ const KEEP: Duration = Duration::from_secs(5 * 60);
 const KEEP_FAILED: Duration = Duration::from_secs(30);
 
 pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
-pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
+pub type LookedUp = Result<Option<Account>, String>;
+pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> LookedUp + Send + Sync>;
 type Key = (String, u64);
 type Reading = (FactoryIdentity, Vec<String>);
 
@@ -761,7 +762,7 @@ impl Reader {
     }
 
     fn account(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
-        (self.github)(watched, settings)
+        (self.github)(watched, settings)?
             .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())
     }
 

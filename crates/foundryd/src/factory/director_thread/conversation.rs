@@ -1321,14 +1321,23 @@ mod tests {
 
     type Hub = Arc<Mutex<Option<Account>>>;
 
-    fn hub_of(hub: &Hub) -> GitHub {
-        let hub = hub.clone();
-        Arc::new(move |_, _| hub.lock().unwrap().clone())
+    type InPlace = Arc<Mutex<Option<GitHub>>>;
+
+    fn hub_of(hub: &Hub, in_place: &InPlace) -> GitHub {
+        let (hub, in_place) = (hub.clone(), in_place.clone());
+        Arc::new(move |watched, settings| {
+            let other = in_place.lock().unwrap().clone();
+            match other {
+                Some(look_up) => look_up(watched, settings),
+                None => Ok(hub.lock().unwrap().clone()),
+            }
+        })
     }
 
     struct Rig {
         _dir: TempDir,
         github: Hub,
+        look_up: InPlace,
         eyes_clock: Arc<dyn Clock>,
         store: Arc<Mutex<Store>>,
         clock: Arc<AtomicU64>,
@@ -1355,6 +1364,7 @@ mod tests {
             let reads = Reads::default();
             let online = Arc::new(Mutex::new(BTreeSet::from([machine(ME), machine(OTHER)])));
             let github = Hub::default();
+            let look_up = InPlace::default();
             let rig = Self {
                 _dir: dir,
                 thread: DirectorThread::new(store.clone(), machine(ME), hide.clone(), wall.clone()),
@@ -1366,7 +1376,7 @@ mod tests {
                     answering(&reads),
                     hearing(&online),
                     GitHubReads {
-                        github: hub_of(&github),
+                        github: hub_of(&github, &look_up),
                         clock: crate::clock::system(),
                     },
                 ),
@@ -1378,6 +1388,7 @@ mod tests {
                 reads,
                 online,
                 github,
+                look_up,
                 eyes_clock: crate::clock::system(),
                 version: 0,
             };
@@ -1421,7 +1432,7 @@ mod tests {
                 answering(&self.reads),
                 hearing(&self.online),
                 GitHubReads {
-                    github: hub_of(&self.github),
+                    github: hub_of(&self.github, &self.look_up),
                     clock: self.eyes_clock.clone(),
                 },
             );
@@ -2414,7 +2425,7 @@ mod tests {
                     wall: rig.wall.clone(),
                     issues: answering(&rig.reads),
                     online: hearing(&rig.online),
-                    github: hub_of(&rig.github),
+                    github: hub_of(&rig.github, &rig.look_up),
                     clock: Arc::new(Ticking(tokio::time::Instant::now())),
                     acts: acts.clone(),
                     sessions: sessions.clone(),
@@ -4918,6 +4929,111 @@ mod tests {
             let calls = hub.calls().len();
             again(&mut rig, 6);
             assert_eq!(hub.calls().len(), calls);
+        }
+
+        #[test]
+        fn issues_all_met_while_who_the_factory_is_was_not_read_are_right_after_thirty_seconds() {
+            const WHY: &str = "who the factory is was not read";
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            let all = [(7, "Seven", "Body 7"), (8, "Eight", "Body 8")];
+            approved(&hub, &all, &rig);
+            for (number, _, _) in all {
+                hub.add_comment(REPO, number, Some("fac"), "**Factory status:** stuck");
+            }
+            *rig.look_up.lock().unwrap() = Some(Arc::new(|_, _| Err(WHY.into())));
+            rig.answered(1, 10);
+            let first = rig.starts().remove(0).1;
+            for line in lines(&first, ISSUES) {
+                assert_eq!(line["not_read"], WHY);
+            }
+            assert!(hub.calls().is_empty());
+            *rig.look_up.lock().unwrap() = None;
+
+            clock.advance(Duration::from_secs(29));
+            let soon = again(&mut rig, 2);
+            assert_eq!(line_of(&soon, 7)["not_read"], WHY);
+            clock.advance(Duration::from_secs(1));
+            let later = again(&mut rig, 3);
+
+            assert_eq!([7, 8].map(|number| said(&later, number)), [1, 1]);
+        }
+
+        fn instructors_read(hub: &FakeGitHub, branch: &str) -> usize {
+            let calls = hub.calls();
+            let read = |(call, of): &&(Call, String)| *call == Call::BranchTip && of == branch;
+            calls.iter().filter(read).count()
+        }
+
+        #[test]
+        fn a_changed_identity_drops_what_is_kept_of_its_own_project_alone() {
+            const OTHER_REPO: &str = "tom/other";
+            let (mut rig, hub) = rig_with(shown());
+            rig.settings(|settings| {
+                let other = ProjectId(Uuid::from_u128(92));
+                settings.projects.push(Project {
+                    id: other,
+                    name: "other".into(),
+                    repo: format!("https://github.com/{OTHER_REPO}"),
+                });
+                let factory = settings.project_factory[&foundry()].clone();
+                settings.project_factory.insert(other, factory);
+            });
+            hub.add_repo(OTHER_REPO, "trunk");
+            hub.set_tip(OTHER_REPO, "trunk", "c0");
+            hub.put_file(OTHER_REPO, ".dw/config.yml", "c0", CONFIG);
+            clocked(&mut rig);
+            let all = [(7, "Seven", "Body 7"), (8, "Eight", "Body 8")];
+            approved(&hub, &all, &rig);
+            snapshot(&rig, &all[..1]);
+            let same = rig.reads.lock().unwrap()[REPO].clone();
+            rig.told(OTHER_REPO, same);
+            rig.answered(1, 10);
+            let read = || ["main", "trunk"].map(|branch| instructors_read(&hub, branch));
+            assert_eq!(read(), [1, 1]);
+
+            factory_is(&rig, "nobody");
+            snapshot(&rig, &all);
+            again(&mut rig, 2);
+            assert_eq!(read(), [1, 1]);
+            again(&mut rig, 3);
+
+            assert_eq!(read(), [2, 1]);
+        }
+
+        #[test]
+        fn a_look_up_begun_before_a_newer_reading_never_drops_it() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            let all = [(7, "Seven", "Body 7"), (8, "Eight", "Body 8")];
+            approved(&hub, &all, &rig);
+            snapshot(&rig, &all[..1]);
+            rig.answered(1, 10);
+            let mut old = rig.github.lock().unwrap().clone();
+            old.as_mut().unwrap().1.logins = vec!["nobody".into()];
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = Mutex::new(released);
+            let (in_place, passing) = (rig.look_up.clone(), clock.clone());
+            *rig.look_up.lock().unwrap() = Some(Arc::new(move |_, _| {
+                *in_place.lock().unwrap() = None;
+                passing.advance(Duration::from_secs(21));
+                let _ = released.lock().unwrap().recv();
+                Ok(old.clone())
+            }));
+            snapshot(&rig, &all);
+            let second = again(&mut rig, 2);
+            assert_eq!(line_of(&second, 8)["not_read"], NO_TIME);
+            clock.advance(Duration::from_secs(300));
+            let third = again(&mut rig, 3);
+            assert_eq!(line_of(&third, 8)["body"], "Body 8");
+            assert_eq!(instructors_read(&hub, "main"), 2);
+
+            drop(release);
+            until("the late look-up ended", || rig.conversation.eyes.rest());
+            let fourth = again(&mut rig, 4);
+
+            assert_eq!(line_of(&fourth, 8)["body"], "Body 8");
+            assert_eq!(instructors_read(&hub, "main"), 2);
         }
 
         #[test]

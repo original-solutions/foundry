@@ -1075,7 +1075,7 @@ mod the_issues_the_director_is_told {
             issues,
             online,
             GitHubReads {
-                github: Arc::new(|_, _| None),
+                github: Arc::new(|_, _| Ok(None)),
                 clock: crate::clock::system(),
             },
         )
