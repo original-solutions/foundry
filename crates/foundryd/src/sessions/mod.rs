@@ -2727,12 +2727,7 @@ impl Inner {
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
                 self.limit_ended(body).await;
-                let hider = live
-                    .given
-                    .iter()
-                    .chain(&live.also_hide)
-                    .cloned()
-                    .fold(self.hider().also(live.token.clone()), turns::Hider::also);
+                let hider = self.hider_of(live);
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);

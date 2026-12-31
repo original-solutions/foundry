@@ -503,6 +503,7 @@ pub(super) async fn answered(
             transcript: transcript_of(&payload).map(str::to_owned),
             ran_model: ran_model_of(&payload).map(str::to_owned),
             turn_id: turn_id_of(&payload).to_owned(),
+            ran_command: ran_command_of(hook, &payload),
         };
         let (before_it, after_it) = if turn_failed {
             (ended, None)
@@ -1908,6 +1909,11 @@ struct Said {
     transcript: Option<String>,
     ran_model: Option<String>,
     turn_id: String,
+    ran_command: bool,
+}
+
+fn ran_command_of(hook: Hook, payload: &serde_json::Value) -> bool {
+    hook == Hook::SessionStart && matches!(payload["source"].as_str(), Some("clear" | "resume"))
 }
 
 fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
@@ -2096,6 +2102,7 @@ async fn apply(
     let at = super::now();
     let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
+    let ran_command = said.ran_command && live.body.lock().await.state != SessionState::Starting;
     let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
     let captured = match &said.prompted {
         Some(prompted) if factory && (seat || live.body.lock().await.run.is_some()) => Some((
@@ -2151,6 +2158,9 @@ async fn apply(
                 if matches!(heeded, Some(Heeded::Prompt)) {
                     let terminal = live.body.lock().await.terminal;
                     inner.terminals.prompted(terminal).await;
+                } else if ran_command {
+                    let terminal = live.body.lock().await.terminal;
+                    inner.terminals.handled(terminal).await;
                 }
                 return StatusCode::NO_CONTENT;
             }

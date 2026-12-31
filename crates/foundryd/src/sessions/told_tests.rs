@@ -104,3 +104,38 @@ fn an_answer_past_its_limit_keeps_its_end() {
     assert_eq!(kept.len(), ANSWER_LIMIT);
     assert!(!kept.contains("start"));
 }
+
+#[test]
+fn a_turn_two_prompts_went_into_is_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(TOLD);
+    let unasked = Told {
+        wants: false,
+        ..typed()
+    };
+    write(&home, "a", &typed()).unwrap();
+    write(&home, "b", &unasked).unwrap();
+    for _ in 0..2 {
+        note(&home, |told| told.prompts += 1).unwrap();
+    }
+    note(&home, |told| told.turn_ended("which of them")).unwrap();
+    let heard = |key: &str| {
+        let told = read(&file(&home, key)).unwrap().unwrap();
+        told.heard(Some(SessionState::Idle), 0)
+    };
+    assert_eq!(heard("a"), Heard::Unsure(ANOTHER_PROMPT.into()));
+    assert_eq!(heard("b"), Heard::Sent);
+}
+
+#[test]
+fn a_folder_is_held_open_for_a_day_after_its_last_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = SessionId::random();
+    let day = 24 * 60 * MINUTE;
+    assert!(!holds_open(dir.path(), session, 1_000));
+    let home = folder(dir.path(), session).join(TOLD);
+    write(&home, "a", &Told::default()).unwrap();
+    write(&home, "b", &typed()).unwrap();
+    assert!(holds_open(dir.path(), session, 1_000 + day - 1));
+    assert!(!holds_open(dir.path(), session, 1_000 + day));
+}

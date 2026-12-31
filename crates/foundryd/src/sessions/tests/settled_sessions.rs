@@ -1,6 +1,7 @@
 use foundry_proto::ids::ProjectId;
 use foundry_proto::record::Workspace;
 
+use super::unsettle::{ended, put};
 use super::*;
 
 fn conversation(f: &Fixture, id: SessionId) -> Option<String> {
@@ -319,4 +320,30 @@ async fn a_session_with_no_folder_in_a_branch_named_workspace_takes_that_folder(
         f.record(id).unwrap().body.folder.as_deref(),
         Some(legacy.to_string_lossy().as_ref())
     );
+}
+
+#[tokio::test]
+async fn an_expired_session_takes_the_messages_it_was_sent_with_it() {
+    let f = Fixture::new("- wait_input\n").await;
+    let expired = || Session {
+        since: Some(1),
+        ..ended(&f)
+    };
+    let (sent, unsent, kept) = (expired(), expired(), ended(&f));
+    let [gone, untouched, left] = [&sent, &unsent, &kept]
+        .map(|body| f.data.path().join("sessions").join(body.id.to_string()));
+    for home in [&gone, &left] {
+        std::fs::create_dir_all(home.join("told")).unwrap();
+        std::fs::write(home.join("told/a.json"), "{}").unwrap();
+    }
+    std::fs::create_dir_all(&untouched).unwrap();
+    for body in [sent, unsent, kept] {
+        put(&f, f.me, false, body);
+    }
+
+    f.sessions.expire_settled().await;
+
+    assert!(!gone.exists());
+    assert!(untouched.is_dir());
+    assert!(left.join("told/a.json").is_file());
 }

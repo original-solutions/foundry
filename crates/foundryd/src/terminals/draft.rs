@@ -7,9 +7,10 @@ const ANSWERS: &[u8] = b"123456789yna";
 const PAD_KEY: u8 = 0x7e;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Held {
+pub(crate) enum Held {
     #[default]
     Clear,
+    Unseen,
     Typed,
     Sent,
     SentThenTyped,
@@ -37,9 +38,13 @@ enum Key {
 impl Draft {
     pub(super) fn unknown() -> Self {
         Self {
-            held: Held::Typed,
+            held: Held::Unseen,
             ..Self::default()
         }
+    }
+
+    pub(super) fn held(&self) -> Held {
+        self.held
     }
 
     pub(super) fn is_clear(&self) -> bool {
@@ -58,8 +63,16 @@ impl Draft {
         self.pasting = false;
         self.asked = None;
         self.held = match self.held {
-            Held::Clear | Held::Typed | Held::Sent => Held::Clear,
+            Held::Clear | Held::Unseen | Held::Typed | Held::Sent => Held::Clear,
             Held::SentThenTyped => Held::Typed,
+        };
+    }
+
+    pub(super) fn handled(&mut self) {
+        self.held = match self.held {
+            Held::Sent => Held::Clear,
+            Held::SentThenTyped => Held::Typed,
+            held => held,
         };
     }
 
@@ -136,7 +149,7 @@ impl Draft {
 
     fn text(&mut self) {
         self.held = match self.held {
-            Held::Clear | Held::Typed => Held::Typed,
+            Held::Clear | Held::Unseen | Held::Typed => Held::Typed,
             Held::Sent | Held::SentThenTyped => Held::SentThenTyped,
         };
     }

@@ -171,7 +171,28 @@ fn text_typed_after_the_answer_and_before_the_agent_goes_on_is_held() {
 #[test]
 fn a_draft_a_new_daemon_cannot_see_is_held_until_the_next_prompt() {
     let mut draft = Draft::unknown();
-    assert!(!draft.is_clear());
+    assert_eq!(draft.held, Held::Unseen);
+    draft.handled();
+    assert_eq!(draft.held, Held::Unseen);
     draft.prompted();
     assert!(draft.is_clear());
+}
+
+#[test]
+fn a_command_the_agent_handled_itself_leaves_only_what_was_typed_after_it() {
+    let mut draft = Draft::default();
+    draft.typed(b"/clear\r");
+    assert_eq!(draft.held, Held::Sent);
+    draft.handled();
+    assert!(draft.is_clear());
+
+    draft.typed(b"half");
+    draft.handled();
+    assert_eq!(draft.held, Held::Typed);
+
+    draft.prompted();
+    draft.typed(b"/clear\r");
+    draft.typed(b"half");
+    draft.handled();
+    assert_eq!(draft.held, Held::Typed);
 }

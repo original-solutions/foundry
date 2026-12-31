@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::Bytes;
-use foundry_proto::ids::SessionId;
+use foundry_proto::ids::{SessionId, TerminalId};
 use foundry_proto::state::SessionState;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,7 @@ use super::state::Hook;
 use super::turns::{Hider, write_text};
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, lock};
 use crate::tail::tail_bytes;
+use crate::terminals::Held;
 
 const TOLD: &str = "told";
 
@@ -20,14 +21,20 @@ const ANSWER_LIMIT: usize = 16 * 1024;
 
 const TAKEN_WITHIN: Duration = Duration::from_secs(60);
 
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 const TAKEN_AT_ALL_WITHIN: Duration = Duration::from_secs(30 * 60);
 
 const ENDED: &str = "That session has ended.";
-const DROPPED: &str = "The message was dropped before it was sent.";
+const ANOTHER_PROMPT: &str =
+    "Another prompt came before the message's turn ended, so its answer cannot be told apart.";
 const NOT_TAKEN: &str = "The message was typed, but the session did not take it as a prompt.";
 const ENDED_UNTAKEN: &str = "The session ended before it took the message.";
 const ENDED_UNANSWERED: &str = "The session ended before it answered.";
 const HALF_TYPED: &str = "A person has typed into the session and not sent it yet.";
+const NOT_A_PROMPT: &str =
+    "A person sent the session a line it has not taken as a prompt, such as a slash command.";
+const UNSEEN: &str = "Foundry cannot tell whether a line is half typed in the session. The next prompt it takes settles that.";
 const NOT_READY: &str = "The session is still starting.";
 const ONE_AT_A_TIME: &str = "The session has not taken an earlier message yet.";
 const NOT_A_KEY: &str = "The message has no usable key.";
@@ -54,6 +61,7 @@ pub enum Heard {
     Sent,
     Answered(String),
     Refused(String),
+    Dropped,
     Unsure(String),
 }
 
@@ -85,7 +93,8 @@ struct Told {
 
 impl Told {
     fn is_open(&self) -> bool {
-        !self.dropped && (self.prompts == 0 || (self.wants && self.answer.is_none()))
+        !self.dropped
+            && (self.prompts == 0 || (self.wants && self.prompts == 1 && self.answer.is_none()))
     }
 
     fn is_untaken(&self, now: u64) -> bool {
@@ -97,17 +106,20 @@ impl Told {
     }
 
     fn turn_ended(&mut self, said: &str) {
-        if self.prompts > 0 {
+        if self.prompts == 1 {
             self.answer = Some(said.to_owned());
         }
     }
 
     fn heard(&self, state: Option<SessionState>, now: u64) -> Heard {
         if self.dropped {
-            return Heard::refused(DROPPED);
+            return Heard::Dropped;
         }
         if let Some(answer) = &self.answer {
             return Heard::Answered(answer.clone());
+        }
+        if self.wants && self.prompts > 1 {
+            return Heard::unsure(ANOTHER_PROMPT);
         }
         match (self.prompts > 0, state) {
             (true, None) if self.wants => Heard::unsure(ENDED_UNANSWERED),
@@ -229,6 +241,20 @@ pub(super) fn remove(dir: &Path, session: SessionId) {
     }
 }
 
+pub(super) fn holds_open(dir: &Path, session: SessionId, now: u64) -> bool {
+    all(&folder(dir, session).join(TOLD)).map_or(true, |found| {
+        found.iter().any(|(_, told)| !told.is_past(KEPT_FOR, now))
+    })
+}
+
+fn half_typed(held: Held) -> &'static str {
+    match held {
+        Held::Sent => NOT_A_PROMPT,
+        Held::Unseen => UNSEEN,
+        Held::Clear | Held::Typed | Held::SentThenTyped => HALF_TYPED,
+    }
+}
+
 fn kept(hider: &Hider, text: &str) -> String {
     tail_bytes(&hider.hide(text), ANSWER_LIMIT).to_owned()
 }
@@ -247,7 +273,7 @@ impl Inner {
         folder(&self.dir, session).join(TOLD)
     }
 
-    fn hider_of(&self, live: &Live) -> Hider {
+    pub(super) fn hider_of(&self, live: &Live) -> Hider {
         live.given
             .iter()
             .chain(&live.also_hide)
@@ -283,13 +309,17 @@ impl Inner {
             note(&home, |told| {
                 told.prompts = prompts.saturating_sub(told.before);
                 if told.wants
-                    && let Some((_, text)) = turns.iter().find(|(at, _)| *at > told.before)
+                    && let Some((_, text)) = turns.iter().find(|(at, _)| *at == told.before + 1)
                 {
                     told.answer = Some(kept(&hider, text));
                 }
             })
         })
         .await?
+    }
+
+    async fn why_held(&self, terminal: TerminalId) -> &'static str {
+        half_typed(self.terminals.held(terminal).await.unwrap_or_default())
     }
 
     fn untellable(&self, session: SessionId) -> Option<&'static str> {
@@ -348,7 +378,7 @@ impl Inner {
             };
             blocking(move || write(&home, &ask.key, &dropped)).await??;
             return Ok(Heard::waiting(match body.state {
-                SessionState::Idle => HALF_TYPED,
+                SessionState::Idle => self.why_held(body.terminal).await,
                 state => not_idle(state),
             }));
         }
@@ -370,7 +400,7 @@ impl Inner {
         };
         let claim = match self.terminals.claim(body.terminal).await {
             Ok(Some(claim)) => claim,
-            Ok(None) => return Ok(Heard::waiting(HALF_TYPED)),
+            Ok(None) => return Ok(Heard::waiting(self.why_held(body.terminal).await)),
             Err(error) => {
                 return Ok(Heard::Waiting(format!(
                     "The message was not typed: {error}."

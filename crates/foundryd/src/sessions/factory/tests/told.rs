@@ -214,9 +214,8 @@ async fn a_message_that_was_dropped_while_it_waited_is_never_typed() {
     typed(&f, id, " done\n").await;
     f.until_turn(id, 2, 2).await;
 
-    let refused = Heard::Refused("The message was dropped before it was sent.".into());
-    assert_eq!(tell(&f, &ask).await, refused);
-    assert_eq!(tell(&f, &late).await, refused);
+    assert_eq!(tell(&f, &ask).await, Heard::Dropped);
+    assert_eq!(tell(&f, &late).await, Heard::Dropped);
     assert_eq!(f.turn_of(id).unwrap().prompts, 2);
 }
 
@@ -380,5 +379,97 @@ async fn a_session_that_ends_before_it_answers_leaves_the_answer_unknown() {
     assert_eq!(
         heard,
         Heard::Unsure("The session ended before it answered.".into())
+    );
+}
+
+async fn own(script: &str) -> (Fx, SessionId) {
+    let f = Fx::new(script).await;
+    let id = f
+        .sessions
+        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+        .await
+        .unwrap();
+    (f, id)
+}
+
+async fn waits_for_the_person(f: &Fx, id: SessionId) {
+    until("the session to wait for the person", || {
+        f.state(id) == Some(SessionState::WaitingForYou)
+    })
+    .await;
+}
+
+const ASKS: &str = "\
+- hook: {event: SessionStart}
+- hook: {event: PermissionRequest, tool_name: Bash, tool_input: {command: ls}}
+- notify: \"Claude needs your permission\"
+";
+
+#[tokio::test]
+async fn a_message_waits_for_a_slash_command_only_until_the_conversation_is_cleared() {
+    let (f, id) = own(&answering(
+        &format!(
+            "{STARTED}- wait_line: /help
+- wait_line: /clear
+- hook: {{event: SessionStart, source: clear}}
+"
+        ),
+        "all clear",
+    ))
+    .await;
+    idle(&f, id).await;
+    let ask = ask(id);
+
+    typed(&f, id, "/help\r").await;
+    f.shown(id, |seen| seen.contains("LINE=\"/help\"")).await;
+    assert_eq!(
+        tell(&f, &ask).await,
+        Heard::Waiting(
+            "A person sent the session a line it has not taken as a prompt, such as a slash command."
+                .into()
+        )
+    );
+    typed(&f, id, "/clear\r").await;
+
+    assert_eq!(
+        heard(&f, &ask, is_answered).await,
+        Heard::Answered("all clear".into())
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_a_permission_prompt_does_not_hold_back_a_message() {
+    let (f, id) = own(&answering(
+        &format!("{ASKS}- wait_input\n- stop: {{last_assistant_message: \"listed\"}}\n"),
+        "still here",
+    ))
+    .await;
+    waits_for_the_person(&f, id).await;
+
+    typed(&f, id, "1").await;
+    typed(&f, id, "\r").await;
+    idle(&f, id).await;
+
+    assert_eq!(
+        heard(&f, &ask(id), is_answered).await,
+        Heard::Answered("still here".into())
+    );
+}
+
+#[tokio::test]
+async fn a_key_typed_after_a_permission_prompt_closed_holds_back_a_message() {
+    let (f, id) = own(&answering(
+        &format!("{ASKS}- sleep_ms: 1000\n- stop: {{last_assistant_message: \"listed\"}}\n"),
+        "unasked",
+    ))
+    .await;
+    waits_for_the_person(&f, id).await;
+    idle(&f, id).await;
+
+    typed(&f, id, "a").await;
+
+    assert_eq!(
+        tell(&f, &ask(id)).await,
+        Heard::Waiting("A person has typed into the session and not sent it yet.".into())
     );
 }
