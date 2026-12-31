@@ -187,7 +187,7 @@
 //! does), places no workspace and takes no slot unless `review_gate` places a gate session
 //! (`ci.rs`), which takes a gate slot, holds a red check, and must store an accepted receipt before
 //! `gate-passed`. Each pass while it waits (`wait_ci`) reads the pull request and the Actions-only
-//! checks on the recorded head (`Tracker::actions_checks`) and takes the first that holds: merged
+//! checks on the recorded head (`CodeHost::actions_checks`) and takes the first that holds: merged
 //! or closed ends the run with no pass; a head or base that moved is `gate-head-moved`, a spent
 //! retry, and the next attempt is chosen again (binding check first for a base off the run's): with
 //! `review_gate` off before any check is read, and on after the old head's are, where pending,

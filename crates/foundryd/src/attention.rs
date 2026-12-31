@@ -95,7 +95,7 @@ use foundry_proto::units::EpochMs;
 use crate::claude_auth::LoggedOut;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
-use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
+use crate::factory::github::{Hosts, OtherKind, Retried, TrackerError};
 use crate::factory::messages::{
     MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
 };
@@ -2016,7 +2016,7 @@ impl Attention {
 /// machine's known secrets hidden in what it answers.
 pub trait Retrier: Send + Sync {
     /// GitHub as `login`; `None` when this machine holds no usable token for it.
-    fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>>;
+    fn tracker(&self, login: &str) -> Option<Hosts>;
     /// `text` with this machine's known secrets hidden.
     fn hide(&self, text: &str) -> String;
 }
@@ -2091,7 +2091,7 @@ impl Attention {
                 logins
                     .iter()
                     .find_map(|login| retrier.tracker(login))
-                    .map(|tracker| tracker.retry_stuck(&repo, issue, &approved_at))
+                    .map(|hosts| hosts.issues.retry_stuck(&repo, issue, &approved_at))
             }
         })
         .await;

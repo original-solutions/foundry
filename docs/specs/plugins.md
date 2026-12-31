@@ -313,7 +313,7 @@ A build session already sees every skill in the hub, so a tool the build should 
 
 ### Issues and code come apart
 
-`Tracker` in `crates/foundryd/src/factory/github/mod.rs` has 69 methods, and issues, pull requests, checks and merging are all in it. It becomes two traits: `IssueHost` for issues, their approval, state, comments and blockers, and `CodeHost` for branches, pull requests, checks and merging. GitHub implements both. No behaviour changes in that step.
+`crates/foundryd/src/factory/github/mod.rs` has two traits: `IssueHost` for issues, their approval, state, comments and blockers, and `CodeHost` for branches, pull requests, checks and merging. GitHub implements both. The split changed no behaviour.
 
 A project then has a code host, always GitHub, and an issue host, GitHub unless a person connects a tracker.
 

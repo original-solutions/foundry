@@ -114,7 +114,7 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config;
 use crate::factory::council;
-use crate::factory::github::{FactoryIdentity, Hiding, Tracker, TrackerError};
+use crate::factory::github::{FactoryIdentity, Hiding, Hosts, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::messages::BODY_LIMIT;
@@ -307,7 +307,7 @@ pub struct View {
 
 pub type BotOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-pub type Github = Arc<dyn Fn(&str, &[String]) -> Option<Arc<dyn Tracker>> + Send + Sync>;
+pub type Github = Arc<dyn Fn(&str, &[String]) -> Option<Hosts> + Send + Sync>;
 
 /// The Factory view's routes. The caller guards them as it guards the rest of the API.
 pub fn view_router(view: View) -> Router {
@@ -992,7 +992,8 @@ async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Resu
         project,
         repo,
         "the settle was not written",
-        |tracker, repo| {
+        |hosts, repo| {
+            let tracker = hosts.code.as_ref();
             let branch = tracker.default_branch(repo)?;
             let head = tracker.branch_tip(repo, &branch)?;
             Ok(config::read_at(tracker, repo, &branch, &head)?)
@@ -1241,13 +1242,13 @@ async fn resume_here(
         };
         resumed::ask(asking, &of, |settings| {
             let logins = logins_of(settings, project);
-            let tracker = github?(of.repo(), &logins)?;
+            let hosts = github?(of.repo(), &logins)?;
             let bots = bot
                 .and_then(|bot| bot(of.parts().owner))
                 .into_iter()
                 .collect();
             let identity = FactoryIdentity { logins, bots };
-            Some((Box::new(Hiding::new(tracker, hider)), identity))
+            Some((Box::new(Hiding::new(hosts, hider)), identity))
         })
     })
     .await?;
@@ -1308,7 +1309,7 @@ async fn on_tracker<T: Send + 'static>(
     project: ProjectId,
     repo: &str,
     not_done: &str,
-    work: impl FnOnce(&dyn Tracker, &str) -> Result<T, Refused> + Send + 'static,
+    work: impl FnOnce(&Hosts, &str) -> Result<T, Refused> + Send + 'static,
 ) -> Result<T, ApiError> {
     let logins = logins_of(settings, project);
     let github = view.github.clone();
@@ -1317,7 +1318,7 @@ async fn on_tracker<T: Send + 'static>(
         github
             .as_ref()
             .and_then(|github| github(&looked, &logins))
-            .map(|tracker| work(&*tracker, &looked))
+            .map(|hosts| work(&hosts, &looked))
     })
     .await?;
     match worked {

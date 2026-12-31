@@ -6,7 +6,7 @@ use crate::factory::config::Review;
 use crate::factory::council::{Risk, Win};
 use crate::factory::github::fake::{FakeGitHub, FakeMerge, FakePull, Op};
 use crate::factory::github::read::{CheckState, CheckStatus};
-use crate::factory::github::{Hiding, NoPoster, Poster, Tracker};
+use crate::factory::github::{CodeHost, Hiding, NoPoster, Poster};
 use crate::factory::ledger::steps::{CouncilSettle, CouncilSite};
 use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilFindingState, CouncilNoRun, CouncilReviewRead,
