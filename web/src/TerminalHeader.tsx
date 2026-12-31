@@ -13,7 +13,7 @@ import { findCardForTerminal, recordViewed } from "./flow/recent";
 import { StageDot } from "./flow/RecentStrip";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { machineQuery } from "./api";
-import { buildingNow } from "./factory";
+import { buildingNow, issueShown } from "./factory";
 import { KeyboardButton, Keyboards } from "./HostRunCard";
 import { LineCounts } from "./LineCounts";
 import { useWidth } from "./media";
@@ -137,11 +137,14 @@ export function TerminalHeader({
               </span>
             )}
           </div>
-          {issue !== undefined && issueUrl && (
-            <a href={issueUrl} target="_blank" rel="noreferrer" aria-label={`Issue #${issue}`} className="shrink-0 text-xs text-sky-300 hover:underline">
-              #{issue}
-            </a>
-          )}
+          {issue !== undefined &&
+            (issueUrl ? (
+              <a href={issueUrl} target="_blank" rel="noreferrer" aria-label={`Issue ${issueShown(issue)}`} className="shrink-0 text-xs text-sky-300 hover:underline">
+                {issueShown(issue)}
+              </a>
+            ) : (
+              <span className="shrink-0 text-xs text-neutral-300">{issueShown(issue)}</span>
+            ))}
           {card && <StageLink card={card} worded={fit !== "tight"} />}
           <ShipChip located={located} />
           {id && !located.relay ? <TabStrip workspace={located.workspace} machine={located.machine} active={id} changed={changed} apart={apart} /> : <span className="flex-1" />}

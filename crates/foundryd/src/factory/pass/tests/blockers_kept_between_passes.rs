@@ -83,7 +83,7 @@ fn a_lapsed_verdict_releases_it_once_its_blocker_closes(move_on: impl FnOnce(&mu
     assert!(
         rig.memo
             .blockers
-            .get(&5)
+            .get(&5.into())
             .is_some_and(|kept| kept.found.blockers.is_empty()),
         "{:?}",
         rig.memo.blockers
@@ -120,7 +120,7 @@ fn an_issue_read_clear_is_read_again_live_before_the_claim() {
     assert!(
         rig.memo
             .blockers
-            .get(&5)
+            .get(&5.into())
             .is_some_and(|kept| kept.found.blockers.is_empty())
     );
 
@@ -154,10 +154,10 @@ fn with_no_slot_free_no_blocker_is_read() {
 fn an_issue_that_leaves_the_ready_list_loses_its_kept_verdict() {
     let mut rig = rig_waiting_on_its_text();
     rig.pass();
-    assert!(rig.memo.blockers.contains_key(&5));
+    assert!(rig.memo.blockers.contains_key(&5.into()));
     rig.hub
         .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
     rig.clock.advance(SNAPSHOT_EVERY);
     rig.pass();
-    assert!(!rig.memo.blockers.contains_key(&5));
+    assert!(!rig.memo.blockers.contains_key(&5.into()));
 }

@@ -1,6 +1,6 @@
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import { letters } from "../face";
-import { gateWorkspace, shadowWorkspace } from "../factory";
+import { gateWorkspace, issueShown, shadowWorkspace } from "../factory";
 import { type MachineView, stuckBuildText } from "../fleet";
 import type { Provider, RunActivity } from "../generated/wire";
 import { needTitle } from "./needText";
@@ -91,7 +91,7 @@ export function sessionTitle(card: Placed, terminal: FlowTerminal | undefined): 
 
 export function titleOf(card: Placed): string {
   if (card.kind === "ready") return card.ready?.title ?? card.title;
-  if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
+  if (card.kind === "run") return card.title || (card.issue !== undefined ? issueShown(card.issue) : "");
   if (card.kind === "manual") {
     return sessionTitle(card, card.lead);
   }

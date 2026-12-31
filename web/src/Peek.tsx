@@ -4,6 +4,7 @@ import { providerLabel } from "./accounts";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
+import { issueShown } from "./factory";
 import { ageText, type FlowCard } from "./flow/place";
 import { branchOf, locate, rows, RUN_ENDED, workspaceIn, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
@@ -395,7 +396,7 @@ function Head({ state, since, name, named, workspace, machine, many }: { state?:
       <h3 className="text-base font-semibold text-neutral-50">
         {work ? (
           <>
-            <span className="font-flow-mono text-neutral-400">#{work.issue}</span> {work.title}
+            <span className="font-flow-mono text-neutral-400">{issueShown(work.issue)}</span> {work.title}
           </>
         ) : named ? (
           named

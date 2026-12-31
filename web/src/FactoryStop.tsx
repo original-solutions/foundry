@@ -1,9 +1,10 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { stopRun } from "./api";
+import { type IssueKey, stopRun } from "./api";
+import { issueShown } from "./factory";
 import { button, dangerButton } from "./Modal";
 
-export function Stop({ run, issue, label, onCancel }: { run: string; issue: number; label?: string; onCancel?: () => void }) {
+export function Stop({ run, issue, label, onCancel }: { run: string; issue: IssueKey; label?: string; onCancel?: () => void }) {
   const [asking, setAsking] = useState(onCancel !== undefined);
   const stop = useMutation({
     mutationFn: stopRun,
@@ -15,7 +16,7 @@ export function Stop({ run, issue, label, onCancel }: { run: string; issue: numb
         <span className="rounded-full border border-amber-400/40 px-1.5 text-[0.6875rem] text-amber-200">Stop pending</span>
       ) : asking ? (
         <>
-          <span className="text-xs text-amber-200">Stop run #{issue}? It goes stuck on the holder&apos;s next pass.</span>
+          <span className="text-xs text-amber-200">Stop run {issueShown(issue)}? It goes stuck on the holder&apos;s next pass.</span>
           <button type="button" onClick={onCancel ?? (() => setAsking(false))} className={button}>
             Cancel
           </button>
@@ -26,7 +27,7 @@ export function Stop({ run, issue, label, onCancel }: { run: string; issue: numb
       ) : (
         <button
           type="button"
-          aria-label={label === undefined ? `Stop #${issue}` : undefined}
+          aria-label={label === undefined ? `Stop ${issueShown(issue)}` : undefined}
           onClick={() => {
             stop.reset();
             setAsking(true);

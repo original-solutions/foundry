@@ -15,7 +15,7 @@ fn a_foreign_claim_is_listed_and_its_issue_untouched() {
     assert_eq!(
         report.foreign,
         vec![ForeignClaim {
-            issue: 4,
+            issue: 4.into(),
             title: "Issue 4".into(),
             state: "building".into(),
         }]
@@ -91,7 +91,7 @@ fn a_foundry_claim_at_a_host_is_foreign() {
     assert_eq!(
         report.foreign,
         vec![ForeignClaim {
-            issue: 5,
+            issue: 5.into(),
             title: "Issue 5".into(),
             state: "triage".into(),
         }]

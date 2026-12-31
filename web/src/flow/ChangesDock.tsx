@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project, SharedSettings } from "../api";
 import { IN_CONTACT, waitsForAny } from "../contact";
-import { issueUrl } from "../factory";
+import { issueShown, issueUrl } from "../factory";
 import { factoryWatched } from "../factoryReadout";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
@@ -78,7 +78,7 @@ function Line({ change, projects, onGo }: { change: Change; projects: Project[];
   const inside = (
     <>
       {chip && <span className={chip.look}>{chip.letters}</span>}
-      {change.issue !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-muted)">#{change.issue}</span>}
+      {change.issue !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-muted)">{issueShown(change.issue)}</span>}
       <span className="min-w-0 text-xs leading-4 break-words text-(--flow-text) max-md:order-last max-md:basis-full md:flex-1">{change.title}</span>
       <span className="ml-auto shrink-0 text-[11px] text-(--flow-muted)">{change.tag}</span>
     </>

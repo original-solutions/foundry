@@ -1,3 +1,4 @@
+use foundry_proto::factory::IssueKey;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -91,7 +92,7 @@ impl Tools {
 struct Request {
     repo: String,
     pr: u64,
-    issue: u64,
+    issue: IssueKey,
     attempt: u64,
     k: u64,
     base: String,

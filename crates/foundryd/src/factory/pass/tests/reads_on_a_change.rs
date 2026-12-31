@@ -25,7 +25,7 @@ fn an_unheld_building_issue_has_its_comments_read_again_when_it_changes() {
         "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
     );
     let foreign = vec![ForeignClaim {
-        issue: 4,
+        issue: 4.into(),
         title: "Issue 4".into(),
         state: "building".into(),
     }];
@@ -77,7 +77,7 @@ fn snapshot_with_issue_4(updated_at: Option<&str>) -> Arc<IssueSnapshot> {
         label_writes: 0,
         issues: updated_at
             .map(|updated_at| SnapshotIssue {
-                number: 4,
+                number: 4.into(),
                 title: "Issue 4".into(),
                 body: String::new(),
                 updated_at: updated_at.into(),
@@ -98,15 +98,15 @@ fn a_claim_is_kept_only_for_an_issue_the_snapshot_holds() {
         snapshot: Some(snapshot_with_issue_4(Some("2026-10-04T10:00:00Z"))),
         ..Memo::default()
     };
-    memo.keep_claim(4, &None, Duration::ZERO);
-    assert_eq!(memo.kept_claim(4, at), Some(None));
+    memo.keep_claim(4.into(), &None, Duration::ZERO);
+    assert_eq!(memo.kept_claim(4.into(), at), Some(None));
     memo.snapshot = Some(snapshot_with_issue_4(None));
-    assert_eq!(memo.kept_claim(4, at), None);
-    memo.keep_claim(4, &None, at);
-    assert!(!memo.claims.contains_key(&4));
+    assert_eq!(memo.kept_claim(4.into(), at), None);
+    memo.keep_claim(4.into(), &None, at);
+    assert!(!memo.claims.contains_key(&4.into()));
     memo.snapshot = None;
-    memo.keep_claim(4, &None, at);
-    assert_eq!(memo.kept_claim(4, at), None);
+    memo.keep_claim(4.into(), &None, at);
+    assert_eq!(memo.kept_claim(4.into(), at), None);
     assert!(memo.claims.is_empty());
 }
 

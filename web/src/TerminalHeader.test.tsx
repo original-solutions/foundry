@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
+import type { Changes, FactoryStatus, HostSession, IssueKey, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { fleet, locate } from "./fleet";
 import type { Column, FlowBoard, FlowCard } from "./flow/place";
@@ -157,7 +157,7 @@ describe("TerminalHeader", () => {
 describe("place", () => {
   const run = { run: "o__r__162__1", issue: 162, url: "https://github.com/o/r/issues/162" };
 
-  async function placed(width: number, factory?: typeof run, split = false) {
+  async function placed(width: number, factory?: { run: string; issue: IssueKey; url?: string }, split = false) {
     layOut(width);
     const at = located();
     const where = factory ? { ...at, workspace: { ...at.workspace, factory } } : at;
@@ -206,6 +206,12 @@ describe("place", () => {
       expect(link.previousElementSibling?.contains(within(bar).getByText("demo"))).toBe(true);
       cleanup();
     }
+  });
+
+  it("names an issue with a prefix without a link", async () => {
+    const bar = await placed(1400, { run: "o__r__ISS-162__1", issue: "ISS-162" });
+    expect(within(bar).getByText("ISS-162").tagName).toBe("SPAN");
+    expect(within(bar).queryByRole("link", { name: /ISS-162/ })).toBeNull();
   });
 
   it("draws no issue link for a workspace with no factory issue", async () => {

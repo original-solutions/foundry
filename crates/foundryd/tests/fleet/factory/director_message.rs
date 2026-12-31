@@ -32,7 +32,7 @@ impl Cards for NoCards {
         panic!("a message presses no card, and this pressed {path}");
     }
 
-    fn labels(&self, _: &str, _: u64) -> Option<Vec<String>> {
+    fn labels(&self, _: &str, _: foundry_proto::factory::IssueKey) -> Option<Vec<String>> {
         None
     }
 }

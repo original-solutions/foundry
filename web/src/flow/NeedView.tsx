@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../api";
 import { useReplyDraft } from "../composerDraft";
+import { issueShown } from "../factory";
 import type { MachineView } from "../fleet";
 import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
@@ -68,7 +69,7 @@ function Rail({ need, at, back, projects, now, onGo }: { need: Placed[]; at: str
             >
               <span className="flex w-full items-center gap-1.5 text-[11px]">
                 {chip && <span className={chip.look}>{chip.letters}</span>}
-                {issue !== undefined && <span className="font-flow-mono text-(--flow-muted)">#{issue}</span>}
+                {issue !== undefined && <span className="font-flow-mono text-(--flow-muted)">{issueShown(issue)}</span>}
                 <span className={word.tone ? TONE[word.tone] : "text-(--flow-muted)"}>{word.text}</span>
                 {since !== undefined && <span className="ml-auto font-flow-mono text-(--flow-muted)">{ageText(now - since)}</span>}
               </span>
@@ -139,7 +140,7 @@ function HoldsBack({ cards }: { cards: Placed[] }) {
       <ul className="flex flex-col gap-1 pt-1.5 text-xs leading-[17px]">
         {cards.slice(0, NAMED).map((card) => (
           <li key={card.key} className="flex gap-2">
-            <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">#{card.issue}</span>
+            <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{card.issue !== undefined && issueShown(card.issue)}</span>
             <span className="min-w-0 break-words">{titleOf(card)}</span>
           </li>
         ))}

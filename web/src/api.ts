@@ -15,6 +15,7 @@ import type {
   HostSession,
   HostSettings,
   HostWorkspace,
+  IssueKey,
   Lesson,
   LessonId,
   Limits,
@@ -105,6 +106,7 @@ export type {
   ForeignClaim,
   GatewayKeys,
   HostSession,
+  IssueKey,
   Lesson,
   LessonId,
   Limits,
@@ -573,7 +575,7 @@ export async function tryMergeQueueAgain(project: string): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
-export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
+export async function setIssueLabels(project: string, issue: IssueKey, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
   const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change);
   if (status !== 200) throw refused(status, json);
 }

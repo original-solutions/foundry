@@ -49,7 +49,7 @@ const alert = (at: RecordedDecision): AttentionItem => ({
   what: "Run stuck",
   todo: "look",
   terminal: null,
-  issue_url: at.told.issue_url,
+  issue_url: at.told.issue_url ?? null,
   pr_url: at.told.pr_url,
   retryable: true,
 });
@@ -234,6 +234,13 @@ describe("answering_the_director", () => {
       await question();
       expect(screen.getByText(paragraph(NOT_EDITED))).toBeDefined();
       expect(screen.getByRole("link", { name: "issue #2098" }).getAttribute("href")).toBe(ROLLBACK.told.issue_url);
+    });
+
+    it("names an issue with no page as text, with no link", async () => {
+      await show({ ...ROLLBACK, told: { ...ROLLBACK.told, issue: "ISS-7", issue_url: undefined } });
+      await question();
+      expect(screen.getByText(/edit issue ISS-7/)).toBeDefined();
+      expect(screen.queryByRole("link", { name: /ISS-7/ })).toBeNull();
     });
   });
 

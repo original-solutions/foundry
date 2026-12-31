@@ -21,7 +21,7 @@ impl Commenting for StatusFails {
     fn upsert_status_comment(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         _: &crate::factory::github::FactoryIdentity,
         _: &str,
     ) -> Result<(), TrackerError> {

@@ -2940,7 +2940,7 @@ mod tests {
                 effort: "high".into(),
                 head: HEAD.into(),
                 request: DirectorRequest {
-                    issue: 9,
+                    issue: 9.into(),
                     title: "the title".into(),
                     issue_body: "the issue".into(),
                     instructor_comments: Vec::new(),

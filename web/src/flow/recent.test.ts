@@ -55,6 +55,12 @@ describe("the recently viewed stack", () => {
     ]);
   });
 
+  it("keeps a card of a prefixed key apart from the same number", () => {
+    record(run(1), card("o__r__ISS-1__1", "building", { issue: "ISS-1" }));
+    expect(ids()).toEqual(["p1#ISS-1", "p1#1"]);
+    expect(renderHook(() => useRecent()).result.current[0].issue).toBe("ISS-1");
+  });
+
   it("keeps the last eight", () => {
     record(...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((issue) => run(issue)));
     expect(ids()).toEqual([9, 8, 7, 6, 5, 4, 3, 2].map((issue) => `p1#${issue}`));

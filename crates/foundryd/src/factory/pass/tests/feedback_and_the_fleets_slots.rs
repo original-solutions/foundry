@@ -20,7 +20,7 @@ impl crate::factory::github::IssueHost for Watching {
     fn activity_since(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         _: &str,
         _: &[String],
     ) -> Result<crate::factory::github::Activity, TrackerError> {

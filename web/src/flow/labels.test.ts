@@ -32,6 +32,12 @@ describe("labelled", () => {
     expect(order(shown?.p1)).toEqual(["9!", "2", "4", "7"]);
   });
 
+  it("keeps one number under two prefixes and under none as three issues, in the pass's order", () => {
+    const three = ["ISS-1", "ABC-1", 1].map((key) => ({ ...issue(1), issue: key }));
+    const shown = labelled({ p1: statusOf("p1", three) }, [{ project: "p1", issue: "ABC-1", change: { postponed: true } }]);
+    expect(order(shown?.p1)).toEqual(["1", "ABC-1~", "ISS-1"]);
+  });
+
   it("marks a postponed or released entry without moving it in its project's list", () => {
     const statuses = { p1: statusOf("p1", [issue(1), issue(2, { postponed: true })]) };
     const shown = labelled(statuses, [

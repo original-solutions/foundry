@@ -198,7 +198,7 @@ mod project_connection {
         let posting = rig.trackers.director_posting(REPO, &names(logins));
         posting.could_post().unwrap();
         let poster = posting.poster().unwrap();
-        poster.post_comment(REPO, 6, "x").unwrap();
+        poster.post_comment(REPO, 6.into(), "x").unwrap();
         poster.login().to_owned()
     }
 

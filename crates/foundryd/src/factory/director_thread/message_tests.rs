@@ -598,7 +598,7 @@ fn an_action_of_another_kind_is_done_while_a_message_waits() {
             }
         }
 
-        fn labels(&self, _: &str, _: u64) -> Option<Vec<String>> {
+        fn labels(&self, _: &str, _: foundry_proto::factory::IssueKey) -> Option<Vec<String>> {
             None
         }
     }

@@ -4,7 +4,7 @@ use crate::factory::github::read::{IssueSnapshot, SnapshotIssue};
 
 pub(super) fn waits_for(number: u64, blocker: u64) -> SnapshotIssue {
     SnapshotIssue {
-        number,
+        number: number.into(),
         title: "Waits".into(),
         body: format!("Do it.\n\n## Depends on\n- #{blocker}\n"),
         updated_at: LABELED_AT.into(),
