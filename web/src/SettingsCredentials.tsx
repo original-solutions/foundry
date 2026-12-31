@@ -5,7 +5,7 @@ import { accentButton, plainButton } from "./AddAccount";
 import { useFactoryOverview } from "./factory";
 import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, holds, settle, spellings, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
+import { accountsOf, afterReport, begin, copies, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
@@ -153,7 +153,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               key={open.id}
               titleRef={title}
               draft={open}
-              rows={targets.map((target) => ({ ...target, logins: spellings(state.held[target.id], named), has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
+              rows={targets.map((target) => ({ ...target, logins: copies(state.held[target.id], named), has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
@@ -442,14 +442,15 @@ function TokenForm({
     for (const target of run) {
       onStoring(target.id);
       let answer: Answer = { kind: "saved" };
-      try {
-        for (const login of target.logins) {
-          if (value.current === null) return;
+      for (const [at, login] of target.logins.entries()) {
+        if (value.current === null) return;
+        try {
           await storeSecret(target.id, `github:${login}`, value.current);
+        } catch (error) {
+          const { text, tone } = failure(error, target.name, "save");
+          answer = { kind: tone === "refused" ? "failed" : "unconfirmed", text, login, accepted: target.logins.slice(0, at) };
+          break;
         }
-      } catch (error) {
-        const { text, tone } = failure(error, target.name, "save");
-        answer = { kind: tone === "refused" ? "failed" : "unconfirmed", text };
       }
       onAnswer(target.id, answer);
     }

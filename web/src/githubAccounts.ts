@@ -6,8 +6,19 @@ import { loginKey } from "./projectApi";
 
 export type Held = Record<string, MachineHeld>;
 export type Lock = "Offline" | "Update needed";
-export type Outcome = { kind: "storing"; held: boolean; arrived: boolean } | { kind: "saved"; seen: boolean } | { kind: "failed" | "unconfirmed"; text: string };
-export type Answer = { kind: "saved" } | { kind: "failed" | "unconfirmed"; text: string };
+interface Unsaved {
+  kind: "failed" | "unconfirmed";
+  text: string;
+  login: string;
+}
+interface Storing {
+  kind: "storing";
+  held: string[];
+  arrived: string[];
+  complete: boolean;
+}
+export type Outcome = Storing | { kind: "saved"; seen: boolean } | (Unsaved & { held: boolean; awaited: string[] });
+export type Answer = { kind: "saved" } | (Unsaved & { accepted: string[] });
 export interface Login {
   login: string;
   isDefault: boolean;
@@ -35,6 +46,10 @@ export function spellings(held: MachineHeld | undefined, { login, isDefault }: L
   if (loginKey(own) !== loginKey(login)) return [heldSpelling(held?.logins ?? [], null, login) ?? login];
   return isDefault && own !== login ? [login, own] : [own];
 }
+export function copies(held: MachineHeld | undefined, account: Login): string[] {
+  const same = (held?.logins ?? []).filter((login) => loginKey(login) === loginKey(account.login));
+  return [...new Set([...spellings(held, account), ...same])];
+}
 export const holds = (held: MachineHeld | undefined, account: Login) => held !== undefined && spellings(held, account).every((login) => held.logins.includes(login));
 
 export function targetsOf(machines: MachineView[], capabilities: Record<string, Capabilities>, here: string | undefined): Target[] {
@@ -56,12 +71,16 @@ export function accountsOf(targets: Target[], held: Held, fallback: string, adde
     .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.key.localeCompare(b.key));
 }
 
-function reported(outcome: Outcome, was: MachineHeld | undefined, now: MachineHeld | undefined, account: Login): Outcome | undefined {
+function reported(outcome: Outcome, now: MachineHeld | undefined, account: Login): Outcome | undefined {
   const has = holds(now, account);
-  if (outcome.kind === "storing") return { ...outcome, arrived: outcome.arrived || (has && !outcome.held) };
+  const logins = now?.logins ?? [];
+  if (outcome.kind === "storing") return { ...outcome, arrived: [...outcome.arrived, ...logins.filter((login) => !outcome.held.includes(login))], complete: outcome.complete || has };
   if (outcome.kind === "saved") return has ? { ...outcome, seen: true } : outcome.seen ? undefined : outcome;
-  if (outcome.kind === "failed") return has && !holds(was, account) ? undefined : outcome;
-  return undefined;
+  const shown = logins.includes(outcome.login);
+  if (shown && !outcome.held) return undefined;
+  const awaited = outcome.awaited.filter((login) => !logins.includes(login));
+  if (outcome.kind === "unconfirmed" && awaited.length === outcome.awaited.length) return undefined;
+  return { ...outcome, held: shown, awaited };
 }
 
 const sameHeld = (a: MachineHeld | undefined, b: MachineHeld | undefined) => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -71,7 +90,7 @@ export function afterReport(transfers: Transfers, was: Held, now: Held): Transfe
     [...transfers].map(([key, transfer]) => {
       const outcomes: Record<string, Outcome> = {};
       for (const [id, outcome] of Object.entries(transfer.outcomes)) {
-        const next = sameHeld(was[id], now[id]) ? outcome : reported(outcome, was[id], now[id], transfer);
+        const next = sameHeld(was[id], now[id]) ? outcome : reported(outcome, now[id], transfer);
         if (next) outcomes[id] = next;
       }
       return [key, { ...transfer, outcomes }];
@@ -88,14 +107,17 @@ export function begin(transfers: Transfers, { login, isDefault }: Login, run: st
 
 export function storing(transfers: Transfers, key: string, id: string, held: Held): Transfers {
   const transfer = transfers.get(key);
-  return withOutcome(transfers, key, id, { kind: "storing", held: transfer !== undefined && holds(held[id], transfer), arrived: false });
+  return withOutcome(transfers, key, id, { kind: "storing", held: held[id]?.logins ?? [], arrived: [], complete: transfer !== undefined && holds(held[id], transfer) });
 }
 
 export function settle(transfers: Transfers, key: string, id: string, answer: Answer): Transfers {
   const before = transfers.get(key)?.outcomes[id];
-  const sent = before?.kind === "storing" ? before : { held: false, arrived: false };
-  if (answer.kind === "saved") return withOutcome(transfers, key, id, { kind: "saved", seen: sent.held || sent.arrived });
-  return withOutcome(transfers, key, id, answer.kind === "unconfirmed" && sent.arrived ? undefined : answer);
+  const { held, arrived, complete }: Omit<Storing, "kind"> = before?.kind === "storing" ? before : { held: [], arrived: [], complete: false };
+  if (answer.kind === "saved") return withOutcome(transfers, key, id, { kind: "saved", seen: complete });
+  const { kind, text, login, accepted } = answer;
+  if (kind === "unconfirmed" && arrived.includes(login)) return withOutcome(transfers, key, id, undefined);
+  const known = [...held, ...arrived];
+  return withOutcome(transfers, key, id, { kind, text, login, held: known.includes(login), awaited: accepted.filter((one) => !known.includes(one)) });
 }
 
 function withOutcome(transfers: Transfers, key: string, id: string, outcome: Outcome | undefined): Transfers {
