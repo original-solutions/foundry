@@ -1,17 +1,19 @@
+import { linkOptions } from "@tanstack/react-router";
 import { accountsSummary, providerLabel } from "./accounts";
 import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { offlineCount, rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
-import { integrations } from "./integrations";
+import { BrainCircuitIcon, LayersIcon, PlugIcon, ShieldCheckIcon, UserRoundIcon } from "./icons";
+import { integrationOf } from "./integrations";
 import { plural } from "./labels";
 import { councilSeats, FACTORYS, seatNamed } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "plugins" | "vims" | "notifications" | "appearance" | "keyboard";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -38,30 +40,42 @@ export interface NavEntry {
   summary?: string;
   alert?: string;
   machines?: { id: string; name: string; chip?: "offline" | "paused" | "update ready" | "coordinator" }[];
-  integrations?: { id: string; name: string; summary: string }[];
 }
 
+export const groupLooks = {
+  Operations: { Icon: LayersIcon, colour: "--set-operations" },
+  Intelligence: { Icon: BrainCircuitIcon, colour: "--set-intelligence" },
+  "Review Gates": { Icon: ShieldCheckIcon, colour: "--set-review-gates" },
+  Integrations: { Icon: PlugIcon, colour: "--set-integrations" },
+  Personal: { Icon: UserRoundIcon, colour: "--set-personal" },
+};
+
 export interface NavGroup {
-  title: "Fleet" | "This browser";
+  title: keyof typeof groupLooks;
   entries: NavEntry[];
 }
 
 export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
-  { category: "director", label: "Director" },
-  { category: "council", label: "Council" },
   { category: "projects", label: "Projects" },
   { category: "schedules", label: "Schedules" },
-  { category: "skills", label: "Skills" },
   { category: "machines", label: "Machines" },
   { category: "accounts", label: "AI accounts" },
-  { category: "integrations", label: "Integrations" },
+  { category: "skills", label: "Skills" },
+  { category: "director", label: "Director" },
+  { category: "council", label: "Council" },
+  { category: "plugins", label: "Plugins" },
+  { category: "vims", label: "Vims" },
   { category: "notifications", label: "Notifications" },
   { category: "appearance", label: "Appearance" },
   { category: "keyboard", label: "Keyboard" },
 ];
 
+export const categoryLink = (category: Category) =>
+  integrationOf(category) ? linkOptions({ to: "/settings/integrations/$integration", params: { integration: category } }) : linkOptions({ to: "/settings/$category", params: { category } });
+
 export function categoryOf(name: string | undefined): Category {
+  if (name === "integrations") return "plugins";
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 
@@ -124,14 +138,11 @@ export function navEntries(input: NavInput): NavGroup[] {
   const factoryOn = input.projects.filter((p) => input.projectFactory[p.id]?.on).length;
   return [
     {
-      title: "Fleet",
+      title: "Operations",
       entries: [
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory), ...(input.factoryTodo ? { alert: `${input.factoryTodo} to do` } : {}) },
-        { category: "director", label: label("director"), summary: directorSummary(input.director) },
-        { category: "council", label: label("council"), summary: councilSummary(input.council) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
-        { category: "skills", label: label("skills"), summary: skillsSummary(input.held, input.lessons) },
         {
           category: "machines",
           label: label("machines"),
@@ -141,16 +152,26 @@ export function navEntries(input: NavInput): NavGroup[] {
             return { id: m.id, name: m.name, ...(c && { chip: c }) };
           }),
         },
-        { category: "accounts", label: label("accounts"), summary: accountsSummary(input.accounts, input.accountSettings) },
-        {
-          category: "integrations",
-          label: label("integrations"),
-          integrations: integrations.map((i) => ({ id: i.id, name: i.label, summary: i.summary(input.host) })),
-        },
       ],
     },
     {
-      title: "This browser",
+      title: "Intelligence",
+      entries: [
+        { category: "accounts", label: label("accounts"), summary: accountsSummary(input.accounts, input.accountSettings) },
+        { category: "skills", label: label("skills"), summary: skillsSummary(input.held, input.lessons) },
+        { category: "director", label: label("director"), summary: directorSummary(input.director) },
+        { category: "council", label: label("council"), summary: councilSummary(input.council) },
+      ],
+    },
+    {
+      title: "Integrations",
+      entries: [
+        { category: "plugins", label: label("plugins") },
+        { category: "vims", label: label("vims"), summary: integrationOf("vims")?.summary(input.host) },
+      ],
+    },
+    {
+      title: "Personal",
       entries: [
         { category: "notifications", label: label("notifications"), summary: notifySummary(input) },
         { category: "appearance", label: label("appearance"), summary: input.theme },

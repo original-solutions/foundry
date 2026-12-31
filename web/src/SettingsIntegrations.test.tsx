@@ -13,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals());
 const vims = (over: Partial<VimsHost> = {}): VimsHost => ({ kind: "vims", login: "tomkaczocha", vcpu_limit: 8, ...over });
 
 let setHost: (host: VimsHost | undefined) => void = () => {};
-function Harness({ start, integration }: { start?: VimsHost; integration?: string }) {
+function Harness({ start, integration }: { start?: VimsHost; integration: string }) {
   const [host, set] = useState(start);
   useEffect(() => {
     setHost = set;
@@ -23,7 +23,7 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
 }
 const landOn = (hash: string) => renderApp(<SettingsIntegrations {...pageProps()} integration="vims" />, `/settings/integrations/vims#${hash}`);
 
-const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
+const show = (start?: VimsHost, integration = "vims") => renderApp(<Harness start={start} integration={integration} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
@@ -32,17 +32,10 @@ const row = (label: string) => screen.getAllByLabelText(label).find((el) => el.c
 const save = () => fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
 
 describe("SettingsIntegrations", () => {
-  it("lists the integrations with their summaries, each linking to its page", async () => {
-    await show(vims({ vcpu_limit: 4 }), null);
-    const link = screen.getByRole("link", { name: /Vims/ });
-    expect(link.getAttribute("href")).toBe("/settings/integrations/vims");
-    expect(link.textContent).toMatch(/^Vims\s*tomkaczocha · 4 vCPU$/);
-  });
-
   it("says so for an integration that is not listed, with the way back", async () => {
     await show(undefined, "nope");
     expect(screen.getByText("No integration nope")).toBeDefined();
-    expect(screen.getByRole("link", { name: "Settings → Integrations" }).getAttribute("href")).toBe("/settings/integrations");
+    expect(screen.getByRole("link", { name: "Settings → Plugins" }).getAttribute("href")).toBe("/settings/plugins");
   });
 
   describe("the Vims page", () => {
@@ -52,11 +45,6 @@ describe("SettingsIntegrations", () => {
       expect((screen.getByLabelText("Login") as HTMLInputElement).value).toBe("");
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("8");
       expect(bar()).toBeNull();
-    });
-
-    it("summarises unset Vims settings as the vCPU limit alone", async () => {
-      await show(undefined, null);
-      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toMatch(/^Vims\s*8 vCPU$/);
     });
 
     it("collects edits in the review bar, each as old → new, and a value put back leaves it", async () => {

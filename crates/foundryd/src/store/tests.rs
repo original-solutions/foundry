@@ -1735,6 +1735,9 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
+        council: None,
+        config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }

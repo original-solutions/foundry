@@ -38,7 +38,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| S1 | Layout | Categories on the left in two groups, Fleet and This browser. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
+| S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Plugins, Vims) and Personal (Notifications, Appearance, Keyboard). Review Gates shows once one of its pages is built ([plugins.md](plugins.md)). Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
 | S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
 | S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
 | S4 | Login coverage | The open project in Projects says which machines report holding its login |
@@ -52,7 +52,7 @@ Out:
 Routes:
 
 - `/settings`, which opens the first category, Factory.
-- `/settings/$category`, where the category is `factory`, `projects`, `machines`, `notifications`, `appearance` or `keyboard`.
+- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `plugins`, `notifications`, `appearance` or `keyboard`. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
 - `/settings/machines/$machine`, where `$machine` is the machine's id.
 
 Ways in:
@@ -65,14 +65,23 @@ Ways in:
 The nav:
 
 ```
-FLEET
+OPERATIONS
   Factory          opus · high · 3 runs · 2 gates
   Projects         3 projects · factory on 2
+  Schedules        2 schedules · 1 paused
   Machines         3 machines · 1 offline
     personal-mac   coordinator
     studio-mini    update ready
     build-box      offline
-THIS BROWSER
+INTELLIGENCE
+  AI accounts      Claude · 2 accounts
+  Skills           12 skills
+  Director         needs info: off · retry: off · disputed: off · 1 answer per issue
+  Council          Factory's model
+INTEGRATIONS
+  Plugins
+  Vims             8 vCPU
+PERSONAL
   Notifications    cards · catch-up
   Appearance       dark
   Keyboard
@@ -80,7 +89,7 @@ THIS BROWSER
 
 Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
 
-Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: both groups, every summary, each machine with its chip and each integration with its summary, the open page marked and focused. Picking an entry opens its page and closes the dialog.
+Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: every group with its name, every summary and each machine with its chip, the open page marked and focused. Picking an entry opens its page and closes the dialog.
 
 Browser settings belong to the address the page was opened from. Opening the UI from another machine's address can show different ones.
 

@@ -204,3 +204,23 @@ describe("flow filter commands", () => {
     expect(titles().filter((t) => t?.startsWith("Filter Flow"))).toEqual([]);
   });
 });
+
+describe("the Settings pages in Jump to", () => {
+  const pages = () => screen.getAllByRole("button", { name: /^Settings: / });
+
+  it("lists every page in the order of the menu", async () => {
+    await renderApp(<Palette screen="board" />);
+    expect(pages().map((b) => b.textContent!.replace("Settings: ", ""))).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "Notifications", "Appearance", "Keyboard"]);
+  });
+
+  it.each([
+    ["Plugins", "/settings/plugins"],
+    ["Director", "/settings/director"],
+    ["Council", "/settings/council"],
+    ["Vims", "/settings/integrations/vims"],
+  ])("opens %s at its own address", async (label, path) => {
+    await renderApp(<Palette screen="board" />);
+    fireEvent.click(screen.getByRole("button", { name: `Settings: ${label}` }));
+    await vi.waitFor(() => expect(screen.getByLabelText("path").textContent).toBe(path));
+  });
+});

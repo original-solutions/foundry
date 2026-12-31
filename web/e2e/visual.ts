@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 export const THRESHOLD = 0.1;
 
@@ -302,4 +302,21 @@ export async function writeRenders(page: Page, renders: string, stem: string, ap
   const { count, png } = await diff(page, app, reference);
   writeFileSync(path.join(renders, `${stem}-diff.png`), png);
   writeFileSync(path.join(renders, `${stem}-diff.txt`), `${count}\n`);
+}
+
+export function lines(locator: Locator): Promise<string[]> {
+  return locator.evaluate((element) => {
+    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("textarea, input, select")].map((area) => {
+      const stand = document.createElement("div");
+      stand.textContent = area instanceof HTMLSelectElement ? (area.selectedOptions[0]?.text ?? "") : area.value || area.placeholder;
+      area.replaceWith(stand);
+      return () => stand.replaceWith(area);
+    });
+    const text = (element as HTMLElement).innerText;
+    for (const restore of swaps) restore();
+    return text
+      .split("\n")
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter((line) => line !== "");
+  });
 }

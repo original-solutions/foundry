@@ -50,7 +50,7 @@ The designs live in `~/Documents/foundry-ai-accounts.pen` (pen.dev), a copy of `
 
 | View | Frame in the .pen | Look (PNG) | Reference for the test (HTML) | Elements the pixel test compares |
 |------|-------------------|------------|-------------------------------|----------------------------------|
-| AI accounts page | `Settings · AI accounts (dark)` / `(light)` | `accounts-{dark,light}.png` | `accounts-{dark,light}.html` | `Settings Main`, `AI accounts Nav Item` |
+| AI accounts page | `Settings · AI accounts (dark)` / `(light)` | `accounts-{dark,light}.png` | `accounts-{dark,light}.html` | `Settings Main`. `AI accounts Nav Item` is not compared: its picture draws the menu from before its groups had their own colours, and `web/e2e/settings-menu.spec.ts` checks the entry instead |
 | Add account | `Settings · AI accounts · Add account (dark)` / `(light)` | `add-account-{dark,light}.png` | `add-account-{dark,light}.html` | `Add account Modal`, `Signed in Modal`, `Already signed in Modal` |
 | New session picker | `New session · Account and model picker (dark)` / `(light)` | `new-session-{dark,light}.png` | `new-session-{dark,light}.html` | `New Session Dialog`, `Model Picker Popover`, `Account Menu` |
 | Start refused | `New session · Start refused (dark)` / `(light)` | `start-refused-{dark,light}.png` | `start-refused-{dark,light}.html` | `New Session Dialog`, `Signed out Notice` |
@@ -189,7 +189,7 @@ Claude Code's status line input has `rate_limits.five_hour` and `rate_limits.sev
 **Reference render.** The test loads each HTML reference from `docs/specs/ai-accounts/` in the same browser and context. It removes the Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and takes an element screenshot of each compared element (Targets table), found by its `data-pencil-name`. Any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **App states.** Each compared element is shot in the app state it shows:
-- `Settings Main` and `AI accounts Nav Item`: `/settings/accounts`.
+- `Settings Main`: `/settings/accounts`.
 - `Add account Modal`: that page after "Add account", with Claude and a sign-in chosen and foundry-w5 selected.
 - `Signed in Modal` and `Already signed in Modal`: the modal after a sign-in the fixture answers as signed in, and as a duplicate.
 - `New Session Dialog`, `Model Picker Popover` and `Account Menu`: New Session on foundry-w4 with the picker open, then with the account menu open.
@@ -235,7 +235,7 @@ Each line is one issue. The first comes first. The others can run side by side o
 | 2 | Daemon: sign-in session, the per-directory check, records, sweep, A14 to A16 | 1 |
 | 3 | Daemon: selection at start (A6 to A11), refusals, the factory pause, resume binding | 1 |
 | 4 | Daemon: `gateway-url` and the machine's gateway mode (A12, A13) | 1 |
-| 5 | Web: Settings › AI accounts page and its nav item, with the pixel-test harness, fixture and the page's cases | 2 |
+| 5 | Web: Settings › AI accounts page and its nav item, with the pixel-test harness (the nav item's picture is no longer compared, see [Targets](#targets)), fixture and the page's cases | 2 |
 | 6 | Web: the Add account modal and its two result states, with their pixel cases | 5 |
 | 7 | Web: the New Session picker, account menu and refused notices, with their pixel cases | 3, 6 |
 | 8 | Web: the machine page's Model gateway section, with its pixel case | 4, 7 |
