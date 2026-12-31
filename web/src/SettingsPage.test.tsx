@@ -74,7 +74,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "plugins", "integrations/vims", "notifications", "appearance", "keyboard"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "plugins", "integrations/vims", "notifications", "appearance", "keyboard", "labs"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -324,6 +324,7 @@ describe("SettingsPage's one frame", () => {
     ["/settings/notifications", "Notifications"],
     ["/settings/appearance", "Appearance"],
     ["/settings/keyboard", "Keyboard"],
+    ["/settings/labs", "Labs"],
   ];
 
   async function open(path: string) {

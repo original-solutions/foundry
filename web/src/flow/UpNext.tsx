@@ -1,6 +1,8 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import type { Project } from "../api";
 import type { MachineView } from "../fleet";
+import { useExperiment } from "../experiments";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { about, type Ahead } from "./ahead";
@@ -12,6 +14,7 @@ import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labe
 import { BUTTON, look } from "./look";
 import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
 import { titleOf } from "./cardText";
+import { type Unlocked, unlockedBy } from "./mergeFacts";
 import { createListeners } from "../listeners";
 
 export type QueueGroup = "postponed" | "waiting";
@@ -72,6 +75,42 @@ function Unlocks({ count }: { count: number | undefined }) {
   return <span className="shrink-0 rounded-[10px] px-[7px] py-px text-[11px] leading-[normal] font-medium text-(--flow-accent-text) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">{`unlocks ${count}`}</span>;
 }
 
+const NAMED = 5;
+
+function Names({ card, names }: { card: FlowCard; names: Unlocked[] }) {
+  const [all, setAll] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  const showAll = () => {
+    flushSync(() => setAll(true));
+    list.current?.children[NAMED]?.querySelector("a")?.focus();
+  };
+  return (
+    <div data-unlocked className="flex cursor-auto flex-col items-start gap-1 text-xs leading-4">
+      <ul ref={list} aria-label={`Unlocked by #${card.issue}`} className="flex w-full flex-col">
+        {(all ? names : names.slice(0, NAMED)).map(({ card: one, also }) => (
+          <li key={one.key} className="group/name relative flex gap-1.5 py-0.5 pl-5">
+            <span aria-hidden className="absolute top-0 bottom-0 left-[3px] w-px bg-(--set-ok-text) group-last/name:bottom-auto group-last/name:h-2.5" />
+            <span aria-hidden className="absolute top-2 left-[1px] size-[5px] rounded-full bg-(--set-ok-text)" />
+            <span aria-hidden className="absolute top-2.5 left-[3px] h-px w-3 bg-(--set-ok-text)" />
+            <a href={one.issueUrl} target="_blank" rel="noreferrer" className="shrink-0 self-start font-flow-mono text-[11px] text-(--set-ok-text) hover:underline">
+              #{one.issue}
+            </a>
+            <span className="flex min-w-0 flex-1 flex-wrap gap-x-1.5">
+              <span className="min-w-0 break-words text-(--flow-text)">{titleOf(one)}</span>
+              {also.length > 0 && <span className="min-w-0 break-words text-(--flow-warn)">{`still after ${also.join(", ")}`}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {!all && names.length > NAMED && (
+        <button type="button" onClick={showAll} className="ml-5 cursor-pointer font-medium text-(--flow-muted) hover:text-(--flow-text) pointer-coarse:min-h-8">
+          {`${names.length - NAMED} more`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Entry({
   card,
   projects,
@@ -94,7 +133,7 @@ function Entry({
   const acts = useCardActs(card, projects, () => {});
   const menu = acts.length > 0 || choices !== undefined;
   const onClick = (event: MouseEvent) => {
-    if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
+    if (!(event.target instanceof Element) || event.target.closest(`${INNER}, [data-unlocked]`) || !box.current?.contains(event.target)) return;
     onPick(card, event);
   };
   return (
@@ -125,11 +164,14 @@ type Shared = {
   selected: string | undefined;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   counts: Map<string, number>;
+  unlocked: ((card: FlowCard) => Unlocked[]) | undefined;
   starts: Ahead["starts"];
   choices: (card: FlowCard) => LabelChoices | undefined;
   picked: Set<string> | undefined;
   onCheck: (card: FlowCard) => void;
 };
+
+const countOf = (card: FlowCard, shared: Shared, names: Unlocked[] | undefined) => (names === undefined ? shared.counts.get(card.key) : names.length || undefined);
 
 type Bulk = "High" | "Normal" | "Postpone" | "Release";
 
@@ -167,7 +209,8 @@ function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boole
 const GIVES_WAY = "pointer-fine:md:max-xl:group-focus-within/column:hidden pointer-fine:md:max-xl:group-hover/column:hidden";
 
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
-  const count = shared.counts.get(card.key);
+  const names = place === undefined ? undefined : shared.unlocked?.(card);
+  const count = countOf(card, shared, names);
   const high = card.ready?.high_priority === true;
   const starts = shared.starts.get(card.key);
   return (
@@ -190,6 +233,7 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
         {high && <span className={`text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>high</span>}
       </div>
       <h3 className="text-xs leading-4 font-normal break-words text-(--flow-text)">{titleOf(card)}</h3>
+      {names && names.length > 0 && <Names card={card} names={names} />}
       {place !== undefined && <ReadyReason card={card} />}
     </Entry>
   );
@@ -207,6 +251,7 @@ function Rows({ cards, from, shared, label }: { cards: FlowCard[]; from?: number
 
 function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
   const choices = shared.choices(card);
+  const names = shared.unlocked?.(card);
   const meta = card.ready?.high_priority ? "high priority" : "normal";
   return (
     <Entry
@@ -223,9 +268,10 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
         <span className="font-flow-mono text-[10px] font-semibold tracking-[1.5px] text-(--flow-accent-text)">NEXT</span>
         <span className="flex-1" />
         <Head card={card} projects={shared.projects} machines={shared.machines} />
-        <Unlocks count={shared.counts.get(card.key)} />
+        <Unlocks count={countOf(card, shared, names)} />
       </div>
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
+      {names && names.length > 0 && <Names card={card} names={names} />}
       <ReadyReason card={card} />
       <div data-meta className="flex items-baseline gap-2 text-[11px] text-(--flow-dim)">
         {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
@@ -276,6 +322,7 @@ export function UpNext({
   const { alert } = useLabels();
   const [picked, setPicked] = useState<Set<string>>();
   const [busy, setBusy] = useState(false);
+  const naming = useExperiment("unlocks");
   const { next, then, more, postponed, waiting } = upNextQueue(cards, { phone, open, shown });
   const selecting = picked !== undefined;
   useEffect(() => {
@@ -305,7 +352,7 @@ export function UpNext({
       if (!now.delete(card.key)) now.add(card.key);
       return now;
     });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), starts, choices, picked, onCheck };
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), unlocked: naming ? (card) => unlockedBy(card, cards, projects).filter((one) => one.card.project === card.project) : undefined, starts, choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   const onBulk = (bulk: Bulk) => {
     if (picked === undefined) return;

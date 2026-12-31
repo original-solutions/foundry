@@ -30,6 +30,7 @@ use crate::cli_update::CliUpdates;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
+use crate::factory::director_thread::press::Presses;
 use crate::factory::director_thread::sessions::ThreadSessions;
 use crate::factory::director_thread::sight::GitHub;
 use crate::factory::fleet::FleetThreads;
@@ -771,6 +772,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let director_cards = Arc::new(Presses::new(
+        loopback(port),
+        store.clone(),
+        trackers.clone(),
+    ));
     let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
@@ -1080,6 +1086,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,
+                cards: director_cards,
             })),
         ),
         ("the relay", Box::pin(relay.run())),
@@ -1280,6 +1287,18 @@ impl FactoryDesk {
             Act::Leave => Asked::Leave,
         }
     }
+
+    fn refusal(refused: crate::factory::runs::directing::Refused) -> crate::attention::Refusal {
+        use crate::attention::Refusal;
+        use crate::factory::runs::directing::Refused;
+        match refused {
+            Refused::Conflict(reason) => Refusal::Conflict(reason),
+            Refused::Unavailable(reason) => Refusal::Unavailable(reason),
+            Refused::Upstream(reason) => Refusal::Upstream(reason),
+            Refused::Unanswered(reason) => Refusal::NoAnswer(reason),
+            Refused::Failed(reason) => Refusal::Failed(reason),
+        }
+    }
 }
 
 impl crate::attention::Desking for FactoryDesk {
@@ -1290,8 +1309,7 @@ impl crate::attention::Desking for FactoryDesk {
         machine: foundry_proto::ids::MachineId,
         name: &str,
     ) -> Result<(), crate::attention::Refusal> {
-        use crate::attention::Refusal;
-        use crate::factory::runs::directing::{Counter, Refused, Sending};
+        use crate::factory::runs::directing::{Counter, Sending};
         let counter = Counter {
             me: self.me,
             sending: Sending::process(),
@@ -1302,12 +1320,7 @@ impl crate::attention::Desking for FactoryDesk {
         };
         counter
             .act(run, FactoryDesk::asked(&act, name), machine)
-            .map_err(|refused| match refused {
-                Refused::Conflict(reason) => Refusal::Conflict(reason),
-                Refused::Unavailable(reason) => Refusal::Unavailable(reason),
-                Refused::Upstream(reason) => Refusal::Upstream(reason),
-                Refused::Failed(reason) => Refusal::Failed(reason),
-            })
+            .map_err(FactoryDesk::refusal)
     }
 }
 
@@ -1866,6 +1879,18 @@ mod tests {
                 assert!(reason.contains("lease"), "{reason}");
                 assert!(reason.contains("try again"), "{reason}");
             }
+        }
+
+        #[test]
+        fn each_refusal_of_the_counter_keeps_its_kind_and_an_unanswered_one_is_no_answer() {
+            use crate::factory::runs::directing::Refused;
+            let why = || "why".to_string();
+            let said = |refused| format!("{:?}", FactoryDesk::refusal(refused));
+            assert_eq!(said(Refused::Conflict(why())), r#"Conflict("why")"#);
+            assert_eq!(said(Refused::Unavailable(why())), r#"Unavailable("why")"#);
+            assert_eq!(said(Refused::Upstream(why())), r#"Upstream("why")"#);
+            assert_eq!(said(Refused::Unanswered(why())), r#"NoAnswer("why")"#);
+            assert_eq!(said(Refused::Failed(why())), r#"Failed("why")"#);
         }
 
         #[test]

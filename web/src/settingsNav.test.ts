@@ -130,9 +130,13 @@ describe("navEntries", () => {
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
       ["Integrations", ["credentials", "plugins", "vims"]],
-      ["Personal", ["notifications", "appearance", "keyboard"]],
+      ["Personal", ["notifications", "appearance", "keyboard", "labs"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Plugins", "Vims", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Plugins", "Vims", "Notifications", "Appearance", "Keyboard", "Labs"]);
+  });
+
+  it("says Labs holds experimental features", () => {
+    expect(entry("labs").summary).toBe("Experimental features");
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {

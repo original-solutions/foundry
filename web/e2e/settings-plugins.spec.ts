@@ -23,6 +23,7 @@ const groups = [
   "Notifications",
   "Appearance",
   "Keyboard",
+  "Labs",
 ];
 const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
 

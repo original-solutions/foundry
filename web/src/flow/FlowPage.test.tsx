@@ -1,6 +1,6 @@
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
@@ -14,6 +14,7 @@ import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
+import { forgetExperiments, setExperiment } from "../experiments";
 import { forgetColumn } from "./columnInView";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
@@ -73,6 +74,7 @@ const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[
 
 beforeEach(() => {
   localStorage.clear();
+  forgetExperiments();
   forgetColumn();
   launchpads.seen = [];
   FakeSocket.install();
@@ -3813,5 +3815,54 @@ describe("the recently viewed strip on Flow", () => {
     await showFlow(fleet({}));
     expect(launchpads.seen.length).toBeGreaterThan(0);
     expect(recent()).toBeNull();
+  });
+});
+
+describe("the Labs settings link at the foot of Up next", () => {
+  const upNext = () => screen.getByRole("region", { name: "Up next" });
+  const link = () => within(upNext()).queryByRole("link", { name: "Labs settings" });
+
+  it("is there only while the experiment is on, last in the column", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { ready: [ready(1), ready(2, [1])] }) } }));
+    expect(link()).toBeNull();
+    act(() => setExperiment("unlocks", true));
+    expect(link()?.getAttribute("href")).toBe("/settings/labs");
+    expect(link()?.querySelector("svg")).not.toBeNull();
+    expect(link()?.parentElement?.lastElementChild).toBe(link());
+    expect(within(upNext()).getByRole("list", { name: "Unlocked by #1" }).textContent).toBe("#2issue 2");
+  });
+
+  it("is there under an empty queue, on a desktop and on a phone, where Up next otherwise has no page", async () => {
+    setExperiment("unlocks", true);
+    await showFlow(fleet({ factory: busy }));
+    expect(link()).not.toBeNull();
+    cleanup();
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    await showFlow(fleet({ factory: busy }));
+    expect(screen.getAllByRole("link", { name: "Labs settings" })).toHaveLength(1);
+  });
+
+  it("comes after the blocked row on a phone, only while the experiment is on", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    await showFlow(fleet({ factory: { p1: status("p1", { ready: [ready(1), ready(2, [1])] }) } }));
+    expect(screen.queryByRole("link", { name: "Labs settings" })).toBeNull();
+    act(() => setExperiment("unlocks", true));
+    const blocked = screen.getByRole("button", { name: "1 blocked, waiting on other issues" });
+    const [labs, ...others] = screen.getAllByRole("link", { name: "Labs settings" });
+    expect(others).toEqual([]);
+    expect(blocked.nextElementSibling).toBe(labs);
+  });
+
+  it("asks the daemon for nothing more", async () => {
+    const asked = async () => {
+      const { daemon } = await showFlow(fleet({ factory: { p1: status("p1", { ready: [ready(1), ready(2, [1])] }) } }));
+      await act(async () => {});
+      const paths = daemon.reads.map(({ method, url }) => `${method} ${url}`);
+      cleanup();
+      return paths;
+    };
+    const off = await asked();
+    setExperiment("unlocks", true);
+    expect(await asked()).toEqual(off);
   });
 });

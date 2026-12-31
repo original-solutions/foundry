@@ -13,6 +13,7 @@ import { SettingsFactory } from "./SettingsFactory";
 import { integrationOf } from "./integrations";
 import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsKeyboard } from "./SettingsKeyboard";
+import { SettingsLabs } from "./SettingsLabs";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
 import { SettingsNotifications } from "./SettingsNotifications";
@@ -118,5 +119,7 @@ function PageFor({ category, machine, integration, project, props }: { category:
       return <SettingsAppearance {...props} />;
     case "keyboard":
       return <SettingsKeyboard {...props} />;
+    case "labs":
+      return <SettingsLabs {...props} />;
   }
 }
