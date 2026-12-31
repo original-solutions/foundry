@@ -23,6 +23,18 @@ pub struct Copy {
     pub folder: PathBuf,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub copies: Vec<Copy>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub name: String,
+    pub why: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Added {
     New,
@@ -46,19 +58,27 @@ impl Copy {
     }
 }
 
-pub fn copies(home: &Path) -> io::Result<Vec<Copy>> {
-    let mut found = Vec::new();
+pub fn kept(home: &Path) -> io::Result<Kept> {
+    let mut kept = Kept::default();
     for (name, folder) in inside(&home.join(FOLDER), is_plugin_name)? {
-        for (digest, folder) in inside(&folder, is_digest)? {
-            found.push(Copy {
-                name: name.clone(),
-                digest,
-                folder,
-            });
+        match inside(&folder, is_digest) {
+            Ok(digests) => kept
+                .copies
+                .extend(digests.into_iter().map(|(digest, folder)| Copy {
+                    name: name.clone(),
+                    digest,
+                    folder,
+                })),
+            Err(error) => kept.unread.push(Unread {
+                name,
+                why: format!("its folder cannot be read: {error}"),
+            }),
         }
     }
-    found.sort_by(|a, b| (&a.name, &a.digest).cmp(&(&b.name, &b.digest)));
-    Ok(found)
+    kept.copies
+        .sort_by(|a, b| (&a.name, &a.digest).cmp(&(&b.name, &b.digest)));
+    kept.unread.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(kept)
 }
 
 pub fn add(
@@ -85,16 +105,27 @@ pub fn add(
     Ok(Added::New)
 }
 
-pub fn remove(home: &Path, name: &str) -> io::Result<()> {
+pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     if !is_plugin_name(name) {
         return Ok(());
     }
-    let _held = lock(home)?;
-    set_aside(home, &home.join(FOLDER).join(name))
+    let unremoved = |error: io::Error| format!("it cannot be removed: {error}");
+    let _held = lock(home).map_err(unremoved)?;
+    let named = home.join(FOLDER).join(name);
+    if std::fs::symlink_metadata(&named).is_ok_and(|found| found.is_dir()) {
+        private_folder::close_to_others(&named).map_err(unremoved)?;
+    }
+    let aside = set_aside(home, &named).map_err(unremoved)?.into_path();
+    delete(&aside).map_err(|error| {
+        format!(
+            "it is no longer kept, but its files in {} cannot be deleted: {error}",
+            aside.display()
+        )
+    })
 }
 
 fn place(home: &Path, passing: &Passing, copy: &Copy) -> io::Result<()> {
-    set_aside(home, &copy.folder)?;
+    let _replaced = set_aside(home, &copy.folder)?;
     let named = home.join(FOLDER).join(&copy.name);
     private_folder::make(&named)?;
     std::fs::rename(&passing.0, &copy.folder)?;
@@ -102,9 +133,10 @@ fn place(home: &Path, passing: &Passing, copy: &Copy) -> io::Result<()> {
     File::open(home.join(FOLDER))?.sync_all()
 }
 
-fn set_aside(home: &Path, folder: &Path) -> io::Result<()> {
+fn set_aside(home: &Path, folder: &Path) -> io::Result<Passing> {
     let aside = Passing::new(home)?;
-    gone(std::fs::rename(folder, aside.0.join("old")))
+    gone(std::fs::rename(folder, aside.0.join("old")))?;
+    Ok(aside)
 }
 
 fn unwritten(error: &io::Error) -> String {
@@ -156,7 +188,7 @@ fn lock(home: &Path) -> io::Result<Flock<File>> {
     let held =
         Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
     for (_, left) in inside(&folder, |name| name.starts_with(PASSING))? {
-        delete(&left)?;
+        delete_or_warn(&left);
     }
     Ok(held)
 }
@@ -171,13 +203,25 @@ impl Passing {
         private_folder::make_new(&folder)?;
         Ok(Self(folder))
     }
+
+    fn into_path(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
+    }
 }
 
 impl Drop for Passing {
     fn drop(&mut self) {
-        if let Err(error) = delete(&self.0) {
-            tracing::warn!(folder = %self.0.display(), %error, "a folder left by a check cannot be removed");
-        }
+        delete_or_warn(&self.0);
+    }
+}
+
+fn delete_or_warn(folder: &Path) {
+    if let Err(error) = delete(folder) {
+        eprintln!(
+            "warning: {}, left by a check that was replaced, removed or not kept, cannot be \
+             deleted: {error}",
+            folder.display()
+        );
     }
 }
 
@@ -203,6 +247,7 @@ pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
 
     pub(crate) fn package(folder: &Path, name: &str, version: &str) {
         fs::create_dir_all(folder.join("lib")).unwrap();
@@ -243,13 +288,16 @@ pub(crate) mod tests {
     #[test]
     fn a_check_is_kept_under_its_name_and_digest_closed_to_others() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(copies(home.path()).unwrap(), []);
+        assert_eq!(kept(home.path()).unwrap().copies, []);
         let copy = add_package(home.path(), "acme", "1");
         assert_eq!(
             copy.folder,
             home.path().join("plugins/acme").join(&copy.digest)
         );
-        assert_eq!(copies(home.path()).unwrap(), std::slice::from_ref(&copy));
+        assert_eq!(
+            kept(home.path()).unwrap().copies,
+            std::slice::from_ref(&copy)
+        );
         assert_eq!(copy.verified().unwrap().version, "1");
         for folder in [&home.path().join("plugins"), &copy.folder] {
             let mode = fs::metadata(folder).unwrap().permissions().mode();
@@ -270,14 +318,14 @@ pub(crate) mod tests {
         let shown = Package::read(source.path()).unwrap();
         let again = || add(home.path(), source.path(), &shown, &digest).unwrap();
         assert_eq!(again(), Added::New);
-        let kept = home.path().join("plugins/acme").join(&digest);
+        let folder = home.path().join("plugins/acme").join(&digest);
         let stamp =
-            || crate::file_stamp::FileStamp::of(&fs::metadata(kept.join("plugin.json")).unwrap());
+            || crate::file_stamp::FileStamp::of(&fs::metadata(folder.join("plugin.json")).unwrap());
         let before = stamp();
         assert_eq!(again(), Added::Already);
         assert_eq!(stamp(), before);
         add_package(home.path(), "acme", "2");
-        assert_eq!(copies(home.path()).unwrap().len(), 2);
+        assert_eq!(kept(home.path()).unwrap().copies.len(), 2);
     }
 
     #[test]
@@ -288,9 +336,52 @@ pub(crate) mod tests {
         fs::set_permissions(left.join("lib"), fs::Permissions::from_mode(0o555)).unwrap();
         fs::create_dir(home.path().join("plugins/half")).unwrap();
         fs::create_dir(home.path().join("plugins/half/not-a-digest")).unwrap();
-        assert_eq!(copies(home.path()).unwrap(), []);
+        assert_eq!(kept(home.path()).unwrap().copies, []);
         add_package(home.path(), "acme", "1");
         assert!(!left.exists());
+    }
+
+    fn held_up<T: Send>(home: &Path, change: impl FnOnce() -> T + Send) -> T {
+        let left = home.join("plugins/.passing-x");
+        let held = lock(home).unwrap();
+        fs::create_dir(&left).unwrap();
+        std::thread::scope(|scope| {
+            let changing = scope.spawn(change);
+            std::thread::sleep(Duration::from_millis(500));
+            let waited = !changing.is_finished();
+            let untouched = left.exists();
+            drop(held);
+            let changed = changing.join().unwrap();
+            assert!(waited, "it did not wait for the lock");
+            assert!(untouched, "it deleted a folder another command was filling");
+            assert!(!left.exists());
+            changed
+        })
+    }
+
+    #[test]
+    fn add_and_remove_wait_for_a_command_that_holds_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let copy = held_up(home.path(), || add_package(home.path(), "acme", "1"));
+        assert_eq!(kept(home.path()).unwrap().copies, [copy]);
+        held_up(home.path(), || remove(home.path(), "acme")).unwrap();
+        assert_eq!(kept(home.path()).unwrap(), Kept::default());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_hides_no_other_check_and_can_be_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let copy = add_package(home.path(), "acme", "1");
+        add_package(home.path(), "closed", "1");
+        let closed = home.path().join("plugins/closed");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let found = kept(home.path()).unwrap();
+        assert_eq!(found.copies, std::slice::from_ref(&copy));
+        assert_eq!(found.unread.len(), 1);
+        assert_eq!(found.unread[0].name, "closed");
+        remove(home.path(), "closed").unwrap();
+        let found = kept(home.path()).unwrap();
+        assert_eq!((found.copies, found.unread), (vec![copy], Vec::new()));
     }
 
     #[test]
@@ -338,7 +429,7 @@ pub(crate) mod tests {
         let other = add_package(home.path(), "other", "1");
         remove(home.path(), "acme").unwrap();
         remove(home.path(), "acme").unwrap();
-        assert_eq!(copies(home.path()).unwrap(), [other]);
+        assert_eq!(kept(home.path()).unwrap().copies, [other]);
         assert_eq!(
             names_under(&home.path().join("plugins")),
             [".lock".to_owned(), "other".to_owned()]

@@ -55,6 +55,10 @@ fn ran(
     }
 }
 
+fn kept(home: &Path) -> Result<kept::Kept, String> {
+    kept::kept(home).map_err(|error| format!("the kept checks cannot be read: {error}"))
+}
+
 fn add(
     home: &Path,
     secrets: &dyn Secrets,
@@ -65,7 +69,7 @@ fn add(
 ) -> Result<(), String> {
     let package = Package::read(folder)?;
     let digest = digest(folder)?;
-    let kept = kept::copies(home).map_err(|error| error.to_string())?;
+    let kept = kept(home)?.copies;
     let name = &package.name;
     let version = &package.version;
     if kept
@@ -83,16 +87,24 @@ fn add(
     }
     kept::add(home, folder, &package, &digest)?;
     let mut said = format!("{name} {version} is kept as {digest}\n");
-    let held = secrets.names().unwrap_or_default();
-    for secret in &package.secrets {
-        let stored = plugin_secret(name, secret);
-        if !held.contains(&stored) {
-            said.push_str(&format!(
-                "set {secret} with `foundryd secret set {stored}`\n"
-            ));
-        }
+    if !package.secrets.is_empty() {
+        said.push_str(&unset(&package, secrets));
     }
     say(out, &said)
+}
+
+fn unset(package: &Package, secrets: &dyn Secrets) -> String {
+    let held = match secrets.names() {
+        Ok(held) => held,
+        Err(error) => return format!("whether its secrets are set cannot be read: {error}\n"),
+    };
+    package
+        .secrets
+        .iter()
+        .map(|secret| (secret, plugin_secret(&package.name, secret)))
+        .filter(|(_, stored)| !held.contains(stored))
+        .map(|(secret, stored)| format!("set {secret} with `foundryd secret set {stored}`\n"))
+        .collect()
 }
 
 fn shown(package: &Package, digest: &str) -> String {
@@ -133,8 +145,8 @@ fn say(out: &mut dyn Write, text: &str) -> Result<(), String> {
 }
 
 fn list(home: &Path, secrets: &dyn Secrets, out: &mut dyn Write) -> Result<(), String> {
-    let copies = kept::copies(home).map_err(|error| error.to_string())?;
-    if copies.is_empty() {
+    let kept::Kept { copies, unread } = kept(home)?;
+    if copies.is_empty() && unread.is_empty() {
         return say(out, "no checks are kept on this machine\n");
     }
     let held = secrets.names().map_err(|error| error.to_string())?;
@@ -153,6 +165,9 @@ fn list(home: &Path, secrets: &dyn Secrets, out: &mut dyn Write) -> Result<(), S
             Err(why) => said.push_str(&format!("{name} {digest}\n  not used: {why}\n")),
         }
     }
+    for kept::Unread { name, why } in unread {
+        said.push_str(&format!("{name}\n  not used: {why}\n"));
+    }
     say(out, &said)
 }
 
@@ -164,8 +179,9 @@ fn remove(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let copies = kept::copies(home).map_err(|error| error.to_string())?;
+    let kept::Kept { copies, unread } = kept(home)?;
     let digests = copies.iter().filter(|copy| copy.name == name).count();
+    let unread = unread.into_iter().find(|unread| unread.name == name);
     let prefix = plugin_prefix(name);
     let held: Vec<String> = secrets
         .names()
@@ -173,15 +189,13 @@ fn remove(
         .into_iter()
         .filter(|held| held.starts_with(&prefix))
         .collect();
-    if digests == 0 && held.is_empty() {
+    if digests == 0 && unread.is_none() && held.is_empty() {
         return Err("no check of that name is kept on this machine".to_owned());
     }
+    let versions = unread.map_or_else(|| format!("{digests} kept"), |unread| unread.why);
     say(
         out,
-        &format!(
-            "{name}: {digests} kept, {} of its secrets set\n",
-            held.len()
-        ),
+        &format!("{name}: {versions}, {} of its secrets set\n", held.len()),
     )?;
     if !yes && !agreed("Remove every version of it and its secrets?", input, out)? {
         return Err("nothing was removed".to_owned());
@@ -189,7 +203,7 @@ fn remove(
     for secret in &held {
         secrets.remove(secret).map_err(|error| error.to_string())?;
     }
-    kept::remove(home, name).map_err(|error| format!("it cannot be removed: {error}"))?;
+    kept::remove(home, name)?;
     say(out, &format!("{name} is removed\n"))
 }
 
@@ -197,7 +211,7 @@ fn remove(
 mod tests {
     use super::super::kept::tests::{add_package, package};
     use super::*;
-    use crate::secrets::MemorySecrets;
+    use crate::secrets::{MemorySecrets, SecretsError};
 
     struct Case {
         home: tempfile::TempDir,
@@ -247,7 +261,7 @@ mod tests {
         }
 
         fn kept(&self) -> usize {
-            kept::copies(self.home.path()).unwrap().len()
+            kept(self.home.path()).unwrap().copies.len()
         }
 
         fn rewrite(&self, field: &str, value: serde_json::Value) {
@@ -310,6 +324,58 @@ mod tests {
         let (_, said) = case.add(true, "");
         assert!(!said.contains("set ACME_KEY with"), "{said}");
         assert!(said.contains("set OTHER_KEY with"), "{said}");
+    }
+
+    struct UnreadList;
+
+    impl Secrets for UnreadList {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+            Ok(None)
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+            Ok(())
+        }
+        fn update(&self, _: &str, _: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+            Ok(())
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            Err(SecretsError::Unreadable {
+                path: "secrets.json".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn add_says_when_it_cannot_read_whether_a_secret_is_set() {
+        for (secrets, says) in [(vec!["ACME_KEY"], true), (vec![], false)] {
+            let case = case();
+            case.rewrite("secrets", serde_json::json!(secrets));
+            let mut out = Vec::new();
+            let source = case.source.path();
+            let home = case.home.path();
+            add(home, &UnreadList, source, true, &mut &b""[..], &mut out).unwrap();
+            let said = String::from_utf8(out).unwrap();
+            assert_eq!(case.kept(), 1);
+            assert!(!said.contains("set ACME_KEY with"), "{said}");
+            let cannot = said.contains("whether its secrets are set cannot be read: ");
+            assert_eq!(cannot, says, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_check_whose_folder_cannot_be_read_is_listed_and_can_be_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let case = case();
+        add_package(case.home.path(), "closed", "1");
+        let closed = case.home.path().join("plugins/closed");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let said = case.list();
+        assert!(
+            said.starts_with("closed\n  not used: its folder cannot be read: "),
+            "{said}"
+        );
+        case.remove("closed", true, "").unwrap();
+        assert_eq!(case.list(), "no checks are kept on this machine\n");
     }
 
     #[test]

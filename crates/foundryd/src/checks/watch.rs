@@ -9,7 +9,7 @@ use super::kept::{self, Copy};
 use super::package::Package;
 use crate::lock::lock;
 use crate::sandbox::SANDBOX_REASON;
-use crate::secrets::plugin_secret;
+use crate::secrets::{SecretsError, plugin_secret};
 
 pub(crate) const NOT_LINUX: &str = "checks run on Linux only";
 
@@ -30,19 +30,25 @@ struct Known {
 }
 
 impl CheckWatch {
-    pub(crate) fn held(&self, home: &Path, secrets: &[String]) -> Vec<HeldCheck> {
+    pub(crate) fn held(
+        &self,
+        home: &Path,
+        secrets: Result<&[String], &SecretsError>,
+    ) -> Result<Vec<HeldCheck>, String> {
+        let kept =
+            kept::kept(home).map_err(|error| format!("the kept checks cannot be read: {error}"))?;
         let mut seen = lock(&self.seen);
-        let mut problems = BTreeSet::new();
+        let mut problems: BTreeSet<String> = kept
+            .unread
+            .iter()
+            .map(|unread| format!("{} is not used: {}", unread.name, unread.why))
+            .collect();
         let mut copies = HashMap::new();
-        let mut held = Vec::new();
-        let kept = kept::copies(home).unwrap_or_else(|error| {
-            problems.insert(format!("the kept checks cannot be read: {error}"));
-            Vec::new()
-        });
-        for copy in kept {
+        let mut packages = Vec::new();
+        for copy in kept.copies {
             let (package, known) = checked(&copy, seen.copies.remove(&copy.folder));
             match package {
-                Ok(package) => held.push(reported(&copy, package, secrets)),
+                Ok(package) => packages.push((copy.digest.clone(), package)),
                 Err(why) => {
                     problems.insert(format!("{} {} is not used: {why}", copy.name, copy.digest));
                 }
@@ -55,7 +61,23 @@ impl CheckWatch {
             tracing::warn!("a check kept on this machine: {problem}");
         }
         *seen = Seen { copies, problems };
-        held
+        let secrets = match secrets {
+            Ok(secrets) => secrets,
+            Err(error)
+                if packages
+                    .iter()
+                    .any(|(_, package)| !package.secrets.is_empty()) =>
+            {
+                return Err(format!(
+                    "whether the secrets of the kept checks are set cannot be read: {error}"
+                ));
+            }
+            Err(_) => &[],
+        };
+        Ok(packages
+            .into_iter()
+            .map(|(digest, package)| reported(digest, package, secrets))
+            .collect())
     }
 }
 
@@ -78,7 +100,7 @@ fn checked(copy: &Copy, known: Option<Known>) -> (Result<Package, String>, Optio
     (package, known)
 }
 
-fn reported(copy: &Copy, package: Package, secrets: &[String]) -> HeldCheck {
+fn reported(digest: String, package: Package, secrets: &[String]) -> HeldCheck {
     HeldCheck {
         secrets: package
             .secrets
@@ -90,7 +112,7 @@ fn reported(copy: &Copy, package: Package, secrets: &[String]) -> HeldCheck {
             .collect(),
         name: package.name,
         version: package.version,
-        digest: copy.digest.clone(),
+        digest,
         minutes: package.minutes,
         network: package.network,
     }
@@ -115,7 +137,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn digests(watch: &CheckWatch, home: &Path) -> Vec<String> {
-        let held = watch.held(home, &[]);
+        let held = watch.held(home, Ok(&[])).unwrap();
         held.into_iter().map(|check| check.digest).collect()
     }
 
@@ -124,7 +146,7 @@ mod tests {
         while lock(&watch.seen).copies.is_empty() {
             assert!(began.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(100));
-            watch.held(home, &[]);
+            watch.held(home, Ok(&[])).unwrap();
         }
     }
 
@@ -132,7 +154,7 @@ mod tests {
     fn a_kept_check_is_reported_with_whether_each_secret_is_set() {
         let home = tempfile::tempdir().unwrap();
         let watch = CheckWatch::default();
-        assert!(watch.held(home.path(), &[]).is_empty());
+        assert!(watch.held(home.path(), Ok(&[])).unwrap().is_empty());
         let copy = add_package(home.path(), "acme", "1");
         let expected = |set| HeldCheck {
             name: "acme".into(),
@@ -145,11 +167,53 @@ mod tests {
                 set,
             }],
         };
-        assert_eq!(watch.held(home.path(), &[]), [expected(false)]);
+        assert_eq!(watch.held(home.path(), Ok(&[])).unwrap(), [expected(false)]);
         let others = ["plugin:other:ACME_KEY".to_owned(), "ACME_KEY".to_owned()];
-        assert_eq!(watch.held(home.path(), &others), [expected(false)]);
+        assert_eq!(
+            watch.held(home.path(), Ok(&others)).unwrap(),
+            [expected(false)]
+        );
         let names = ["plugin:acme:ACME_KEY".to_owned()];
-        assert_eq!(watch.held(home.path(), &names), [expected(true)]);
+        assert_eq!(
+            watch.held(home.path(), Ok(&names)).unwrap(),
+            [expected(true)]
+        );
+    }
+
+    #[test]
+    fn a_secret_list_that_cannot_be_read_fails_only_when_a_check_names_a_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let watch = CheckWatch::default();
+        let unread = SecretsError::Unreadable {
+            path: "secrets.json".into(),
+        };
+        assert_eq!(watch.held(home.path(), Err(&unread)), Ok(Vec::new()));
+        add_package(home.path(), "acme", "1");
+        let why = watch.held(home.path(), Err(&unread)).unwrap_err();
+        assert!(why.contains(&unread.to_string()), "{why}");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_hides_only_its_own_check() {
+        let home = tempfile::tempdir().unwrap();
+        let copy = add_package(home.path(), "acme", "1");
+        add_package(home.path(), "closed", "1");
+        let watch = CheckWatch::default();
+        assert_eq!(digests(&watch, home.path()).len(), 2);
+        let closed = home.path().join("plugins/closed");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(digests(&watch, home.path()), [copy.digest]);
+        assert!(
+            lock(&watch.seen)
+                .problems
+                .iter()
+                .any(|problem| problem.starts_with("closed is not used: "))
+        );
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(home.path().join("plugins")).unwrap();
+        fs::write(home.path().join("plugins"), "").unwrap();
+        let why = watch.held(home.path(), Ok(&[])).unwrap_err();
+        assert!(why.contains("the kept checks cannot be read"), "{why}");
     }
 
     #[test]

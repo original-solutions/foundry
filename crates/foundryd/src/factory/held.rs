@@ -56,6 +56,8 @@ enum HeldError {
     Store(#[from] StoreError),
     #[error("the store did not take the record: {0:?}")]
     NotStored(Applied),
+    #[error("{0}")]
+    Checks(String),
 }
 
 /// How often the logins and the skill are checked.
@@ -951,7 +953,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
     });
     let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
-    let names = secrets.names().ok();
+    let names = secrets.names();
     let (listing, skill, writes_lessons) = {
         let mut watch = lock(watch);
         let HubWatch {
@@ -971,9 +973,13 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         Some(freshness) => unheard(&lock(store), me, freshness)?,
         None => Vec::new(),
     };
-    let checks = checks.map_or_else(Vec::new, |(watch, home)| {
-        watch.held(home, names.as_deref().unwrap_or_default())
-    });
+    let checks = match checks {
+        Some((watch, home)) => watch
+            .held(home, names.as_deref())
+            .map_err(HeldError::Checks)?,
+        None => Vec::new(),
+    };
+    let names = names.ok();
     let held = MachineHeld {
         checks_unable: (!checks.is_empty())
             .then(|| unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None)))
@@ -5815,6 +5821,43 @@ pub(crate) mod tests {
             assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
             let json = serde_json::to_string(&held).unwrap();
             assert!(!json.contains(VALUE), "{json}");
+        }
+
+        #[test]
+        fn a_read_that_fails_leaves_the_last_record_standing() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = EverySecondListFails {
+                inner: FileSecrets::new(dir.path().join("secrets.json")),
+                lists: AtomicUsize::new(0),
+            };
+            let copy = add_package(dir.path(), "licence", "1.2.0");
+            for name in &copy.verified().unwrap().secrets {
+                let name = crate::secrets::plugin_secret("licence", name);
+                secrets.set(&name, VALUE).unwrap();
+            }
+            let last = reported((&store, me), &secrets.inner, dir.path(), Ok(()));
+            assert!(last.checks[0].secrets.iter().all(|secret| secret.set));
+            let failed = |secrets: &dyn Secrets| {
+                let why = check(Check {
+                    sandbox: Ok(()),
+                    checks: Some((&CheckWatch::default(), dir.path())),
+                    ..bare_check(&store, me, secrets)
+                })
+                .unwrap_err()
+                .to_string();
+                assert_eq!(
+                    store.lock().unwrap().held(me).unwrap().as_ref(),
+                    Some(&last)
+                );
+                why
+            };
+            let why = failed(&secrets);
+            assert!(why.contains("secrets of the kept checks"), "{why}");
+            assert!(!why.contains(VALUE), "{why}");
+            std::fs::remove_dir_all(dir.path().join("plugins")).unwrap();
+            std::fs::write(dir.path().join("plugins"), "").unwrap();
+            let why = failed(&secrets.inner);
+            assert!(why.contains("the kept checks cannot be read"), "{why}");
         }
 
         #[test]
