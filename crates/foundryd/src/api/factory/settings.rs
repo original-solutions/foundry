@@ -249,6 +249,9 @@ pub(crate) struct ProjectEdit {
     effort: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
+    builder: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     follows: Option<FollowsEdit>,
 }
 
@@ -301,6 +304,7 @@ impl ProjectEdit {
                 .is_some_and(|login| !login.trim().is_empty()),
             model: self.model.is_none(),
             effort: self.effort.is_none(),
+            builder: self.builder.is_none(),
             follows: Follows {
                 login: sent.login.is_none(),
                 on: sent.on.is_none(),
@@ -535,6 +539,7 @@ pub(super) async fn project_factory(
         machines: edit.machines.into_iter().flatten().collect(),
         model: edit.model.unwrap_or_default(),
         effort: edit.effort.unwrap_or_default(),
+        builder: edit.builder.unwrap_or_default(),
         follows,
         ..ProjectFactory::default()
     };

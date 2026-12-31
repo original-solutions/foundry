@@ -212,6 +212,7 @@ async fn an_edit_from_an_older_machine_goes_on_to_the_acting_one_with_the_held_m
         KeptFactory {
             model: true,
             effort: true,
+            builder: true,
             follows: Follows::ALL,
             ..KeptFactory::default()
         },

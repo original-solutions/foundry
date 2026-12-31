@@ -3865,6 +3865,8 @@ mod allowed_machines;
 
 mod project_model;
 
+mod project_builder;
+
 mod project_defaults;
 
 mod edits_that_keep_the_rest;

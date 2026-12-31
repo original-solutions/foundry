@@ -7,11 +7,11 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_OPEN_SINCE,
-    CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
-    LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE,
+    CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE,
+    GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
@@ -28,8 +28,12 @@ use crate::factory::{UnmetToBeOn, github_repo};
 use crate::secrets::same_logins;
 use crate::store::{Store, StoreError};
 
-use super::merge::{defaults_of, follows_next, still_followed};
+use super::merge::{defaults_of, follows_next, still_followed, take_builder};
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
+
+const BUILDER_NAME_REFUSED: &str = "names a build workflow the skills hub cannot hold: a skill's \
+    name is lowercase letters, digits and dashes, starts with a letter or digit, and has at most \
+    64 characters";
 
 pub(super) fn breaks(
     store: &Store,
@@ -117,6 +121,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = merge_queue_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
+    if let Some(verdict) = builder_verdict(held, edit, facts) {
         return Ok(verdict);
     }
     if let Some(refusal) = listing_refusal(store, held, edit)? {
@@ -213,6 +220,27 @@ fn merge_queue_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Opt
     let behind = held.names_behind(facts.me, &facts.protocols, MERGE_QUEUE_SINCE);
     let why = entry::waits_for(&behind)?;
     Some(Verdict::Breaks(Refusal::of(why, Some(field::MERGE_QUEUE))))
+}
+
+fn builder_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    else {
+        return None;
+    };
+    let stored = held.project_factory.get(project);
+    if factory.builder.is_empty() || stored.is_some_and(|held| held.builder == factory.builder) {
+        return None;
+    }
+    let why = match skill_name_ok(&factory.builder) {
+        true => {
+            let behind = held.names_behind(facts.me, &facts.protocols, BUILDER_SINCE);
+            entry::waits_for(&behind)?
+        }
+        false => BUILDER_NAME_REFUSED.to_owned(),
+    };
+    Some(Verdict::Breaks(Refusal::of(why, Some(field::BUILDER))))
 }
 
 fn listing_refusal(
@@ -719,6 +747,20 @@ pub(super) fn held_back_for_model(edit: &Edit, speaks: u16, held: Held) -> bool 
         && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn changes_builder(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory { factory, .. } = edit else {
+        return false;
+    };
+    let stored = held.project.cloned().unwrap_or_default();
+    let switch = |factory: &ProjectFactory| (factory.on, factory.follows.on);
+    factory.builder != stored.builder
+        || (!stored.builder.is_empty() && switch(factory) != switch(&stored))
+}
+
+pub(super) fn held_back_for_builder(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_builder(edit, held) && speaks < BUILDER_SINCE && speaks >= edit.key().setting().since()
+}
+
 pub(super) fn changes_defaults(edit: &Edit, held: Held) -> bool {
     match edit {
         Edit::SetFactory { settings } => {
@@ -843,6 +885,12 @@ pub(super) fn keep_unnamed(
         if speaks < PROJECT_DEFAULTS_SINCE {
             keeps.follows = Follows::ALL;
         }
+        if speaks < BUILDER_SINCE {
+            keeps.builder = true;
+            if let Some(stored) = held.project_factory.get(project) {
+                take_builder(factory, stored);
+            }
+        }
     }
     let sent = factory.clone();
     fill_unnamed(held, project, factory, keeps);
@@ -876,6 +924,10 @@ pub(crate) fn fill_unnamed(
     }
     if keeps.effort {
         effort.clone_into(&mut factory.effort);
+    }
+    if keeps.builder {
+        let stored = held.project_factory.get(project);
+        factory.builder = stored.map_or_else(String::new, |stored| stored.builder.clone());
     }
     if keeps.director {
         factory.director = held_director(held, project).to_owned();
@@ -1104,6 +1156,13 @@ pub(super) fn passed_on_refusal_of(
             "cannot pass a project's model and effort on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: a project's model and effort need protocol \
              {PROJECT_MODEL_SINCE}"
+        );
+    }
+    if held_back_for_builder(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's build workflow on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: a project's build workflow needs protocol \
+             {BUILDER_SINCE}"
         );
     }
     if held_back_for_defaults(edit, speaks, held) {
