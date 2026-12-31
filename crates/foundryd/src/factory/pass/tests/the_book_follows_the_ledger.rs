@@ -36,6 +36,7 @@ fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport
     let world = World {
         director: "",
         credential: None,
+        app_to_install: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

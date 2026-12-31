@@ -323,6 +323,7 @@ struct Rig {
     book: Arc<Book>,
     memo: Memo,
     credential: Option<ActingAs>,
+    app_to_install: Option<String>,
     host_online: Option<bool>,
     claimed_at: Option<Target>,
     pool: Pool,
@@ -505,6 +506,7 @@ impl Rig {
             book: Arc::new(Book::default()),
             memo: Memo::default(),
             credential: None,
+            app_to_install: None,
             host_online: None,
             claimed_at: None,
             pool: Pool::NoGateway,
@@ -556,6 +558,7 @@ impl Rig {
         let world = World {
             director: &director,
             credential: self.credential.clone(),
+            app_to_install: self.app_to_install.clone(),
             project: &self.project,
             lease: &self.lease,
             guard: self.guard.as_ref(),
@@ -2032,6 +2035,7 @@ mod the_book_and_the_lease {
         let world = World {
             director: "",
             credential: None,
+            app_to_install: None,
             project: &rig.project,
             lease: &rig.lease,
             guard: &guard,

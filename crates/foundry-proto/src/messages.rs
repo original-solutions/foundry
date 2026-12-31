@@ -128,7 +128,8 @@ pub const COUNCIL_LIST_SINCE: u16 = 79;
 pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
-pub const DIRECTOR_SIGHT_SINCE: u16 = 83;
+pub const FLEET_LIMITS_SINCE: u16 = 83;
+pub const DIRECTOR_SIGHT_SINCE: u16 = 84;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2345,9 +2346,20 @@ mod project_defaults {
     use super::*;
 
     #[test]
-    fn the_projects_defaults_are_newer_than_its_own_model() {
+    fn the_projects_defaults_are_newer_than_a_projects_own_model() {
         assert_eq!(PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE + 1);
         const { assert!(PROTOCOL >= PROJECT_DEFAULTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod fleet_limits {
+    use super::*;
+
+    #[test]
+    fn the_fleets_limits_are_newer_than_the_projects_defaults() {
+        assert_eq!(FLEET_LIMITS_SINCE, PROJECT_DEFAULTS_SINCE + 1);
+        const { assert!(PROTOCOL >= FLEET_LIMITS_SINCE) };
     }
 }
 
@@ -2357,7 +2369,7 @@ mod director_sight {
 
     #[test]
     fn what_the_director_sees_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_SIGHT_SINCE, PROJECT_DEFAULTS_SINCE + 1);
+        assert_eq!(DIRECTOR_SIGHT_SINCE, FLEET_LIMITS_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_SIGHT_SINCE);
     }
 }

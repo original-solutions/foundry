@@ -56,7 +56,7 @@ Record: date, the release tag, the macOS version, the Linux distribution and its
    sudo systemctl restart foundryd
    ```
 
-   The dialog says `Waiting for <linux> to join…`, then `<linux> joined`. The VPS then shows in **Coordinator order** and as a card in the machines view, under its own Tailscale name.
+   The dialog says `Waiting for <linux> to join…`, then `<linux> joined`. The VPS then shows in the list of machines on **Settings**, then **Machines**, and as a card in the machines view, under its own Tailscale name.
 
 Passes when: the documented commands, run as written on a clean account, leave a running daemon
 
@@ -98,7 +98,7 @@ Record: seconds from **Start** to **Ready** on each machine, and any state the t
 
 ## C5 Factory
 
-1. **Store the factory's token on both machines**, as [Store a token on every machine](../../guide/settings.md#store-a-token-on-every-machine) says. In **Settings**, then **Machines**, under **Token on every machine**, type `<login>` as the **Login** and its token as the **Token**: the token of the `gh` login, or a classic token with the `repo` and `workflow` scopes. Both machines start ticked. Click **Add token on 2 machines**. Each machine reads `Token stored.`
+1. **Store the factory's token on both machines**, as [Store a token on every machine](../../guide/settings.md#store-a-token-on-every-machine) says. In **Settings**, then **Machines**, under **GitHub tokens**, click **Store a token**. In the dialog, type `<login>` as the **Login** and its token as the **Token**: the token of the `gh` login, or a classic token with the `repo` and `workflow` scopes. Both machines start ticked. Click **Add token on 2 machines**. Each machine reads `Token stored.`
 2. **Name the default login on each machine**, as [GitHub tokens and the default login](../../install.md#github-tokens-and-the-default-login) says. On the Mac, and on the VPS as the service user:
 
    ```sh

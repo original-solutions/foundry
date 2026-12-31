@@ -326,6 +326,7 @@ pub struct World<'a> {
     /// The credential `tracker` acts with, written into every status of the pass; `None` when it
     /// has none.
     pub credential: Option<ActingAs>,
+    pub app_to_install: Option<String>,
     pub worker: &'a dyn Worker,
     /// What the fleet shows this pass.
     pub view: &'a dyn FleetView,
@@ -1144,6 +1145,7 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
+    status.app_to_install.clone_from(&world.app_to_install);
     status.pool = if status.holds {
         let (pool, wall) = report.pool_read.clone().unwrap_or_else(|| {
             (

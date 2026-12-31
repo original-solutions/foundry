@@ -140,6 +140,22 @@ fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
 }
 
 #[test]
+fn every_status_a_pass_writes_names_the_app_to_install() {
+    let mut rig = Rig::new();
+    rig.credential = Some(ActingAs::Login {
+        login: LOGIN.into(),
+    });
+    rig.pass();
+    assert_eq!(rig.status().app_to_install, None);
+    rig.app_to_install = Some("original-solutions-foundry".into());
+    rig.pass();
+    assert_eq!(rig.status().app_to_install, rig.app_to_install);
+    rig.guard = Box::new(Lost);
+    rig.pass();
+    assert_eq!(rig.status().app_to_install, rig.app_to_install);
+}
+
+#[test]
 fn a_lease_with_no_known_holder_is_not_holding_with_the_reason_as_idle() {
     let mut rig = Rig::new();
     rig.lease = LeaseState::Unknown {

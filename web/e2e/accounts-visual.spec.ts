@@ -327,6 +327,7 @@ async function openGateway(page: Page, guard: Guard, theme: Theme) {
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.goto(`${appUrl()}/settings/machines/${W4}`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.getByRole("button", { name: "Change model gateway", exact: true }).click();
   const section = page.getByTestId(GATEWAY.testId);
   await expect(section.getByRole("radio", { name: "On · shown below" })).toHaveAttribute("aria-checked", "true");
   await page.addStyleTag({ content: TEST_CSS });
