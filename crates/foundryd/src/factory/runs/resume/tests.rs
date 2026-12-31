@@ -7906,7 +7906,8 @@ mod director {
 
     #[test]
     fn a_run_a_person_resumed_after_the_answered_one_carries_no_answer() {
-        let (rig, run, _) = resumed_to_the_end(Some(crate::factory::runs::resumed::COPIED));
+        let (rig, run, _) =
+            resumed_to_the_end(Some(crate::factory::ledger::events::causes::RESUMED));
         assert_eq!(first_message(&rig), resumed_message(&run, BRANCH));
     }
 }

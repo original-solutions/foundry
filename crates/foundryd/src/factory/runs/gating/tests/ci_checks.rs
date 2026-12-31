@@ -1688,7 +1688,7 @@ mod ci_gate {
                         },
                     ],
                 },
-                &Cause::new(CauseStep::Gate, CHECKS_TIMED_OUT).attempt(1),
+                &Cause::new(CauseStep::Gate, causes::CHECKS_TIMED_OUT).attempt(1),
             )
             .unwrap();
         green(&hub, HEAD);

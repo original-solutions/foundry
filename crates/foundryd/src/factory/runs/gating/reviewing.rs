@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
-    Mode, NO_GATE_SLOT, Req, ReqKind, SavedRound, WAITS_TO_HEAR, end_call, end_session_in,
+    Mode, NO_GATE_SLOT, Req, ReqKind, SavedRound, end_call, end_session_in,
     end_surfacing_refusal_in, live, session_shown, stop_council_in, waiting_to_hear,
 };
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, InstructorComments, NoPoster};
 use crate::factory::ledger::cut_output;
-use crate::factory::ledger::events::{CauseStep, Event};
+use crate::factory::ledger::events::{CauseStep, Event, causes};
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
@@ -635,7 +635,11 @@ impl Gate<'_, '_> {
         let events = self.ctx.ledger.read(self.run)?;
         if !waiting_to_hear(&events) || !building::waits_for_a_machine(&events) {
             building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
-            building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))?;
+            building::write_machine_wait(
+                self.ctx,
+                self.run,
+                &self.cause(causes::GATE_WAITS_TO_HEAR),
+            )?;
         }
         if let Some(reason) = unheard {
             return Ok(Some(GateStep::Waiting {

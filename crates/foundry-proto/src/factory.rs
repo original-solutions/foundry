@@ -1331,8 +1331,6 @@ pub struct CodexOpen {
     pub builds: bool,
 }
 
-pub const CODEX_SHUT: &str = "This build cannot run Codex yet.";
-
 pub const CODEX_OPEN: CodexOpen = CodexOpen {
     sessions: true,
     seats: true,

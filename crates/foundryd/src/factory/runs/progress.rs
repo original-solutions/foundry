@@ -35,7 +35,7 @@ use super::start::known_apps;
 use super::{RunContext, RunError, StuckCode, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
-use crate::factory::ledger::events::{CheckRead, Event, ModelOption, names};
+use crate::factory::ledger::events::{CheckRead, Event, ModelOption, cause_reason, causes, names};
 use crate::factory::ledger::read::field;
 pub use crate::factory::ledger::steps::SendTries;
 use crate::factory::ledger::steps::{Reported, RoundKind, Step};
@@ -44,14 +44,6 @@ use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
 use crate::factory::text::elapsed_ms;
 use crate::factory::worker::{FleetView, Target};
-
-/// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
-pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
-pub const SESSION_AT_WORK: &str = "session-at-work";
-pub const SESSION_ENDED: &str = "session-ended";
-pub const GATE_QUEUE_LEFT: &str = "gate-queue-left";
-/// The cause reason of the `checks_read` line written when the wait for the checks ran out.
-pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 
 /// A passing attempt as the ledger records it: the commands that ran, and the commit they were gated on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1130,9 +1122,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     worked.queue(ms);
                 }
                 if typed == Step::MachineWaitOver && worked.queue_holds() {
-                    match cause_text(&event.cause, "reason") {
-                        Some(SESSION_AT_WORK | SESSION_ENDED) => worked.resume(ms),
-                        Some(GATE_QUEUE_LEFT) => worked.leave_queue(ms),
+                    match cause_reason(event) {
+                        Some(causes::SESSION_AT_WORK | causes::SESSION_ENDED) => worked.resume(ms),
+                        Some(causes::GATE_QUEUE_LEFT) => worked.leave_queue(ms),
                         _ => {}
                     }
                 }
@@ -1208,7 +1200,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.checks_timed_out = None;
                     seen.regate_passed = seen.regating;
                     seen.regate_pass_reassert =
-                        cause_text(&event.cause, "reason") != Some(GATE_PASSED_CLEAN);
+                        cause_reason(event) != Some(causes::GATE_PASSED_CLEAN);
                     // The step's own cause names the attempt; a ledger from before it did is
                     // read by the last command.
                     let from_cause = event
@@ -1387,7 +1379,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.idle_forward_wait = None;
             }
             names::QUESTIONS_POSTED => {
-                seen.questions_cause = cause_text(&event.cause, "reason").map(str::to_owned);
+                seen.questions_cause = cause_reason(event).map(str::to_owned);
                 seen.questions = match decoded() {
                     Some(Event::QuestionsPosted { questions }) => Some(questions),
                     _ => None,
@@ -1645,7 +1637,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         attempt,
                         failed,
                     });
-                } else if cause_text(&event.cause, "reason") == Some(CHECKS_TIMED_OUT) {
+                } else if cause_reason(event) == Some(causes::CHECKS_TIMED_OUT) {
                     seen.checks_timed_out = Some(ChecksTimedOut {
                         sha: sha.to_lowercase(),
                         attempt,
@@ -5735,7 +5727,7 @@ mod tests {
             );
             let timed_out = with_cause(
                 checks_read(2, &[("gate", "missing")]),
-                cause(CHECKS_TIMED_OUT, 3),
+                cause(causes::CHECKS_TIMED_OUT, 3),
             );
             let pending = with_cause(checks_read(3, &[("gate", "pending")]), cause("x", 4));
             let seen = seen_of(&[failed, timed_out, pending]);

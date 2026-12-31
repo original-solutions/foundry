@@ -263,7 +263,6 @@ impl Daemon {
                 installers: Some(crate::cli_install::Installers::stand_in(
                     &home.path().join("install.sh"),
                 )),
-                grok_open: None,
                 sign_in: Some(vec!["false".into()]),
                 dialer: Some(dials.clone()),
                 host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),

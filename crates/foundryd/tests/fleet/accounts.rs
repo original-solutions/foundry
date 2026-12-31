@@ -235,7 +235,7 @@ impl Served {
             Vec::new(),
         );
         let app = api::accounts::sign_in_router(api.clone(), sign_ins)
-            .merge(api::accounts::key_router(api.clone(), keys, true))
+            .merge(api::accounts::key_router(api.clone(), keys))
             .merge(api::router(api));
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();

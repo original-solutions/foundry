@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
@@ -19,7 +19,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, WorkspaceError};
 
-use super::accounts::{can_start, grok_shut};
+use super::accounts::can_start;
 use super::{
     Api, ApiError, Blockers, Body, carry, created, made_without_setup, on_store, parse_id,
     redacted, unread_body,
@@ -798,13 +798,8 @@ impl Start {
         Ok(())
     }
 
-    fn choice(
-        &self,
-        codex_open: bool,
-        antigravity_open: bool,
-        grok_open: bool,
-    ) -> Result<StartChoice, ApiError> {
-        can_start(self.provider, codex_open, antigravity_open, grok_open)?;
+    fn choice(&self) -> Result<StartChoice, ApiError> {
+        can_start(self.provider)?;
         match self.provider {
             Provider::Antigravity => self.only_antigravity()?,
             Provider::Grok => self.only_grok()?,
@@ -843,7 +838,7 @@ impl Start {
     }
 
     fn chosen(&self) -> Result<StartChoice, ApiError> {
-        let choice = self.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN, GROK_OPEN)?;
+        let choice = self.choice()?;
         if choice.provider == Provider::Codex && choice.origin.is_some() {
             return Err(unprocessable_field(
                 "A Codex session cannot start from a schedule.".to_owned(),
@@ -947,19 +942,11 @@ pub(crate) struct Resumed {
     terminal: TerminalId,
 }
 
-async fn can_resume(api: &Api, id: SessionId, grok_open: bool) -> Result<(), ApiError> {
-    if !grok_open && super::provider_of(api, id).await? == Some(Provider::Grok) {
-        return Err(grok_shut());
-    }
-    Ok(())
-}
-
 pub(super) async fn unsettle_session(
     State(api): State<Api>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "session", SessionId)?;
-    can_resume(&api, id, GROK_OPEN).await?;
     let (sessions, workspaces) = (Arc::clone(&api.sessions), api.workspaces.clone());
     let unsettled = tokio::spawn(async move {
         let starting = Arc::clone(&sessions);
@@ -1515,31 +1502,23 @@ mod agent_providers {
     fn a_start_that_names_no_provider_means_claude() {
         let start = asked(json!({ "model": "opus" }));
         assert_eq!(start.provider, Provider::Claude);
-        for open in [false, true] {
-            assert!(start.choice(open, false, false).is_ok());
-        }
+        assert!(start.choice().is_ok());
     }
 
     #[test]
-    fn a_start_on_codex_is_refused_until_sessions_are_open() {
+    fn a_start_on_codex_is_taken() {
         let start = asked(json!({ "model": "gpt-5.5", "provider": "codex" }));
-        assert_eq!(
-            said(start.choice(false, false, false)),
-            "This build cannot run Codex yet."
-        );
-        let choice = start.choice(true, false, false).ok();
+        let choice = start.choice().ok();
         assert_eq!(choice.map(|choice| choice.provider), Some(Provider::Codex));
     }
 
     #[test]
-    fn a_start_on_a_provider_this_build_does_not_know_is_refused_open_or_not() {
+    fn a_start_on_a_provider_this_build_does_not_know_is_refused() {
         let start = asked(json!({ "model": "opus", "provider": "gemini" }));
-        for open in [false, true] {
-            assert_eq!(
-                said(start.choice(open, false, false)),
-                "no provider this build knows is named"
-            );
-        }
+        assert_eq!(
+            said(start.choice()),
+            "no provider this build knows is named"
+        );
     }
 
     #[test]
@@ -1646,7 +1625,7 @@ mod scheduled {
     }
 
     fn refusal(start: &Start) -> (StatusCode, String, Option<String>) {
-        match start.choice(false, false, false) {
+        match start.choice() {
             Err(ApiError::Refused {
                 status,
                 message,
@@ -1662,7 +1641,7 @@ mod scheduled {
     fn a_start_with_an_origin_a_limit_and_an_action_chooses_all_three() {
         let origin = origin();
         let choice = ask(json!({"origin": origin, "limit_minutes": 45, "on_limit": "notify"}))
-            .choice(false, false, false)
+            .choice()
             .ok()
             .expect("chosen");
         assert_eq!(choice.origin, Some(origin));
@@ -1672,10 +1651,7 @@ mod scheduled {
 
     #[test]
     fn a_start_with_none_of_them_chooses_none() {
-        let choice = ask(json!({}))
-            .choice(false, false, false)
-            .ok()
-            .expect("chosen");
+        let choice = ask(json!({})).choice().ok().expect("chosen");
         assert_eq!(choice.origin, None);
         assert_eq!(choice.limit_minutes, None);
         assert_eq!(choice.on_limit, None);
@@ -1749,11 +1725,7 @@ mod scheduled {
             let start =
                 ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
             assert_eq!(
-                start
-                    .choice(false, false, false)
-                    .ok()
-                    .expect("chosen")
-                    .limit_minutes,
+                start.choice().ok().expect("chosen").limit_minutes,
                 Some(limit)
             );
         }
@@ -1782,11 +1754,7 @@ mod scheduled {
         }
         let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": "stop"}));
         assert_eq!(
-            start
-                .choice(false, false, false)
-                .ok()
-                .expect("chosen")
-                .on_limit,
+            start.choice().ok().expect("chosen").on_limit,
             Some(OnLimit::Stop)
         );
     }
@@ -1831,7 +1799,7 @@ mod scheduled {
         assert_eq!(body["limit_minutes"], 45);
         assert_eq!(body["on_limit"], "notify");
         let read: Start = serde_json::from_value(body).unwrap();
-        let choice = read.choice(false, false, false).ok().expect("chosen");
+        let choice = read.choice().ok().expect("chosen");
         assert_eq!(choice.origin, Some(origin));
         assert_eq!(choice.on_limit, Some(OnLimit::Notify));
 
@@ -1853,8 +1821,6 @@ mod grok {
     use serde_json::{Value, json};
 
     use super::*;
-
-    const SHUT: &str = "This build cannot run Grok yet.";
 
     fn asked(more: Value) -> Start {
         let mut body = json!({ "model": "grok-4.5", "provider": "grok" });
@@ -1882,27 +1848,7 @@ mod grok {
     }
 
     #[test]
-    fn a_shut_start_is_refused_whatever_else_it_names() {
-        for more in [
-            json!({}),
-            json!({ "account": account() }),
-            json!({ "effort": "high" }),
-            scheduled(),
-        ] {
-            for others_open in [false, true] {
-                match asked(more.clone()).choice(others_open, others_open, false) {
-                    Err(ApiError::Rejected(status, message)) => {
-                        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{more}");
-                        assert_eq!(message, SHUT, "{more}");
-                    }
-                    _ => panic!("not refused with the shut sentence: {more}"),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_open_start_without_an_account_or_from_a_schedule_is_refused() {
+    fn a_start_without_an_account_or_from_a_schedule_is_refused() {
         for (more, named, said) in [
             (
                 json!({}),
@@ -1920,7 +1866,7 @@ mod grok {
                 "A Grok session cannot start from a schedule.",
             ),
         ] {
-            match asked(more.clone()).choice(false, false, true) {
+            match asked(more.clone()).choice() {
                 Err(ApiError::Refused {
                     status,
                     message,
@@ -1937,9 +1883,9 @@ mod grok {
     }
 
     #[test]
-    fn an_open_start_that_names_its_account_is_taken_with_what_it_chose() {
+    fn a_start_that_names_its_account_is_taken_with_what_it_chose() {
         let more = json!({ "account": account(), "effort": "high", "try_again": true });
-        let choice = asked(more).choice(false, false, true).ok().expect("taken");
+        let choice = asked(more).choice().ok().expect("taken");
         assert_eq!(choice.provider, Provider::Grok);
         assert_eq!(choice.account, Some(account()));
         assert_eq!(choice.effort.as_deref(), Some("high"));
@@ -1951,7 +1897,7 @@ mod grok {
             for more in [json!({}), scheduled()] {
                 let mut start = asked(more.clone());
                 start.provider = serde_json::from_value(json!(provider)).unwrap();
-                assert!(start.choice(true, true, true).is_ok(), "{provider}: {more}");
+                assert!(start.choice().is_ok(), "{provider}: {more}");
             }
         }
     }
@@ -1963,8 +1909,6 @@ mod antigravity {
     use serde_json::{Value, json};
 
     use super::*;
-
-    const SHUT: &str = "This build cannot run Antigravity yet.";
 
     fn asked(more: Value) -> Start {
         let mut body = json!({ "model": "gemini", "provider": "antigravity" });
@@ -1996,26 +1940,9 @@ mod antigravity {
     }
 
     #[test]
-    fn a_shut_start_is_refused_whatever_else_it_names() {
-        let mut starts = vec![json!({}), json!({ "try_again": false })];
-        starts.extend(unread().map(|(_, more)| more));
-        for more in starts {
-            for codex_open in [false, true] {
-                match asked(more.clone()).choice(codex_open, false, false) {
-                    Err(ApiError::Rejected(status, message)) => {
-                        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{more}");
-                        assert_eq!(message, SHUT, "{more}");
-                    }
-                    _ => panic!("not refused with the shut sentence: {more}"),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_open_start_is_refused_for_each_choice_antigravity_does_not_take() {
+    fn a_start_is_refused_for_each_choice_antigravity_does_not_take() {
         for (name, more) in unread() {
-            match asked(more).choice(false, true, false) {
+            match asked(more).choice() {
                 Err(ApiError::Refused {
                     status,
                     message,
@@ -2033,9 +1960,9 @@ mod antigravity {
     }
 
     #[test]
-    fn an_open_start_that_names_the_provider_alone_is_taken() {
+    fn a_start_that_names_the_provider_alone_is_taken() {
         for more in [json!({}), json!({ "try_again": false, "prompt": "go" })] {
-            let choice = asked(more).choice(false, true, false).ok().expect("taken");
+            let choice = asked(more).choice().ok().expect("taken");
             assert_eq!(choice.provider, Provider::Antigravity);
             assert!(choice.account.is_none() && choice.effort.is_none());
         }
@@ -2047,10 +1974,7 @@ mod antigravity {
             for (name, more) in unread() {
                 let mut start = asked(more);
                 start.provider = serde_json::from_value(json!(provider)).unwrap();
-                assert!(
-                    start.choice(true, true, false).is_ok(),
-                    "{provider}: {name}"
-                );
+                assert!(start.choice().is_ok(), "{provider}: {name}");
             }
         }
     }

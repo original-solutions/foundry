@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn a_const_still_read_as_a_ledger_reason_is_its_code_text() {
         assert_eq!(
-            crate::factory::runs::progress::CHECKS_TIMED_OUT,
+            crate::factory::ledger::events::causes::CHECKS_TIMED_OUT,
             StuckCode::ChecksTimedOut.as_str()
         );
     }
