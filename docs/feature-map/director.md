@@ -43,13 +43,6 @@ The paused page was driven the same way, on another fresh launch.
 2. Open `/director`. The paused line shows above the empty thread's line.
 3. Fill the box with `fm-director-key` and press Ctrl+Enter. It posts to `/api/director/messages` and answers 200, and the message shows with `Waiting for a reply`.
 
-The routes' refusals were driven over HTTP on that same launch. Set `A=http://127.0.0.1:$API_PORT`.
-
-1. `POST $A/api/director/messages` with `{"text":"  "}` answers 422 `{"error":"the message is empty"}`.
-2. The same with 8,001 characters answers 422 `{"error":"the message is longer than 8,000 characters"}`.
-3. The same with `{"nope":1}` answers 400 `{"error":"the body must be {\"text\": \"...\"}"}`.
-4. `POST $A/api/director/summaries/1/<machine id>/learnings/0/save`, where no summary is held, answers 404 `{"error":"no such proposed learning here"}`.
-
 ## Gotchas
 
 - `/director` is the Director's thread. Its switches, limits and learnings are at `/settings/director` ([settings-director](settings-director.md)), and both are called `Director`: scope the link to role `banner` for this page.

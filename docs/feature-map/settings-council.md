@@ -50,13 +50,6 @@ Saving was driven the same way, on another fresh launch.
 4. Click `Add seat` and `Save 1 change`. It posts `seats` with four lenses, and a reload shows `Correctness 1`, `Shipping risk`, `Intent` and `Correctness 2`.
 5. Click `Remove seat Correctness 2` and save. It posts `seats` with three lenses and answers 200 `{"settings":{}}`, and a reload shows the three default seats.
 
-The save route's refusals were driven over HTTP on that same launch, with `POST http://127.0.0.1:$API_PORT/api/council/settings`.
-
-1. `{"seats":[]}` answers 422 `{"error":"The council needs at least one seat.","field":"seats"}`.
-2. `{"seats":[{"lens":"nope"}]}` answers 422 `{"error":"A seat's lens is one of correctness, shipping_risk or intent.","field":"seats_0_lens"}`.
-3. `{"correctness":{}}` answers 422 `{"error":"the council settings are sent whole; this edit leaves out shipping_risk"}`.
-4. `{"seats":[{"lens":"intent","agent":{"provider":"antigravity","model":"x"}}]}` answers 422 `{"error":"This build cannot run Antigravity seats yet.","field":"seats_0_agent"}`.
-
 ## Gotchas
 
 - Seats are renumbered as lenses change, so a handle such as region `Correctness` becomes `Correctness 1` once a second seat has that lens.
