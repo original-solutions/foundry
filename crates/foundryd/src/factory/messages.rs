@@ -22,6 +22,8 @@
 //! `The factory gate failed. Read <path>`. The reminder for a missing result line is a line
 //! alone. The rest of this module is the comment texts and the fixed reasons a run records.
 
+use std::borrow::Cow;
+
 use super::arbiter::{Finding, REASON_LIMIT, Ruling, Verdict};
 use super::github::{InstructorComment, InstructorComments};
 use super::lifecycle::State;
@@ -491,7 +493,7 @@ pub fn director_paragraph(stopped: &RunId, sent: &super::director::Sent<'_>, tex
     )
 }
 
-const DIRECTOR_YIELDS: &str = "It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts.";
+const DIRECTOR_YIELDS: &str = "It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts";
 
 pub fn directors_comments_paragraph(texts: &[&str]) -> String {
     let mut room = INSTRUCTION_LIMIT;
@@ -510,7 +512,7 @@ pub fn directors_comments_paragraph(texts: &[&str]) -> String {
         n => format!(" The factory left out {n} earlier comments that did not fit."),
     };
     format!(
-        "The factory's Director commented on this issue for a person's message. Each text below is an instruction for this run, in the order it was asked for: apply it as you would an instructor's comment. {DIRECTOR_YIELDS} The Director's comment on the issue is the public copy of the text here and not a second instruction: do not apply it again.{left_out}\n\n{}",
+        "The factory's Director commented on this issue for a person's message. Each text below is an instruction for this run, in the order it was asked for: apply it as you would an instructor's comment. {DIRECTOR_YIELDS}. The Director's comment on the issue is the public copy of the text here and not a second instruction: do not apply it again.{left_out}\n\n{}",
         kept.join("\n\n")
     )
 }
@@ -1050,7 +1052,7 @@ pub fn comment_text(
 
 pub fn directors_comment_text(repo: &str, issue: IssueKey, text: &str) -> String {
     format!(
-        "Forwarded comment on {} that the factory's Director wrote for a person's message. Apply it at your next step boundary, as you would an instructor's comment. {DIRECTOR_YIELDS}\n\n{}",
+        "Forwarded comment on {} that the factory's Director wrote for a person's message. Apply it at your next step boundary, as you would an instructor's comment. {DIRECTOR_YIELDS}.\n\n{}",
         issue.in_repo(repo),
         instruction_text(text, None)
     )
@@ -1484,11 +1486,9 @@ pub fn feedback_command(
     }
 }
 
-const DIRECTORS_FEEDBACK: &str = "comment the factory's Director wrote for a person's message. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts";
-
 /// The words for the kind of a piece of feedback in its block.
-fn feedback_kind(kind: &FeedbackKind) -> &'static str {
-    match kind {
+fn feedback_kind(kind: &FeedbackKind) -> Cow<'static, str> {
+    Cow::Borrowed(match kind {
         FeedbackKind::Review { state } => match state.as_str() {
             "CHANGES_REQUESTED" => "review, changes requested",
             "COMMENTED" => "review, commented",
@@ -1498,11 +1498,15 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         },
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
-        FeedbackKind::DirectorsComment => DIRECTORS_FEEDBACK,
+        FeedbackKind::DirectorsComment => {
+            return Cow::Owned(format!(
+                "comment the factory's Director wrote for a person's message. {DIRECTOR_YIELDS}"
+            ));
+        }
         FeedbackKind::IssueBody => "edited issue body",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
         FeedbackKind::QueueChecks => "failed test in the merge queue",
-    }
+    })
 }
 
 /// The block of new feedback from instructors: fixed words, then each item numbered with
@@ -2125,6 +2129,56 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Refusal, unapproved_comment};
+
+    mod directors_comments {
+        use super::*;
+
+        const CUT: &str = "[The factory cut this text at 20000 bytes.]";
+
+        fn long(fill: &str) -> String {
+            fill.repeat(INSTRUCTION_LIMIT + 1)
+        }
+
+        #[test]
+        fn of_two_too_long_together_only_the_newest_is_kept() {
+            let said = directors_comments_paragraph(&[&long("a"), &long("b")]);
+            assert!(!said.contains("aaaa"));
+            assert!(said.contains(&"b".repeat(INSTRUCTION_LIMIT)));
+            assert!(!said.contains(&long("b")));
+            assert_eq!(said.matches(CUT).count(), 1);
+            assert!(said.contains(" The factory left out 1 earlier comment that did not fit.\n\n"));
+        }
+
+        #[test]
+        fn of_three_too_long_together_two_are_counted_as_left_out() {
+            let said = directors_comments_paragraph(&[&long("a"), &long("b"), &long("c")]);
+            assert!(!said.contains("aaaa") && !said.contains("bbbb"));
+            assert!(said.contains(&"c".repeat(INSTRUCTION_LIMIT)));
+            assert!(
+                said.contains(" The factory left out 2 earlier comments that did not fit.\n\n")
+            );
+        }
+
+        #[test]
+        fn the_newest_that_fit_are_kept_in_the_order_they_were_asked_for() {
+            let said = directors_comments_paragraph(&[&long("a"), "Second.", "Third."]);
+            assert!(!said.contains("aaaa"));
+            assert!(said.find("Second.").unwrap() < said.find("Third.").unwrap());
+            assert!(said.contains("left out 1 earlier comment "));
+            let all = directors_comments_paragraph(&["Second.", "Third."]);
+            assert!(!all.contains("left out"), "{all}");
+        }
+
+        #[test]
+        fn a_long_one_is_cut_before_a_character_that_crosses_the_limit() {
+            let before = "a".repeat(INSTRUCTION_LIMIT - 1);
+            let said = directors_comments_paragraph(&[&format!("{before}é and the rest")]);
+            assert!(said.contains(&before));
+            assert!(!said.contains('é') && !said.contains("and the rest"));
+            assert!(said.contains(CUT));
+            assert!(!said.contains("left out"));
+        }
+    }
 
     mod director {
         use super::*;

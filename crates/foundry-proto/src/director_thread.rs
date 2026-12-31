@@ -176,7 +176,13 @@ impl DirectorAct {
     pub fn since(&self) -> u16 {
         match self {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
-            _ => crate::messages::DIRECTOR_ACTS_SINCE,
+            Self::Retry { .. }
+            | Self::Resume { .. }
+            | Self::Answer { .. }
+            | Self::Stop { .. }
+            | Self::Label { .. }
+            | Self::NotTaken { .. }
+            | Self::Unknown => crate::messages::DIRECTOR_ACTS_SINCE,
         }
     }
 }

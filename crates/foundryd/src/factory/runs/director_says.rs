@@ -17,9 +17,15 @@ fn had(seen: &Seen, said: &Said) -> bool {
 }
 
 pub(super) fn had_by(seen: &Seen) -> BTreeSet<String> {
+    let undelivered = seen
+        .feedback_undelivered
+        .iter()
+        .flat_map(|round| &round.items)
+        .collect::<BTreeSet<_>>();
     let in_rounds = seen
         .feedback_sent
         .iter()
+        .filter(|id| !undelivered.contains(id))
         .filter_map(|id| id.strip_prefix(ISSUE_COMMENT_ID));
     seen.forwarded
         .iter()

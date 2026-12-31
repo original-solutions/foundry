@@ -288,6 +288,37 @@ mod feedback_a_stuck_run_left {
         assert_eq!(after.feedback_left_since, before.feedback_left_since);
     }
 
+    mod with_a_comment_of_the_director_s {
+        use super::*;
+
+        const SAID: &str = "director:4-m1-0";
+
+        fn resumed_round(since: Vec<Event>) -> Vec<RunEvent> {
+            let mut rig = Rig::new();
+            let item = format!("issue-comment:{SAID}");
+            let extra = [opened(), decided(1, &[&item], &[])]
+                .into_iter()
+                .chain(since)
+                .collect();
+            let run = stuck_after_a_pull_request_with(&rig, 7, extra);
+            resume(&mut rig, &run)
+        }
+
+        #[test]
+        fn is_not_taken_as_had_when_no_session_of_its_round_started() {
+            let after = read_progress(&resumed_round(vec![]));
+            assert_eq!(after.feedback_left, [format!("issue-comment:{SAID}")]);
+            assert!(!after.forwarded.contains(SAID), "{:?}", after.forwarded);
+        }
+
+        #[test]
+        fn is_taken_as_had_when_a_session_of_its_round_started() {
+            let after = read_progress(&resumed_round(launched().into()));
+            assert_eq!(after.feedback_left, Vec::<String>::new());
+            assert!(after.forwarded.contains(SAID), "{:?}", after.forwarded);
+        }
+    }
+
     #[test]
     fn is_carried_without_what_reached_the_session_after_the_round() {
         let mut rig = Rig::new();
