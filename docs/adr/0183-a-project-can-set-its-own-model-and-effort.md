@@ -18,4 +18,4 @@ The model and effort a factory run starts with were the fleet's alone. A small p
 - `crates/foundry-proto/src/factory.rs`: `ProjectFactory`
 - `crates/foundry-proto/src/messages.rs`: `PROJECT_MODEL_SINCE`
 - `crates/foundryd/src/factory/pass.rs`: `run_settings`
-- `crates/foundryd/src/api/factory.rs`: `ProjectEdit`
+- `crates/foundryd/src/api/factory/settings.rs`: `ProjectEdit`
