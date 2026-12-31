@@ -106,7 +106,20 @@ Keep the choice. A claim under `everyone` needs it ([promise 4](#the-seven-promi
 
 ### `DELETE /connection`
 
-This Foundry has gone. It has no body. Its claims stay until a person releases them.
+This Foundry has gone. The call has no body, so this example shows its headers. Its claims stay until a person releases them.
+
+```http
+DELETE /connection HTTP/1.1
+Authorization: Bearer <token>
+foundry-contract: 1
+foundry-connection: 7f0c2f0e-6f0a-4d53-9a53-0a4b6c1f2d11
+idempotency-key: 2b1d7c5e-93f4-4a0e-8c56-6f1e0d9a7b34
+```
+
+```http
+HTTP/1.1 204 No Content
+foundry-contract: 1
+```
 
 ### `GET /issues`
 
@@ -210,7 +223,13 @@ The answer is the comment's id.
 
 ### `PUT /issues/{key}/comments/{id}`
 
-The body is the same as for a new comment, with the new text. Only a comment made with this contract can be edited. Refuse an edit of a person's comment with `403` and leave its text as it is, or a token could write words that instruct.
+`PUT /issues/ISS-123/comments/c-6` has the same body as a new comment, with the new text.
+
+```json
+{ "claim": "k-9", "assignee": "u-1", "body": "Which separator should the file have, a comma or a tab?" }
+```
+
+Only a comment made with this contract can be edited. Refuse an edit of a person's comment with `403` and leave its text as it is, or a token could write words that instruct.
 
 ## The seven promises
 
