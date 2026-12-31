@@ -669,6 +669,46 @@ describe("the login's spelling", () => {
     expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default1 of 1");
   });
 
+  const missing = () => ({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT" });
+
+  it("reads Token stored when the machine reports its default's spelling before the answer is lost", async () => {
+    const answer = pending();
+    const { report } = await show({ ...missing(), answers: [answer.promise] });
+    press("Add token");
+    await send();
+    await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+    await answer.resolve(json(504, { error: "no answer" }));
+    expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    expect(screen.getByText("1 of 1 machines confirmed")).toBeTruthy();
+  });
+
+  it("still reads Token saved after a report that lacks the spelling just stored", async () => {
+    const { report } = await show({ ...missing(), answers: [stored()] });
+    press("Add token");
+    await send();
+    await report({ [ME]: holding(["fm_bot", "zed"], "FM_BOT") });
+    expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+    await report({ [ME]: holding(["FM_BOT", "fm_bot", "zed"], "FM_BOT") });
+    expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default1 of 1");
+  });
+
+  it.each([
+    ["no token", []],
+    ["the token only in the case typed", ["fm_bot"]],
+  ])("is the listed account's when Add account is given another case and the machine holds %s", async (_, logins) => {
+    const { calls, report } = await show({ ...missing(), held: { [ME]: holding(logins, "FM_BOT") }, answers: [stored()] });
+    press("Add account");
+    type(login(), " fm_bot ");
+    expect(login().value).toBe(" fm_bot ");
+    expect(within(choice("studio")).getByText("Add token")).toBeTruthy();
+    expect(ticked()).toEqual(["studio"]);
+    await send();
+    expect(calls.map((c) => c.body)).toEqual([{ name: "github:FM_BOT", value: TOKEN }]);
+    await report({ [ME]: holding(["FM_BOT", ...logins], "FM_BOT") });
+    expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default1 of 1");
+    expect(screen.getByText("1 of 1 machines confirmed")).toBeTruthy();
+  });
+
   it("is stored without the spaces typed around it", async () => {
     const { calls } = await show({ machines: [studio, laptop], answers: [stored(), stored()] });
     press("Add account");
