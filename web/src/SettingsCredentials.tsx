@@ -55,6 +55,8 @@ function useTransfers(held: Held) {
 
 export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) => {
   const overview = useFactoryOverview(state.factory, state.settings.seq);
+  const [failure, setFailure] = useState<string>();
+  if (overview.error && overview.error.message !== failure) setFailure(overview.error.message);
   const [transfers, setTransfers] = useTransfers(state.held);
   const [added, setAdded] = useState<ReadonlyMap<string, string>>(new Map());
   const [selected, setSelected] = useState<string>();
@@ -74,8 +76,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
 
   const targets = targetsOf(machines, state.capabilities, here);
   const accounts = accountsOf(targets, state.held, overview.data?.settings.project_defaults?.login ?? "", added);
-  const unread = overview.data === undefined ? overview.error?.message : undefined;
-  const waiting = !state.synced || (!overview.data && !overview.error && accounts.length === 0 && draft === null);
+  const unread = overview.data === undefined ? failure : undefined;
+  const waiting = !state.synced || (!overview.data && unread === undefined && accounts.length === 0 && draft === null);
   const auto = state.synced && overview.data !== undefined && accounts.length === 0;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
