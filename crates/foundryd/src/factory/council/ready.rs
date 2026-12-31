@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AgentHeld, FactorySettings, GatewayUrlSource, IdentityKey,
-    MachineHeld, Provider, Target,
+    AccountRecord, AccountStatus, FactorySettings, GatewayUrlSource, IdentityKey, MachineHeld,
+    Provider, Target,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, SharedSettings};
@@ -82,21 +82,8 @@ impl On<'_> {
                     .agents
                     .iter()
                     .find(|agent| agent.provider == provider)
-                    .is_some_and(|agent| agent.seat.can || self.waits_on_grok_account(agent)),
+                    .is_some_and(|agent| agent.seat.can || agent.seat.account_only),
             }
-    }
-
-    fn waits_on_grok_account(&self, agent: &AgentHeld) -> bool {
-        if agent.provider != Provider::Grok {
-            return false;
-        }
-        let Err((refusal, email)) =
-            account_choice::grok_seat_account(self.accounts, self.settings, self.id)
-        else {
-            return false;
-        };
-        let machine = account_choice::machine_name(self.settings, self.id);
-        agent.seat.why == Some(refusal.sentence(&email, &machine))
     }
 
     fn is_signed_in(&self, provider: Provider, identity: &IdentityKey) -> bool {

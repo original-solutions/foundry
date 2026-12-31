@@ -22,7 +22,14 @@ fn go(world: &World) -> FeedbackStep {
 
 fn machine(can: bool) -> FleetViewBuilder {
     fleet()
-        .held(m1(), holds_codex(AgentCan { can, why: None }))
+        .held(
+            m1(),
+            holds_codex(AgentCan {
+                can,
+                why: None,
+                account_only: false,
+            }),
+        )
         .account(codex_key(m1(), AccountStatus::Ready))
 }
 

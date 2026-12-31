@@ -503,7 +503,7 @@ impl View {
     }
 }
 
-async fn copy_since(
+pub(super) async fn copy_since(
     store: &Arc<Mutex<Store>>,
     keys: &[SettingKey],
     stamp: Stamp,
@@ -525,7 +525,7 @@ async fn copy_since(
     tokio::time::timeout(within, look).await.ok().flatten()
 }
 
-async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
+pub(super) async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
     on_store(store, |store| store.settings())
         .await
         .inspect_err(|error| {
@@ -640,7 +640,7 @@ async fn run_events(
 
 const TAKE_OVER_TRIES: u32 = 240;
 const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
-const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const TAKE_OVER_UNSETTLED: &str =
     "a message to the session has not settled yet; try Take over again";
 

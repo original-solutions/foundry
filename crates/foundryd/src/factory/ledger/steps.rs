@@ -7092,6 +7092,10 @@ pub(crate) mod council_forms {
             "CouncilSeats",
             r#"council-seats review 2 [{"lens":"style","model":"opus","effort":"high"}]"#,
         ),
+        (
+            "CouncilSeats",
+            r#"council-seats review 2 [{"lens":"6f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9","model":"opus","effort":"high"}]"#,
+        ),
         ("CouncilBase", r#"council-base 2"#),
         ("CouncilBase", r#"council-base 2 main"#),
         (

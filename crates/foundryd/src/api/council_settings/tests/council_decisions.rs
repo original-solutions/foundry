@@ -604,3 +604,78 @@ async fn an_edit_that_names_nothing_or_something_else_is_refused() {
     part["intent"] = json!({});
     served.refused(part).await;
 }
+
+mod what_a_save_leaves_out {
+    use foundry_proto::settings::StampKey;
+
+    use super::*;
+
+    #[test]
+    fn a_save_keeps_exactly_what_it_leaves_out() {
+        let lens = || on_claude("opus");
+        let kept = |seats, members, lenses, gate| KeptCouncil {
+            seats,
+            members,
+            lenses,
+            gate,
+        };
+        for (body, keeps) in [
+            (json!({ "seats": [] }), kept(false, true, true, true)),
+            (
+                json!({ "correctness": lens(), "intent": lens(), "regression": lens() }),
+                kept(false, true, true, true),
+            ),
+            (json!({ "members": [] }), kept(true, false, true, true)),
+            (json!({ "lenses": [] }), kept(true, true, false, true)),
+            (json!({ "gate": "off" }), kept(true, true, true, false)),
+            (
+                json!({ "seats": [], "members": [], "lenses": [], "gate": "off" }),
+                kept(false, false, false, false),
+            ),
+            (json!({}), kept(false, true, true, true)),
+        ] {
+            assert_eq!(left_out(body.as_object().unwrap()), keeps, "{body}");
+        }
+    }
+
+    fn members(model: &str) -> CouncilSettings {
+        let mut council = CouncilSettings::default();
+        council.members = vec![on_claude(model)];
+        council
+    }
+
+    #[tokio::test]
+    async fn a_save_answers_with_the_council_held_after_it() {
+        let served = Served::new().await;
+        let me = served.settings().machines[0].id;
+        let held_now = members("haiku").with(CouncilLens::Intent, on_claude("opus"));
+        let stamp = {
+            let mut store = served.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.council = held_now.clone();
+            let stamp = Stamp {
+                seq: held.seq,
+                by: me,
+            };
+            let key = StampKey::Setting(SettingKey::Council);
+            held.stamps.insert(key, stamp);
+            store.apply_settings(held).unwrap();
+            stamp
+        };
+        let keeps = KeptCouncil {
+            seats: true,
+            ..KeptCouncil::default()
+        };
+        let within = Duration::from_millis(50);
+        let answer = |stamp| as_stored(&served.store, stamp, keeps, members("sonnet"), within);
+        assert_eq!(answer(stamp).await, held_now);
+
+        let later = Stamp {
+            seq: stamp.seq + 1,
+            by: me,
+        };
+        let filled = members("sonnet").with(CouncilLens::Intent, on_claude("opus"));
+        assert_eq!(answer(later).await, filled);
+    }
+}

@@ -625,55 +625,89 @@ pub(super) fn with_copy_among(
     (merged, refused)
 }
 
+struct Relayed<'a> {
+    speaks: &'a BTreeMap<MachineId, u16>,
+    since: u16,
+    unheard_is_older: bool,
+    held_seen: BTreeMap<MachineId, u64>,
+    covered: bool,
+}
+
+impl<'a> Relayed<'a> {
+    fn new(
+        held: &SharedSettings,
+        copy_seen: &BTreeMap<MachineId, u64>,
+        family: Family,
+        speaks: &'a BTreeMap<MachineId, u16>,
+        since: u16,
+        unheard_is_older: bool,
+    ) -> Self {
+        let mut relayed = Self {
+            speaks,
+            since,
+            unheard_is_older,
+            held_seen: family_seen(held, family),
+            covered: false,
+        };
+        relayed.covered = copy_seen.iter().all(|(by, seq)| relayed.known(by, *seq));
+        relayed
+    }
+
+    fn known(&self, by: &MachineId, seq: u64) -> bool {
+        self.speaks
+            .get(by)
+            .map_or(self.unheard_is_older, |speak| *speak < self.since)
+            || self.held_seen.get(by).is_some_and(|held| *held >= seq)
+    }
+
+    fn taken(&self, at: Stamp, held_at: Stamp) -> bool {
+        at <= held_at || (self.covered && self.known(&at.by, at.seq))
+    }
+}
+
+fn fill_council(theirs: &mut CouncilSettings, ours: &CouncilSettings) {
+    KeptCouncil::EXTRAS.fill(theirs, ours);
+    theirs.keep_accounts(ours);
+}
+
 fn keep_council_extras(
     held: &SharedSettings,
     copy: &mut SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
 ) -> BTreeSet<SettingKey> {
-    let extras = KeptCouncil {
-        members: true,
-        lenses: true,
-        gate: true,
-        ..KeptCouncil::default()
-    };
-    let none_held = held.council == CouncilSettings::of(held.council.seats().to_vec());
     let held_at = stamp(held, &StampKey::Setting(SettingKey::Council));
-    let held_seen = family_seen(held, Family::Council);
-    let cannot_name = |by: &MachineId, seq: u64| {
-        speaks
-            .get(by)
-            .map_or(none_held, |speak| *speak < COUNCIL_MEMBERS_SINCE)
-            || held_seen.get(by).is_some_and(|held| *held >= seq)
-    };
-    let covered = family_seen(copy, Family::Council)
-        .iter()
-        .all(|(by, seq)| cannot_name(by, *seq));
-    let taken = |at: Stamp| at <= held_at || (covered && cannot_name(&at.by, at.seq));
+    let relayed = Relayed::new(
+        held,
+        &family_seen(copy, Family::Council),
+        Family::Council,
+        speaks,
+        COUNCIL_MEMBERS_SINCE,
+        !held.council.has_extras(),
+    );
     let copy_at = stamp(copy, &StampKey::Setting(SettingKey::Council));
-    let mut refused = BTreeSet::new();
-    if taken(copy_at) {
-        extras.fill(&mut copy.council, &held.council);
-    } else {
-        refused.insert(SettingKey::Council);
+    let mut taken = relayed.taken(copy_at, held_at);
+    if taken {
+        fill_council(&mut copy.council, &held.council);
     }
-    let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Council) else {
-        return refused;
-    };
-    let stamps = [copy_at, theirs.lost_stamp];
-    let sides = overwritten_sides(held, &SettingKey::Council, theirs);
-    for ((theirs, ours), at) in sides.into_iter().zip(stamps) {
-        let Some(SettingValue::Council(theirs)) = theirs else {
-            continue;
-        };
-        match ours {
-            Some(SettingValue::Council(ours)) => extras.fill(theirs, ours),
-            _ if taken(at) => extras.fill(theirs, &held.council),
-            _ => {
-                refused.insert(SettingKey::Council);
+    if let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Council) {
+        let stamps = [copy_at, theirs.lost_stamp];
+        let sides = overwritten_sides(held, &SettingKey::Council, theirs);
+        for ((theirs, ours), at) in sides.into_iter().zip(stamps) {
+            let Some(SettingValue::Council(theirs)) = theirs else {
+                continue;
+            };
+            match ours {
+                Some(SettingValue::Council(ours)) => fill_council(theirs, ours),
+                _ if relayed.taken(at, held_at) => fill_council(theirs, &held.council),
+                _ => taken = false,
             }
         }
     }
-    refused
+    if taken {
+        return BTreeSet::new();
+    }
+    keep_family(held, copy, Family::Council);
+    BTreeSet::from([SettingKey::Council])
 }
 
 fn restore_council_extras(merged: &mut SharedSettings, side: &SharedSettings) {
@@ -688,6 +722,7 @@ fn restore_council_extras(merged: &mut SharedSettings, side: &SharedSettings) {
         ..KeptCouncil::default()
     };
     lost.fill(&mut merged.council, &side.council);
+    merged.council.keep_accounts(&side.council);
 }
 
 fn restore_gates(merged: &mut SharedSettings, side: &SharedSettings) {
@@ -884,17 +919,16 @@ fn keep_in_factories(
     keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
     let held_at = |key: SettingKey| stamp(held, &StampKey::Setting(key));
-    let held_seen = family_seen(held, Family::Factory);
-    let field_known = |by: &MachineId, seq: u64| {
-        speaks
-            .get(by)
-            .map_or(unheard_is_older, |speak| *speak < since)
-            || held_seen.get(by).is_some_and(|held| *held >= seq)
-    };
     let copy_seen = family_seen(copy, Family::Factory);
-    let covered = copy_seen.iter().all(|(by, seq)| field_known(by, *seq));
-    let taken =
-        |key: SettingKey, at: Stamp| at <= held_at(key) || (covered && field_known(&at.by, at.seq));
+    let relayed = Relayed::new(
+        held,
+        &copy_seen,
+        Family::Factory,
+        speaks,
+        since,
+        unheard_is_older,
+    );
+    let taken = |key: SettingKey, at: Stamp| relayed.taken(at, held_at(key));
     let kept = |project: &ProjectId, at: Stamp| {
         taken(SettingKey::ProjectFactory(*project), at).then(|| {
             held.project_factory
@@ -958,7 +992,7 @@ fn keep_in_factories(
             .iter()
             .filter(|(key, stamp)| {
                 key.setting().family() == Some(Family::Factory)
-                    && !field_known(&stamp.by, stamp.seq)
+                    && !relayed.known(&stamp.by, stamp.seq)
             })
             .map(|(key, _)| key.setting().clone()),
     );
@@ -983,7 +1017,7 @@ fn keep_in_factories(
     }
     let mut seen: BTreeMap<MachineId, u64> = copy_seen
         .into_iter()
-        .filter(|(by, seq)| field_known(by, *seq))
+        .filter(|(by, seq)| relayed.known(by, *seq))
         .collect();
     for (by, low) in &lowest {
         if let Some(seq) = seen.get_mut(by) {

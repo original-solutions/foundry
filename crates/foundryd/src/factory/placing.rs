@@ -285,7 +285,7 @@ fn agent_reason(
     let Some(agent) = held.agents.iter().find(|agent| agent.provider == provider) else {
         return Some(format!("{called} is not installed on {name}."));
     };
-    let AgentCan { can, why } = can(agent);
+    let AgentCan { can, why, .. } = can(agent);
     (!can)
         .then(|| why.unwrap_or_else(|| format!("{name} has not reported that it can run {work}.")))
 }
@@ -3531,6 +3531,7 @@ mod tests {
             AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             }
         }
 
@@ -3835,6 +3836,7 @@ mod tests {
                     Some(AgentCan {
                         can: false,
                         why: Some("bwrap is not installed".into()),
+                        account_only: false,
                     }),
                     "bwrap is not installed",
                 ),
@@ -3911,6 +3913,7 @@ mod tests {
             AgentCan {
                 can: false,
                 why: Some(why.into()),
+                account_only: false,
             }
         }
 

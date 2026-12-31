@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -8,12 +9,15 @@ use axum::{Json, Router};
 use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, Provider};
 use foundry_proto::settings::{
     CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
-    is_effort,
+    SettingKey, Stamp, is_effort,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::factory::{GATE_NOT_YET, codex_sent, known_efforts, one_word, one_word_rule};
+use super::factory::{
+    COPY_WAIT, GATE_NOT_YET, codex_sent, copy_since, known_efforts, one_word, one_word_rule,
+    settings_after_save,
+};
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -536,6 +540,31 @@ fn read_each_lens(
     Ok(CouncilSettings::of(seats))
 }
 
+fn left_out(sent: &Map<String, Value>) -> KeptCouncil {
+    KeptCouncil {
+        seats: !sent.is_empty() && sent.keys().all(|key| EXTRAS.contains(&key.as_str())),
+        members: !sent.contains_key("members"),
+        lenses: !sent.contains_key("lenses"),
+        gate: !sent.contains_key("gate"),
+    }
+}
+
+async fn as_stored(
+    store: &Arc<Mutex<Store>>,
+    stamp: Stamp,
+    keeps: KeptCouncil,
+    mut settings: CouncilSettings,
+    within: Duration,
+) -> CouncilSettings {
+    if let Some(held) = copy_since(store, &[SettingKey::Council], stamp, within).await {
+        return held.council;
+    }
+    if let Some(held) = settings_after_save(store).await {
+        keeps.fill(&mut settings, &held.council);
+    }
+    settings
+}
+
 async fn save(
     State(held): State<Arc<Held>>,
     Body(sent): Body<Value>,
@@ -562,18 +591,12 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let extras_alone = !sent.is_empty() && sent.keys().all(|key| is_extra(key));
     let seats = match list {
         Some(list) => Some(read_list(list, &stored, SeatsOpen::BUILT)?),
-        None if extras_alone => None,
+        None if left_out(&sent).seats => None,
         None => Some(read_each_lens(&sent, &stored, SeatsOpen::BUILT)?),
     };
-    let keeps = KeptCouncil {
-        seats: seats.is_none(),
-        members: !sent.contains_key("members"),
-        lenses: !sent.contains_key("lenses"),
-        gate: !sent.contains_key("gate"),
-    };
+    let keeps = left_out(&sent);
     let mut settings = seats.unwrap_or_default();
     if let Some(members) = sent.get("members") {
         settings.members = read_members(members, &stored, SeatsOpen::BUILT)?;
@@ -594,7 +617,10 @@ async fn save(
         })
         .await
     {
-        Ok(_) => Ok(Json(CouncilSaved { settings }).into_response()),
+        Ok(stamp) => {
+            let settings = as_stored(&held.store, stamp, keeps, settings, COPY_WAIT).await;
+            Ok(Json(CouncilSaved { settings }).into_response())
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -604,7 +630,6 @@ async fn save(
 mod tests {
     use std::io;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use foundry_proto::factory::{AgentModel, Provider};
     use foundry_proto::hex::Hex;

@@ -85,6 +85,7 @@ fn build(
     let no = |why: &str| AgentCan {
         can: false,
         why: Some(why.to_owned()),
+        account_only: false,
     };
     match sources {
         _ if cfg!(target_os = "macos") => no(NO_BUILD_ON_A_MAC),
@@ -108,6 +109,7 @@ fn can(check: Result<Check, String>, clock: &dyn Clock) -> AgentCan {
     AgentCan {
         can: checked.is_ok(),
         why: checked.err().map(|why| cut(&why, REASON_SHOWN)),
+        account_only: false,
     }
 }
 
@@ -376,6 +378,7 @@ pub(crate) mod tests {
         const YES: AgentCan = AgentCan {
             can: true,
             why: None,
+            account_only: false,
         };
 
         fn seat_when(sandbox: &str) -> AgentCan {
@@ -388,6 +391,7 @@ pub(crate) mod tests {
             AgentCan {
                 can: false,
                 why: Some(why.to_owned()),
+                account_only: false,
             }
         }
 
@@ -521,6 +525,7 @@ pub(crate) mod tests {
             AgentCan {
                 can: false,
                 why: Some(why.to_owned()),
+                account_only: false,
             }
         }
 
@@ -549,7 +554,8 @@ pub(crate) mod tests {
                 build_when("exit 0"),
                 AgentCan {
                     can: true,
-                    why: None
+                    why: None,
+                    account_only: false
                 }
             );
             assert_eq!(sandboxed_profiles(), ["foundry-seat", "foundry-build"]);

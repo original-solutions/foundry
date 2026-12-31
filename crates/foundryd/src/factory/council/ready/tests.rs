@@ -8,7 +8,6 @@ use foundry_proto::settings::{Machine, SeatAgent};
 
 use super::*;
 use crate::factory::worker::StoreView;
-use crate::sessions::account_choice::Refusal;
 
 struct Fleet {
     settings: SharedSettings,
@@ -113,6 +112,7 @@ fn can(provider: Provider) -> AgentHeld {
         seat: AgentCan {
             can: true,
             why: None,
+            account_only: false,
         },
         build: AgentCan::default(),
         signed_in: None,
@@ -124,6 +124,7 @@ fn cannot(provider: Provider, why: &str) -> AgentHeld {
         seat: AgentCan {
             can: false,
             why: Some(why.to_owned()),
+            account_only: false,
         },
         ..can(provider)
     }
@@ -468,21 +469,52 @@ mod readiness {
     }
 
     #[test]
-    fn a_grok_account_at_limit_still_counts_though_its_machine_refuses_a_seat() {
-        for (status, refusal, counts) in [
-            (AccountStatus::AtLimit, Refusal::AtLimit, true),
-            (AccountStatus::SignedOut, Refusal::GrokSignedOut, false),
+    fn a_grok_account_at_limit_still_counts_where_its_seat_waits_on_the_account_alone() {
+        for (status, account_only, counts) in [
+            (AccountStatus::AtLimit, true, true),
+            (AccountStatus::AtLimit, false, false),
+            (AccountStatus::SignedOut, true, false),
         ] {
             let mut fleet = Fleet::new();
-            let why = refusal.sentence("label", "mac");
-            let mac = fleet.machine("mac", runs(vec![cannot(Provider::Grok, &why)]));
+            let mut grok = cannot(Provider::Grok, "label is at its limit on mac.");
+            grok.seat.account_only = account_only;
+            let mac = fleet.machine("mac", runs(vec![grok]));
             let label = fleet.account(mac, Provider::Grok, "label", status);
             let seat = on(Provider::Grok, "grok-5");
             for list in [[seat.clone()], [with(seat, &label)]] {
                 assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?} {list:?}");
             }
-            fleet.machines[0].1 = runs(vec![cannot(Provider::Grok, "Grok needs `bwrap`.")]);
-            assert_eq!(fleet.ready(&[on(Provider::Grok, "grok-5")]), []);
+        }
+    }
+
+    #[test]
+    fn an_entry_with_no_account_is_judged_on_the_account_a_start_would_choose() {
+        let agents = || vec![can(Provider::Codex), can(Provider::Grok)];
+        for (provider, kind, entry, counts) in [
+            (
+                Provider::Claude,
+                AccountKind::Subscription,
+                claude("opus"),
+                false,
+            ),
+            (
+                Provider::Codex,
+                AccountKind::ApiKey,
+                codex("gpt-5.5"),
+                false,
+            ),
+            (
+                Provider::Grok,
+                AccountKind::Subscription,
+                on(Provider::Grok, "grok-5"),
+                true,
+            ),
+        ] {
+            let mut fleet = Fleet::new();
+            let mac = fleet.machine("mac", runs(agents()));
+            fleet.of_kind(mac, provider, kind, "a", AccountStatus::SignedOut);
+            fleet.of_kind(mac, provider, kind, "b", AccountStatus::Ready);
+            assert_eq!(fleet.ready(&[entry]).len() == 1, counts, "{provider:?}");
         }
     }
 

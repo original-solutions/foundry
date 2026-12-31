@@ -1,6 +1,6 @@
 # 96. A settings merge keeps every copy in step
 
-Status: accepted, 2026-12-02
+Status: accepted, 2026-12-02. Amended by [ADR 0192](0192-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): a council an older machine passed on without its members, lenses, gate or seat accounts gets back the held ones, or is refused whole when they may have changed
 
 ## Context
 

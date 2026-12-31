@@ -109,10 +109,9 @@ pub(super) fn breaks(
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
-    if let Edit::SetCouncil { settings, .. } = edit
-        && adds_members_or_lenses(&held.council, settings)
+    if let Some(runs) = adds_council_extra(held, edit)
         && let Some(why) = behind(
-            Runs::Members,
+            runs,
             held,
             facts.me,
             &facts.protocols,
@@ -158,9 +157,37 @@ fn seats_an_unheld_lens(settings: &CouncilSettings) -> bool {
     })
 }
 
-fn adds_members_or_lenses(held: &CouncilSettings, settings: &CouncilSettings) -> bool {
-    (!settings.members.is_empty() && settings.members != held.members)
-        || (!settings.lenses.is_empty() && settings.lenses != held.lenses)
+fn adds_council_extra(held: &SharedSettings, edit: &Edit) -> Option<Runs> {
+    match edit {
+        Edit::SetCouncil { settings, .. } => {
+            let held = &held.council;
+            let members = !settings.members.is_empty() && settings.members != held.members;
+            let lenses = !settings.lenses.is_empty() && settings.lenses != held.lenses;
+            if members || lenses {
+                Some(Runs::Members)
+            } else if !added(held, settings, |seat| seat.account.as_ref()).is_empty() {
+                Some(Runs::SeatAccount)
+            } else {
+                let gated = !settings.gate.is_off() && settings.gate != held.gate;
+                gated.then_some(Runs::Gate)
+            }
+        }
+        Edit::SetProjectFactory {
+            project, factory, ..
+        } => {
+            let gate = factory.council_gate.filter(|gate| !gate.is_off())?;
+            (Some(gate) != held_gate(held, project)).then_some(Runs::ProjectGate)
+        }
+        _ => None,
+    }
+}
+
+fn holds_council_extra(held: &SharedSettings) -> bool {
+    held.council.has_extras()
+        || held
+            .project_factory
+            .values()
+            .any(|factory| factory.council_gate.is_some_and(|gate| !gate.is_off()))
 }
 
 fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
@@ -274,9 +301,9 @@ pub(super) fn codex_listing_refusal(
     let agent = seat_agents(&held.council).map(opened_since).max();
     let seat = has_codex_seat(&held.council);
     let list = !held.council.one_per_lens();
-    let members = !held.council.members.is_empty() || !held.council.lenses.is_empty();
+    let extra = holds_council_extra(held);
     let needs = [
-        members.then_some(COUNCIL_MEMBERS_SINCE),
+        extra.then_some(COUNCIL_MEMBERS_SINCE),
         list.then_some(COUNCIL_LIST_SINCE),
         agent,
         builds.then_some(CODEX_BUILDS_OPEN_SINCE),
@@ -286,7 +313,7 @@ pub(super) fn codex_listing_refusal(
     .flatten()
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(members || list || agent.is_some() || builds || seat || holds_codex(store, held)?)
+        || !(extra || list || agent.is_some() || builds || seat || holds_codex(store, held)?)
     {
         return Ok(None);
     }
@@ -476,6 +503,9 @@ pub(super) enum Runs {
     Agent(Provider),
     SeatList,
     Members,
+    SeatAccount,
+    Gate,
+    ProjectGate,
 }
 
 impl Runs {
@@ -484,6 +514,9 @@ impl Runs {
             Self::Agent(provider) => agent_name(provider),
             Self::SeatList => "a council that is not one seat per lens",
             Self::Members => "a council with members or added lenses",
+            Self::SeatAccount => "a council with an account on a seat",
+            Self::Gate => "the council's review gate",
+            Self::ProjectGate => "a project's review gate",
         }
     }
 }
@@ -764,6 +797,13 @@ pub(super) fn changes_council_extras(edit: &Edit, held: Held) -> bool {
     (!keeps.members && settings.members != held.members)
         || (!keeps.lenses && settings.lenses != held.lenses)
         || (!keeps.gate && settings.gate != held.gate)
+        || (!keeps.seats && changes_seat_accounts(settings, held))
+}
+
+fn changes_seat_accounts(settings: &CouncilSettings, held: &CouncilSettings) -> bool {
+    let mut passed = settings.clone().without_accounts();
+    passed.keep_accounts(held);
+    passed.seats() != settings.seats()
 }
 
 pub(super) fn changes_project_gate(edit: &Edit, held: Held) -> bool {
@@ -890,6 +930,7 @@ pub(super) fn keep_unnamed(
     if let Edit::SetCouncil { settings, keeps } = edit {
         if speaks.is_some_and(|speaks| speaks < COUNCIL_MEMBERS_SINCE) {
             (keeps.members, keeps.lenses, keeps.gate) = (true, true, true);
+            settings.keep_accounts(&held.council);
         }
         keeps.fill(settings, &held.council);
         return Ok(());

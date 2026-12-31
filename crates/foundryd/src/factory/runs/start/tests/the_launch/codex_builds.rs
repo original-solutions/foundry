@@ -9,6 +9,7 @@ fn able() -> AgentCan {
     AgentCan {
         can: true,
         why: None,
+        account_only: false,
     }
 }
 
