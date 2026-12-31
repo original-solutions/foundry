@@ -19,7 +19,9 @@ use foundry_proto::units::EpochMs;
 use uuid::Uuid;
 
 use crate::checks::kept::{SCRIPTS, kept_on};
+use crate::coordinator::Coordinator;
 use crate::digest::webhook::host;
+use crate::factory::Leases;
 use crate::factory::ledger::public::{Place, PublicLine, payloads};
 use crate::lock::lock;
 use crate::scripts::input::Input;
@@ -30,6 +32,8 @@ use crate::scripts::standing::{self, Standing};
 use crate::scripts::starts::{self, CUT_OFF, Ended, Outcome, Start};
 use crate::secrets::{Secrets, plugin_secret};
 use crate::store::{Store, StoreError};
+use crate::wall::WallClock;
+use items::Items;
 
 const MINUTE: u64 = 60_000;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -58,6 +62,44 @@ pub(crate) struct Parts {
     pub(crate) holds: Holds,
     pub(crate) starter: Arc<dyn Starter>,
     pub(crate) port: u16,
+}
+
+pub struct Service {
+    pub me: MachineId,
+    pub store: Arc<Mutex<Store>>,
+    pub home: PathBuf,
+    pub secrets: Arc<dyn Secrets>,
+    pub leases: Arc<Leases>,
+    pub program: PathBuf,
+    pub port: u16,
+    pub coordinator: Arc<Coordinator>,
+    pub wall: Arc<dyn WallClock>,
+}
+
+impl Service {
+    pub async fn serve(self) {
+        self.serve_with(Arc::default(), Arc::default()).await;
+    }
+
+    pub(crate) async fn serve_with(self, items: Arc<Items>, stopped_here: Arc<AtomicBool>) {
+        let leases = self.leases;
+        let parts = Parts {
+            me: self.me,
+            store: self.store,
+            home: self.home,
+            secrets: self.secrets,
+            holds: Arc::new(move |repo| {
+                let (project, leased) = leases.of_repo(repo)?;
+                leased.holding().map(|_| project)
+            }),
+            starter: Arc::new(Keeper {
+                program: self.program,
+            }),
+            port: self.port,
+        };
+        let turn = looks::Turn::new(parts, items, stopped_here);
+        looks::run(turn, self.coordinator, self.wall).await;
+    }
 }
 
 #[derive(Clone, Debug)]

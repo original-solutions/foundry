@@ -849,9 +849,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
-    let keeper = crate::scripts::keeper::Keeper {
-        program: exe.clone(),
-    };
+    let script_program = exe.clone();
     let machine_update_routes = api::machine_update::bare(
         api.clone(),
         home.clone(),
@@ -979,25 +977,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     let refusals = crate::workspaces::tidy::ArchiveRefusals::default();
     let scripts_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let scripts = crate::script_runs::looks::Turn::new(
-        crate::script_runs::Parts {
-            me,
-            store: store.clone(),
-            home: home.clone(),
-            secrets: secrets.clone(),
-            holds: {
-                let leases = leases.clone();
-                Arc::new(move |repo| {
-                    let (project, leased) = leases.of_repo(repo)?;
-                    leased.holding().map(|_| project)
-                })
-            },
-            starter: Arc::new(keeper),
-            port,
-        },
-        script_items,
-        scripts_stopped.clone(),
-    );
+    let scripts = crate::script_runs::Service {
+        me,
+        store: store.clone(),
+        home: home.clone(),
+        secrets: secrets.clone(),
+        leases: leases.clone(),
+        program: script_program,
+        port,
+        coordinator: coordinator.clone(),
+        wall: wall.clone(),
+    }
+    .serve_with(script_items, scripts_stopped.clone());
     let services: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
         (
             "the logins and skill this machine holds",
@@ -1090,14 +1081,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 .run(),
             ),
         ),
-        (
-            "scripts",
-            Box::pin(crate::script_runs::looks::run(
-                scripts,
-                coordinator.clone(),
-                wall,
-            )),
-        ),
+        ("scripts", Box::pin(scripts)),
         (
             "the factory",
             Box::pin(crate::factory::Factory::run(

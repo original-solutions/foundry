@@ -750,7 +750,7 @@ async fn rig_machine(
             me,
             coordinator: daemon.coordinator(),
             api: api.clone(),
-            secrets,
+            secrets: secrets.clone(),
             github: h.github.clone(),
             clock: clock.clone(),
             data: data.path().to_path_buf(),
@@ -780,7 +780,7 @@ async fn rig_machine(
             peers: peers.clone(),
             coordinator: daemon.coordinator(),
             secrets: held,
-            leases,
+            leases: leases.clone(),
             relay: None,
             github: None,
             bot: None,
@@ -811,6 +811,8 @@ async fn rig_machine(
         servers,
         _home: home,
         api: api.clone(),
+        leases,
+        secrets,
     };
     let part = Part {
         trap,

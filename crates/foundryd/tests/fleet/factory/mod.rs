@@ -23,6 +23,7 @@ mod failover;
 mod github;
 mod project_builder;
 mod ruling;
+mod scripts;
 mod vims_relay;
 mod workers;
 
@@ -60,7 +61,7 @@ use foundryd::factory::vims::admission::Asker;
 use foundryd::factory::vims::relay::Relay;
 use foundryd::factory::vims::{Call, FakeVims, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker, WorkerError};
-use foundryd::factory::{Answering, Factory, Host, Leasing, Watched};
+use foundryd::factory::{Answering, Factory, Host, Leases, Leasing, Watched};
 use foundryd::gateway::Reader;
 use foundryd::git_auth::GitAuth;
 use foundryd::secrets::{Edit, GATEWAY_MANAGEMENT, Secrets, SecretsError};
@@ -590,7 +591,7 @@ impl Host for FleetHost {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.token(&watched.login)?;
-        let github = self.github.clone();
+        let github = self.github.of(&watched.repo);
         Some((
             Arc::new(Hiding::new(github, self.hide())),
             ActingAs::Login {
@@ -685,6 +686,8 @@ pub struct Machine {
     servers: Vec<JoinHandle<()>>,
     _home: TempDir,
     api: Api,
+    leases: Arc<Leases>,
+    secrets: Arc<Held>,
 }
 
 impl Drop for Machine {
@@ -1603,6 +1606,7 @@ impl Machine {
             vims,
         });
         let clock = clock as Arc<dyn Clock>;
+        let leases = Arc::new(Leases::default());
         let factory = Factory::new(
             daemon.store.clone(),
             me,
@@ -1610,6 +1614,7 @@ impl Machine {
             freshness.clone(),
             clock.clone(),
         )
+        .with_leases(leases.clone())
         .with_skills(foundryd::skills::hub::path(std::env::var_os("HOME")).unwrap());
         let factory = match &relay {
             Some(relay) => factory.with_relay(relay.clone()),
@@ -1662,6 +1667,8 @@ impl Machine {
             servers,
             _home: home,
             api,
+            leases,
+            secrets,
         }
     }
 }
