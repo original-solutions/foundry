@@ -432,4 +432,45 @@ mod a_token_looked_up_in_another_case {
         secrets.set("github:FM_BOT", "t1").unwrap();
         assert_eq!(token(&secrets, "FM_BOT").as_deref(), Some("t1"));
     }
+
+    #[test]
+    fn an_exact_spelling_that_cannot_be_read_is_an_error_and_not_another_spellings_token() {
+        let secrets = OneUnreadable(MemorySecrets::default(), "github:fm_bot");
+        secrets.set("github:FM_BOT", "t1").unwrap();
+        let read = github_token(&secrets, "fm_bot").map(|token| token.is_some());
+        assert!(matches!(read, Err(SecretsError::Io { .. })), "{read:?}");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_login_gives_none_even_when_one_is_stored_under_it() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:not a login!", "t1").unwrap();
+        assert!(token(&secrets, "not a login!").is_none());
+    }
+
+    struct OneUnreadable(MemorySecrets, &'static str);
+
+    impl Secrets for OneUnreadable {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if name == self.1 {
+                return Err(SecretsError::Io {
+                    path: PathBuf::from("secrets"),
+                    source: io::Error::other("unreadable"),
+                });
+            }
+            self.0.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.0.set(name, value)
+        }
+
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.0.update(name, edit)
+        }
+
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.0.names()
+        }
+    }
 }
