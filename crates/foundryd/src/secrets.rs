@@ -24,6 +24,7 @@ use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
+use crate::checks::package::{is_name, is_secret_name};
 use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 
@@ -221,6 +222,9 @@ fn storable(name: &str) -> bool {
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+        || name
+            .strip_prefix(PLUGIN_PREFIX)
+            .is_some_and(is_plugin_secret)
 }
 
 pub const PLUGIN_PREFIX: &str = "plugin:";
@@ -231,6 +235,11 @@ pub fn plugin_prefix(plugin: &str) -> String {
 
 pub fn plugin_secret(plugin: &str, secret: &str) -> String {
     plugin_prefix(plugin) + secret
+}
+
+fn is_plugin_secret(rest: &str) -> bool {
+    rest.split_once(':')
+        .is_some_and(|(plugin, secret)| is_name(plugin) && is_secret_name(secret))
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -906,6 +915,7 @@ fn is_hidden_name(name: &str) -> bool {
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
+        || name.starts_with(PLUGIN_PREFIX)
 }
 
 /// The forms of `value`, held as the secret `name`, that [`hide_known`] hides: the value
@@ -1270,7 +1280,8 @@ pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
-         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
+         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too, and \
+         {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1303,7 +1314,7 @@ pub enum StoreError {
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
-         {LOGIN_RULE}"
+         {LOGIN_RULE}, and {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     UnknownName,
     /// The value is empty or only white space.
