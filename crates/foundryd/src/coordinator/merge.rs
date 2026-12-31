@@ -7,11 +7,11 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, COUNCIL_MEMBERS_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
     PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
-    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
+    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
     ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
     StampKey,
 };
@@ -584,6 +584,22 @@ pub(super) fn with_copy_among(
         copy.defaults_origin = held.defaults_origin;
         unfollow_what_was_changed(held, &mut copy);
     }
+    if speak < COUNCIL_MEMBERS_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.council_gate.is_none());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            COUNCIL_MEMBERS_SINCE,
+            none_held,
+            false,
+            |theirs, ours| theirs.council_gate = ours.council_gate,
+        ));
+        refused.extend(keep_council_extras(held, &mut copy, speaks));
+    }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
@@ -600,7 +616,91 @@ pub(super) fn with_copy_among(
             restore_machines(&mut merged, side);
         }
     }
+    if speak >= COUNCIL_MEMBERS_SINCE {
+        for side in [held, &copy] {
+            restore_gates(&mut merged, side);
+            restore_council_extras(&mut merged, side);
+        }
+    }
     (merged, refused)
+}
+
+fn keep_council_extras(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
+) -> BTreeSet<SettingKey> {
+    let extras = KeptCouncil {
+        members: true,
+        lenses: true,
+        gate: true,
+        ..KeptCouncil::default()
+    };
+    let none_held = held.council == CouncilSettings::of(held.council.seats().to_vec());
+    let held_at = stamp(held, &StampKey::Setting(SettingKey::Council));
+    let held_seen = family_seen(held, Family::Council);
+    let cannot_name = |by: &MachineId, seq: u64| {
+        speaks
+            .get(by)
+            .map_or(none_held, |speak| *speak < COUNCIL_MEMBERS_SINCE)
+            || held_seen.get(by).is_some_and(|held| *held >= seq)
+    };
+    let covered = family_seen(copy, Family::Council)
+        .iter()
+        .all(|(by, seq)| cannot_name(by, *seq));
+    let taken = |at: Stamp| at <= held_at || (covered && cannot_name(&at.by, at.seq));
+    let copy_at = stamp(copy, &StampKey::Setting(SettingKey::Council));
+    let mut refused = BTreeSet::new();
+    if taken(copy_at) {
+        extras.fill(&mut copy.council, &held.council);
+    } else {
+        refused.insert(SettingKey::Council);
+    }
+    let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Council) else {
+        return refused;
+    };
+    let stamps = [copy_at, theirs.lost_stamp];
+    let sides = overwritten_sides(held, &SettingKey::Council, theirs);
+    for ((theirs, ours), at) in sides.into_iter().zip(stamps) {
+        let Some(SettingValue::Council(theirs)) = theirs else {
+            continue;
+        };
+        match ours {
+            Some(SettingValue::Council(ours)) => extras.fill(theirs, ours),
+            _ if taken(at) => extras.fill(theirs, &held.council),
+            _ => {
+                refused.insert(SettingKey::Council);
+            }
+        }
+    }
+    refused
+}
+
+fn restore_council_extras(merged: &mut SharedSettings, side: &SharedSettings) {
+    let key = StampKey::Setting(SettingKey::Council);
+    if stamp(merged, &key) != stamp(side, &key) {
+        return;
+    }
+    let lost = KeptCouncil {
+        members: merged.council.members.is_empty(),
+        lenses: merged.council.lenses.is_empty(),
+        gate: merged.council.gate.is_off(),
+        ..KeptCouncil::default()
+    };
+    lost.fill(&mut merged.council, &side.council);
+}
+
+fn restore_gates(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.council_gate.is_none()
+        {
+            kept.council_gate = factory.council_gate;
+        }
+    }
 }
 
 fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {

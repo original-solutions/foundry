@@ -8,15 +8,15 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_OPEN_SINCE,
-    CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
-    LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, COUNCIL_MEMBERS_SINCE, DIRECTOR_SETTINGS_SINCE,
+    GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
-    LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule, SettingKey, SharedSettings,
-    StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
+    LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule, SettingKey,
+    SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -73,6 +73,14 @@ pub(super) fn breaks(
         )));
     }
     if let Edit::SetCouncil { settings, .. } = edit
+        && seats_an_unheld_lens(settings)
+    {
+        return Ok(Verdict::Breaks(Refusal::of(
+            "has a seat on a lens the council does not hold",
+            Some("council"),
+        )));
+    }
+    if let Edit::SetCouncil { settings, .. } = edit
         && let Some((provider, needs)) = adds_seat_agent(held, settings)
         && let Some(why) = behind(
             Runs::Agent(provider),
@@ -97,6 +105,18 @@ pub(super) fn breaks(
             facts.me,
             &facts.protocols,
             COUNCIL_LIST_SINCE,
+        )
+    {
+        return Ok(Verdict::Breaks(Refusal::in_full(why)));
+    }
+    if let Edit::SetCouncil { settings, .. } = edit
+        && adds_members_or_lenses(&held.council, settings)
+        && let Some(why) = behind(
+            Runs::Members,
+            held,
+            facts.me,
+            &facts.protocols,
+            COUNCIL_MEMBERS_SINCE,
         )
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
@@ -129,6 +149,18 @@ pub(super) fn breaks(
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
+}
+
+fn seats_an_unheld_lens(settings: &CouncilSettings) -> bool {
+    settings.seats().iter().any(|entry| match entry.lens {
+        CouncilLens::Added(id) => !settings.lenses.iter().any(|lens| lens.id == id),
+        _ => false,
+    })
+}
+
+fn adds_members_or_lenses(held: &CouncilSettings, settings: &CouncilSettings) -> bool {
+    (!settings.members.is_empty() && settings.members != held.members)
+        || (!settings.lenses.is_empty() && settings.lenses != held.lenses)
 }
 
 fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
@@ -242,7 +274,9 @@ pub(super) fn codex_listing_refusal(
     let agent = seat_agents(&held.council).map(opened_since).max();
     let seat = has_codex_seat(&held.council);
     let list = !held.council.one_per_lens();
+    let members = !held.council.members.is_empty() || !held.council.lenses.is_empty();
     let needs = [
+        members.then_some(COUNCIL_MEMBERS_SINCE),
         list.then_some(COUNCIL_LIST_SINCE),
         agent,
         builds.then_some(CODEX_BUILDS_OPEN_SINCE),
@@ -252,7 +286,7 @@ pub(super) fn codex_listing_refusal(
     .flatten()
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(list || agent.is_some() || builds || seat || holds_codex(store, held)?)
+        || !(members || list || agent.is_some() || builds || seat || holds_codex(store, held)?)
     {
         return Ok(None);
     }
@@ -441,6 +475,7 @@ pub(crate) fn codex_behind(
 pub(super) enum Runs {
     Agent(Provider),
     SeatList,
+    Members,
 }
 
 impl Runs {
@@ -448,6 +483,7 @@ impl Runs {
         match self {
             Self::Agent(provider) => agent_name(provider),
             Self::SeatList => "a council that is not one seat per lens",
+            Self::Members => "a council with members or added lenses",
         }
     }
 }
@@ -617,6 +653,7 @@ pub(super) struct Held<'a> {
     pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<HeldCodex<'a>>,
+    pub council: Option<&'a CouncilSettings>,
 }
 
 impl<'a> Held<'a> {
@@ -655,6 +692,7 @@ impl<'a> Held<'a> {
             queue,
             schedule_effort,
             codex: HeldCodex::of(settings, edit),
+            council: Some(&settings.council),
         }
     }
 }
@@ -716,6 +754,29 @@ pub(super) fn changes_model(edit: &Edit, held: Held) -> bool {
 pub(super) fn held_back_for_model(edit: &Edit, speaks: u16, held: Held) -> bool {
     changes_model(edit, held)
         && speaks < PROJECT_MODEL_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_council_extras(edit: &Edit, held: Held) -> bool {
+    let (Edit::SetCouncil { settings, keeps }, Some(held)) = (edit, held.council) else {
+        return false;
+    };
+    (!keeps.members && settings.members != held.members)
+        || (!keeps.lenses && settings.lenses != held.lenses)
+        || (!keeps.gate && settings.gate != held.gate)
+}
+
+pub(super) fn changes_project_gate(edit: &Edit, held: Held) -> bool {
+    matches!(
+        edit,
+        Edit::SetProjectFactory { factory, .. }
+            if factory.council_gate != held.project.and_then(|held| held.council_gate)
+    )
+}
+
+pub(super) fn held_back_for_council_members(edit: &Edit, speaks: u16, held: Held) -> bool {
+    (changes_council_extras(edit, held) || changes_project_gate(edit, held))
+        && speaks < COUNCIL_MEMBERS_SINCE
         && speaks >= edit.key().setting().since()
 }
 
@@ -826,6 +887,13 @@ pub(super) fn keep_unnamed(
     edit: &mut Edit,
     speaks: Option<u16>,
 ) -> Result<(), Refusal> {
+    if let Edit::SetCouncil { settings, keeps } = edit {
+        if speaks.is_some_and(|speaks| speaks < COUNCIL_MEMBERS_SINCE) {
+            (keeps.members, keeps.lenses, keeps.gate) = (true, true, true);
+        }
+        keeps.fill(settings, &held.council);
+        return Ok(());
+    }
     let Edit::SetProjectFactory {
         project,
         factory,
@@ -840,6 +908,7 @@ pub(super) fn keep_unnamed(
         keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
         keeps.model |= speaks < PROJECT_MODEL_SINCE;
         keeps.effort |= speaks < PROJECT_MODEL_SINCE;
+        keeps.council_gate |= speaks < COUNCIL_MEMBERS_SINCE && held_gate(held, project).is_some();
         if speaks < PROJECT_DEFAULTS_SINCE {
             keeps.follows = Follows::ALL;
         }
@@ -856,6 +925,10 @@ pub(super) fn keep_unnamed(
         Some(login) => Err(kept_clash(login, keeps, speaks)),
         None => Ok(()),
     }
+}
+
+fn held_gate(held: &SharedSettings, project: &ProjectId) -> Option<CouncilGate> {
+    held.project_factory.get(project)?.council_gate
 }
 
 pub(crate) fn fill_unnamed(
@@ -876,6 +949,9 @@ pub(crate) fn fill_unnamed(
     }
     if keeps.effort {
         effort.clone_into(&mut factory.effort);
+    }
+    if keeps.council_gate {
+        factory.council_gate = held_gate(held, project);
     }
     if keeps.director {
         factory.director = held_director(held, project).to_owned();
@@ -1105,6 +1181,20 @@ pub(super) fn passed_on_refusal_of(
              which speaks protocol {speaks}: a project's model and effort need protocol \
              {PROJECT_MODEL_SINCE}"
         );
+    }
+    if held_back_for_council_members(edit, speaks, held) {
+        return match edit {
+            Edit::SetProjectFactory { .. } => format!(
+                "cannot pass a project's review gate on to {acting}, the acting coordinator, \
+                 which speaks protocol {speaks}: a project's review gate needs protocol \
+                 {COUNCIL_MEMBERS_SINCE}"
+            ),
+            _ => format!(
+                "cannot pass the council's members, added lenses and gate on to {acting}, the \
+                 acting coordinator, which speaks protocol {speaks}: they need protocol \
+                 {COUNCIL_MEMBERS_SINCE}"
+            ),
+        };
     }
     if held_back_for_defaults(edit, speaks, held) {
         return format!(

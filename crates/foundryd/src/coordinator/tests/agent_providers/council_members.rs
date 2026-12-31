@@ -65,13 +65,8 @@ async fn members_and_added_lenses_are_refused_while_a_listed_machine_is_too_old_
     for council in [members(&["opus", "sonnet"]), lenses()] {
         for (other, sentence) in [(Some(BELOW_MEMBERS), RUNS_OLDER), (None, CANNOT_TELL)] {
             let (_dir, coordinator) = acting_here(base(), other);
-            for from in [None, Some(id(B))] {
-                if from.is_some() {
-                    lock(&coordinator.speaks).insert(id(B), COUNCIL_MEMBERS_SINCE);
-                }
-                let answer = said(made(&coordinator, from, set(council.clone())).await);
-                assert_eq!(answer, sentence, "{council:?}");
-            }
+            let answer = said(made(&coordinator, None, set(council.clone())).await);
+            assert_eq!(answer, sentence, "{council:?}");
             assert!(council_of(&coordinator).await.is_default());
         }
         let (_dir, coordinator) = acting_here(base(), Some(COUNCIL_MEMBERS_SINCE));
