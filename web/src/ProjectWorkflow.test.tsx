@@ -245,6 +245,16 @@ describe("ProjectWorkflow's links land on the setting", () => {
     expect(router.state.location.pathname).toBe("/settings/projects/p2/workflow");
   });
 
+  it("does not show a gate read earlier when the config cannot be read any more", async () => {
+    let reads = 0;
+    await open({ path: "/settings/projects#project:p2", routes: { ...routes, [CONFIG]: () => (reads++ === 0 ? json(200, config) : json(502, { error: "GitHub answered 500 for o/foundry" })) } });
+    const project = await screen.findByRole("region", { name: "foundry" });
+    await within(project).findByRole("textbox", { name: "Factory config for foundry" });
+    fireEvent.click(within(project).getByRole("link", { name: "Workflow" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("GitHub answered 500 for o/foundry");
+    expect(stages()).toEqual(["Intake", "Build", "Land", "Recover", "Issues"]);
+  });
+
   it("focuses the merge queue's mode from Land", async () => {
     await follow("Land", "Run settings");
     await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Merge queue for foundry"));
