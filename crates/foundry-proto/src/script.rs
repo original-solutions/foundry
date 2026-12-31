@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::factory::CheckSecret;
+use crate::factory::{CheckSecret, RunId};
 use crate::ids::{MachineId, ProjectId};
+use crate::units::EpochMs;
 
 pub const SCRIPT_KIND: &str = "script";
 pub const SCRIPT_CONTRACT: u32 = 1;
@@ -48,6 +49,119 @@ pub struct ScriptPlace {
     pub machine: MachineId,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub press: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRun {
+    pub script: String,
+    pub run: RunId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<ScriptDrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<ScriptEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<ScriptPress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptDrop {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub event: String,
+    pub reason: String,
+    pub at: EpochMs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptEntry {
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tries: BTreeMap<String, ScriptTries>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<ScriptRunning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<Placed<ScriptBadge>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Placed<Vec<ScriptFact>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptTries {
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<EpochMs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRunning {
+    pub event: String,
+    pub at: EpochMs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed<T> {
+    pub place: ScriptPlace,
+    #[serde(default = "nothing", skip_serializing_if = "Option::is_none")]
+    pub shows: Option<T>,
+}
+
+const fn nothing<T>() -> Option<T> {
+    None
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptTone {
+    Good,
+    Warn,
+    Bad,
+    #[default]
+    #[serde(other)]
+    Neutral,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ScriptBadge {
+    pub text: String,
+    #[serde(default)]
+    pub tone: ScriptTone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ScriptFact {
+    pub name: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub link: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptPress {
+    pub id: Uuid,
+    pub entry: Uuid,
+    pub action: String,
+    pub place: ScriptPlace,
+    pub state: ScriptPressState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptPressState {
+    Running,
+    Ended,
+    Failed,
+    #[serde(other)]
+    CutOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

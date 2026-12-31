@@ -27,7 +27,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
-use foundry_proto::script::ScriptPlace;
+use foundry_proto::script::{ScriptPlace, ScriptRun};
 use foundry_proto::settings::Stamp;
 use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
@@ -90,6 +90,12 @@ pub struct StoredResumeAsk {
     pub owner: MachineId,
     pub version: u64,
     pub record: ResumeAsk,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredScriptRun {
+    pub owner: MachineId,
+    pub record: ScriptRun,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1641,6 +1647,93 @@ impl Store {
         Ok(newest)
     }
 
+    pub fn script_runs(&self, run: &RunId) -> Result<Vec<StoredScriptRun>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        self.script_runs_where("id >= ?1 AND id < ?2", params![from, to])
+    }
+
+    pub fn script_runs_that_dropped(&self) -> Result<Vec<StoredScriptRun>, StoreError> {
+        self.script_runs_where("instr(record, '\"dropped\":[') > 0", params![])
+    }
+
+    pub fn script_runs_with_a_badge_or_facts(&self) -> Result<Vec<StoredScriptRun>, StoreError> {
+        self.script_runs_where(
+            "instr(record, '\"badge\":{') > 0 OR instr(record, '\"facts\":{') > 0",
+            params![],
+        )
+    }
+
+    pub fn script_runs_running(&self, owner: MachineId) -> Result<Vec<ScriptRun>, StoreError> {
+        let running = self.script_runs_where(
+            "owner = ?1 AND instr(record, '\"running\":{') > 0",
+            params![owner.to_string()],
+        )?;
+        Ok(running.into_iter().map(|stored| stored.record).collect())
+    }
+
+    fn script_runs_where(
+        &self,
+        clause: &str,
+        given: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<StoredScriptRun>, StoreError> {
+        const KIND: &str = "script_run";
+        let mut query = self.db.read(&format!(
+            "SELECT id, owner, record FROM factory_records
+             WHERE kind = '{KIND}' AND ({clause})"
+        ))?;
+        let rows = query.query_map(given, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, owner, json) = row?;
+            match decode_row(KIND, &id, &json)? {
+                FactoryBody::ScriptRun(record) => Ok(StoredScriptRun { owner, record }),
+                other => Err(wrong_kind_of(KIND, &id, &other)),
+            }
+        })
+        .collect()
+    }
+
+    pub fn runs_with_a_line_from(&self, from: EpochMs) -> Result<BTreeSet<RunId>, StoreError> {
+        let named: Vec<String> = {
+            let mut query = self.db.read(
+                "SELECT DISTINCT CASE WHEN json_valid(record) THEN \
+                 json_extract(record, '$.body.event') END \
+                 FROM factory_records WHERE kind = 'run_event'",
+            )?;
+            let names = query.query_map([], |row| row.get::<_, Option<String>>(0))?;
+            names
+                .filter_map(Result::transpose)
+                .collect::<Result<_, _>>()?
+        };
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        self.runs_changed(&named, EpochMs(from.0.saturating_sub(1)))
+    }
+
+    pub fn last_run_line(&self) -> Result<i64, StoreError> {
+        let mut query = self
+            .db
+            .read("SELECT coalesce(max(rowid), 0) FROM factory_records WHERE kind = 'run_event'")?;
+        Ok(query.query_row([], |row| row.get(0))?)
+    }
+
+    pub fn runs_with_a_line_after(&self, line: i64) -> Result<(i64, BTreeSet<RunId>), StoreError> {
+        let mut query = self.db.read(
+            "SELECT rowid, id FROM factory_records WHERE rowid > ?1 AND +kind = 'run_event'",
+        )?;
+        let mut rows = query.query([line])?;
+        let (mut last, mut runs) = (line, BTreeSet::new());
+        while let Some(row) = rows.next()? {
+            last = last.max(row.get(0)?);
+            runs.extend(run_of_key(&row.get::<_, String>(1)?).ok());
+        }
+        Ok((last, runs))
+    }
+
     pub fn resume_asks(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
@@ -2901,7 +2994,8 @@ fn apply_factory_in_tx(
         | FactoryBody::Account(_)
         | FactoryBody::ScheduleEvent(_)
         | FactoryBody::AwayPost(_)
-        | FactoryBody::CouncilSettle(_) => {}
+        | FactoryBody::CouncilSettle(_)
+        | FactoryBody::ScriptRun(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })
@@ -7247,5 +7341,150 @@ mod run_answers {
             FactoryBody::RunAnswer(answer(1, u64::MAX, "too high")),
         );
         assert!(written.is_err());
+    }
+}
+
+#[cfg(test)]
+mod script_runs {
+    use std::collections::BTreeMap;
+
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::script::{
+        Placed, ScriptBadge, ScriptDrop, ScriptEntry, ScriptPlace, ScriptRun, ScriptRunning,
+        ScriptTone,
+    };
+    use foundry_proto::units::EpochMs;
+
+    use crate::store::{Applied, Store};
+
+    fn run(issue: u64) -> RunId {
+        RunId::new("acme/widgets", issue, 1).unwrap()
+    }
+
+    fn kept(script: &str, run: &RunId) -> ScriptRun {
+        ScriptRun {
+            script: script.into(),
+            run: run.clone(),
+            answered: vec!["a".into()],
+            dropped: Vec::new(),
+            entry: None,
+            press: None,
+        }
+    }
+
+    fn entry(owner: MachineId) -> ScriptEntry {
+        ScriptEntry {
+            id: uuid::Uuid::nil(),
+            tries: BTreeMap::new(),
+            running: None,
+            badge: Some(Placed {
+                place: ScriptPlace {
+                    generation: 1,
+                    version: 1,
+                    machine: owner,
+                    press: 0,
+                },
+                shows: Some(ScriptBadge {
+                    text: "ok".into(),
+                    tone: ScriptTone::Good,
+                }),
+            }),
+            facts: None,
+        }
+    }
+
+    #[test]
+    fn each_machines_record_of_a_script_and_a_run_is_kept_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let mine = kept("ci-watch", &run(7));
+        let theirs = ScriptRun {
+            dropped: vec![ScriptDrop {
+                id: "b".into(),
+                event: "gate.failed".into(),
+                reason: "it exited with 1".into(),
+                at: EpochMs(9),
+            }],
+            entry: Some(entry(peer)),
+            ..mine.clone()
+        };
+        let running = ScriptRun {
+            entry: Some(ScriptEntry {
+                badge: None,
+                running: Some(ScriptRunning {
+                    event: "c".into(),
+                    at: EpochMs(3),
+                }),
+                ..entry(me)
+            }),
+            ..kept("other", &run(70))
+        };
+        for record in [&mine, &running] {
+            store
+                .write_own_factory(me, FactoryBody::ScriptRun(record.clone()))
+                .unwrap();
+        }
+        let applied = store.apply_factory(
+            &FactoryRecord {
+                owner: peer,
+                version: 1,
+                body: FactoryBody::ScriptRun(theirs.clone()),
+            },
+            peer,
+        );
+        assert_eq!(applied.unwrap(), Applied::Stored);
+        let mut held: Vec<_> = store
+            .script_runs(&run(7))
+            .unwrap()
+            .into_iter()
+            .map(|one| (one.owner, one.record))
+            .collect();
+        held.sort_by_key(|(owner, _)| *owner != me);
+        assert_eq!(held, [(me, mine), (peer, theirs)]);
+        let owners = |found: Vec<super::StoredScriptRun>| {
+            found.into_iter().map(|one| one.owner).collect::<Vec<_>>()
+        };
+        assert_eq!(owners(store.script_runs_that_dropped().unwrap()), [peer]);
+        assert_eq!(
+            owners(store.script_runs_with_a_badge_or_facts().unwrap()),
+            [peer]
+        );
+        assert_eq!(store.script_runs_running(me).unwrap(), [running]);
+        assert!(store.script_runs_running(peer).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_run_is_found_by_when_its_line_was_written_and_by_when_the_line_came() {
+        use crate::factory::ledger::testing::{open_store, put};
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let write = |issue, version, ms| {
+            put(
+                &store,
+                me,
+                version,
+                &run(issue),
+                1,
+                ms,
+                "started",
+                serde_json::json!({}),
+                None,
+            );
+        };
+        write(1, 1, 100);
+        write(2, 2, 200);
+        let read = || store.lock().unwrap();
+        assert_eq!(
+            read().runs_with_a_line_from(EpochMs(200)).unwrap(),
+            [run(2)].into()
+        );
+        let last = read().last_run_line().unwrap();
+        assert!(read().runs_with_a_line_after(last).unwrap().1.is_empty());
+        write(1, 3, 50);
+        let (next, runs) = read().runs_with_a_line_after(last).unwrap();
+        assert_eq!(runs, [run(1)].into());
+        assert_eq!(next, read().last_run_line().unwrap());
     }
 }

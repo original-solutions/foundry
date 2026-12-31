@@ -11,7 +11,7 @@ use crate::director_thread::{
     place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::script::HeldScript;
+use crate::script::{HeldScript, ScriptRun};
 use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 use crate::tracker::TrackerConnection;
@@ -478,6 +478,8 @@ pub enum FactoryBody {
     RunAnswer(RunAnswerRecord),
     #[serde(rename = "director_action")]
     DirectorAction(DirectorAction),
+    #[serde(rename = "script_run")]
+    ScriptRun(ScriptRun),
 }
 
 impl FactoryBody {
@@ -504,6 +506,7 @@ impl FactoryBody {
             Self::Queue(_) => "queue",
             Self::RunAnswer(_) => "run_answer",
             Self::DirectorAction(_) => "director_action",
+            Self::ScriptRun(_) => "script_run",
         }
     }
 
@@ -523,6 +526,7 @@ impl FactoryBody {
             Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
             Self::DirectorAction(_) => crate::messages::DIRECTOR_ACTS_SINCE,
+            Self::ScriptRun(_) => crate::messages::SCRIPTS_SINCE,
             Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)
@@ -553,7 +557,8 @@ impl FactoryBody {
             | Self::AwayPost(_)
             | Self::CouncilSettle(_)
             | Self::Queue(_)
-            | Self::RunAnswer(_) => None,
+            | Self::RunAnswer(_)
+            | Self::ScriptRun(_) => None,
         }
     }
 }
@@ -603,6 +608,9 @@ impl FactoryRecord {
             }
             FactoryBody::Queue(queue) => format!("{}/{}", queue.project, queue.generation),
             FactoryBody::RunAnswer(answer) => format!("{}/{}", answer.run, answer.generation),
+            FactoryBody::ScriptRun(kept) => {
+                format!("{}/{}/{}", kept.run, kept.script, self.owner)
+            }
             FactoryBody::DirectorAction(action) => format!(
                 "{}/{:05}/{}",
                 place_key(&action.reply),

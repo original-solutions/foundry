@@ -55,17 +55,28 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-fn signal_group(child: &Child, signal: Option<Signal>) -> nix::Result<()> {
-    let group = i32::try_from(child.id()).map_err(|_| Errno::ESRCH)?;
+fn signal_group(leader: u32, signal: Option<Signal>) -> nix::Result<()> {
+    let group = i32::try_from(leader)
+        .ok()
+        .filter(|group| *group > 1)
+        .ok_or(Errno::ESRCH)?;
     killpg(Pid::from_raw(group), signal)
 }
 
+pub(crate) fn no_group_of(leader: u32) -> bool {
+    signal_group(leader, None).is_err()
+}
+
+pub(crate) fn kill_group_of(leader: u32) {
+    let _ = signal_group(leader, Some(Signal::SIGKILL));
+}
+
 pub(crate) fn group_is_gone(child: &Child) -> bool {
-    signal_group(child, None).is_err()
+    no_group_of(child.id())
 }
 
 pub fn kill_group(child: &mut Child) {
-    let _ = signal_group(child, Some(Signal::SIGKILL));
+    kill_group_of(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

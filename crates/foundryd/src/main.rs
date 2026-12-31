@@ -100,6 +100,8 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    #[command(hide = true)]
+    ScriptKeeper,
 }
 
 #[derive(Subcommand)]
@@ -456,5 +458,6 @@ fn main() -> ExitCode {
         } => antigravity_events::command(&session_dir, &curl, source),
         Command::AgyStarted { pid } => antigravity_events::started_command(pid),
         Command::CheckStart { proxy, command } => start::command(proxy.as_deref(), &command),
+        Command::ScriptKeeper => scripts::keeper::command(),
     }
 }

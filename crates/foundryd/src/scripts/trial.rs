@@ -190,7 +190,7 @@ fn started(
     Ok(run(&Start {
         folder: &ask.folder,
         manifest,
-        input,
+        input: &input.bytes(),
         secrets: &given,
         machine: &Machine::here(),
         clock: &SystemClock,

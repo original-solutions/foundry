@@ -10,9 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use foundry_proto::script::ScriptManifest;
+use serde::{Deserialize, Serialize};
 
 use super::answer::{Answer, Unread};
-use super::input::Input;
 use crate::checks::kept;
 use crate::clock::Clock;
 use crate::git_auth::with_only_path;
@@ -31,6 +31,7 @@ const PIPE_POLLS: u32 = 100;
 const GROUP_POLLS: u32 = 200;
 const LANG: &str = "C.UTF-8";
 
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Machine {
     pub(crate) path: Option<OsString>,
     pub(crate) home: Option<OsString>,
@@ -53,14 +54,14 @@ impl Machine {
 pub(crate) struct Start<'a> {
     pub(crate) folder: &'a Path,
     pub(crate) manifest: &'a ScriptManifest,
-    pub(crate) input: &'a Input,
+    pub(crate) input: &'a [u8],
     pub(crate) secrets: &'a [(String, String)],
     pub(crate) machine: &'a Machine,
     pub(crate) clock: &'a dyn Clock,
     pub(crate) stop: &'a AtomicBool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Failure {
     NotStarted,
     Exited(Option<i32>),
@@ -69,6 +70,7 @@ pub(crate) enum Failure {
     Broken(Vec<String>),
     NoAnswer(u32),
     Stopped,
+    KeeperEnded,
 }
 
 impl fmt::Display for Failure {
@@ -83,6 +85,7 @@ impl fmt::Display for Failure {
             Failure::NoAnswer(1) => out.write_str("no answer in 1 minute"),
             Failure::NoAnswer(minutes) => write!(out, "no answer in {minutes} minutes"),
             Failure::Stopped => out.write_str("it was stopped"),
+            Failure::KeeperEnded => out.write_str("Foundry's keeper of it ended first"),
         }
     }
 }
@@ -93,23 +96,64 @@ pub(crate) struct Ran {
     pub(crate) log: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Raw {
+    ended: Result<(), Failure>,
+    output: Vec<u8>,
+    log: Vec<u8>,
+    log_cut: bool,
+}
+
+impl Raw {
+    pub(crate) fn failed(why: Failure) -> Self {
+        Self {
+            ended: Err(why),
+            output: Vec::new(),
+            log: Vec::new(),
+            log_cut: false,
+        }
+    }
+
+    fn not_started(what: &str, error: &io::Error) -> Self {
+        Self {
+            log: format!("{what}: {error}\n").into_bytes(),
+            ..Self::failed(Failure::NotStarted)
+        }
+    }
+
+    pub(crate) fn read(self, secrets: &[(String, String)]) -> Ran {
+        let values: Vec<String> = secrets.iter().map(|(_, value)| value.clone()).collect();
+        let hider = Hider::from_values(&values);
+        Ran {
+            answer: self
+                .ended
+                .and_then(|()| answer(&self.output))
+                .map(|answer| answer.hidden(&hider)),
+            log: hidden_log(&self.log, self.log_cut, &hider, &values),
+        }
+    }
+}
+
 pub(crate) fn run(start: &Start<'_>) -> Ran {
-    let not_started = |what: &str, error: io::Error| Ran {
-        answer: Err(Failure::NotStarted),
-        log: format!("{what}: {error}\n"),
-    };
+    raw(start, |_| {}).read(start.secrets)
+}
+
+pub(crate) fn raw(start: &Start<'_>, spawned: impl FnOnce(u32)) -> Raw {
     let temp = match Temp::new(&start.machine.temp) {
         Ok(temp) => temp,
-        Err(error) => return not_started("a temporary folder cannot be made", error),
+        Err(error) => return Raw::not_started("a temporary folder cannot be made", &error),
     };
     let mut command = match command(start, &temp.0) {
         Ok(command) => command,
-        Err(error) => return not_started("the script's folder cannot be opened", error),
+        Err(error) => return Raw::not_started("the script's folder cannot be opened", &error),
     };
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return not_started("the command of plugin.json cannot be started", error),
+        Err(error) => {
+            return Raw::not_started("the command of plugin.json cannot be started", &error);
+        }
     };
+    spawned(child.id());
     give(&mut child, start.input);
     let output = hear(child.stdout.take(), Heard::first);
     let log = hear(child.stderr.take(), Heard::last);
@@ -117,16 +161,12 @@ pub(crate) fn run(start: &Start<'_>) -> Ran {
     kill_group(&mut child);
     until(GROUP_POLLS, || group_is_gone(&child));
     until(PIPE_POLLS, || lock(&output).ended && lock(&log).ended);
-    let values: Vec<String> = start
-        .secrets
-        .iter()
-        .map(|(_, value)| value.clone())
-        .collect();
-    let hider = Hider::from_values(&values);
-    let answer = ended.and_then(|status| answer(status, &lock(&output)));
-    Ran {
-        answer: answer.map(|answer| answer.hidden(&hider)),
-        log: hidden_log(&lock(&log), &hider, &values),
+    let (output, log) = (lock(&output), lock(&log));
+    Raw {
+        ended: ended.and_then(|status| exited(status, output.cut)),
+        output: output.bytes.clone(),
+        log: log.bytes.clone(),
+        log_cut: log.cut,
     }
 }
 
@@ -160,11 +200,11 @@ fn command(start: &Start<'_>, temp: &Path) -> io::Result<Command> {
     Ok(command)
 }
 
-fn give(child: &mut Child, input: &Input) {
+fn give(child: &mut Child, input: &[u8]) {
     let Some(mut pipe) = child.stdin.take() else {
         return;
     };
-    let bytes = serde_json::to_vec(input).expect("an input is JSON");
+    let bytes = input.to_vec();
     thread::spawn(move || {
         let _ = pipe.write_all(&bytes);
     });
@@ -197,24 +237,28 @@ fn wait(
     }
 }
 
-fn answer(status: ExitStatus, output: &Heard) -> Result<Answer, Failure> {
-    if output.cut {
+fn exited(status: ExitStatus, cut: bool) -> Result<(), Failure> {
+    if cut {
         return Err(Failure::TooLong);
     }
-    if !status.success() {
-        return Err(Failure::Exited(
-            status.code().filter(|_| status.signal().is_none()),
-        ));
+    if status.success() {
+        return Ok(());
     }
-    Answer::read(&output.bytes).map_err(|unread| match unread {
+    Err(Failure::Exited(
+        status.code().filter(|_| status.signal().is_none()),
+    ))
+}
+
+fn answer(output: &[u8]) -> Result<Answer, Failure> {
+    Answer::read(output).map_err(|unread| match unread {
         Unread::NotAnObject => Failure::NotAnObject,
         Unread::Broken(fields) => Failure::Broken(fields),
     })
 }
 
-fn hidden_log(log: &Heard, hider: &Hider, values: &[String]) -> String {
-    let hidden = hider.hide(&String::from_utf8_lossy(&log.bytes));
-    let half_a_secret = if log.cut {
+fn hidden_log(log: &[u8], cut: bool, hider: &Hider, values: &[String]) -> String {
+    let hidden = hider.hide(&String::from_utf8_lossy(log));
+    let half_a_secret = if cut {
         2 * values.iter().map(String::len).max().unwrap_or(0)
     } else {
         0

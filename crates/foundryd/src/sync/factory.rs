@@ -39,7 +39,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_SINCE,
     DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
-    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE, SCRIPTS_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -140,7 +140,7 @@ pub(super) async fn watch(
     Ok(())
 }
 
-const HELD_BACK: [(&str, u16); 16] = [
+const HELD_BACK: [(&str, u16); 17] = [
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
@@ -157,6 +157,7 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("queue", QUEUE_RECORD_SINCE),
     ("run_answer", RUN_ANSWER_SINCE),
     ("director_action", DIRECTOR_ACTS_SINCE),
+    ("script_run", SCRIPTS_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1535,6 +1536,7 @@ mod tests {
                 super::merge_queue::queue(10).body,
                 super::run_answers::answer(MachineId::random(), 11).body,
                 super::director_acts::action(MachineId::random(), 12).body,
+                super::script_runs::kept(),
             ];
             let thread = super::director_thread::thread(MachineId::random(), 7);
             samples.extend(thread.into_iter().map(|record| record.body));
@@ -2234,6 +2236,51 @@ mod tests {
         }
     }
 
+    mod script_runs {
+        use foundry_proto::factory::RunId;
+        use foundry_proto::script::ScriptRun;
+
+        use super::*;
+
+        pub(super) fn kept() -> FactoryBody {
+            FactoryBody::ScriptRun(ScriptRun {
+                script: "ci-watch".into(),
+                run: RunId::new("acme/scope", 7, 1).unwrap(),
+                answered: vec!["a".into()],
+                dropped: Vec::new(),
+                entry: None,
+                press: None,
+            })
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_no_scripts_record_and_its_cursor_moves_past() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in [
+                FactoryRecord {
+                    owner: me,
+                    ..event(1, 10)
+                },
+                FactoryRecord {
+                    owner: me,
+                    version: 2,
+                    body: kept(),
+                },
+                FactoryRecord {
+                    owner: me,
+                    ..event(3, 10)
+                },
+            ] {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            assert_eq!(sent_to(&peers, SCRIPTS_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, SCRIPTS_SINCE).await, (vec![1, 2, 3], 3));
+        }
+    }
+
     mod carried_versions {
         use futures::FutureExt as _;
 
@@ -2339,17 +2386,18 @@ mod tests {
                 kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE - 1),
                 ["queue"]
             );
-            assert_eq!(kinds(RUN_ANSWER_SINCE, PROTOCOL), ["director_action"]);
-            assert!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL).is_empty());
+            assert_eq!(
+                kinds(RUN_ANSWER_SINCE, PROTOCOL),
+                ["director_action", "script_run"]
+            );
+            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL), ["script_run"]);
+            assert!(kinds(SCRIPTS_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
-            for (done, newer) in [
-                (DIRECTOR_ACTS_SINCE - 1, true),
-                (DIRECTOR_ACTS_SINCE, false),
-            ] {
+            for (done, newer) in [(SCRIPTS_SINCE - 1, true), (SCRIPTS_SINCE, false)] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)
                     .factory_caught_up(peer, done)

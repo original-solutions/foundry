@@ -1,3 +1,4 @@
+use foundry_proto::script::{ScriptBadge, ScriptFact, ScriptTone};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -53,6 +54,32 @@ pub(crate) struct Answer {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "String", length(max = MESSAGE_MAX)))]
     pub(crate) message: Option<String>,
+}
+
+impl From<Tone> for ScriptTone {
+    fn from(tone: Tone) -> Self {
+        match tone {
+            Tone::Neutral => ScriptTone::Neutral,
+            Tone::Good => ScriptTone::Good,
+            Tone::Warn => ScriptTone::Warn,
+            Tone::Bad => ScriptTone::Bad,
+        }
+    }
+}
+
+impl From<Badge> for ScriptBadge {
+    fn from(Badge { text, tone }: Badge) -> Self {
+        ScriptBadge {
+            text,
+            tone: tone.into(),
+        }
+    }
+}
+
+impl From<Fact> for ScriptFact {
+    fn from(Fact { name, value, link }: Fact) -> Self {
+        ScriptFact { name, value, link }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

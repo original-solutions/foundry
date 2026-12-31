@@ -1,6 +1,7 @@
 pub(crate) mod answer;
 pub mod command;
 pub(crate) mod input;
+pub mod keeper;
 pub(crate) mod listed;
 pub mod manifest;
 pub mod new;
@@ -9,6 +10,7 @@ pub(crate) mod run;
 pub(crate) mod sample;
 #[cfg(test)]
 mod schema_tests;
+pub(crate) mod standing;
 pub mod trial;
 
 pub(crate) type ScriptWatch =
