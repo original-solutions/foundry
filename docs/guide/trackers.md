@@ -303,7 +303,7 @@ FAIL  2. Ready is for one text and one person: it stayed after an edit of the bo
 | `1` | A promise was broken or not checked, or the check stopped before its end. `The check stopped:` says why. It is also `1` when every promise was kept and the check could not clean up after itself: `Left behind:` says what is still there |
 | `2` | The command was not complete. Nothing was sent to the tracker |
 
-When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. It takes up to 2 minutes for that. When it cannot, `Left behind:` says what is still there. A second Ctrl-C ends the check at once, and may leave a claim. Closing the terminal does not end it early.
+When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. It takes up to 4 minutes for that. When it cannot, `Left behind:` says what is still there. A second Ctrl-C ends the check at once, and may leave a claim. Closing the terminal does not end it early.
 
 The check shows that its own token cannot press Ready. It cannot show that for every other token, so that part is your word.
 

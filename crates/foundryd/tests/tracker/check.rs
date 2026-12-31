@@ -917,15 +917,11 @@ mod time_limits {
     #[test]
     fn a_call_at_the_end_has_as_long_as_a_slow_tracker_may_take() {
         let whole = Pace::default().leave;
-        assert_eq!(last_call(whole, 4), Duration::from_secs(30));
-        assert_eq!(last_call(whole, 1), Duration::from_secs(30));
+        assert_eq!(last_call(whole), Duration::from_secs(30));
         for left in [1, 7, 29, 60].map(Duration::from_secs) {
-            for steps in 1..=4 {
-                assert!(last_call(left, steps) <= left);
-            }
-            assert_eq!(last_call(left, 1), left.min(Duration::from_secs(30)));
+            assert_eq!(last_call(left), left.min(Duration::from_secs(30)));
         }
-        assert!(!last_call(Duration::ZERO, 4).is_zero());
+        assert!(!last_call(Duration::ZERO).is_zero());
     }
 
     #[test]
@@ -933,10 +929,10 @@ mod time_limits {
         let slowest = Duration::from_secs(30);
         let mut left = Pace::default().leave;
         for call in 1..=6 {
-            assert_eq!(last_call(left - left / 4, 1), slowest, "ticket call {call}");
+            assert_eq!(last_call(left - left / 4), slowest, "ticket call {call}");
             left -= slowest;
         }
-        assert_eq!(last_call(left, 1), slowest);
+        assert_eq!(last_call(left), slowest);
     }
 
     #[test]

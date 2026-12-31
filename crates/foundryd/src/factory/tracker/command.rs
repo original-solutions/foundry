@@ -24,7 +24,7 @@ This check reads and changes a real tracker. It needs:
     the token's person, and who did not write the other comment the check asks for. If everybody
     may press it, the check says what to write in its place, and it does not check that part.
 It releases its claims and removes its two connections when it ends, on a failure and on Ctrl-C
-too. It takes up to 2 minutes for that. A second Ctrl-C ends it at once and may leave a claim.
+too. It takes up to 4 minutes for that. A second Ctrl-C ends it at once and may leave a claim.
 ";
 const LONGEST_TOKEN_LINE: u64 = 64 * 1024;
 const FAILED: u8 = 1;
@@ -147,7 +147,7 @@ fn stop_on_a_signal(stop: Arc<AtomicBool>, left: String) -> std::io::Result<()> 
                         continue;
                     }
                     say(
-                        "Stopping. The check releases its claims first, for up to 2 minutes. \
+                        "Stopping. The check releases its claims first, for up to 4 minutes. \
                          A second Ctrl-C stops it at once.",
                     );
                 }

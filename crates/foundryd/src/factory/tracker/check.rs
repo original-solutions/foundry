@@ -40,7 +40,7 @@ impl Default for Pace {
             person: Duration::from_secs(15 * 60),
             retry: Duration::from_secs(20),
             away: Duration::from_secs(2 * 60),
-            leave: Duration::from_secs(2 * 60),
+            leave: Duration::from_secs(4 * 60),
         }
     }
 }
@@ -1048,13 +1048,16 @@ impl Suite<'_> {
         }
         let end = Instant::now() + self.pace.leave;
         self.let_all_go(end);
-        for (steps, by) in [(2, 0), (1, 1)] {
-            let write = WriteKey::new();
-            let gone = self.last(by, end, steps, |client| client.disconnect(&write));
+        let (plan, pace) = (self.plan, self.pace);
+        let ids = [0, 1].map(|by| self.connections[by].connection());
+        let gone = std::thread::scope(|scope| {
+            ids.map(|id| scope.spawn(move || disconnect(plan, pace, id, end)))
+                .map(|call| call.join().expect("a disconnect does not panic"))
+        });
+        for (id, gone) in ids.into_iter().zip(gone) {
             if let Err(error) = gone {
                 self.report.leave(format!(
-                    "the tracker still counts connection {} ({}).",
-                    self.connections[by].connection(),
+                    "the tracker still counts connection {id} ({}).",
                     error.kind
                 ));
             }
@@ -1088,36 +1091,13 @@ impl Suite<'_> {
         }
     }
 
-    fn last<T>(
-        &self,
-        by: usize,
-        end: Instant,
-        steps: u32,
-        call: impl Fn(&Client) -> Result<T, CallError>,
-    ) -> Result<T, CallError> {
-        let until = Instant::now() + end.saturating_duration_since(Instant::now()) / steps;
-        persist(self.pace, until, end, None, || {
-            let left = end.saturating_duration_since(Instant::now());
-            call(&self.hurried(by, last_call(left, steps)))
-        })
-    }
-
-    fn hurried(&self, by: usize, limit: Duration) -> Client {
-        Client::with_timeout(
-            self.plan.address.clone(),
-            self.plan.token.clone(),
-            self.connections[by].connection(),
-            limit,
-        )
-    }
-
     fn let_go(&self, key: &str, write: &WriteKey, end: Instant) -> Result<(), Kept> {
         let limit = || {
             let left = end.saturating_duration_since(Instant::now());
-            last_call(left - left / 4, 1)
+            last_call(left - left / 4)
         };
         let claimed = || {
-            self.hurried(0, limit())
+            hurried(self.plan, self.connections[0].connection(), limit())
                 .ticket(key)
                 .map(|ticket| ticket.claim)
         };
@@ -1129,9 +1109,11 @@ impl Suite<'_> {
                 "claimed by a connection that is not this check's",
             ));
         };
-        let result = self
-            .hurried(by, limit())
-            .release(key, &release(&claim), write);
+        let result = hurried(self.plan, self.connections[by].connection(), limit()).release(
+            key,
+            &release(&claim),
+            write,
+        );
         match result {
             Err(error) if error.kind.may_pass() => Err(error.into()),
             result => match (claimed()?, result) {
@@ -1154,8 +1136,20 @@ impl Suite<'_> {
     }
 }
 
-pub fn last_call(left: Duration, steps: u32) -> Duration {
-    (left / steps).clamp(Duration::from_millis(1), CALL_TIMEOUT)
+fn disconnect(plan: &Plan, pace: Pace, connection: Uuid, end: Instant) -> Result<(), CallError> {
+    let write = WriteKey::new();
+    persist(pace, end, end, None, || {
+        let left = end.saturating_duration_since(Instant::now());
+        hurried(plan, connection, last_call(left)).disconnect(&write)
+    })
+}
+
+fn hurried(plan: &Plan, connection: Uuid, limit: Duration) -> Client {
+    Client::with_timeout(plan.address.clone(), plan.token.clone(), connection, limit)
+}
+
+pub fn last_call(left: Duration) -> Duration {
+    left.clamp(Duration::from_millis(1), CALL_TIMEOUT)
 }
 
 struct Backoff {
