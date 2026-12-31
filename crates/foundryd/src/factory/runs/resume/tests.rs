@@ -8165,7 +8165,7 @@ mod first_build_activity {
 mod a_ticket_s_text {
     use super::*;
     use crate::factory::github::Hiding;
-    use crate::factory::tests::tickets::{SECTION, Tickets, ticket};
+    use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
     use std::sync::Arc;
 
     #[test]
@@ -8207,5 +8207,18 @@ mod a_ticket_s_text {
         );
         let body = first.body.unwrap();
         assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+        let named = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find_map(
+                |event| match Event::from_parts(&event.event, &event.data)? {
+                    Event::SessionLaunched { title, .. } => title,
+                    _ => None,
+                },
+            );
+        assert_eq!(named.as_deref(), Some(TITLE));
     }
 }

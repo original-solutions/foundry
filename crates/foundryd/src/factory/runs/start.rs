@@ -1097,6 +1097,7 @@ pub fn advance(
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
+    let detail = ctx.with_claimed_text(detail)?;
     build(ctx, run, shared, &seen, &detail, &events, &mut at)
 }
 

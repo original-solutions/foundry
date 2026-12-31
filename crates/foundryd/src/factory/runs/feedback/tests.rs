@@ -3990,7 +3990,7 @@ mod project_builder {
 mod a_ticket_s_text {
     use super::*;
     use crate::factory::github::Hiding;
-    use crate::factory::tests::tickets::{SECTION, Tickets, ticket};
+    use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
     use std::sync::Arc;
 
     fn asked(feedback: &str) -> String {
@@ -4017,6 +4017,20 @@ mod a_ticket_s_text {
         world.rig.view = round_view_in(fresh(), &request.name);
         world.rig.worker.on_start_session(Ok(round_session()));
         assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+        let named = world
+            .rig
+            .ledger
+            .read(&world.run)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find_map(
+                |event| match Event::from_parts(&event.event, &event.data)? {
+                    Event::SessionLaunched { title, .. } => title,
+                    _ => None,
+                },
+            );
+        assert_eq!(named.as_deref(), Some(TITLE));
         let Call::StartSession { first, .. } = world.starts().remove(0) else {
             unreachable!()
         };

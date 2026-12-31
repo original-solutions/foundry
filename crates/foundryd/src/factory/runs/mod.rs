@@ -721,6 +721,17 @@ impl<'a> RunContext<'a> {
         }
     }
 
+    pub(super) fn with_claimed_text(&self, detail: IssueDetail) -> Result<IssueDetail, RunError> {
+        Ok(match self.claimed(detail.number)? {
+            Some(claimed) => IssueDetail {
+                title: claimed.title,
+                body: claimed.body,
+                ..detail
+            },
+            None => detail,
+        })
+    }
+
     pub(super) fn issue_section(&self, issue: IssueKey) -> Result<Option<IssueSection>, RunError> {
         if issue.plain().is_some() {
             return Ok(None);

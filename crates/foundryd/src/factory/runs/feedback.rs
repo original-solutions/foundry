@@ -2175,7 +2175,7 @@ fn launch_round(
             end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
             return Ok(FeedbackStep::Ended);
         }
-        title = Some(detail.title);
+        title = Some(ctx.with_claimed_text(detail)?.title);
     }
     // The machine: recorded with the decision, or placed again when the pass was cut before it.
     let waited = !moving && round.target.is_none() && super::building::waits_for_a_machine(events);

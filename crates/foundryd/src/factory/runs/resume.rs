@@ -2306,6 +2306,10 @@ fn owed_resume(
         (None, None) => return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k })),
     };
     let owing = gating::Owing::to_a_resume(ctx, run, events);
+    let title = detail
+        .map(|detail| ctx.with_claimed_text(detail.into_read()))
+        .transpose()?
+        .map(|detail| detail.title);
     let step = round::carry_on(
         ctx,
         run,
@@ -2321,7 +2325,7 @@ fn owed_resume(
             workspace: round.workspace,
             sending: round.sending,
             branch,
-            title: detail.map(|detail| detail.into_read().title),
+            title,
             no_approval: NoApproval::Invalid,
             with_launch: gate_failure_unsent_back(events).map(sent_back),
         },

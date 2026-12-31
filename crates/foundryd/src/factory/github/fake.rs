@@ -1874,6 +1874,11 @@ impl FakeGitHub {
         self.edit_issue(repo, issue, |known| known.closed = closed);
     }
 
+    pub fn set_title(&self, repo: &str, issue: impl Into<IssueKey>, title: &str) {
+        let issue = issue.into();
+        self.edit_issue(repo, issue, |known| title.clone_into(&mut known.title));
+    }
+
     pub fn set_body(&self, repo: &str, issue: impl Into<IssueKey>, body: &str) {
         let issue = issue.into();
         self.edit_issue(repo, issue, |known| body.clone_into(&mut known.body));

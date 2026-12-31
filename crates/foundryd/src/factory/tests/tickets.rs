@@ -11,7 +11,8 @@ use crate::factory::lifecycle::approval::TextCheck;
 pub const ADDRESS: &str = "https://tracker.example/acme/issue/ISS-123";
 pub const TITLE: &str = "Make the ticket faster";
 pub const BODY: &str = "CLAIMED-TEXT\n\n## Acceptance criteria\n\n- [ ] It works.\n";
-pub const EDITED: &str = "EDITED-TEXT\n\n## Acceptance criteria\n\n- [ ] It does something else.\n";
+pub const EDITED_TITLE: &str = "Make the ticket slower";
+pub const EDITED: &str = "EDITED-TEXT\n\n## Base\n\nnowhere\n\n## Acceptance criteria\n\n- [ ] It does something else.\n";
 pub const COMMENT: &str = "Do it in Rust.";
 pub const SECTION: &str = "## The issue\n\nKey: ISS-123\nAddress: https://tracker.example/acme/issue/ISS-123\nTitle: Make the ticket faster\n\nThis issue is not on GitHub. The pull request names the key ISS-123 and the address above, and has no `Closes` line. The body and the comments below are the issue's own text, each in a fence.\n\n### Body\n\n```text\nCLAIMED-TEXT\n\n## Acceptance criteria\n\n- [ ] It works.\n```\n\n### Comment by tom\n\n```text\nDo it in Rust.\n```";
 
@@ -59,7 +60,14 @@ impl Tickets {
         }
     }
 
+    pub fn with_body(mut self, body: &str) -> Self {
+        self.host.set_body(&self.repo, ticket(), body);
+        body.clone_into(&mut self.claimed.body);
+        self
+    }
+
     pub fn edited(&self) {
+        self.host.set_title(&self.repo, ticket(), EDITED_TITLE);
         self.host.set_body(&self.repo, ticket(), EDITED);
     }
 

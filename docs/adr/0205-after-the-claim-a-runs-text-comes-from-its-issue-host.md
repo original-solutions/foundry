@@ -13,6 +13,7 @@ A run on a tracker's ticket is built from the text its claim kept (`docs/specs/p
 - `claimed` answers nothing for a key with no prefix, and does so before it asks for the tracker. A run on GitHub therefore makes no call and takes no lease check it did not make before, and its brief is byte for byte the same.
 - A ticket's brief ends with the section `## The issue`, always last. Each text from the ticket is in a fence longer than any run of backticks in it, and the title, the address and an author's name are kept to one line, so none of it can end the section or start another.
 - The section gives way to the rest of the brief when the message is full. Comments keep at least half of the room, newest first, since they are what changes the work. Each cut says so and points at the address.
+- The branch a ticket's run lands on (`## Base`) and the title its sessions are named with are the claimed ones too. `with_claimed_text` puts the claimed title and body in place of the live ones in an issue that was read for its state.
 - A read of an issue's state, labels or approval is not a read of its text. Those still go to the issue host's `issue`.
 
 ## Code
@@ -21,4 +22,5 @@ A run on a tracker's ticket is built from the text its claim kept (`docs/specs/p
 - `crates/foundryd/src/factory/run_issue.rs`: `IssueSection`
 - `crates/foundryd/src/factory/github/read.rs`: `IssueText`
 - `crates/foundryd/src/factory/runs/mod.rs`: `issue_section`
+- `crates/foundryd/src/factory/runs/mod.rs`: `with_claimed_text`
 - `crates/foundryd/src/factory/text.rs`: `named_block`

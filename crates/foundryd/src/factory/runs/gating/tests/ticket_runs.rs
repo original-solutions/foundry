@@ -67,11 +67,20 @@ fn publish(rig: &Rig, branch: &str) {
 
 impl Played {
     fn on(review: Review) -> Self {
+        Self::of(
+            review,
+            Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT),
+            |_| {},
+        )
+    }
+
+    fn of(review: Review, tickets: Tickets, once_claimed: impl FnOnce(&Tickets)) -> Self {
         let mut rig = Rig::on_fake();
         for op in GITHUB_ISSUE_CALLS {
             rig.fake.fail(op, usize::MAX);
         }
-        let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT));
+        rig.fake.set_tip(REPO, "release", BASE_TIP);
+        let tickets = Arc::new(tickets);
         rig.tracker = Hiding::new(
             tickets.over(rig.fake.clone()),
             Arc::new(|text: &str| text.to_owned()),
@@ -94,6 +103,7 @@ impl Played {
         let ClaimOutcome::Claimed { run } = claimed else {
             panic!("{claimed:?}");
         };
+        once_claimed(&tickets);
         start::advance(&rig.ctx(), &run, &shared()).unwrap();
         let branch = rig
             .worker
@@ -195,6 +205,37 @@ impl Played {
             .unwrap()
     }
 
+    fn base(&self) -> String {
+        self.flow
+            .rig
+            .worker
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::Create { request, .. } => match request.checkout {
+                    Checkout::NewBranch { base, .. } => Some(base),
+                    other => panic!("{other:?}"),
+                },
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn launched_titles(&self) -> Vec<Option<String>> {
+        let Flow { rig, run, .. } = &self.flow;
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .filter_map(
+                |event| match Event::from_parts(&event.event, &event.data)? {
+                    Event::SessionLaunched { title, .. } => Some(title),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
     fn gate_brief(&self) -> String {
         self.flow
             .rig
@@ -241,6 +282,23 @@ fn a_ticket_s_build_starts_on_its_key_with_its_text_in_the_brief() {
     let body = first.body.unwrap();
     assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
     played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_ticket_edited_before_its_launch_is_built_on_the_base_and_title_it_was_claimed_with() {
+    let tickets = Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT)
+        .with_body("CLAIMED-TEXT\n\n## Base\n\nrelease\n");
+    let played = Played::of(Review::Off, tickets, Tickets::edited);
+    assert_eq!(played.base(), "release");
+    assert_eq!(played.launched_titles(), [Some(TITLE.to_owned())]);
+    played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_base_added_to_a_ticket_after_its_claim_is_not_the_run_s() {
+    let tickets = Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT);
+    let played = Played::of(Review::Off, tickets, Tickets::edited);
+    assert_eq!(played.base(), "main");
 }
 
 #[test]
