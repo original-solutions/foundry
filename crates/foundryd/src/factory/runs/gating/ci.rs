@@ -847,6 +847,9 @@ impl Gate<'_, '_> {
         }
         let (_, now) = self.fresh()?;
         let k = now.max_k + 1;
+        if let Some(reason) = self.reviewer_not_ready() {
+            return self.could_not_run(&now, attempt, k, &reason);
+        }
         let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) => {

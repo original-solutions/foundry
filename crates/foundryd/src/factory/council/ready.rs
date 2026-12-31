@@ -1,36 +1,136 @@
 use std::collections::BTreeSet;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, FactorySettings, GatewayUrlSource, IdentityKey, MachineHeld,
-    Provider, Target,
+    AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, GatewayUrlSource,
+    IdentityKey, MachineHeld, Provider,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, SharedSettings};
 
-use crate::factory::placing::{claude_code_reason, sandbox_reason};
-use crate::factory::worker::FleetView;
+use crate::factory::placing::{
+    agent_reason, claude_code_reason, no_factory_account, sandbox_reason,
+};
+use crate::factory::worker::{CouncilSeatStart, FleetView, Target};
 use crate::sessions::account_choice;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub provider: Provider,
+    pub account: Option<IdentityKey>,
+}
+
+impl From<&CouncilSeat> for Wanted {
+    fn from(seat: &CouncilSeat) -> Self {
+        Self {
+            provider: seat
+                .resolved_agent()
+                .map_or(Provider::Claude, |(provider, ..)| provider),
+            account: seat.account.clone(),
+        }
+    }
+}
+
+impl From<&CouncilSeatStart> for Wanted {
+    fn from(seat: &CouncilSeatStart) -> Self {
+        Self {
+            provider: seat.provider,
+            account: seat.account.clone(),
+        }
+    }
+}
+
+pub fn wanted<'a, S: 'a>(seats: impl IntoIterator<Item = &'a S>) -> Vec<Wanted>
+where
+    Wanted: From<&'a S>,
+{
+    seats.into_iter().map(Wanted::from).collect()
+}
+
 pub fn ready_on(
-    list: &[&CouncilSeat],
+    list: &[Wanted],
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> BTreeSet<MachineId> {
     settings
         .machines
         .iter()
-        .filter_map(|listed| {
-            let machine = On {
-                id: listed.id,
-                held: view.held(Target::Machine(listed.id))?,
-                accounts: view.accounts(),
-                settings,
-            };
-            list.iter()
-                .all(|entry| machine.takes(entry))
-                .then_some(listed.id)
+        .map(|listed| listed.id)
+        .filter(|id| {
+            On::of(settings, view, *id)
+                .is_some_and(|on| list.iter().all(|entry| on.missing(entry).is_none()))
         })
         .collect()
+}
+
+pub fn missing_on(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+    machine: MachineId,
+) -> Vec<String> {
+    match On::of(settings, view, machine) {
+        Some(on) => distinct(
+            list.iter()
+                .filter_map(|entry| on.missing(entry).or_else(|| on.never_pays(entry))),
+        ),
+        None => vec!["has not reported what it can run".to_owned()],
+    }
+}
+
+pub fn at_limit_on(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+    machine: MachineId,
+) -> Vec<String> {
+    On::of(settings, view, machine).map_or_else(Vec::new, |on| {
+        distinct(list.iter().filter_map(|entry| on.at_limit(entry)))
+    })
+}
+
+pub fn not_ready(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    let missing: Vec<(String, Vec<String>)> = settings
+        .machines
+        .iter()
+        .map(|listed| {
+            let missing = missing_on(list, settings, view, listed.id);
+            (settings.machine_name(listed.id), missing)
+        })
+        .collect();
+    if missing.iter().any(|(_, missing)| missing.is_empty()) {
+        return None;
+    }
+    let Some((_, first)) = missing.first() else {
+        return Some("no machine is listed".to_owned());
+    };
+    let everywhere: Vec<&str> = first
+        .iter()
+        .filter(|item| missing.iter().all(|(_, missing)| missing.contains(item)))
+        .map(String::as_str)
+        .collect();
+    Some(if everywhere.is_empty() {
+        missing
+            .iter()
+            .map(|(name, missing)| format!("{name}: {}", missing.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ")
+    } else {
+        everywhere.join(", ")
+    })
+}
+
+pub(crate) fn distinct(reasons: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut kept = Vec::new();
+    for reason in reasons {
+        if !kept.contains(&reason) {
+            kept.push(reason);
+        }
+    }
+    kept
 }
 
 pub fn can_answer(
@@ -43,8 +143,7 @@ pub fn can_answer(
         .iter()
         .map(|member| asked_model(member, &factory))
         .collect();
-    let members: Vec<_> = members.iter().collect();
-    models.len() > 1 && !ready_on(&members, settings, view).is_empty()
+    models.len() > 1 && !ready_on(&wanted(members), settings, view).is_empty()
 }
 
 fn asked_model(member: &CouncilSeat, factory: &FactorySettings) -> (Provider, String) {
@@ -61,45 +160,100 @@ struct On<'a> {
     settings: &'a SharedSettings,
 }
 
-impl On<'_> {
-    fn takes(&self, entry: &CouncilSeat) -> bool {
-        let provider = entry
-            .resolved_agent()
-            .map_or(Provider::Claude, |(provider, ..)| provider);
-        self.runs(provider)
-            && match &entry.account {
-                Some(identity) => self.is_signed_in(provider, identity),
-                None => self.has_an_account(provider),
-            }
-    }
-
-    fn runs(&self, provider: Provider) -> bool {
-        sandbox_reason(self.held).is_none()
-            && match provider {
-                Provider::Claude => claude_code_reason(self.held).is_none(),
-                _ => self
-                    .held
-                    .agents
-                    .iter()
-                    .find(|agent| agent.provider == provider)
-                    .is_some_and(|agent| agent.seat.can || agent.seat.account_only),
-            }
-    }
-
-    fn is_signed_in(&self, provider: Provider, identity: &IdentityKey) -> bool {
-        self.usable(provider).any(|record| {
-            record.identity == *identity && account_choice::takes_factory_work(provider, record)
+impl<'a> On<'a> {
+    fn of(settings: &'a SharedSettings, view: &'a dyn FleetView, id: MachineId) -> Option<Self> {
+        Some(Self {
+            id,
+            held: view.held(Target::Machine(id))?,
+            accounts: view.accounts(),
+            settings,
         })
     }
 
-    fn has_an_account(&self, provider: Provider) -> bool {
+    fn missing(&self, entry: &Wanted) -> Option<String> {
+        self.cannot_run(entry.provider)
+            .or_else(|| match &entry.account {
+                Some(identity) => self
+                    .named(entry.provider, identity)
+                    .is_none()
+                    .then(|| format!("{} is not signed in", self.called(identity))),
+                None => self.no_account(entry.provider),
+            })
+    }
+
+    fn never_pays(&self, entry: &Wanted) -> Option<String> {
+        let record = self.named(entry.provider, entry.account.as_ref()?)?;
+        (!account_choice::takes_factory_work(entry.provider, record)).then(|| {
+            format!(
+                "{} is a ChatGPT plan, and a Codex seat needs an OpenAI API key or an endpoint",
+                record.email
+            )
+        })
+    }
+
+    fn cannot_run(&self, provider: Provider) -> Option<String> {
+        let called = match provider {
+            Provider::Claude => {
+                return sandbox_reason(self.held).or_else(|| claude_code_reason(self.held));
+            }
+            Provider::Codex => ("Codex", "a Codex seat"),
+            Provider::Grok => ("Grok", "a Grok seat"),
+            Provider::Antigravity => ("Antigravity", "an Antigravity seat"),
+            Provider::Unknown => return Some("an agent this version does not know".to_owned()),
+        };
+        let can = |agent: &AgentHeld| AgentCan {
+            can: agent.seat.can || agent.seat.account_only,
+            ..agent.seat.clone()
+        };
+        let agent = (provider, called.0);
+        sandbox_reason(self.held)
+            .or_else(|| agent_reason(self.settings, self.id, self.held, agent, can, called.1))
+    }
+
+    fn no_account(&self, provider: Provider) -> Option<String> {
+        let candidate =
+            || account_choice::factory_candidate(self.accounts, self.settings, self.id, provider);
         match provider {
-            Provider::Antigravity => true,
-            Provider::Grok => self.usable(provider).next().is_some(),
-            Provider::Claude if self.has_a_gateway() => true,
-            _ => account_choice::factory_candidate(self.accounts, self.settings, self.id, provider)
-                .is_some_and(signed_in),
+            Provider::Antigravity | Provider::Unknown => None,
+            Provider::Grok => self
+                .usable(provider)
+                .next()
+                .is_none()
+                .then(|| "no Grok account is signed in".to_owned()),
+            Provider::Codex => no_factory_account(self.accounts, self.settings, self.id)
+                .filter(|_| !candidate().is_some_and(signed_in)),
+            Provider::Claude => (!self.has_a_gateway() && !candidate().is_some_and(signed_in))
+                .then(|| "no gateway and no Claude account signed in".to_owned()),
         }
+    }
+
+    fn at_limit(&self, entry: &Wanted) -> Option<String> {
+        let provider = entry.provider;
+        let account = match &entry.account {
+            Some(identity) => self.named(provider, identity)?,
+            None if provider == Provider::Antigravity => return None,
+            None if provider == Provider::Claude && self.has_a_gateway() => return None,
+            None if provider == Provider::Grok => self
+                .usable(provider)
+                .find(|record| record.status == AccountStatus::Ready)
+                .or_else(|| self.usable(provider).next())?,
+            None => {
+                account_choice::factory_candidate(self.accounts, self.settings, self.id, provider)?
+            }
+        };
+        (account.status == AccountStatus::AtLimit).then(|| format!("{} is At limit", account.email))
+    }
+
+    fn called<'i>(&'i self, identity: &'i IdentityKey) -> &'i str {
+        self.accounts
+            .iter()
+            .find(|record| record.identity == *identity)
+            .map_or(identity.email(), |record| &record.email)
+    }
+
+    fn named(&self, provider: Provider, identity: &IdentityKey) -> Option<&AccountRecord> {
+        self.usable(provider)
+            .find(|record| record.identity == *identity)
     }
 
     fn has_a_gateway(&self) -> bool {

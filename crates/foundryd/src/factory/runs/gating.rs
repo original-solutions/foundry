@@ -360,7 +360,7 @@ use super::{
     without_session, workspace_id,
 };
 use crate::factory::config;
-use crate::factory::council;
+use crate::factory::council::{self, ready};
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
@@ -2746,6 +2746,17 @@ impl Gate<'_, '_> {
         placing::Need::of_review(self.ctx.config.review)
     }
 
+    fn reviewer_not_ready(&self) -> Option<String> {
+        if self.session_need() != placing::Need::Council {
+            return None;
+        }
+        self.ctx
+            .seats_not_ready(self.shared, &self.ctx.council_seats(self.shared))
+            .map(|missing| {
+                format!("no machine can take the gate with the council's seats: {missing}")
+            })
+    }
+
     fn owes_settles(&self, k: u32) -> Result<bool, RunError> {
         Ok(self.ctx.settings.project.director.is_empty()
             && self.ctx.config.review_gate
@@ -2834,6 +2845,10 @@ impl Gate<'_, '_> {
             self.ctx.project.id,
         )
         .run_on(self.shared, self.provider);
+        if need == placing::Need::Council {
+            let seats = self.ctx.council_seats(self.shared);
+            who = who.ready_for(self.shared, ready::wanted(&seats));
+        }
         let reader = if self.owes_settles(k)? {
             placing::settles_reader(self.ctx.view, self.shared, who.clone(), need)
         } else {
@@ -3503,6 +3518,11 @@ impl Gate<'_, '_> {
             return Ok(Some(GateStep::Queued));
         }
         let k = log.max_k + 1;
+        if let Some(reason) = self.reviewer_not_ready() {
+            return self
+                .could_not_run_as(ReqKind::Review, log, attempt, k, &reason, None)
+                .map(Some);
+        }
         let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) if refused.waits() => {

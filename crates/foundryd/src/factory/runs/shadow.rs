@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, Provider, RunEvent, RunId};
+use foundry_proto::factory::{HostKind, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
@@ -15,7 +15,7 @@ use super::merging;
 use super::progress::{Seen, read_progress, run_of_build_name, step_text};
 use super::{RunContext, RunError};
 use crate::factory::config::Review;
-use crate::factory::council::{self, MergeFacts, SeatVerdict};
+use crate::factory::council::{self, MergeFacts, SeatVerdict, ready};
 use crate::factory::gate;
 use crate::factory::github::{CouncilPoster, PullRequest};
 use crate::factory::ledger::LedgerError;
@@ -554,6 +554,13 @@ impl Driver<'_, '_> {
         kept.created = true;
         kept.machine = shadow.machine.or(kept.machine);
         self.keep(&shadow.name, kept.clone());
+        if let Some(reason) = kept.machine.and_then(|machine| {
+            self.ctx
+                .seats_missing_on(self.shared, &kept.start.seats, machine)
+        }) {
+            let events = self.ctx.ledger.read(&shadow.run)?;
+            return self.incomplete(shadow, &read_progress(&events), &reason);
+        }
         let given = open_in(&kept.start);
         let last =
             put(&self.ctx.ledger.read(&shadow.run)?, shadow.k).filter(|put| put.given == given);
@@ -670,12 +677,15 @@ impl Driver<'_, '_> {
         let ctx = self.ctx;
         let poster = self.poster()?;
         let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
-        let mut wanted =
-            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id);
-        if let Some(seats) = &recorded {
-            let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
-            wanted = wanted.seats_on(self.shared, &providers);
+        let seats = recorded
+            .clone()
+            .unwrap_or_else(|| ctx.council_seats(self.shared));
+        if let Some(missing) = ctx.seats_not_ready(self.shared, &seats) {
+            let reason = format!("no machine can run the council's seats: {missing}");
+            return self.incomplete(shadow, seen, &reason);
         }
+        let wanted = placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id)
+            .ready_for(self.shared, ready::wanted(&seats));
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,

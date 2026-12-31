@@ -2373,6 +2373,11 @@ pub(crate) mod testing {
             logins: vec![LOGIN.into()],
             skill: true,
             sandbox: Some(true),
+            gateway: Some(foundry_proto::factory::GatewayKeys {
+                key: true,
+                management: false,
+                url: foundry_proto::factory::GatewayUrlSource::Stored,
+            }),
             agents: vec![AgentHeld {
                 provider: Provider::Codex,
                 version: Some("0.180.0".into()),

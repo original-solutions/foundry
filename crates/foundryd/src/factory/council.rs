@@ -9,7 +9,7 @@ use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState, CouncilSea
 
 mod comments;
 mod merge_rule;
-mod ready;
+pub(crate) mod ready;
 mod record;
 
 pub use comments::*;

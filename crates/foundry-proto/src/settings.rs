@@ -537,8 +537,9 @@ impl CouncilLens {
     }
 
     pub fn labels(lenses: &[CouncilLens]) -> Vec<String> {
-        let count =
-            |lens: CouncilLens, of: &[CouncilLens]| of.iter().filter(|l| **l == lens).count();
+        let count = |lens: CouncilLens, of: &[CouncilLens]| {
+            of.iter().filter(|l| l.as_str() == lens.as_str()).count()
+        };
         lenses
             .iter()
             .enumerate()
