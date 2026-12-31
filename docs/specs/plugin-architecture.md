@@ -2,7 +2,7 @@
 
 Product: Foundry. A person can add a script of their own that hears what the factory does, shows a result on a run and gives it a button. Director, Council, Council Review Gate, Vims and Roadmap become plugins in fact: each sits behind a boundary of its own, and the factory's core stops naming them.
 
-Status: draft 2026-12-31, version 3. Written from Tom's decisions in chat on 2026-12-31, against `main` at `8cb382a92`. Version 1 gave every plugin one shared API. Four of the council's five seats refused that, version 2 took their design, and all five then backed it. Version 3 answers what they found in it. In the third round all five (claude, gemini, grok, codex and glmu) said nothing blocks it. The clauses that round asked for are written in, and no seat has read them since. Awaiting Tom's approval. It replaces parts of [plugins.md](plugins.md), which is approved and being built: "What this replaces" names them. See [docs/specs/README.md](README.md) for build status.
+Status: draft 2026-12-31, version 4. Written from Tom's decisions in chat on 2026-12-31, against `main` at `8cb382a92`. Version 1 gave every plugin one shared API. Four of the council's five seats refused that, version 2 took their design, and all five then backed it. Version 3 answers what they found in it. In the third round all five (claude, gemini, grok, codex and glmu) said nothing blocks it. The clauses that round asked for are written in, and no seat has read them since. Version 4 adds "Settings pages", which Tom asked for on 2026-12-31 from the pages drawn in `~/Documents/foundry-board.pen`. The council has not read it. Awaiting Tom's approval. It replaces parts of [plugins.md](plugins.md), which is approved and being built: "What this replaces" names them. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -10,11 +10,11 @@ Status: draft 2026-12-31, version 3. Written from Tom's decisions in chat on 202
 - **Foundry's own features are to be plugins in fact.** Today the core names them. Outside the council's own modules, 25 files of `crates/foundryd/src/factory/` say `council`. For the Director it is 39, and for Vims 19.
 - **The trust question is settled.** Foundry runs on a person's own machine, a fleet is joined over Tailscale, and a person chooses each plugin. So a script is trusted as any program that person installs.
 
-These are two pieces of work. The first is for people who build plugins. The second is for Foundry's own code. They share the word, the page in Settings and nothing else, because they need different things: a script wants to put a badge on a card, and a reviewer has to supply the evidence that lets a pull request merge with no person.
+These are two pieces of work. The first is for people who build plugins. The second is for Foundry's own code. They share the word, their place in Settings and nothing else, because they need different things: a script wants to put a badge on a card, and a reviewer has to supply the evidence that lets a pull request merge with no person.
 
 ## Goal
 
-Scripts are done when a person who has not worked on Foundry has a script of their own showing a badge on a real run's card, from an empty folder, in 10 minutes, with one manifest and one script and no build step, and a script that hangs, crashes or is removed changes no step of any run.
+Scripts are done when a person who has not worked on Foundry has a script of their own showing a badge on a real run's card, from an empty folder, in 10 minutes, with one manifest and one script and no build step, its settings can be changed on a page of its own, and a script that hangs, crashes or is removed changes no step of any run.
 
 The five are done one at a time, each when it passes "What makes one a plugin".
 
@@ -22,13 +22,14 @@ The five are done one at a time, each when it passes "What makes one a plugin".
 
 In:
 
-- Scripts: the package, how one is run, what it shows, its actions, and the tools to build one.
+- Scripts: the package, how one is run, what it shows, its settings page, its actions, and the tools to build one.
+- A settings page and a menu entry for each plugin that has settings, from the first release.
 - What makes one of Foundry's five a plugin, and the order they move in.
 - Two optional fields in the tracker contract.
 
 Out, each until someone needs it:
 
-- **A page of a script's own inside Foundry.** "Later" keeps what was settled about it.
+- **A page of a script's own HTML inside Foundry.** Its settings page is drawn by Foundry and is in. "Later" keeps what was settled about it.
 - A program that stays running, and any way for a script to call Foundry. Two real scripts that need the same call would change this.
 - Installing from git, a registry, a marketplace, and any update a person did not ask for.
 - A script that changes a value on its way through the factory, blocks a run, or replaces one of Foundry's screens.
@@ -44,6 +45,7 @@ Out, each until someone needs it:
 | PA4 | One interface for all plugins | No. Scripts, checks and trackers have a contract each, and each of Foundry's five has a boundary made for its own job |
 | PA5 | Foundry's five | All five move behind their boundaries. They are Rust in Foundry's binary, follow its version, and cannot be added or removed |
 | PA6 | Checks | Stay as plugins.md has them, sandbox included. A check runs on code from a pull request, which nobody has trusted yet |
+| PA7 | Settings pages | Every plugin with settings has a page and an entry of its own in the Settings menu. Foundry's own bring their React page. A script lists its settings in its manifest and Foundry draws them |
 
 # Scripts
 
@@ -57,6 +59,7 @@ A folder with a `plugin.json` at its root:
   "contract": 1,
   "name": "preview-link",
   "version": "0.1.0",
+  "about": "Shows where a pull request can be tried.",
   "run": ["./main.py"],
   "minutes": 2,
   "events": ["build.pull_request"],
@@ -64,13 +67,20 @@ A folder with a `plugin.json` at its root:
     { "id": "rebuild", "label": "Rebuild preview", "confirm": "Build the preview again?" }
   ],
   "link": { "label": "Previews", "url": "https://…" },
+  "settings": [
+    { "id": "size", "label": "Preview size", "help": "How much of the app is built.",
+      "type": "choice", "options": ["Small", "Full"], "default": "Small", "per_project": true },
+    { "id": "days", "label": "Days to keep a preview", "type": "number",
+      "min": 1, "max": 30, "unit": "days", "default": 7 }
+  ],
   "secrets": ["PREVIEW_KEY"]
 }
 ```
 
 - `kind`, `contract`, `name`, `version` and `run` are required. A file with no `kind` is a check. The two contracts have their own version numbers.
 - `events` are from the twelve in plugins.md. `minutes` is 1 to 30, and 1 when it is missing. At most 5 actions.
-- `link` is an entry under **Plugins** in the menu. It opens in a new tab.
+- `about` is one line of at most 120 characters. `settings` is in "Settings pages".
+- `link` is an entry under **Plugins** in Jump to, and a button on its settings page. It opens in a new tab.
 - A script and a check cannot have the same name.
 
 ## A run of a script
@@ -80,7 +90,11 @@ The acting coordinator starts the command with an argument list, never through a
 On its standard input, for an event:
 
 ```json
-{ "contract": 1, "event": { "…": "the payload in plugins.md, Events, as it is" } }
+{
+  "contract": 1,
+  "event": { "…": "the payload in plugins.md, Events, as it is" },
+  "settings": { "size": "Full", "days": 7 }
+}
 ```
 
 For a press, the run as it is now. `pull_request` and `head` are `null` when there is none:
@@ -89,9 +103,12 @@ For a press, the run as it is now. `pull_request` and `head` are `null` when the
 {
   "contract": 1,
   "action": { "id": "rebuild", "press": "<uuid>" },
-  "run": { "id": "…", "project": "…", "repo": "…", "issue": "ISS-123", "pull_request": "<url>", "head": "<sha>", "link": "…" }
+  "run": { "id": "…", "project": "…", "repo": "…", "issue": "ISS-123", "pull_request": "<url>", "head": "<sha>", "link": "…" },
+  "settings": { "size": "Full", "days": 7 }
 }
 ```
+
+`settings` has every setting in the manifest, with its value for that project.
 
 On its standard output, and it exits 0:
 
@@ -152,15 +169,15 @@ Foundry reads these records over all machines. The last event settled is the hig
 |---|---|
 | A run's card | The badge of each script, with the script's name when pointed at. The first 2, then "+1" |
 | A run's peek, and Jump to | Its facts and its actions |
-| The menu, under **Plugins** | Its link |
-| Settings → Plugins → the script | Its switch, projects, digest, the machines that hold it, which secrets are missing where, and the last 20 starts on the machine that coordinates |
+| Its settings page, and Jump to | Its link |
+| Settings | Its page, its entry in the menu, and its row on the Plugins page ("Settings pages") |
 
-A merged run has no card on the board. What a script answers to `pull_request.merged` is seen in Settings.
+A merged run has no card on the board. What a script answers to `pull_request.merged` is seen on its settings page.
 
 ## Adding one
 
 1. `foundryd plugin add <folder>`, the command #2804 is building, shows the name, the version, the command and the secrets, and says: "This script runs as you, with no sandbox. It can read and change anything you can." After a yes it copies the folder to `$FOUNDRY_HOME/scripts/<name>/<digest>/`, read-only. Checks stay in `plugins/`. The digest and the rule about links are those of plugins.md, "The package".
-2. A person turns it on in Settings, for the projects they choose. The fleet's settings hold its name, its digest, its switch, and its projects, each with an id and a time that are new whenever the script starts to run there.
+2. A person turns it on, on its settings page, for the projects they choose. The fleet's settings hold its name, its digest, its switch, its settings' values, and its projects, each with an id and a time that are new whenever the script starts to run there.
 
 - **It starts from now.** Turning it on, adding a project and changing its version each give a new id and time. Events with an `at` before that time are not sent, and nothing from before is shown. So a new version starts with no badges, and never gets an event the old one failed. These two times, this one and the 24 hours, decide only what is still sent. They order nothing.
 - **Turned off,** it hides everything it shows and gets no events.
@@ -174,9 +191,65 @@ A merged run has no card on the board. What a script answers to `pull_request.me
 ## Building one
 
 - `foundryd plugin new <name>` writes a folder whose script sets a badge when a pull request opens. It is Python and needs nothing but `python3`.
-- `foundryd plugin try <folder> [--event <event>] [--action <id>]` runs it once on a sample event, prints what each place would show, its log, and any field that breaks a rule by name. It needs no install and no daemon, and Foundry touches no run. The environment is made by the code that makes the real one, with the machine's secrets for that script when they are set, and it names the ones that are not. The script itself runs as you, so what it does outside Foundry is real, and the command says so first.
+- `foundryd plugin try <folder> [--event <event>] [--action <id>] [--set <id>=<value>]` runs it once on a sample event with its settings' defaults, prints what each place would show, its settings page as a list, its log, and any field that breaks a rule by name. It needs no install and no daemon, and Foundry touches no run. The environment is made by the code that makes the real one, with the machine's secrets for that script when they are set, and it names the ones that are not. The script itself runs as you, so what it does outside Foundry is real, and the command says so first.
 - `docs/guide/contracts/` holds a JSON Schema for the manifest, the input and the answer, made from the Rust types. A test fails when one is stale.
 - The guide has three examples: a badge, a script that sends each event on to an HTTPS address with a signature, and one that waits for a preview.
+
+# Settings pages
+
+Drawn in `~/Documents/foundry-board.pen`, sections 03, 07, 08, 09 and 15. A plugin's page is reached in two ways: its own entry in the Settings menu, and its row on **Integrations → Plugins**.
+
+## The menu
+
+| Group | Plugins in it |
+|---|---|
+| Intelligence | Director, Council |
+| Review Gates | Council Review Gate |
+| Integrations | Vims, then each script that a machine holds or the fleet lists, by name |
+
+- An entry has the plugin's name and one line on its state. For a script that is "On · 2 projects", "Off", "Failing" or "Not on the machine that coordinates".
+- Roadmap has no page of its own. Its settings are where they are drawn: the Trackers table on the Plugins page, and **Issues** in a project's Workflow.
+- Review Gate is not a plugin, and keeps its page.
+
+## A page of Foundry's own
+
+Each of the five that has a page keeps the one drawn for it, as a React component: Director's responses and limits, Council's members, Council Review Gate's seats and lenses, Vims's pool and tokens. #2784, #2787, #2788 and #2800 build them, and this spec changes nothing they build.
+
+What changes is how Settings finds them. Each plugin registers its page in one table: its name, its group, its address, its line of state, what Jump to finds in it, and its component. The menu, the Plugins page, the dialog on the phone and Jump to are made from that table, and no other part of Settings names a plugin.
+
+## A script's page
+
+Foundry draws it from the manifest, with the parts those pages use. The script sends no HTML and writes no code for it. From the top:
+
+1. **The name,** `about`, and the switch.
+2. **Its state:** the version and digest, the machines that hold it, the last failure, and **Use this version** when a newer one was added.
+3. **Projects** it is on for.
+4. **Its settings,** in the order of the manifest, each with its label and `help`.
+5. **Secrets by machine,** when it names any: each machine that can coordinate, whether each secret is set there, and **Set** or **Manage**, as Vims has for its tokens. A value is never shown.
+6. **The last 20 starts** on the machine that coordinates, each with what started it, its message, and its log.
+
+A script with no `settings` has the same page without part 4.
+
+| `type` | Drawn as | Rules |
+|---|---|---|
+| `switch` | On and Off | `default` is `true` or `false` |
+| `choice` | Buttons side by side for up to 4 options, a menu for more | 2 to 20 `options`, each at most 40 characters |
+| `number` | A number with − and +, and its `unit` | Whole, from `min` to `max` |
+| `text` | One line | At most 500 characters |
+
+- A setting needs `id`, `label`, `type` and `default`, and the default has to pass its own rules. An `id` is letters, digits and `_`. At most 20 settings, a label of 40 characters and a `help` of 120.
+- `"section": "Limits"` puts a heading over a setting and those after it.
+- `"per_project": true` lets a project have its own value. The page then has **Project overrides**, as the Director's has: the projects on the left with their value, and **Use default** to take one away.
+- Values are saved through the review bar, as every setting is. They are in the fleet's settings, so they are the same whichever machine coordinates. The daemon checks each against the manifest and refuses one that breaks it, by name.
+- A saved value reaches the script at its next start. It starts nothing, and does not make the script start afresh.
+- A new version keeps each value whose `id` is still there and still passes. For any other the default is used, and the page says which.
+- **A secret is never a setting.** Settings sync and are shown. Secrets stay on their machine, under `secrets`.
+
+What this cannot draw is a table that grows, such as Council's members, or a diagram. A script that needs one waits for "Later".
+
+## On a phone
+
+The same parts in one column, as the `Mobile ·` frames have them, with no sideways scroll.
 
 # Foundry's five
 
@@ -227,7 +300,7 @@ Roadmap is the tracker contract's client, as plugins.md has it, so any tracker g
 
 | Call | Field | Shown |
 |---|---|---|
-| `GET /` | `home`: an `https` address | An entry under **Plugins** in the menu with the tracker's name. It opens in a new tab |
+| `GET /` | `home`: an `https` address | A link on the tracker's row on the Plugins page, and in Jump to, with the tracker's name. It opens in a new tab |
 | `GET /issues/{key}` | `facts`: as a script's, with the same limits | In the run's peek, under the tracker's name, beside the ticket's state, assignee and blockers |
 
 Facts from a tracker are not given to a session. Neither field changes what #2813 to #2820 build.
@@ -239,6 +312,8 @@ Facts from a tracker are not given to a session. Neither field changes what #281
 | PL2: only a check is a program Foundry runs | A script is one too |
 | PL15 and "Built-in plugins": nothing in their code changes, and there are three | "Foundry's five". That they share no interface stands |
 | Listeners (#2802, #2803) | Scripts. An example in the guide sends events on to an address. The two issues are held by #2843, and close when that example works |
+| Settings, "Integrations → Plugins": Director, Council and Vims sit under Plugins in the menu | "The menu". #2800 already builds it this way |
+| The Listeners section on the Plugins page | A Scripts section in its place: the name, version, projects and state, and a row opens the script's page |
 | A digest is changed for each project | Still so for a check. A script has one digest for the fleet |
 
 Everything else stands: PL1, PL3, the stages, the list of reviewers, the common result, the twelve events, checks, the build workflow and trackers. No issue being built changes. The draft in #2830 is dropped.
@@ -267,7 +342,7 @@ Everything else stands: PL1, PL3, the stages, the list of reviewers, the common 
 
 ## Later
 
-A page of a script's own waits until a script needs more than facts and a link. What was settled for it:
+A page of a script's own HTML waits until a script needs more than facts, a link and its settings page. What was settled for it:
 
 - It is HTML in a frame with `sandbox` and no `allow-same-origin`. Its files are served with `GET` only and a `Content-Security-Policy: sandbox` header, so opening the address by itself gives it no more than the frame does.
 - It talks to its own script through the page around it, and to nothing of Foundry's. No secret reaches it.
@@ -277,20 +352,22 @@ A page of a script's own waits until a script needs more than facts and a link. 
 
 | Issue | What | After |
 |---|---|---|
-| A | The package, `plugin add` for a script, `plugin new`, `plugin try`, the schemas | #2804 |
+| A | The package with its settings, `plugin add` for a script, `plugin new`, `plugin try`, the schemas | #2804 |
 | B | Running one: events, tries, records, safe mode, the attention item | A, #2801 |
-| C | The badge, the facts, the menu link and the script's page in Settings | B, #2800 |
-| D | The guide with its three examples, and the 10-minute test | C |
-| E | Actions | D |
-| F | `home` and `facts` from a tracker | C, #2819 |
-| G | The list of files that name the five, in `module_graph.rs` | #2806 |
-| H | Roadmap takes the test: a fake issue source in the tracker client's place, with the claim and Ready rules held | #2819, #2820 |
-| I | Council Review Gate's spec, then its move | G, #2788 |
-| J | Vims's spec, then its move | I |
-| K | Council's spec, then its move | J |
-| L | Director's spec, then its move | K |
+| C | The badge, the facts and the link | B |
+| D | A script's settings page, its entry in the menu, project overrides, secrets by machine, and the Scripts section of the Plugins page | B, #2800 |
+| E | The guide with its three examples, and the 10-minute test | C, D |
+| F | Actions | E |
+| G | `home` and `facts` from a tracker | C, #2819 |
+| H | The one table that the menu, the Plugins page and Jump to are made from, with the pages of Foundry's own in it | D, #2784, #2787, #2788 |
+| I | The list of files that name the five, in `module_graph.rs` | #2806 |
+| J | Roadmap takes the test: a fake issue source in the tracker client's place, with the claim and Ready rules held | #2819, #2820 |
+| K | Council Review Gate's spec, then its move | I, #2788 |
+| L | Vims's spec, then its move | K |
+| M | Council's spec, then its move | L |
+| N | Director's spec, then its move | M |
 
-A to E ship with none of F to L. C and E need drawn frames before they are filed.
+A to F and H are the first release, and ship with none of the others. C, D and F need drawn frames before they are filed. Foundry's own pages are drawn. A script's page, its **Project overrides**, and the Scripts section are not, in light, dark and on a phone.
 
 ## Testing
 
@@ -300,6 +377,8 @@ A to E ship with none of F to L. C and E need drawn frames before they are filed
 - An event that fails and is tried again never covers the answer to a later one, or to a press made while it waited. After a takeover, a later press covers an earlier one.
 - A machine that loses the lease stops its scripts, and a press it was running is not run again. When it dies in the middle of a press, the buttons come back and say what is not known.
 - The environment a script gets has only the names listed. Its secrets are in no log, record or answer.
+- A saved value that breaks the manifest is refused by the daemon, not only by the page. A new version that drops a setting or narrows it falls back to the default.
+- The values of a secret are in no page, setting or answer of the API.
 - No brief or Director question has a script's text in it.
 - For `plugin try`, Foundry itself opens no connection and reads only that script's secrets in `$FOUNDRY_HOME`.
 
@@ -316,8 +395,11 @@ A to E ship with none of F to L. C and E need drawn frames before they are filed
 9. A ticket's `facts` are in the peek, and a tracker with neither new field works as before.
 10. A project with no script behaves as before.
 11. A script that is turned off or removed shows nothing, and one that is turned on gets nothing from before.
-12. Each of the five passes "What makes one a plugin", Roadmap in H and the others in the change that moves them.
+12. Each of the five passes "What makes one a plugin", Roadmap in J and the others in the change that moves them.
+13. A script with a setting of each type has a page that shows and saves them, on a computer and a phone, and its next start gets the saved values. A project with its own value gets that one.
+14. A script's page and its menu entry are there as soon as it is added, with no change to Foundry and no restart.
+15. A plugin in the one table is in the menu, on the Plugins page and in Jump to, and a test fails when another file of Settings names one.
 
 ## Open questions
 
-None block A to H.
+None block A to J.
