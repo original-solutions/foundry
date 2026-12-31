@@ -7,6 +7,7 @@ pub mod messages;
 pub mod record;
 pub mod settings;
 pub mod state;
+pub mod tracker;
 pub mod units;
 #[cfg(test)]
 mod wire_ts;

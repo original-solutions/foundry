@@ -34,6 +34,7 @@ use events::{Cause, Event, Outcome, PrEnd, names};
 pub mod events;
 pub mod export;
 pub mod list;
+pub mod public;
 pub mod read;
 pub mod steps;
 
