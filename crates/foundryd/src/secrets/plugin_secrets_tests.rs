@@ -53,7 +53,7 @@ fn both_unknown_name_texts_name_it() {
         StoreError::UnknownName.to_string(),
     ] {
         assert!(
-            text.ends_with(", and plugin:<name>:<SECRET>, for a secret a check names"),
+            text.ends_with(", and plugin:<name>:<SECRET>, for a secret a check or a script names"),
             "{text}"
         );
     }
