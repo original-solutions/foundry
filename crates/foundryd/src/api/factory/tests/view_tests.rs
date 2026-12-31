@@ -2085,6 +2085,8 @@ mod the_council_gate;
 
 mod the_merge_queue_setting;
 
+mod the_tracker_setting;
+
 mod the_director_login;
 
 fn fleet_body(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
@@ -2872,6 +2874,7 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         skipped: Vec::new(),
                         unheard: Vec::new(),
                         cli_updates: Vec::new(),
+                        trackers: None,
                         notify_webhook: None,
                     }),
                 },

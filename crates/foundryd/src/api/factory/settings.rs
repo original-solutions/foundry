@@ -15,6 +15,7 @@ use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::{
     CouncilGate, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
 };
+use foundry_proto::tracker::{Tickets, TrackerConnection};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -270,6 +271,9 @@ pub(crate) struct ProjectEdit {
     follows: Option<FollowsEdit>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
+    tracker: Option<TrackerConnection>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     council_gate: Option<String>,
 }
 
@@ -414,6 +418,29 @@ async fn queue_cannot_run(
     })
 }
 
+fn whose_tickets_only(
+    held: Option<&TrackerConnection>,
+    sent: &TrackerConnection,
+) -> Result<(), ApiError> {
+    let refused = |why: &str| unprocessable_field(why.to_owned(), rules::field::TRACKER);
+    if sent.tickets == Tickets::Unknown {
+        return Err(refused(
+            "whose tickets a project takes is me, people or everyone",
+        ));
+    }
+    let same = held.is_some_and(|held| {
+        let sent = sent.clone().with_tickets(held.tickets.clone());
+        sent == *held
+    });
+    if same {
+        return Ok(());
+    }
+    Err(refused(
+        "a tracker cannot be connected yet: only whose tickets a connected project takes can be \
+         changed here",
+    ))
+}
+
 pub(super) async fn project_factory(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
@@ -424,7 +451,7 @@ pub(super) async fn project_factory(
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
     let follows = edit.follows();
-    let fields = edit.queue_fields();
+    let mut fields = edit.queue_fields();
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -472,6 +499,10 @@ pub(super) async fn project_factory(
     };
     let held = settings.project_factory.get(&project).cloned();
     let held = held.unwrap_or_default();
+    if let Some(sent) = &edit.tracker {
+        whose_tickets_only(held.tracker.as_ref(), sent)?;
+        fields.push(ProjectFactory::TRACKER_TICKETS.to_owned());
+    }
     if let Some(model) = edit.model.as_deref()
         && !model.is_empty()
         && one_word("model", model).is_err()
@@ -559,6 +590,7 @@ pub(super) async fn project_factory(
         model: edit.model.unwrap_or_default(),
         effort: edit.effort.unwrap_or_default(),
         follows,
+        tracker: edit.tracker,
         council_gate,
         ..ProjectFactory::default()
     };
@@ -582,6 +614,7 @@ pub(super) async fn project_factory(
     }
     let queue = held.queue_with(&factory, &fields);
     let mut factory = factory.with_queue(queue);
+    factory.tracker = held.tracker_with(&factory, &fields);
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
         if let Some(why) = entry::waits_for(&queue_waits_for(&view).await?) {
@@ -689,7 +722,9 @@ pub(super) async fn project_factory(
     } else if let Some(held) = view.held_after_save().await {
         fill_unnamed(&held, &project, &mut factory, &keeps);
         let ours = held.project_factory.get(&project).cloned();
-        let queue = ours.unwrap_or_default().queue_with(&factory, &fields);
+        let ours = ours.unwrap_or_default();
+        let queue = ours.queue_with(&factory, &fields);
+        factory.tracker = ours.tracker_with(&factory, &fields);
         factory = factory.with_queue(queue);
     }
     let default_login = default_login.filter(|login| secrets::is_login(login));

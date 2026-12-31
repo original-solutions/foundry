@@ -1,4 +1,4 @@
-# 192. The council's members, lenses and gate are stored before they work
+# 193. The council's members, lenses and gate are stored before they work
 
 Status: accepted, 2026-12-31
 

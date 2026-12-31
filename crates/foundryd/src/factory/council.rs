@@ -3,7 +3,7 @@ use std::path::Path;
 
 use foundry_proto::settings::CouncilLens;
 
-use crate::factory::ledger::steps::{CouncilSeatEnd, council_number};
+use crate::factory::ledger::steps::{CouncilEnd, CouncilSeatEnd, council_number};
 use crate::factory::text::data_block;
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState, CouncilSeatStart};
 
@@ -527,6 +527,17 @@ pub fn all_answered(started: Option<&[CouncilSeatStart]>, answered: &[CouncilSea
             lenses == CouncilLens::ALL
         }
     }
+}
+
+pub fn is_clean(
+    started: Option<&[CouncilSeatStart]>,
+    end: Option<&CouncilEnd>,
+    open: Option<&[String]>,
+) -> bool {
+    open.is_some_and(<[String]>::is_empty)
+        && end.is_some_and(|end| {
+            end.seats.iter().all(|seat| seat.ready) && all_answered(started, &end.seats)
+        })
 }
 
 pub fn turn_two(turn_one: &[Result<Verdict, NoVerdict>], started: usize) -> Next {

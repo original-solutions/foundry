@@ -12,6 +12,7 @@ use crate::director_thread::{
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
+use crate::tracker::TrackerConnection;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
 /// as `<owner>__<repo>__<issue>__<attempt>`, the runner's run id, which names its run file.
@@ -2417,6 +2418,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<CliUpdate>>"))]
     pub cli_updates: Vec<CliUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub trackers: Option<Vec<ProjectId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2750,6 +2754,7 @@ pub struct ProjectFactory {
     pub model: String,
     pub effort: String,
     pub follows: Follows,
+    pub tracker: Option<TrackerConnection>,
     pub council_gate: Option<CouncilGate>,
     pub legacy_login: bool,
 }
@@ -2775,6 +2780,7 @@ impl PartialEq for ProjectFactory {
             model,
             effort,
             follows,
+            tracker,
             council_gate,
             legacy_login: _,
         } = self;
@@ -2790,6 +2796,7 @@ impl PartialEq for ProjectFactory {
             && *model == other.model
             && *effort == other.effort
             && *follows == other.follows
+            && *tracker == other.tracker
             && *council_gate == other.council_gate
     }
 }
@@ -2797,6 +2804,8 @@ impl PartialEq for ProjectFactory {
 impl ProjectFactory {
     pub const MERGE_QUEUE: &'static str = "merge_queue";
     pub const RELEASE_MANAGER: &'static str = "release_manager";
+    pub const TRACKER: &'static str = "tracker";
+    pub const TRACKER_TICKETS: &'static str = "tracker_tickets";
 
     pub fn queue(&self) -> ProjectQueue {
         ProjectQueue {
@@ -2824,6 +2833,24 @@ impl ProjectFactory {
         ProjectQueue {
             merge_queue: from(Self::MERGE_QUEUE).merge_queue,
             release_manager: from(Self::RELEASE_MANAGER).release_manager,
+        }
+    }
+
+    pub fn tracker_with(
+        &self,
+        sent: &ProjectFactory,
+        fields: &[String],
+    ) -> Option<TrackerConnection> {
+        let named = |name: &str| fields.iter().any(|field| field == name);
+        if named(Self::TRACKER) {
+            return sent.tracker.clone();
+        }
+        let held = self.tracker.clone()?;
+        match &sent.tracker {
+            Some(sent) if named(Self::TRACKER_TICKETS) && sent.id == held.id => {
+                Some(held.with_tickets(sent.tickets.clone()))
+            }
+            _ => Some(held),
         }
     }
 
@@ -2875,6 +2902,7 @@ struct ProjectFactoryRead {
     model: String,
     effort: String,
     follows: Follows,
+    tracker: Option<TrackerConnection>,
     council_gate: Option<CouncilGate>,
 }
 
@@ -2918,6 +2946,9 @@ struct ProjectFactoryWrite<'a> {
     follows: Follows,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    tracker: Option<&'a TrackerConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     council_gate: Option<CouncilGate>,
 }
 
@@ -2945,6 +2976,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             model: read.model,
             effort: read.effort,
             follows: read.follows,
+            tracker: read.tracker,
             council_gate: read.council_gate,
             legacy_login: false,
         }
@@ -2982,6 +3014,7 @@ impl Serialize for ProjectFactory {
             model: &self.model,
             effort: &self.effort,
             follows: self.follows,
+            tracker: self.tracker.as_ref(),
             council_gate: self.council_gate,
         }
         .serialize(serializer)
