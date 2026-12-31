@@ -77,8 +77,8 @@ function vimsStanding(state: FleetState): Standing {
     return host !== undefined && overflowReads(host);
   });
   const { inUse, unsized, unreachable } = pooled(factory, hostWorkspaces, hostSessions);
-  const { unheard, unheld, unread } = uncounted(factory, settings);
-  const missing = unheard.length > 0 || unheld.length > 0 || unread.length > 0 || unsized.length > 0;
+  const { unheard, unheld, unlisted } = uncounted(factory, settings);
+  const missing = unheard.length > 0 || unheld.length > 0 || unlisted.length > 0 || unsized.length > 0;
   const doubt = missing ? ", some not counted" : unreachable ? ", may be out of date" : "";
   const used = `${inUse} of ${vimsSettings(settings.host).vcpu_limit} vCPU in use${doubt}`;
   const shown = usedBy || "No projects";

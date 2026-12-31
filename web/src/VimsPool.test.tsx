@@ -205,11 +205,11 @@ describe("VimsPool", () => {
     expect(meter().getAttribute("aria-valuenow")).toBe("4");
   });
 
-  it("says nothing of room while a project's config was not read, and names it", () => {
+  it("says nothing of room while no pass has listed a project's runs, and names it", () => {
     const both = vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } });
-    const unread = { ...factoryStatus("p2", {}).p2, config_unread: true };
+    const unread = { ...factoryStatus("p2", {}).p2, runs_unlisted: true };
     render(<VimsPool statuses={{ ...status("p1", [vimsRun("r1", [onHost("r1-build", "running")])]), p2: unread }} settings={both} now={NOW} />);
-    expect(within(pool()).getByText("Config not read for shop, so some of its workspaces may not be counted")).toBeDefined();
+    expect(within(pool()).getByText("Runs not listed yet for shop, so some of its workspaces may not be counted")).toBeDefined();
     expect(within(pool()).queryByText("Vims has room")).toBeNull();
     expect(meter().getAttribute("aria-valuenow")).toBe("4");
   });

@@ -3255,6 +3255,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
         app_to_install: None,
         council: None,
         config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }

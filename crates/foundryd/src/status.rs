@@ -780,6 +780,7 @@ mod tests {
             app_to_install: None,
             council: None,
             config_unread: false,
+            runs_unlisted: false,
             queue: None,
         });
         serde_json::json!({

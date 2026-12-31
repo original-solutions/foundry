@@ -263,6 +263,81 @@ mod the_council_a_project_uses {
         assert_eq!(status.idle, None);
         assert_eq!(status.council, Some(CouncilRole::Advises));
     }
+
+    #[test]
+    fn a_failed_pass_keeps_the_refusal_of_a_config_not_read_since() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}  review: council\n  autonomy: nonsense\n");
+        rig.pass();
+        let refusal = rig.status().idle;
+        assert!(refusal.is_some());
+        rig.hub.fail("git/ref/heads/main", 1);
+        assert!(rig.pass().failed.is_some());
+        let status = rig.status();
+        assert_eq!(status.idle, refusal);
+        assert!(status.config_unread);
+        assert_eq!(status.council, None);
+    }
+
+    #[test]
+    fn a_failed_pass_keeps_the_idle_reason_of_the_last_whole_pass() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.pass();
+        let idle = rig.status().idle;
+        assert!(idle.as_ref().unwrap().starts_with("only its vims switch"));
+        rig.clock.advance(SNAPSHOT_EVERY);
+        rig.hub.fail("factory:ready", 1);
+        assert!(rig.pass().failed.is_some());
+        assert_eq!(rig.status().idle, idle);
+    }
+}
+
+mod a_status_that_lists_no_runs_yet {
+    use super::*;
+
+    fn passes(rig: &mut Rig, failing: &str) -> FactoryStatus {
+        rig.clock.advance(SNAPSHOT_EVERY);
+        rig.hub.fail(failing, 1);
+        assert!(rig.pass().failed.is_some(), "{failing}");
+        rig.status()
+    }
+
+    #[test]
+    fn says_so_until_a_whole_pass_after_a_start() {
+        for failing in ["git/ref/heads/main", "factory:ready"] {
+            let mut rig = Rig::new();
+            assert!(passes(&mut rig, failing).runs_unlisted, "{failing}");
+            assert!(passes(&mut rig, failing).runs_unlisted, "{failing}");
+            rig.pass();
+            assert!(!rig.status().runs_unlisted, "{failing}");
+            assert!(!passes(&mut rig, failing).runs_unlisted, "{failing}");
+        }
+    }
+
+    #[test]
+    fn says_so_from_a_refused_config_until_a_whole_pass_after_it_is_corrected() {
+        let mut rig = Rig::new();
+        rig.pass();
+        {
+            let mut hub = rig.hub.lock();
+            hub.config = format!("{CONFIG}  autonomy: nonsense\n");
+            hub.head = "b".repeat(40);
+        }
+        rig.pass();
+        assert!(rig.status().config_unread);
+        assert!(rig.status().runs_unlisted);
+        {
+            let mut hub = rig.hub.lock();
+            hub.config = CONFIG.into();
+            hub.head = "c".repeat(40);
+        }
+        let failed = passes(&mut rig, "factory:ready");
+        assert!(!failed.config_unread);
+        assert!(failed.runs_unlisted);
+        rig.pass();
+        assert!(!rig.status().runs_unlisted);
+    }
 }
 
 #[test]

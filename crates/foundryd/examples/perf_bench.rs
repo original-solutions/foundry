@@ -220,6 +220,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         app_to_install: None,
         council: None,
         config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }

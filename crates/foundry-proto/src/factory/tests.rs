@@ -449,6 +449,7 @@ pub(crate) fn status() -> FactoryStatus {
         app_to_install: None,
         council: None,
         config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }
@@ -2063,6 +2064,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     app_to_install: None,
                     council: None,
                     config_unread: false,
+                    runs_unlisted: false,
                     queue: None,
                 }),
             },
@@ -4193,6 +4195,22 @@ mod council_role {
         assert_round_trip(&status);
         assert_eq!(
             serde_json::to_value(&status).unwrap()["config_unread"],
+            true
+        );
+    }
+
+    #[test]
+    fn unlisted_runs_round_trip_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().runs_unlisted);
+        let written = serde_json::to_value(before()).unwrap();
+        assert!(written.get("runs_unlisted").is_none());
+        let status = FactoryStatus {
+            runs_unlisted: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["runs_unlisted"],
             true
         );
     }

@@ -153,7 +153,7 @@ describe("SettingsPlugins", () => {
   it.each([
     ["no status", {}, "some not counted"],
     ["no lease holder", unheld("p1"), "some not counted"],
-    ["no config read", status("p1", { holds: true, config_unread: true }), "some not counted"],
+    ["no runs listed yet", status("p1", { holds: true, runs_unlisted: true }), "some not counted"],
     ["a workspace of no known size", status("p1", { runs: [onVims({ workspaces: [{ name: "fac-1", role: "build", power: "running", created: "2026-12-31T00:00:00Z" }] })] }), "some not counted"],
     ["Vims out of reach", status("p1", { runs: [onVims({ unreachable: true })] }), "may be out of date"],
   ])("warns that the vCPU count is not sure with %s", async (_, factory, says) => {

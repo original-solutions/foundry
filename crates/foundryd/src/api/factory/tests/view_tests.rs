@@ -448,6 +448,7 @@ fn holding(generation: u64, pass: u64) -> FactoryStatus {
         app_to_install: None,
         council: None,
         config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }
