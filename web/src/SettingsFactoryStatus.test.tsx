@@ -593,7 +593,7 @@ describe("what each problem asks of the reader", () => {
     const login = await card({ credential: { kind: "login", login: "bot" } });
     const command = within(login).getByText("foundryd secret set github-app:<owner>");
     expect(command.tagName).toBe("CODE");
-    expect(command.parentElement?.textContent).toBe("To act as a bot, not as bot, store the GitHub App of the repo's owner on the machine that coordinates with foundryd secret set github-app:<owner>.");
+    expect(command.parentElement?.textContent).toBe("To act as a bot, not as bot, store the GitHub App of the repo's owner on the machine that coordinates with foundryd secret set github-app:<owner>. If it is already stored, Foundry could not check it: see that GitHub answers and accepts its key.");
     expect(login.textContent).not.toContain("Install the GitHub App");
     expect(within(login).queryByRole("link")).toBeNull();
     const none = await card({ credential: null });
