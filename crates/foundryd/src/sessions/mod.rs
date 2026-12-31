@@ -2693,15 +2693,20 @@ impl Inner {
                 cut_off: body.cut_off || (next.is_ended() && live.cut_off.load(Ordering::SeqCst)),
                 ..body.clone()
             };
-            self.write(changed.clone()).await?;
             let moved = next != body.state;
-            let was = body.state;
-            *body = changed;
-            if moved && next == SessionState::WaitingForYou {
+            let asks = moved && next == SessionState::WaitingForYou;
+            if asks {
                 self.terminals.asking(body.terminal).await;
-            } else if moved && was == SessionState::WaitingForYou {
+            } else if moved && body.state == SessionState::WaitingForYou {
                 self.terminals.answered(body.terminal).await;
             }
+            if let Err(error) = self.write(changed.clone()).await {
+                if asks {
+                    self.terminals.answered(body.terminal).await;
+                }
+                return Err(error);
+            }
+            *body = changed;
             if moved && let Some(to) = trail_state(next) {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))

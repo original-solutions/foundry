@@ -1,5 +1,6 @@
 use super::director_thread::{council, gate, mark, started};
 use super::*;
+use crate::sessions::state::{Event, Hook};
 use crate::sessions::told::{Heard, Tell};
 use crate::terminals::Typed;
 
@@ -469,6 +470,24 @@ async fn a_key_typed_after_a_permission_prompt_closed_holds_back_a_message() {
 
     typed(&f, id, "a").await;
 
+    assert_eq!(
+        tell(&f, &ask(id)).await,
+        Heard::Waiting("A person has typed into the session and not sent it yet.".into())
+    );
+}
+
+#[tokio::test]
+async fn a_key_typed_after_a_permission_prompt_was_not_recorded_holds_back_a_message() {
+    let (f, id) = own(&answering(STARTED, "unasked")).await;
+    idle(&f, id).await;
+    let live = f.sessions.inner.live(id).unwrap();
+    f.store.lock().unwrap().fail(Op::Apply("session"), 1);
+
+    let asked = Event::Hook(Hook::CodexPermissionRequest);
+    f.sessions.inner.event(&live, asked).await.unwrap_err();
+    typed(&f, id, "a").await;
+
+    assert_eq!(f.state(id), Some(SessionState::Idle));
     assert_eq!(
         tell(&f, &ask(id)).await,
         Heard::Waiting("A person has typed into the session and not sent it yet.".into())
