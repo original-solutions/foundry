@@ -9,6 +9,7 @@ const PROJECT: &str = "shop";
 const REPO: &str = "acme/shop";
 const ISSUE: &str = "12";
 const RUN: &str = "acme__shop__12__1";
+const MACHINE: &str = "0b9f5c1e-7a52-4d0e-9d6b-1f3c2a4e5d60";
 const HEAD: &str = "3f786850e387550fdab836ed7e6dc881de23001b";
 const PULL_REQUEST: u64 = 57;
 const LINK: &str = "https://foundry.example/?card=acme__shop__12__1";
@@ -42,7 +43,7 @@ pub(crate) fn event(manifest: &ScriptManifest, event: PublicEvent, set: &Setting
         contract: SCRIPT_CONTRACT,
         event: Payload {
             contract: CONTRACT,
-            id: format!("{RUN}:{seq}"),
+            id: format!("{RUN}/{MACHINE}/{seq}"),
             event,
             seq,
             at: "2027-01-04T09:30:00Z".into(),

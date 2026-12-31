@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::Ledger;
 use super::events::{CAUSE_FIELDS, CHECK_FIELDS, RESUMED_FROM_FIELDS, fields as fields_of, names};
 use crate::lock::lock;
+use crate::store::factory::RunLine;
 use crate::store::{Store, StoreError};
 
 impl Ledger {
@@ -89,6 +90,16 @@ pub fn events(store: &Store, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         }
     }
     Ok(events)
+}
+
+pub fn lines(store: &Store, run: &RunId) -> Result<Vec<RunLine>, StoreError> {
+    let mut lines = store.run_lines(run)?;
+    for line in &mut lines {
+        if !is_cause(line.event.cause.as_ref()) {
+            line.event.cause = None;
+        }
+    }
+    Ok(lines)
 }
 
 /// Whether `cause` reads as a cause: an object with a text `step` and `reason`, an `actor`,

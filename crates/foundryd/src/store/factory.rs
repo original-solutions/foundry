@@ -27,6 +27,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
+use foundry_proto::script::ScriptPlace;
 use foundry_proto::settings::Stamp;
 use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
@@ -60,6 +61,28 @@ fn issue_key_range(repo: &str, issue: u64) -> Option<(String, String, String)> {
     let prefix = &prefix[..prefix.len() - "0".len()];
     let to = format!("{}`", &prefix[..prefix.len() - 1]);
     Some((probe.repo().to_owned(), prefix.to_owned(), to))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunLine {
+    pub owner: MachineId,
+    pub version: u64,
+    pub event: RunEvent,
+}
+
+impl RunLine {
+    pub fn place(&self) -> ScriptPlace {
+        ScriptPlace {
+            generation: self.event.generation,
+            version: self.version,
+            machine: self.owner,
+            press: 0,
+        }
+    }
+
+    pub fn id(&self) -> String {
+        format!("{}/{}/{}", self.event.run, self.owner, self.version)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,6 +453,10 @@ pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(
      CASE WHEN json_type(record, '$.body.ms') = 'integer' \
      AND json_extract(record, '$.body.ms') >= 0 \
      THEN json_extract(record, '$.body.ms') END END IS NULL";
+
+const LINES_OF_RUN: &str = "SELECT owner, version, record FROM factory_records \
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
+     ORDER BY json_extract(record, '$.body.generation'), version, owner";
 
 const PAGE_OF_SLOTS: &str = "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records \
      WHERE kind = 'schedule_event' AND id > ?1 ORDER BY id LIMIT ?2)";
@@ -1128,6 +1155,27 @@ impl Store {
             events.push(run_event(&json?)?);
         }
         Ok(events)
+    }
+
+    pub fn run_lines(&self, run: &RunId) -> Result<Vec<RunLine>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut query = self.db.read(LINES_OF_RUN)?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                parse_machine(0, &row.get::<_, String>(0)?)?,
+                from_sql(row.get::<_, i64>(1)?),
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (owner, version, json) = row?;
+            Ok(RunLine {
+                owner,
+                version,
+                event: run_event(&json)?,
+            })
+        })
+        .collect()
     }
 
     pub fn runs_changed(

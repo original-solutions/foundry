@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::factory::CheckSecret;
+use crate::ids::MachineId;
 
 pub const SCRIPT_KIND: &str = "script";
 pub const SCRIPT_CONTRACT: u32 = 1;
@@ -30,6 +31,19 @@ pub const WEB_ADDRESS: &str = r"^[Hh][Tt][Tt][Pp][Ss]?://([^\s/?#\u0000-\u001f\u
 
 const fn one_minute() -> u32 {
     1
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ScriptPlace {
+    pub generation: u64,
+    pub version: u64,
+    pub machine: MachineId,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub press: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

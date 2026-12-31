@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PrEnd, RunEvent, StuckCode};
+use foundry_proto::script::ScriptPlace;
 
 use super::events::{Event, Outcome, cause_reason, causes};
 use super::format_ts;
@@ -13,6 +14,7 @@ use crate::factory::runs::gating::failure::Kind;
 use crate::factory::text::is_commit_id;
 use crate::factory::worker::CouncilSeatStart;
 pub use crate::public_event::{CONTRACT, Payload, PublicEvent};
+use crate::store::factory::RunLine;
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
@@ -64,10 +66,18 @@ pub const TABLE: [(PublicEvent, Reads); 16] = [
     (PublicEvent::PullRequestMerged, merged),
 ];
 
-pub fn payloads(events: &[RunEvent], place: Place<'_>) -> Vec<Payload> {
+#[derive(Clone, Debug)]
+pub struct PublicLine {
+    pub place: ScriptPlace,
+    pub ms: u64,
+    pub payload: Payload,
+}
+
+pub fn payloads(lines: &[RunLine], place: Place<'_>) -> Vec<PublicLine> {
     let mut before = Before::default();
     let mut given = Vec::new();
-    for (seq, event) in (1..).zip(events) {
+    for (seq, line) in (1..).zip(lines) {
+        let event = &line.event;
         let moment = Moment {
             event,
             known: Event::from_parts(&event.event, &event.data),
@@ -80,24 +90,29 @@ pub fn payloads(events: &[RunEvent], place: Place<'_>) -> Vec<Payload> {
         let Moment { known, step, .. } = moment;
         before.take(known, step);
         if let Some((public, extra)) = public {
-            given.push(payload(event, seq, public, extra, before.pr, place));
+            given.push(PublicLine {
+                place: line.place(),
+                ms: event.ms,
+                payload: payload(line, seq, public, extra, before.pr, place),
+            });
         }
     }
     given
 }
 
 fn payload(
-    event: &RunEvent,
+    line: &RunLine,
     seq: u64,
     public: PublicEvent,
     given: Given,
     pr: Option<u64>,
     place: Place<'_>,
 ) -> Payload {
+    let event = &line.event;
     let run = &event.run;
     Payload {
         contract: CONTRACT,
-        id: format!("{run}:{seq}"),
+        id: line.id(),
         event: public,
         seq,
         at: format_ts(event.ms),
