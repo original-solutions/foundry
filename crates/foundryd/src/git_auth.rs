@@ -1160,6 +1160,26 @@ mod tests {
             );
             assert!(usable_token(&secrets, "octocat").unwrap().is_none());
         }
+
+        #[test]
+        fn the_first_login_listed_is_used_though_it_is_held_in_another_case() {
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let other = format!("{TOKEN}-of-octocat");
+            secrets.set("github:octocat", &other).unwrap();
+            let first = |logins: [&str; 2]| {
+                let login = first_login_with_token(&secrets, &logins.map(str::to_owned))
+                    .unwrap()
+                    .unwrap();
+                let token = usable_token(&secrets, &login).unwrap();
+                (login, token)
+            };
+            let (login, token) = first(["fm_bot", "octocat"]);
+            assert_eq!(login, "fm_bot");
+            assert!(token.as_deref() == Some(TOKEN), "another login's token");
+            let (login, token) = first(["octocat", "fm_bot"]);
+            assert_eq!(login, "octocat");
+            assert!(token.as_deref() == Some(&*other), "another login's token");
+        }
     }
 
     /// A store whose every read fails.
