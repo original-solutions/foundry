@@ -50,7 +50,7 @@ fn machine(id: MachineId, name: &str) -> Machine {
 }
 
 impl Serving {
-    async fn new(open: bool) -> Self {
+    async fn new() -> Self {
         let data = tempfile::tempdir().unwrap();
         let (me, peer) = (MachineId::random(), MachineId::random());
         let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -73,7 +73,7 @@ impl Serving {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            axum::serve(listener, key_bare(keys, open)).await.unwrap();
+            axum::serve(listener, key_bare(keys)).await.unwrap();
         });
         Self {
             _data: data,
@@ -162,7 +162,7 @@ fn without(mut body: Value, field: &str) -> Value {
 
 #[tokio::test]
 async fn a_claude_key_answers_its_record_and_is_kept_under_its_local_id() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let record = on.added(&claude()).await;
     assert_eq!(record.identity.as_str(), format!("key/{ID}"));
     assert_eq!(record.email, "Work key");
@@ -177,7 +177,7 @@ async fn a_claude_key_answers_its_record_and_is_kept_under_its_local_id() {
 
 #[tokio::test]
 async fn a_codex_key_is_a_ready_key_and_with_a_url_a_ready_endpoint() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let key = on.added(&codex()).await;
     assert_eq!(key.kind, AccountKind::ApiKey);
     assert_eq!(key.status, AccountStatus::Ready);
@@ -199,7 +199,7 @@ async fn a_codex_key_is_a_ready_key_and_with_a_url_a_ready_endpoint() {
 
 #[tokio::test]
 async fn an_identity_already_held_or_removed_is_refused_in_the_specs_words() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let record = on.added(&claude()).await;
     let again = with(claude(), "key", json!("sk-another-key"));
     assert_eq!(
@@ -238,7 +238,7 @@ async fn an_identity_already_held_or_removed_is_refused_in_the_specs_words() {
 
 #[tokio::test]
 async fn a_machine_below_the_protocol_refuses_the_add_and_nothing_is_kept() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     on.store
         .lock()
         .unwrap()
@@ -251,7 +251,7 @@ async fn a_machine_below_the_protocol_refuses_the_add_and_nothing_is_kept() {
 
 #[tokio::test]
 async fn a_url_with_claude_or_no_key_or_that_is_no_web_url_is_refused() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     assert_eq!(
         on.refuses(&with(claude(), "url", json!(PROXY))).await,
         CLAUDE_URL
@@ -279,7 +279,7 @@ async fn a_url_with_claude_or_no_key_or_that_is_no_web_url_is_refused() {
 
 #[tokio::test]
 async fn a_label_is_trimmed_and_holds_1_to_64_characters() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     for label in [String::new(), "  \t ".to_owned(), "é".repeat(65)] {
         assert_eq!(
             on.refuses(&with(claude(), "label", json!(label))).await,
@@ -294,7 +294,7 @@ async fn a_label_is_trimmed_and_holds_1_to_64_characters() {
 
 #[tokio::test]
 async fn a_body_of_another_shape_is_refused_in_one_text_that_quotes_none_of_it() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let mut said = Vec::new();
     for body in [
         String::new(),
@@ -321,7 +321,7 @@ async fn a_body_of_another_shape_is_refused_in_one_text_that_quotes_none_of_it()
 
 #[tokio::test]
 async fn an_add_naming_another_machine_is_421_and_keeps_nothing() {
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let (status, answer) = on.post(on.peer, &claude().to_string()).await;
     assert_eq!(status, 421, "{answer}");
     assert!(!answer.contains(MARKER), "{answer}");
@@ -329,17 +329,9 @@ async fn an_add_naming_another_machine_is_421_and_keeps_nothing() {
 }
 
 #[tokio::test]
-async fn the_route_is_not_there_while_codex_sessions_are_not_open() {
-    let on = Serving::new(false).await;
-    let (status, _) = on.add(&claude()).await;
-    assert_eq!(status, 404);
-    on.holds_nothing();
-}
-
-#[tokio::test]
 async fn an_added_key_and_its_url_are_in_no_log_line_record_or_answer() {
     let log = Logged::everywhere();
-    let on = Serving::new(true).await;
+    let on = Serving::new().await;
     let body = with(codex(), "url", json!(PROXY));
     let (status, answer) = on.add(&body).await;
     assert_eq!(status, 200);
@@ -357,7 +349,7 @@ mod grok {
 
     #[tokio::test]
     async fn a_key_for_grok_is_refused_as_a_plan_only_and_nothing_is_kept() {
-        let on = Serving::new(true).await;
+        let on = Serving::new().await;
         for body in [claude(), codex()] {
             let body = with(body, "provider", json!("grok"));
             let (status, answer) = on.add(&body).await;
@@ -376,7 +368,7 @@ mod antigravity {
 
     #[tokio::test]
     async fn a_key_for_antigravity_is_refused_in_its_own_sentence_and_nothing_is_kept() {
-        let on = Serving::new(true).await;
+        let on = Serving::new().await;
         for body in [claude(), codex()] {
             let body = with(body, "provider", json!("antigravity"));
             let (status, answer) = on.add(&body).await;

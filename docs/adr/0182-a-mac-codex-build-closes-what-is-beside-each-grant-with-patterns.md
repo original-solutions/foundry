@@ -1,6 +1,6 @@
 # 182. A Mac's Codex build closes what is beside each grant with patterns
 
-Status: accepted, 2026-12-30
+Status: accepted, 2026-12-30. Amended by [ADR 0189](0189-a-uuids-first-8-letters-are-spelled-out-in-a-macs-codex-profile.md): only the first 8 letters of a UUID are spelled out, and a start stops when a neighbour would be open.
 
 ## Context
 

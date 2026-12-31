@@ -140,8 +140,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    AgentModel, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind, HostOptions,
+    HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::factory::{Follows, GivenAnswer, ProjectDefaults, ResumeAsker};
@@ -246,7 +246,7 @@ async fn serve(State(api): State<Api>, uri: Uri, body: Bytes) -> Response {
 async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
     let answered = match worker {
         Worker::Create => create(api, &body).await,
-        Worker::Start(id) => start(api, id, &body, CODEX_OPEN.builds).await,
+        Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
         Worker::Review(id) => review(api, id, &body).await,
@@ -265,7 +265,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::CouncilStop(id) => council_stop(api, id).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
-        Worker::Resume(id) => resume(api, id, &body, CODEX_OPEN.builds).await,
+        Worker::Resume(id) => resume(api, id, &body).await,
         Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
         Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
@@ -621,21 +621,16 @@ impl Start {
     }
 }
 
-fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
+fn read_start(body: &Bytes) -> Result<Start, ApiError> {
     let start: Start = read(body)?;
-    can_run(start.provider, codex_open)?;
+    can_run(start.provider)?;
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
     Ok(start)
 }
 
-async fn resume(
-    api: &Api,
-    id: SessionId,
-    body: &Bytes,
-    codex_open: bool,
-) -> Result<Response, ApiError> {
-    let start = read_start(body, codex_open)?;
+async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
+    let start = read_start(body)?;
     let comment = start.comment;
     let (first, run, factory) = start.taken_up()?;
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
@@ -652,7 +647,7 @@ async fn resume(
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
-                            can_run(resume.provider, codex_open)?;
+                            can_run(resume.provider)?;
                             agent_ready(&starting, resume.provider).await?;
                             starting
                                 .start_factory_resumed(&worktree, &resume, factory, first, comment)
@@ -725,13 +720,8 @@ async fn agent_ready(
     sessions.codex_factory_ready().await.map_err(start_refused)
 }
 
-async fn start(
-    api: &Api,
-    id: WorkspaceId,
-    body: &Bytes,
-    codex_open: bool,
-) -> Result<Response, ApiError> {
-    let start = read_start(body, codex_open)?;
+async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let start = read_start(body)?;
     let project = start.project;
     let (first, factory) = start.begun()?;
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
@@ -821,9 +811,7 @@ pub(super) fn start_refused(e: SessionError) -> ApiError {
 
 async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     owned_here(api, id).await?;
-    api.rounds.stop(id);
-    api.arbiters.stop(id);
-    api.councils.stop(id);
+    api.stop_jobs(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -1152,7 +1140,7 @@ fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> 
     if let Some(why) = open.shut(seat.provider) {
         return Err(unprocessable(why.to_owned()));
     }
-    can_start(seat.provider, open.codex, open.antigravity, open.grok)?;
+    can_start(seat.provider)?;
     one_word("a model", &seat.model)?;
     if seat.provider == Provider::Antigravity && seat.effort.is_empty() {
         return Ok(());
@@ -3372,7 +3360,6 @@ pub(super) fn codex_sent(
     stored: Option<&AgentModel>,
     needs: &str,
     field: &str,
-    codex_open: bool,
 ) -> Result<Option<AgentModel>, ApiError> {
     let sent = match sent {
         None => return Ok(stored.cloned()),
@@ -3398,7 +3385,6 @@ pub(super) fn codex_sent(
     if !is_effort(&codex.effort) {
         return Err(unprocessable_field(known_efforts(), field));
     }
-    can_run(Provider::Codex, codex_open)?;
     Ok(Some(codex))
 }
 
@@ -3439,7 +3425,6 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
         held.codex.as_ref(),
         CODEX_FOR_BUILDS,
         "codex",
-        CODEX_OPEN.builds,
     )?;
     sent.insert("codex".to_owned(), to_json(&codex)?);
     fields.insert("project_defaults".to_owned(), Value::Null);
@@ -4366,7 +4351,7 @@ mod tests {
         async fn a_resume_naming_no_run_is_400() {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
-            let answer = resume(&api, SessionId::random(), &body(None), false).await;
+            let answer = resume(&api, SessionId::random(), &body(None)).await;
             assert_eq!(status(answer), StatusCode::BAD_REQUEST);
         }
 
@@ -4375,7 +4360,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
             let run = Some("acme__widgets__2056__2");
-            let answer = resume(&api, SessionId::random(), &body(run), false).await;
+            let answer = resume(&api, SessionId::random(), &body(run)).await;
             assert_eq!(status(answer), StatusCode::NOT_FOUND);
         }
     }
@@ -5364,6 +5349,17 @@ mod arbiter {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub(super) async fn archive(api: &Api, id: WorkspaceId, force: bool) -> StatusCode {
+        crate::api::actions::archive_workspace(
+            axum::extract::State(api.clone()),
+            axum::extract::Path(id.to_string()),
+            Bytes::from(serde_json::json!({ "force": force }).to_string()),
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+        .status()
+    }
+
     pub(super) fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args(args)
@@ -5586,6 +5582,18 @@ mod arbiter {
         let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_ruling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = held(dir.path());
+        answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+        assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
         assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
     }
 
@@ -5953,7 +5961,7 @@ mod arbiter {
         }
 
         #[tokio::test]
-        async fn a_factory_start_or_resume_on_codex_while_builds_are_shut_is_refused() {
+        async fn a_factory_start_or_resume_on_an_unknown_provider_is_refused() {
             let dir = tempfile::tempdir().unwrap();
             let (api, _held, id) = held(dir.path());
             let body = |provider: &str| {
@@ -5970,26 +5978,23 @@ mod arbiter {
                     .to_string(),
                 )
             };
-            let (codex, gemini) = (body("codex"), body("gemini"));
-            for (sent, open, sentence) in [
-                (&codex, false, "This build cannot run Codex yet."),
-                (&gemini, true, "no provider this build knows is named"),
+            let gemini = body("gemini");
+            for refused in [
+                super::super::start(&api, id, &gemini).await,
+                super::super::resume(&api, SessionId::random(), &gemini).await,
             ] {
-                for refused in [
-                    super::super::start(&api, id, sent, open).await,
-                    super::super::resume(&api, SessionId::random(), sent, open).await,
-                ] {
-                    let refused = refused.unwrap_or_else(IntoResponse::into_response);
-                    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-                    let said = axum::body::to_bytes(refused.into_body(), usize::MAX)
-                        .await
-                        .unwrap();
-                    let said = String::from_utf8_lossy(&said);
-                    assert!(said.contains(sentence), "{said}");
-                }
+                let refused = refused.unwrap_or_else(IntoResponse::into_response);
+                assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                let said = axum::body::to_bytes(refused.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let said = String::from_utf8_lossy(&said);
+                assert!(
+                    said.contains("no provider this build knows is named"),
+                    "{said}"
+                );
             }
-            assert!(read_start(&body("codex"), false).is_err());
-            assert!(read_start(&body("codex"), true).is_ok());
+            assert!(read_start(&body("codex")).is_ok());
         }
 
         #[tokio::test]
@@ -6022,7 +6027,7 @@ mod director {
 
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, held, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, git, held, owned};
     use super::*;
     use crate::api::director::{Director, Directors, Files};
     use crate::api::session_job::{SessionHost, Unprepared};
@@ -6176,6 +6181,92 @@ mod director {
 
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_director() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_factory_sessions_stops_the_director_before_it_ends_any_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        let sessions = api.sessions.clone();
+        let held = sessions.hold_factory_ends();
+        let end = tokio::spawn({
+            let api = api.clone();
+            async move { answer(&api, Worker::End(id), Bytes::new()).await }
+        });
+        for _ in 0..2000 {
+            if !api.directors.has(id, "9-1-d1", HEAD) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let at_work = api.directors.has(id, "9-1-d1", HEAD);
+        let ended = end.is_finished();
+        drop(held);
+        let (status, said) = end.await.unwrap();
+
+        assert!(!at_work, "the sessions were ended before the director");
+        assert!(!ended, "the end did not wait for the sessions");
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert_eq!(api.sessions.factory_ends(id), 1);
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_director() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_refused_archive_leaves_the_director_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        git(&source, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let clone = crate::workspaces::clone_path(dir.path(), ProjectId(uuid::Uuid::from_u128(5)));
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        git(
+            &source,
+            &["clone", "-q", "--bare", ".", clone.to_str().unwrap()],
+        );
+        git(
+            &clone,
+            &["worktree", "add", "-q", worktree.to_str().unwrap(), "main"],
+        );
+        std::fs::write(worktree.join("unsaved.rs"), "fn a() {}\n").unwrap();
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        assert_eq!(archive(&api, id, false).await, StatusCode::CONFLICT);
+
         assert!(api.directors.has(id, "9-1-d1", HEAD));
     }
 
@@ -9884,18 +9975,16 @@ mod view_tests {
     }
 
     #[test]
-    fn a_codex_choice_for_builds_needs_a_model_and_an_effort_and_is_taken_once_builds_are_open() {
+    fn a_codex_choice_for_builds_needs_a_model_and_an_effort() {
         use foundry_proto::factory::AgentModel;
-        let read = |sent: Value, open: bool| {
-            codex_sent(Some(&sent), None, CODEX_FOR_BUILDS, "codex", open)
-        };
+        let read = |sent: Value| codex_sent(Some(&sent), None, CODEX_FOR_BUILDS, "codex");
         for sent in [
             json!({}),
             json!({ "model": "gpt-5.5" }),
             json!({ "effort": "high" }),
             json!({ "model": "", "effort": "high" }),
         ] {
-            match read(sent.clone(), true) {
+            match read(sent.clone()) {
                 Err(ApiError::Refused { message, field, .. }) => {
                     assert_eq!(message, "Choose a Codex model and an effort for builds.");
                     assert_eq!(field.as_deref(), Some("codex"));
@@ -9904,9 +9993,8 @@ mod view_tests {
             }
         }
         let whole = json!({ "model": "gpt-5.5", "effort": "high" });
-        assert!(read(whole.clone(), false).is_err());
         assert_eq!(
-            read(whole, true).ok().unwrap(),
+            read(whole).ok().unwrap(),
             Some(AgentModel {
                 model: "gpt-5.5".into(),
                 effort: "high".into(),
@@ -9916,12 +10004,12 @@ mod view_tests {
             json!({ "model": "-m", "effort": "high" }),
             json!({ "model": "gpt-5.5", "effort": "ultra" }),
         ] {
-            assert!(read(sent.clone(), true).is_err(), "{sent}");
+            assert!(read(sent.clone()).is_err(), "{sent}");
         }
     }
 
     #[test]
-    fn a_save_that_sends_the_stored_codex_back_unchanged_is_taken_while_builds_are_closed() {
+    fn a_save_that_sends_the_stored_codex_back_unchanged_is_taken() {
         use foundry_proto::factory::AgentModel;
         let held = AgentModel {
             model: "gpt-5.5".into(),
@@ -9929,7 +10017,7 @@ mod view_tests {
         };
         let sent = serde_json::to_value(&held).unwrap();
         assert_eq!(
-            codex_sent(Some(&sent), Some(&held), CODEX_FOR_BUILDS, "codex", false)
+            codex_sent(Some(&sent), Some(&held), CODEX_FOR_BUILDS, "codex")
                 .ok()
                 .unwrap(),
             Some(held)
@@ -11312,24 +11400,15 @@ mod view_tests {
 
         fn a_session(since: Option<u64>, conversation: Option<&str>) -> Session {
             Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: session_id(),
                 workspace: workspace_id(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Idle,
-                name: None,
                 since,
-                folder: None,
                 conversation: conversation.map(str::to_owned),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(run_id()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             }
         }
 
@@ -11645,7 +11724,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => ALL except merged_hold);
 
                 fn merged_hold(
                     &self,
@@ -11705,7 +11784,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except issue_labels);
 
             fn issue_labels(
                 &self,
@@ -12481,7 +12560,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except merge_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -12979,7 +13058,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => ALL except default_branch, merge_pull_request);
 
                 fn retry_stuck(
                     &self,
@@ -15334,7 +15413,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except set_issue_label, create_label, merge_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -17394,21 +17473,9 @@ mod the_owner_of_a_deleted_session {
                 id,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
-                provider: foundry_proto::factory::Provider::Claude,
                 model: "opus".into(),
-                ran_model: None,
                 state: SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         api.store.lock().unwrap().apply(&deleted, owner).unwrap();
@@ -17555,24 +17622,12 @@ mod refusal_log {
             version,
             deleted: false,
             body: foundry_proto::record::Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: foundry_proto::state::SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..foundry_proto::record::Session::fixture()
             },
         });
         store.apply(&record, me).unwrap();
@@ -17636,7 +17691,7 @@ mod council_review_routes {
 
     use super::super::council_review::Councils;
     use super::super::council_review::test_hosts::{Parked, Unfound};
-    use super::arbiter::{HEAD, a_repo_in, answer, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, owned};
     use super::*;
 
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -17747,6 +17802,18 @@ mod council_review_routes {
     }
 
     #[tokio::test]
+    async fn archiving_a_workspace_stops_its_council_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = parked(dir.path());
+        answer(&api, Worker::Council(id), council(|_| {})).await;
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
     async fn a_workspace_this_machine_does_not_own_is_404_for_each_council_route() {
         let dir = tempfile::tempdir().unwrap();
         let (api, _) = owned(dir.path());
@@ -17773,7 +17840,7 @@ mod council_review_routes {
     }
 
     #[test]
-    fn a_seat_on_codex_is_taken_once_seats_are_open() {
+    fn a_seat_on_codex_is_taken() {
         let seat: crate::factory::worker::CouncilSeatStart =
             serde_json::from_value(serde_json::json!({
                 "lens": "intent",
@@ -17782,13 +17849,7 @@ mod council_review_routes {
                 "provider": "codex",
             }))
             .unwrap();
-        let seats = |codex| SeatsOpen {
-            codex,
-            grok: false,
-            antigravity: false,
-        };
-        assert!(check_seat(&seat, seats(false)).is_err());
-        assert!(check_seat(&seat, seats(true)).is_ok());
+        assert!(check_seat(&seat, SeatsOpen { antigravity: false }).is_ok());
     }
 
     mod council_seat_agents {
@@ -17797,16 +17858,8 @@ mod council_review_routes {
         use super::super::{ApiError, SeatsOpen, check_seat};
         use crate::factory::worker::CouncilSeatStart;
 
-        const SHUT: SeatsOpen = SeatsOpen {
-            codex: false,
-            grok: false,
-            antigravity: false,
-        };
-        const OPEN: SeatsOpen = SeatsOpen {
-            codex: true,
-            grok: true,
-            antigravity: true,
-        };
+        const SHUT: SeatsOpen = SeatsOpen { antigravity: false };
+        const OPEN: SeatsOpen = SeatsOpen { antigravity: true };
 
         fn refusal(provider: Provider, effort: &str, open: SeatsOpen) -> Option<String> {
             let seat = CouncilSeatStart {
@@ -17823,33 +17876,15 @@ mod council_review_routes {
         }
 
         #[test]
-        fn a_seat_starts_when_the_flag_its_setting_is_read_with_is_open() {
-            for (provider, only, why) in [
-                (
-                    Provider::Codex,
-                    SeatsOpen {
-                        codex: true,
-                        ..SHUT
-                    },
-                    "This build cannot run Codex yet.",
-                ),
-                (
-                    Provider::Grok,
-                    SeatsOpen { grok: true, ..SHUT },
-                    "This build cannot run Grok seats yet.",
-                ),
-                (
-                    Provider::Antigravity,
-                    SeatsOpen {
-                        antigravity: true,
-                        ..SHUT
-                    },
-                    "This build cannot run Antigravity seats yet.",
-                ),
-            ] {
-                assert_eq!(refusal(provider, "high", only), None, "{provider:?}");
-                assert_eq!(refusal(provider, "high", SHUT).as_deref(), Some(why));
+        fn only_an_antigravity_seat_waits_for_its_flag() {
+            for provider in [Provider::Codex, Provider::Grok] {
+                assert_eq!(refusal(provider, "high", SHUT), None, "{provider:?}");
             }
+            assert_eq!(refusal(Provider::Antigravity, "high", OPEN), None);
+            assert_eq!(
+                refusal(Provider::Antigravity, "high", SHUT).as_deref(),
+                Some("This build cannot run Antigravity seats yet.")
+            );
             assert_eq!(refusal(Provider::Claude, "high", SHUT), None);
             assert!(refusal(Provider::Unknown, "high", OPEN).is_some());
         }
@@ -17887,14 +17922,8 @@ mod council_review_routes {
     mod grok_seat {
         use super::*;
 
-        const OPEN: SeatsOpen = SeatsOpen {
-            codex: false,
-            grok: true,
-            antigravity: false,
-        };
-
         #[test]
-        fn an_open_grok_seat_still_needs_a_model_of_one_word() {
+        fn a_grok_seat_needs_a_model_of_one_word() {
             let seat = |model: &str| -> CouncilSeatStart {
                 serde_json::from_value(serde_json::json!({
                     "lens": "intent",
@@ -17904,8 +17933,8 @@ mod council_review_routes {
                 }))
                 .unwrap()
             };
-            assert!(check_seat(&seat("grok-build"), OPEN).is_ok());
-            assert!(check_seat(&seat("two words"), OPEN).is_err());
+            assert!(check_seat(&seat("grok-build"), SeatsOpen::BUILT).is_ok());
+            assert!(check_seat(&seat("two words"), SeatsOpen::BUILT).is_err());
         }
 
         #[tokio::test]
@@ -17938,11 +17967,7 @@ mod council_review_routes {
         }
 
         fn refusal(seat: &CouncilSeatStart, open: bool) -> Option<String> {
-            let open = SeatsOpen {
-                codex: true,
-                grok: false,
-                antigravity: open,
-            };
+            let open = SeatsOpen { antigravity: open };
             match check_seat(seat, open) {
                 Ok(()) => None,
                 Err(ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, said)) => Some(said),
@@ -18348,7 +18373,7 @@ mod release_manager {
 
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, owned};
     use super::*;
     use crate::api::release_manager::{Files, ReleaseManager, ReleaseManagers};
     use crate::api::session_job::{SessionHost, Unprepared};
@@ -18444,6 +18469,33 @@ mod release_manager {
         }
         assert!(api.release_managers.has(id, HEAD));
         assert_eq!(waits.prepared.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_release_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+        assert!(api.release_managers.has(id, HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.release_managers.has(id, HEAD));
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_release_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+        assert!(api.release_managers.has(id, HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.release_managers.has(id, HEAD));
     }
 
     #[tokio::test]

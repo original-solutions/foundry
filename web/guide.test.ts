@@ -142,6 +142,23 @@ describe("the onboarding runbooks", () => {
   });
 });
 
+describe("the credential rotation runbook", () => {
+  const RUNBOOK = "docs/runbooks/credential-rotation.md";
+  const providerNames = /const providerNames\b[^=]*=\s*\{([^}]*)\}/.exec(read("web/src/accounts.ts"))?.[1] ?? "";
+  const names = [...providerNames.matchAll(/:\s*"([^"]+)"/g)].map((m) => m[1]);
+  const headings = (pages[RUNBOOK] ?? "").split("\n").filter((line) => line.startsWith("## "));
+
+  it("every link to a page or heading resolves", () => expectLinksResolve(RUNBOOK));
+
+  it("finds the provider names in accounts.ts", () => {
+    expect(names.length).toBeGreaterThan(0);
+  });
+
+  it.each(names)("has a section for a %s sign-in", (name) => {
+    expect(headings.filter((h) => h.includes(name) && h.includes("sign-in")), headings.join("\n")).not.toEqual([]);
+  });
+});
+
 describe("build status", () => {
   const STATUS = "docs/specs/README.md";
   const indexes = ["README.md", STATUS];
@@ -211,5 +228,57 @@ describe("build status", () => {
       .find((line) => line.startsWith("Status:"));
     expect(status, spec).toContain("See [docs/specs/README.md](README.md) for build status.");
     expect(status, spec).not.toMatch(/Nothing.*is built/);
+  });
+});
+
+describe("the feature map", () => {
+  const MAP = "docs/feature-map/";
+  const INDEX = `${MAP}README.md`;
+  const WAYS = "## How to get to it (user POV)";
+  const areas = Object.keys(pages).filter((p) => p.startsWith(MAP) && p !== INDEX);
+  const quoted = (text: string) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const routes = quoted(/export const paths = \[([^\]]*)\]/.exec(read("web/src/routing.ts"))?.[1] ?? "");
+  const categories = quoted(/export type Category =([^;]*);/.exec(read("web/src/settingsNav.ts"))?.[1] ?? "");
+  const CATEGORY = "/settings/$category";
+  const addresses = routes.flatMap((route) => (route === CATEGORY ? categories.map((category) => `/settings/${category}`) : [route]));
+
+  const waysTo = (area: string) => {
+    const lines = pages[area].split("\n");
+    const start = lines.indexOf(WAYS);
+    if (start < 0) return [];
+    const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+    const section = lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
+    return [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]);
+  };
+  const named = areas.flatMap(waysTo);
+
+  const reaches = (address: string, way: string) => {
+    const wanted = address.split("/");
+    const parts = way.split("/");
+    return parts.length === wanted.length && wanted.every((part, i) => (part.startsWith("$") ? parts[i] !== "" : part === parts[i]));
+  };
+
+  it("finds the routes, the categories and the area files", () => {
+    expect(routes).toContain(CATEGORY);
+    expect(categories.length).toBeGreaterThan(0);
+    expect(areas.length).toBeGreaterThan(0);
+  });
+
+  it.each(addresses)("an area file says how to get to %s", (address) => {
+    expect(named.filter((way) => reaches(address, way)), `no "${WAYS}" section in ${MAP} names ${address}`).not.toEqual([]);
+  });
+
+  it.each(areas)("%s: has one Source line, and each path on it exists", (area) => {
+    const sources = pages[area].split("\n").filter((line) => line.startsWith("Source: "));
+    expect(sources.length, `${area} has one Source line`).toBe(1);
+    for (const path of sources[0].slice("Source: ".length).split(",").map((p) => p.trim())) {
+      expect(path, `${area} names a path`).not.toBe("");
+      expect(existsSync(join(root, path)), `${area} names ${path}`).toBe(true);
+    }
+  });
+
+  it("README links every area file", () => {
+    const linked = links(pages[INDEX] ?? "").map((l) => resolve(INDEX, l.target.split("#")[0]));
+    expect(areas.filter((area) => !linked.includes(area))).toEqual([]);
   });
 });

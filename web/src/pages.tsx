@@ -1,14 +1,20 @@
 import { useParams } from "@tanstack/react-router";
 import { createContext, useContext, useMemo } from "react";
 import type { When } from "./api";
-import { DirectorPage } from "./DirectorPage";
 import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
-import { MachinesPage } from "./Machines";
-import { MachineStoragePage } from "./MachineStorage";
-import { SettingsPage } from "./SettingsPage";
+import { lazyPart } from "./lazyPart";
 import type { PageProps } from "./SettingsRow";
 import type { History } from "./samples";
+
+const DirectorPage = lazyPart(() => import("./DirectorPage").then((module) => module.DirectorPage));
+const MachinesPage = lazyPart(() => import("./Machines").then((module) => module.MachinesPage));
+const MachineStoragePage = lazyPart(() => import("./MachineStorage").then((module) => module.MachineStoragePage));
+const SettingsPage = lazyPart(() => import("./SettingsPage").then((module) => module.SettingsPage));
+
+export async function preloadPages(): Promise<void> {
+  await Promise.allSettled([DirectorPage, MachinesPage, MachineStoragePage, SettingsPage].map((page) => page.preload()));
+}
 
 export interface ShellValue {
   openJump: () => void;

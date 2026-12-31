@@ -9,7 +9,6 @@ use foundry_proto::factory::{
     HeldLearning, HeldRetry, HostKind, RunEvent, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
 
 use super::gating::UNSEEN_PASSES;
@@ -30,7 +29,7 @@ use crate::factory::github::{
 };
 use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::events::{Event, causes, names};
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -39,16 +38,14 @@ use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::text::sha256;
 use crate::factory::worker::{
-    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest,
-    DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
-    LeaseLost, Target, Worker, WorkerError,
+    DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRequest,
+    DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard, LeaseLost, Target,
+    Worker, WorkerError,
 };
 use crate::lock::lock;
 use crate::store::factory::StoredDirector;
 use crate::store::{Store, StoreError};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
 pub const REVIEW_KIND: &str = "review";
 
 pub const UNAPPROVED: &str = "This run has no recorded approval.";
@@ -246,7 +243,7 @@ pub fn left_for_person(stopped: &Stopped<'_>) -> Option<String> {
     if seen.approved_at.is_none() {
         return Some(UNAPPROVED.into());
     }
-    if seen.questions_cause.as_deref() == Some(NO_CRITERIA_CAUSE) {
+    if seen.questions_cause.as_deref() == Some(causes::NO_ACCEPTANCE_CRITERIA) {
         return Some(NO_CRITERIA.into());
     }
     if seen.sent_back_kind.as_deref() == Some(REVIEW_KIND) {
@@ -1186,24 +1183,13 @@ impl Drafter<'_> {
         self.guard.check()?;
         let created = self.worker.create(
             target,
-            CreateWorkspace {
-                project: self.project.id,
-                name: name.to_owned(),
-                checkout: Checkout::Commit {
-                    sha: commit.clone(),
-                },
-                setup: Setup::None,
-                tag: FactoryTag {
-                    project: self.project.id,
-                    run: run.to_string(),
-                },
-                turn_mode: Default::default(),
-                login: self
-                    .view
-                    .protocol(target)
-                    .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                    .then(|| self.project.fleet_login.clone()),
-            },
+            self.project.read_only_workspace(
+                self.view,
+                target,
+                name.to_owned(),
+                &commit,
+                run.to_string(),
+            ),
         );
         let workspace = match created {
             Ok(workspace) => workspace,

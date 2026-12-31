@@ -1,0 +1,232 @@
+use super::*;
+
+#[test]
+fn a_project_with_no_token_writes_no_token_and_touches_nothing_on_github() {
+    let mut rig = Rig::new();
+    rig.hub.ready(5);
+    rig.lease = LeaseState::NoToken;
+    rig.guard = Box::new(Lost);
+    let report = rig.pass();
+    assert!(rig.hub.calls().is_empty(), "{:?}", rig.hub.calls());
+    assert!(rig.worker.inner.calls().is_empty());
+    let status = rig.status();
+    assert!(!status.holds);
+    assert_eq!(
+        status.not_holding,
+        Some(NotHolding::NoToken {
+            login: LOGIN.into()
+        })
+    );
+    assert_eq!(report.generation, None);
+}
+
+#[test]
+fn a_project_whose_lease_another_machine_holds_writes_who_holds_it_and_claims_nothing() {
+    let mut rig = Rig::new();
+    rig.hub.ready(5);
+    rig.lease = LeaseState::HeldBy {
+        machine: builder_machine(),
+        generation: 4,
+    };
+    rig.guard = Box::new(Lost);
+    rig.pass();
+    assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+    let status = rig.status();
+    assert!(!status.holds);
+    assert_eq!(
+        status.not_holding,
+        Some(NotHolding::HeldBy {
+            machine: builder_machine(),
+            generation: 4
+        })
+    );
+}
+
+#[test]
+fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_does_not_never() {
+    let tidies = |rig: &Rig| {
+        rig.worker
+            .inner
+            .host_calls()
+            .iter()
+            .filter(|(_, call)| *call == HostCall::Tidy)
+            .count()
+    };
+    let mut rig = Rig::new();
+    rig.pass();
+    assert_eq!(tidies(&rig), 1);
+    rig.pass();
+    assert_eq!(tidies(&rig), 2);
+    rig.hub.fail("git/ref/heads/main", 1);
+    rig.pass();
+    assert_eq!(tidies(&rig), 3);
+    rig.lease = LeaseState::Unknown { reason: "x" };
+    rig.guard = Box::new(Lost);
+    rig.pass();
+    assert_eq!(tidies(&rig), 3);
+    let mut rig = Rig::new();
+    rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+    rig.pass();
+    assert!(rig.status().idle.is_some());
+    assert_eq!(tidies(&rig), 1);
+}
+
+#[test]
+fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
+    let mut rig = Rig::new();
+    rig.pass();
+    assert!(rig.status().to_remove.is_empty());
+    let left = HostWorkspace {
+        kind: HostKind::Vims,
+        run: RunId::new(REPO, 4, 1).unwrap(),
+        name: "fac/4-1".into(),
+        waits_on: Some("Vims cannot be reached, so the workspace may still be running".into()),
+        on_host: None,
+    };
+    rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+    rig.pass();
+    assert_eq!(rig.status().to_remove, vec![left.clone()]);
+    rig.worker.inner.on_to_remove(Some(Vec::new()));
+    rig.hub.fail("git/ref/heads/main", 1);
+    rig.pass();
+    assert!(rig.status().holds);
+    assert!(rig.status().to_remove.is_empty());
+    rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+    rig.pass();
+    rig.worker.inner.on_to_remove(None);
+    rig.hub.fail("git/ref/heads/main", 1);
+    rig.pass();
+    assert_eq!(rig.status().to_remove, vec![left.clone()]);
+    let mut rig = Rig::new();
+    rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+    rig.hub.fail("git/ref/heads/main", 1);
+    rig.pass();
+    assert!(rig.status().holds);
+    assert_eq!(rig.status().to_remove, vec![left.clone()]);
+    let mut rig = Rig::new();
+    rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+    rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+    rig.pass();
+    assert!(rig.status().idle.is_some());
+    assert_eq!(rig.status().to_remove, vec![left]);
+    rig.lease = LeaseState::Unknown { reason: "x" };
+    rig.guard = Box::new(Lost);
+    rig.pass();
+    assert!(rig.status().to_remove.is_empty());
+}
+
+#[test]
+fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
+    let app = ActingAs::App {
+        slug: "original-solutions-foundry".into(),
+    };
+    let login = ActingAs::Login {
+        login: LOGIN.into(),
+    };
+    let mut rig = Rig::new();
+    rig.pass();
+    assert_eq!(rig.status().credential, None);
+    for credential in [app, login] {
+        rig.credential = Some(credential.clone());
+        rig.pass();
+        assert_eq!(rig.status().credential, Some(credential.clone()));
+        rig.lease = LeaseState::Unknown { reason: "x" };
+        rig.guard = Box::new(Lost);
+        rig.pass();
+        assert_eq!(rig.status().credential, Some(credential));
+        rig.lease = LeaseState::Held { generation: 1 };
+        rig.guard = Box::new(AlwaysHeld(1));
+    }
+}
+
+#[test]
+fn a_lease_with_no_known_holder_is_not_holding_with_the_reason_as_idle() {
+    let mut rig = Rig::new();
+    rig.lease = LeaseState::Unknown {
+        reason: "the lease ref could not be read",
+    };
+    rig.guard = Box::new(Lost);
+    rig.pass();
+    let status = rig.status();
+    assert!(!status.holds);
+    assert_eq!(status.not_holding, None);
+    assert_eq!(
+        status.idle.as_deref(),
+        Some("the lease ref could not be read")
+    );
+}
+
+#[test]
+fn a_guard_that_fails_in_the_middle_of_a_pass_stops_every_further_change() {
+    let orphaned = |rig: &mut Rig| {
+        let run = rig.run_in(4, 1, State::Building);
+        rig.ledger
+            .write(
+                &run,
+                &Event::Finished {
+                    outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(builder_machine(), builder_held())
+            .workspace(workspace_record(
+                builder_machine(),
+                WorkspaceId(uuid::Uuid::from_u128(0x44)),
+                "fac/4-1",
+            ))
+            .build();
+    };
+    let mut whole = Rig::new();
+    for n in [5, 6, 7] {
+        whole.hub.ready(n);
+    }
+    orphaned(&mut whole);
+    whole.pass();
+    assert!(
+        whole
+            .worker
+            .inner
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Archive { .. })),
+        "the whole pass archives the orphan"
+    );
+    let writes = whole.hub.writes().len();
+    assert!(writes > 0);
+    for checks in 0..=writes + 20 {
+        let mut rig = Rig::new();
+        for n in [5, 6, 7] {
+            rig.hub.ready(n);
+        }
+        orphaned(&mut rig);
+        rig.guard_for(checks);
+        let report = rig.pass();
+        assert!(
+            rig.hub.late_writes().is_empty(),
+            "after {checks} checks: {:?}",
+            rig.hub.late_writes()
+        );
+        assert!(
+            rig.worker.late.lock().unwrap().is_empty(),
+            "after {checks} checks: {:?}",
+            rig.worker.late.lock().unwrap()
+        );
+        if rig.hub.lost.load(Ordering::SeqCst) {
+            assert!(
+                report.lease_lost || report.generation.is_none(),
+                "after {checks} checks"
+            );
+            assert!(!rig.status().holds, "after {checks} checks");
+        }
+    }
+}

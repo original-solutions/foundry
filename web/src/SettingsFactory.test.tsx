@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { factoryKey } from "./factory";
 import { ClaimBanner } from "./FactoryDial";
@@ -13,13 +13,8 @@ import { pickSetting } from "./settingSpots";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
 
-const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
-
-vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
-
 afterEach(() => {
   vi.unstubAllGlobals();
-  Object.assign(open, { builds: false, seats: false, sessions: false });
 });
 
 const saved: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
@@ -202,7 +197,7 @@ describe("SettingsFactory", () => {
     expect(screen.getByText("How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.")).toBeDefined();
     const group = (name: string) => screen.getByRole("region", { name });
     const labels = (name: string) => within(group(name)).getAllByText((_, el) => el?.matches("[data-row] > div:first-child > :first-child") ?? false).map((el) => el.textContent);
-    expect(labels("Runs")).toEqual(["Model", "Effort", "Runs at once", "Gates at once"]);
+    expect(labels("Runs")).toEqual(["Model", "Effort", "Build agent", "Runs at once", "Gates at once"]);
     expect(within(group("Runs")).getByText("What each run starts with, and how many run at once")).toBeDefined();
     expect(labels("When the model pool is spent")).toEqual(["Hold back"]);
     expect(labels("Timing")).toEqual(["Look for issues every", "Check PRs for feedback every"]);
@@ -1007,7 +1002,6 @@ describe("SettingsFactory setting access", () => {
   });
 
   it("disables every other control too, and a change to one keeps no draft", async () => {
-    open.builds = true;
     const calls = await behind(MIN_PROTOCOL - 1, { codex: { model: "gpt-5.6-sol", effort: "medium" } });
     for (const name of ["Lower Runs at once", "Raise Max gates", "Raise Poll seconds", "Lower Feedback minutes"]) expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
     expect(segments("Effort").every((r) => r.matches(":disabled"))).toBe(true);
@@ -1047,50 +1041,19 @@ describe("builds on Codex", () => {
     return calls;
   }
 
-  it("offers nothing and sends no codex while builds are shut, whether or not seats are open", async () => {
-    open.seats = true;
-    const calls = await showBuilds({ codex }, [json(200, { settings: { ...saved, max_runs: 4, codex } })], held);
-    expect(maybe("Build agent")).toBeNull();
-    expect(maybe("Codex model")).toBeNull();
-    expect(maybe("Codex effort")).toBeNull();
-    type("Runs at once", "4");
-    await save();
-    expect("codex" in (posts(calls)[0]!.body as object)).toBe(false);
-  });
-
-  it("keeps the Codex choice it read when a save with builds shut answers with it hidden", async () => {
-    const calls = await showBuilds({ codex }, [
-      json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4, codex: { model: "•••", effort: "•••" } } }),
-      json(503, { error: "the secret store could not be read" }),
-    ]);
-    type("Runs at once", "4");
-    await save();
-    await waitFor(() => expect(bar()).toBeNull());
-    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
-    expect("codex" in (posts(calls)[0]!.body as object)).toBe(false);
-    expect((client.getQueryData(factoryKey) as FactoryOverview).settings).toMatchObject({ max_runs: 4, codex });
-    expect(document.body.textContent).not.toContain("•••");
-  });
-
-  it.each([false, true])("says under Model and Effort what a build starts with, with the switch open: %s", async (builds) => {
-    open.builds = builds;
+  it("says under Model and Effort what a build starts with", async () => {
     await showBuilds({ codex });
     expect(row("Model").textContent).toContain(codexModelHelp);
     expect(row("Effort").textContent).toContain(codexEffortHelp);
   });
 
-  it.each([false, true])("reads as today under Model and Effort with no codex, with the switch open: %s", async (builds) => {
-    open.builds = builds;
+  it("reads as today under Model and Effort with no codex", async () => {
     await showBuilds({});
     expect(row("Model").textContent).toContain(claudeModelHelp);
     expect(row("Effort").textContent).toContain("The effort a run's session starts with.");
   });
 
   describe("while builds are open", () => {
-    beforeEach(() => {
-      open.builds = true;
-    });
-
     it("sends the Codex model and effort chosen, and leaves Claude's as they are", async () => {
       const calls = await showBuilds({}, [json(200, { settings: { ...saved, codex } }), json(200, overview({ codex }))], held);
       expect(control("Build agent").value).toBe("claude");
@@ -1144,6 +1107,19 @@ describe("builds on Codex", () => {
       type("Runs at once", "4");
       await save();
       expect(posts(calls)[0]!.body).toMatchObject({ max_runs: 4, codex });
+    });
+
+    it("keeps the Codex choice it read when a save answers with it hidden", async () => {
+      const calls = await showBuilds({ codex }, [
+        json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4, codex: { model: "•••", effort: "•••" } } }),
+        json(503, { error: "the secret store could not be read" }),
+      ]);
+      type("Runs at once", "4");
+      await save();
+      await waitFor(() => expect(bar()).toBeNull());
+      await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+      expect((client.getQueryData(factoryKey) as FactoryOverview).settings).toMatchObject({ max_runs: 4, codex });
+      expect(document.body.textContent).not.toContain("•••");
     });
 
     it.each([

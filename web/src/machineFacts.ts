@@ -1,7 +1,6 @@
 import { antigravityOn, codexOn, grokAccounts, grokOn, groupAccounts, installsClis, providerLabel, type Identity, type SessionProvider } from "./accounts";
 import type { AnyRecord, MachineSample } from "./api";
 import type { FleetState, MachineView } from "./fleet";
-import { ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN } from "./generated/limits";
 import type { AccountStatus } from "./generated/wire";
 import { isPaused } from "./machineApi";
 
@@ -79,18 +78,14 @@ export function machineProviders(state: FleetState, here: string | undefined, ma
       status: i.signins[0].record.status,
     }));
   const rows: MachineProvider[] = [{ provider: "claude", label: providerLabel("claude"), ...ofAccounts(enabled("claude"), "here") }];
-  if (CODEX_OPEN.sessions) rows.push({ provider: "codex", label: providerLabel("codex"), ...ofAccounts(enabled("codex"), place(codexOn(state, here, machine))) });
-  if (ANTIGRAVITY_OPEN) {
-    const on = antigravityOn(state, here, machine);
-    const agent = typeof on === "object" ? on : undefined;
-    const signedIn = agent?.signed_in === true;
-    const missing = on === "missing";
-    const says = missing ? "Not installed" : agent?.signed_in === undefined ? "Not known yet" : signedIn ? "Signed in" : "Signed out";
-    rows.push({ provider: "antigravity", label: providerLabel("antigravity"), account: "Google account", signedIn, word: says, dot: signedIn ? "bg-(--set-ok)" : DIM, missing, older: on === "older" || (missing && !installsClis(state, here, machine)), again: [] });
-  }
-  if (GROK_OPEN) {
-    const accounts = grokAccounts(state.accounts, machine).map((a) => ({ identity: a.identity, email: a.email, name: a.email, status: a.status }));
-    rows.push({ provider: "grok", label: providerLabel("grok"), ...ofAccounts(accounts, place(grokOn(state, here, machine))) });
-  }
+  rows.push({ provider: "codex", label: providerLabel("codex"), ...ofAccounts(enabled("codex"), place(codexOn(state, here, machine))) });
+  const on = antigravityOn(state, here, machine);
+  const agent = typeof on === "object" ? on : undefined;
+  const signedIn = agent?.signed_in === true;
+  const missing = on === "missing";
+  const says = missing ? "Not installed" : agent?.signed_in === undefined ? "Not known yet" : signedIn ? "Signed in" : "Signed out";
+  rows.push({ provider: "antigravity", label: providerLabel("antigravity"), account: "Google account", signedIn, word: says, dot: signedIn ? "bg-(--set-ok)" : DIM, missing, older: on === "older" || (missing && !installsClis(state, here, machine)), again: [] });
+  const accounts = grokAccounts(state.accounts, machine).map((a) => ({ identity: a.identity, email: a.email, name: a.email, status: a.status }));
+  rows.push({ provider: "grok", label: providerLabel("grok"), ...ofAccounts(accounts, place(grokOn(state, here, machine))) });
   return rows;
 }

@@ -7,20 +7,8 @@ import type { AgentHeld, Provider } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { json, mockFetch } from "./test-utils";
 
-const codexOpen = vi.hoisted(() => ({ sessions: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: {
-    builds: false,
-    seats: false,
-    get sessions() {
-      return codexOpen.sessions;
-    },
-  },
-}));
 
 afterEach(() => {
-  codexOpen.sessions = true;
   vi.unstubAllGlobals();
 });
 
@@ -58,12 +46,6 @@ describe("codexOn", () => {
     expect(codexOn(m3(["antigravity"]), "m1", "m3")).toBe("missing");
     expect(codexOn(m3([]), "m1", "m3")).toBe("missing");
     expect(codexOn(m3(["codex"], [codex]), "m1", "m3")).toEqual(codex);
-  });
-
-  it("is never known while Codex is closed", () => {
-    codexOpen.sessions = false;
-    expect(codexOn(fleet(), "m1", "m1")).toBeUndefined();
-    expect(codexOn(fleet(), "m1", "m3")).toBeUndefined();
   });
 });
 

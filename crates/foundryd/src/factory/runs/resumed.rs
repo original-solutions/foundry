@@ -28,7 +28,7 @@ use crate::factory::director_records::Move;
 use crate::factory::github::{Commenting, FactoryIdentity, OwnComment, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, cause_reason, causes, names,
 };
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
@@ -134,13 +134,8 @@ impl From<StoreError> for NotAsked {
     }
 }
 
-pub(crate) const COPIED: &str = "resumed";
-
 pub(crate) fn copied(event: &RunEvent) -> bool {
-    event
-        .cause
-        .as_ref()
-        .is_some_and(|cause| cause["reason"] == COPIED)
+    cause_reason(event) == Some(causes::RESUMED)
 }
 
 struct Resumable {
@@ -776,7 +771,7 @@ fn missing(
     events: &[RunEvent],
     resumed: Option<&Resumed>,
 ) -> Result<Vec<(Event, Cause)>, RunError> {
-    let cause = Cause::new(CauseStep::Start, COPIED);
+    let cause = Cause::new(CauseStep::Start, causes::RESUMED);
     let mut missing = Vec::new();
     if let Some(resumed) = resumed {
         let at = read_progress(events);
@@ -1057,7 +1052,6 @@ mod a_repo_whose_owner_has_capitals {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
-    use foundry_proto::factory::Provider;
     use foundry_proto::ids::TerminalId;
     use foundry_proto::record::AnyRecord;
     use foundry_proto::settings::{Machine, Project};
@@ -1109,7 +1103,7 @@ mod a_repo_whose_owner_has_capitals {
     }
 
     impl Tracker for GitHub {
-        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        forward_tracker!(rest => ALL except issue_labels, merged_hold);
 
         fn issue_labels(
             &self,
@@ -1199,24 +1193,14 @@ mod a_repo_whose_owner_has_capitals {
             assert!(store.apply_settings(settings).unwrap());
             let version = store.own_next_version().unwrap();
             let body = Session {
-                provider: Provider::Claude,
                 id: session,
                 workspace,
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Idle,
-                name: None,
-                since: None,
-                folder: None,
                 conversation: Some("conversation-1".into()),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(run.clone()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             };
             let record = AnyRecord::Session(Record {
                 owner: me,

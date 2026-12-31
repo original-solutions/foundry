@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactorySettings } from "./api";
 import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
@@ -9,23 +9,17 @@ import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS, POLL_SECONDS_MAX, POLL_SECONDS_M
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
 import { setTheme } from "./theme";
 
-const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
-const seatsOn = vi.hoisted(() => ({ grok: false, antigravity: false }));
+const seatsOn = vi.hoisted(() => ({ antigravity: false }));
 
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: open,
-  get GROK_SEATS_OPEN() {
-    return seatsOn.grok;
-  },
   get ANTIGRAVITY_SEATS_OPEN() {
     return seatsOn.antigravity;
   },
 }));
 
 afterEach(() => {
-  Object.assign(open, { builds: false, seats: false, sessions: false });
-  Object.assign(seatsOn, { grok: false, antigravity: false });
+  seatsOn.antigravity = false;
 });
 
 const factory: FactorySettings = { paused: false, pool: "defer_bulk", poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" };
@@ -51,6 +45,7 @@ describe("settingsToFind", () => {
       ["Claim new issues", "on"],
       ["Model", "sonnet"],
       ["Effort", "medium"],
+      ["Build agent", "Claude"],
       ["Runs at once", "4"],
       ["Gates at once", "3"],
       ["Hold back", "Issues without priority:high"],
@@ -290,10 +285,13 @@ describe("council", () => {
   it("lists each seat's model and effort with the value the seat holds, or Factory's, each opening its row on Settings → Council", () => {
     const all = settingsToFind({ ...base, council });
     expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Correctness agent", "Claude", "/settings/council#correctness_agent"],
       ["Correctness model", "opus", "/settings/council#correctness_model"],
       ["Correctness effort", "max", "/settings/council#correctness_effort"],
+      ["Shipping risk agent", "Claude", "/settings/council#shipping_risk_agent"],
       ["Shipping risk model", "Factory's", "/settings/council#shipping_risk_model"],
       ["Shipping risk effort", "Factory's", "/settings/council#shipping_risk_effort"],
+      ["Intent agent", "Claude", "/settings/council#intent_agent"],
       ["Intent model", "Factory's", "/settings/council#intent_model"],
       ["Intent effort", "low", "/settings/council#intent_effort"],
     ]);
@@ -301,7 +299,7 @@ describe("council", () => {
   });
 
   it("reads every seat as Factory's when the fleet holds no council settings", () => {
-    expect(settingsToFind(base).filter((s) => s.where === "Council").map((s) => s.value)).toEqual(["Factory's", "Factory's", "Factory's", "Factory's", "Factory's", "Factory's"]);
+    expect(settingsToFind(base).filter((s) => s.where === "Council").map((s) => s.value)).toEqual(["Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's"]);
   });
 
   it("finds each entry by its page", () => {
@@ -333,13 +331,6 @@ describe("Codex in the settings search", () => {
       .filter((s) => s.where === where)
       .map((s) => [s.label, s.value, s.href.split("#")[1]]);
 
-  it("lists nothing new while both switches are shut, and reads no new spot", () => {
-    expect(listed("Factory", { factory: { ...factory, codex } }).map(([, , key]) => key)).toEqual(["paused", "model", "effort", "max_runs", "max_gates", "pool", "poll_seconds", "feedback_seconds"]);
-    expect(listed("Council", { council }).map(([, , key]) => key)).toEqual(["correctness_model", "correctness_effort", "shipping_risk_model", "shipping_risk_effort", "intent_model", "intent_effort"]);
-    expect(spotOn("factory")("agent")).toBeUndefined();
-    expect(spotOn("council")("intent_agent")).toBeUndefined();
-  });
-
   it("says in the Model and Effort help what a build starts with while the settings hold codex", () => {
     const all = settingsToFind({ ...base, factory: { ...factory, codex } });
     expect(named(all, "Model", "Factory")?.help).toContain("Builds run on Codex, with the model and effort set for it.");
@@ -348,10 +339,6 @@ describe("Codex in the settings search", () => {
   });
 
   describe("while open", () => {
-    beforeEach(() => {
-      Object.assign(open, { builds: true, seats: true });
-    });
-
     it("lists the build agent, and the Codex model and effort only while builds are on Codex", () => {
       expect(listed("Factory", { factory }).slice(1, 5)).toEqual([
         ["Model", "sonnet", "model"],
@@ -380,9 +367,6 @@ describe("Codex in the settings search", () => {
     it("reads each as a spot on its own page", () => {
       for (const key of ["agent", "codex_model", "codex_effort"]) expect(spotOn("factory")(key)).toEqual({ mark: key, kept: false });
       for (const key of ["intent_agent", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
-      open.builds = false;
-      expect(spotOn("factory")("agent")).toBeUndefined();
-      expect(spotOn("council")("intent_agent")).toBeDefined();
     });
   });
 });
@@ -401,13 +385,8 @@ describe("council agents in the settings search", () => {
     [`${seat} effort`, "Factory's"],
   ];
 
-  it("lists each seat's model and effort alone while every switch is shut", () => {
-    expect(listed()).toEqual([...claude("Correctness", "opus"), ...claude("Shipping risk"), ...claude("Intent")]);
-    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
-  });
-
   it("lists each seat's agent with the fields that agent takes while both are open", () => {
-    Object.assign(seatsOn, { grok: true, antigravity: true });
+    seatsOn.antigravity = true;
     expect(listed()).toEqual([
       ["Correctness agent", "Grok"],
       ["Correctness Grok model", "grok-4.5"],
@@ -420,9 +399,8 @@ describe("council agents in the settings search", () => {
   });
 
   it("reads a spot only for a field of an open agent", () => {
-    seatsOn.grok = true;
-    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
-    for (const key of ["intent_antigravity_model", "intent_codex_model", "intent_codex_effort"]) expect(spotOn("council")(key)).toBeUndefined();
+    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+    expect(spotOn("council")("intent_antigravity_model")).toBeUndefined();
   });
 });
 
@@ -432,10 +410,13 @@ describe("a council list in the settings search", () => {
   it("lists each seat's fields under its own name, each opening its own row", () => {
     const all = settingsToFind({ ...base, council });
     expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href.split("#")[1]])).toEqual([
+      ["Correctness 1 agent", "Claude", "seats_0_agent"],
       ["Correctness 1 model", "opus", "seats_0_model"],
       ["Correctness 1 effort", "Factory's", "seats_0_effort"],
+      ["Intent agent", "Claude", "seats_1_agent"],
       ["Intent model", "Factory's", "seats_1_model"],
       ["Intent effort", "Factory's", "seats_1_effort"],
+      ["Correctness 2 agent", "Claude", "seats_2_agent"],
       ["Correctness 2 model", "Factory's", "seats_2_model"],
       ["Correctness 2 effort", "max", "seats_2_effort"],
     ]);
@@ -443,13 +424,12 @@ describe("a council list in the settings search", () => {
 
   it("lists a seat whose lens this build does not know, and every seat after it", () => {
     const all = settingsToFind({ ...base, council: { seats: [{ lens: "unknown", model: "opus" }, { lens: "intent" }] } });
-    expect(all.filter((s) => s.where === "Council").map((s) => s.label)).toEqual(["Unknown lens model", "Unknown lens effort", "Intent model", "Intent effort"]);
+    expect(all.filter((s) => s.where === "Council").map((s) => s.label)).toEqual(["Unknown lens agent", "Unknown lens model", "Unknown lens effort", "Intent agent", "Intent model", "Intent effort"]);
   });
 
   it("reads a seat's place in the list as a spot, only for a field of an open agent", () => {
     expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
-    for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toBeUndefined();
-    open.seats = true;
+    for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
     for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
   });
 });

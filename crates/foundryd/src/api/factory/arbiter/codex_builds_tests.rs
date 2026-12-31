@@ -124,19 +124,11 @@ impl Machine {
                 workspace: self.id,
                 terminal: TerminalId::random(),
                 model: "gpt-5.5".into(),
-                ran_model: None,
                 state: SessionState::Finished,
-                name: None,
                 since: Some(now()),
-                folder: None,
                 conversation: Some("conv-a".into()),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(RUN.parse().unwrap()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         store.apply(&record, me).unwrap();
@@ -144,13 +136,13 @@ impl Machine {
     }
 
     async fn started(&self, provider: &str) -> (StatusCode, String) {
-        said(crate::api::factory::start(&self.api, self.id, &body(provider), true).await).await
+        said(crate::api::factory::start(&self.api, self.id, &body(provider)).await).await
     }
 
     async fn resumed(&self, provider: &str) -> (StatusCode, String) {
         let stored = serde_json::from_value(serde_json::json!(provider)).unwrap();
         let id = self.interrupted(stored);
-        said(crate::api::factory::resume(&self.api, id, &body(provider), true).await).await
+        said(crate::api::factory::resume(&self.api, id, &body(provider)).await).await
     }
 
     fn sessions(&self) -> usize {
@@ -230,22 +222,6 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
 }
 
 #[tokio::test]
-async fn a_shut_switch_refuses_codex_before_any_account_is_looked_at() {
-    let machine = Machine::new().await;
-    machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
-    let session = machine.interrupted(Provider::Codex);
-    let sent = body("codex");
-    for refused in [
-        crate::api::factory::start(&machine.api, machine.id, &sent, false).await,
-        crate::api::factory::resume(&machine.api, session, &sent, false).await,
-    ] {
-        let (status, said) = self::said(refused).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
-        assert!(said.contains("This build cannot run Codex yet."), "{said}");
-    }
-}
-
-#[tokio::test]
 async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_request_names() {
     let unnamed = {
         let mut asked: serde_json::Value = serde_json::from_slice(&body("claude")).unwrap();
@@ -254,19 +230,9 @@ async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_requ
     };
     for sent in [unnamed, body("claude")] {
         let machine = Machine::new().await;
-        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
         let session = machine.interrupted(Provider::Codex);
         let (status, said) =
-            self::said(crate::api::factory::resume(&machine.api, session, &sent, false).await)
-                .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
-        assert!(said.contains("This build cannot run Codex yet."), "{said}");
-        assert_eq!(machine.sessions(), 0);
-
-        let machine = Machine::new().await;
-        let session = machine.interrupted(Provider::Codex);
-        let (status, said) =
-            self::said(crate::api::factory::resume(&machine.api, session, &sent, true).await).await;
+            self::said(crate::api::factory::resume(&machine.api, session, &sent).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
         assert!(said.contains(NO_KEY), "{said}");
         assert_eq!(machine.sessions(), 0);
@@ -358,7 +324,7 @@ mod the_coordinators_own_request {
         let sent = Bytes::from(fleet::start_body(&start, &first).to_string());
 
         let (status, said) =
-            said(crate::api::factory::start(&machine.api, machine.id, &sent, true).await).await;
+            said(crate::api::factory::start(&machine.api, machine.id, &sent).await).await;
 
         assert_eq!(status, StatusCode::CREATED, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();

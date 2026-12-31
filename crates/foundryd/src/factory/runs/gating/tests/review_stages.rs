@@ -3509,7 +3509,7 @@ mod conflict_during_gating {
         if failed {
             checks_recorded(rig, run, "failed", "required-checks-failed");
         } else {
-            checks_recorded(rig, run, "missing", CHECKS_TIMED_OUT);
+            checks_recorded(rig, run, "missing", causes::CHECKS_TIMED_OUT);
         }
     }
 

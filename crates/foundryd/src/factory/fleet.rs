@@ -432,6 +432,7 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) fn start_body(start: &FactoryStart, first: &Message) -> Value {
     start_request(WorkspaceId(uuid::Uuid::nil()), start, first)
         .body

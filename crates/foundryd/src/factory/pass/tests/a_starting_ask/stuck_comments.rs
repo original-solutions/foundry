@@ -159,21 +159,11 @@ mod an_instructors_comment {
             id: build_session(),
             workspace: WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)),
             terminal: TerminalId::random(),
-            provider: foundry_proto::factory::Provider::Claude,
             model: "sonnet".into(),
-            ran_model: None,
             state: SessionState::Idle,
-            name: None,
-            since: None,
-            folder: None,
             conversation: Some("conversation-1".into()),
-            transcript: None,
-            resumed_from: None,
-            account: None,
             run: Some(run.clone()),
-            origin: None,
-            director_thread: false,
-            cut_off: false,
+            ..Session::fixture()
         }
     }
 

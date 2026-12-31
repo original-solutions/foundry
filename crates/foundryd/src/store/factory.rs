@@ -1300,10 +1300,25 @@ impl Store {
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
-        let Some((repo, mut from, to)) = run_key_range(repo) else {
+        let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        let repo = repo.as_str();
+        self.runs_in(from, &to, |run| run.repo() == repo)
+    }
+
+    pub fn runs_of_issue(&self, repo: &str, issue: u64) -> Result<Vec<RunId>, StoreError> {
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
+            return Ok(Vec::new());
+        };
+        self.runs_in(from, &to, |run| run.repo() == repo && run.issue() == issue)
+    }
+
+    fn runs_in(
+        &self,
+        mut from: String,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<RunId>, StoreError> {
         let mut query = self.db.read(WRITER_PROBE)?;
         let mut runs = BTreeSet::new();
         while let Some(id) =
@@ -1311,7 +1326,7 @@ impl Store {
         {
             counted::add(1);
             let run = run_of_key(&id)?;
-            if run.repo() == repo {
+            if keep(&run) {
                 runs.insert(run);
             }
             from = format!("{}0", run_part(&id));
@@ -2431,6 +2446,26 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         )?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql(version))
+}
+
+pub(super) fn own_factory_version(db: &Db) -> Result<u64, StoreError> {
+    let version: Option<i64> = db
+        .read("SELECT version FROM own_factory_version")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(version.map_or(0, from_sql))
+}
+
+pub(super) fn raise_own_factory_version(
+    tx: &Transaction<'_>,
+    version: u64,
+) -> Result<(), StoreError> {
+    tx.prepare_cached(
+        "INSERT INTO own_factory_version (only, version) VALUES (1, ?1)
+         ON CONFLICT (only) DO UPDATE SET version = MAX(version, excluded.version)",
+    )?
+    .execute([to_sql("version", version)?])?;
+    Ok(())
 }
 
 fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {

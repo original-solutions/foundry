@@ -1,4 +1,4 @@
-# 186. A machine with no limit of its own follows the fleet's
+# 190. A machine with no limit of its own follows the fleet's
 
 Status: accepted, 2026-12-31
 

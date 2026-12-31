@@ -9,7 +9,6 @@ import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
-import { ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN } from "./generated/limits";
 import type { AccountKind, AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
@@ -162,7 +161,7 @@ const REFUSALS: readonly Refusal[] = ["account_at_limit", "account_signed_out", 
 function refusalOf(error: unknown): { reason: Refusal; message: string } | undefined {
   if (!(error instanceof ApiError)) return undefined;
   const reason = REFUSALS.find((r) => r === error.reason);
-  if (reason === undefined || (reason === "account_turn_failed" && !CODEX_OPEN.sessions && !GROK_OPEN)) return undefined;
+  if (reason === undefined) return undefined;
   return { reason, message: error.message };
 }
 
@@ -287,7 +286,7 @@ export function NewSession({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here, onSignedIn: start.reset });
-  const locked = (CODEX_OPEN.sessions || ANTIGRAVITY_OPEN || GROK_OPEN) && start.isPending;
+  const locked = start.isPending;
   const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
   const provider = providerOn(on, wanted);
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
@@ -318,7 +317,7 @@ export function NewSession({
   const blocked = antigravityBlocked ?? grokBlocked;
   const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
   const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
-  const pays = CODEX_OPEN.sessions && current !== undefined && !unsure ? payLabel(current.kind) : undefined;
+  const pays = current !== undefined && !unsure ? payLabel(current.kind) : undefined;
   const hub = agent !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
   const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
   const refusal = antigravity ? undefined : refusalOf(start.error);

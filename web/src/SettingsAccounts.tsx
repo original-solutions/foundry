@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
-import { AddAccount, AddClaudeAccount, outlined, useAntigravitySignIn, Words, type AddAccountOpen, type AddProvider } from "./AddAccount";
+import { AddAccount, outlined, useAntigravitySignIn, Words, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import { EffortPicker } from "./EffortPicker";
 import {
   antigravityOn,
@@ -33,7 +33,6 @@ import {
   type SignIn,
 } from "./accounts";
 import type { AnyRecord } from "./api";
-import { ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, IdentityKey, SessionDefaults } from "./generated/wire";
 import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
@@ -693,13 +692,6 @@ export function SettingsAccounts(props: PageProps) {
     apply,
     onAdd: setAdding,
   };
-  const addButton = (words: string) => (
-    <button ref={add} type="button" onClick={() => setAdding({})} className={pageAction}>
-      <PlusIcon />
-      <span>{words}</span>
-    </button>
-  );
-  const Add = CODEX_OPEN.sessions ? AddAccount : AddClaudeAccount;
   return (
     <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-6">
@@ -708,7 +700,10 @@ export function SettingsAccounts(props: PageProps) {
             <h2 className="text-[22px] font-semibold whitespace-nowrap text-(--set-text)">AI accounts</h2>
             <p className="w-full text-[13px] leading-[18px] text-(--set-muted)">Which model new sessions start with, and which accounts they run on.</p>
           </div>
-          {CODEX_OPEN.sessions && addButton("Add account")}
+          <button ref={add} type="button" onClick={() => setAdding({})} className={pageAction}>
+            <PlusIcon />
+            <span>Add account</span>
+          </button>
         </div>
         <section className="flex w-full flex-col items-start">
           <SectionHead title="Manual sessions and schedules start with" />
@@ -735,14 +730,13 @@ export function SettingsAccounts(props: PageProps) {
             <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim) max-md:w-full max-md:text-left">
               Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
             </p>
-            {!CODEX_OPEN.sessions && addButton("Add Claude account")}
           </div>
         </ProviderSection>
-        {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
-        {ANTIGRAVITY_OPEN && <AntigravitySection state={state} machines={machines} here={props.here} />}
-        {GROK_OPEN && <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} onGone={() => add.current?.focus()} />}
+        <ProviderSection provider="codex" {...shared} onAct={land} />
+        <AntigravitySection state={state} machines={machines} here={props.here} />
+        <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} onGone={() => add.current?.focus()} />
       </div>
-      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
+      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
     </div>
   );
 }

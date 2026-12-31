@@ -4206,3 +4206,40 @@ mod rules_still_copied_after_174 {
         );
     }
 }
+
+mod cause_words {
+    use super::*;
+
+    #[test]
+    fn a_word_read_back_from_a_cause_is_spelled_only_where_the_events_are() {
+        for word in [
+            "gate-waits-to-hear",
+            "gate-hears-again",
+            "session-at-work",
+            "gate-queue-left",
+            "session-cut-off",
+            "no-acceptance-criteria",
+            "issue-closed",
+            "out of view",
+        ] {
+            assert_eq!(
+                files_with_string(word),
+                set(&["factory/ledger/events.rs"]),
+                "{word}: name it through ledger::events::causes"
+            );
+        }
+    }
+}
+
+mod read_only_workspace_owner {
+    use super::*;
+
+    #[test]
+    fn the_login_a_create_may_carry_is_decided_where_it_is_placed_and_where_it_is_built() {
+        assert_eq!(
+            files_that_name("CREATE_LOGIN_SINCE"),
+            set(&["factory/placing.rs", "factory/runs/mod.rs"]),
+            "build a read-only session's workspace with RunProject::read_only_workspace"
+        );
+    }
+}

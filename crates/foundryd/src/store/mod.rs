@@ -182,6 +182,7 @@ const MIGRATIONS: &[&str] = &[
              json_extract(record, '$.body.event') = 'step_changed'
              AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined '
          END;",
+    "CREATE INDEX cleanups_open ON cleanups (id) WHERE state <> 'done';",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -498,6 +499,57 @@ impl Store {
     /// a higher number than the last, across restarts too.
     pub fn own_next_version(&mut self) -> Result<u64, StoreError> {
         self.db.write(Touched::Local, next_own_version)
+    }
+
+    pub fn raise_own_versions(&mut self, records: u64, factory: u64) -> Result<bool, StoreError> {
+        let (own, own_factory) = self.own_versions()?;
+        if records <= own && factory <= own_factory {
+            return Ok(false);
+        }
+        let records = to_sql("version", records)?;
+        self.db.write(Touched::Local, |tx| {
+            tx.prepare_cached("UPDATE own_version SET version = MAX(version, ?1)")?
+                .execute([records])?;
+            factory::raise_own_factory_version(tx, factory)
+        })?;
+        Ok(true)
+    }
+
+    fn own_versions(&self) -> Result<(u64, u64), StoreError> {
+        let own: i64 = self
+            .db
+            .read("SELECT version FROM own_version")?
+            .query_row([], |row| row.get(0))?;
+        Ok((from_sql(own), factory::own_factory_version(&self.db)?))
+    }
+
+    pub fn own_left_below(
+        &self,
+        me: MachineId,
+        records: u64,
+        factory: u64,
+    ) -> Result<(u64, u64), StoreError> {
+        let (own, own_factory) = self.own_versions()?;
+        let held = |rises: bool, sql: &str| -> Result<u64, StoreError> {
+            if !rises {
+                return Ok(0);
+            }
+            let count: i64 = self
+                .db
+                .read(sql)?
+                .query_row([me.to_string()], |row| row.get(0))?;
+            Ok(from_sql(count))
+        };
+        Ok((
+            held(
+                records > own,
+                "SELECT COUNT(*) FROM records WHERE owner = ?1",
+            )?,
+            held(
+                factory > own_factory,
+                "SELECT COUNT(*) FROM factory_records WHERE owner = ?1",
+            )?,
+        ))
     }
 
     pub fn write_own(

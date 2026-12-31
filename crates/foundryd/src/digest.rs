@@ -16,7 +16,7 @@ use self::shape::{
     Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, DigestWedgedSlot, SlotEnd, SlotLimit,
     SlotWedged,
 };
-use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::events::{Event, cause_reason, causes, names};
 use crate::factory::lifecycle::State;
 use crate::factory::runs::{progress, recorded_code};
 use crate::factory::{github_repo, issue_url};
@@ -27,7 +27,6 @@ use crate::store::{SharedStore, Store, StoreError};
 
 const HELD: &str = "held: ";
 const MERGE_RECORDED: &str = "merge-recorded ";
-const ISSUE_CLOSED: &str = "issue-closed";
 const TRAIL_PAGE: u32 = 500;
 const LISTS_A_RUN: [&str; 3] = [names::STUCK, names::STATE_CHANGED, names::FINISHED];
 
@@ -262,7 +261,7 @@ fn add_run(
             None => merged = Some(listed()),
         },
         Some((_, Some(PrEnd::Closed))) => ended = Some(listed()),
-        Some((e, _)) if caused_by(e, ISSUE_CLOSED) => ended = Some(listed()),
+        Some((e, _)) if cause_reason(e) == Some(causes::ISSUE_CLOSED) => ended = Some(listed()),
         _ => {}
     }
     let over = merged.is_some() || merged_by_factory.is_some() || ended.is_some();
@@ -276,11 +275,6 @@ fn add_run(
     digest.merged.extend(merged);
     digest.merged_by_factory.extend(merged_by_factory);
     digest.ended.extend(ended);
-}
-
-fn caused_by(event: &RunEvent, reason: &str) -> bool {
-    let cause = event.cause.as_ref();
-    cause.and_then(|c| c["reason"].as_str()) == Some(reason)
 }
 
 fn recorded_merge(told: &[(&RunEvent, Event)]) -> Option<Option<String>> {
@@ -724,21 +718,10 @@ mod digest {
                             id,
                             workspace: WorkspaceId::random(),
                             terminal,
-                            provider: foundry_proto::factory::Provider::Claude,
                             model: "sonnet".into(),
-                            ran_model: None,
                             state: SessionState::WaitingForYou,
-                            name: None,
-                            since: None,
-                            folder: None,
-                            conversation: None,
-                            transcript: None,
-                            resumed_from: None,
-                            account: None,
-                            run: None,
                             origin,
-                            director_thread: false,
-                            cut_off: false,
+                            ..Session::fixture()
                         },
                     })
                 })

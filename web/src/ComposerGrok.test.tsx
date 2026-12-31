@@ -5,15 +5,8 @@ import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ grok: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  get GROK_OPEN() {
-    return opened.grok;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -24,9 +17,8 @@ beforeEach(() => {
   localStorage.clear();
   FakeSocket.install();
 });
-afterEach(() => {
-  opened.grok = true;
-  vi.unstubAllGlobals();
+afterEach(async () => {
+  await endTest();
 });
 
 const NOTE = "Grok reads its own skills folders, not this machine's skills hub.";
@@ -69,6 +61,7 @@ const daemon = () =>
     "/api/workspaces": () => json(201, { id: "w9" }),
     "/api/workspaces/w9/sessions": () => json(201, { id: "s9" }),
     "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+    "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}),
   }).reads;
 const show = (here = [grok], accounts = both) => renderApp(<Box here={here} accounts={accounts} />);
 const type = (value: string) => fireEvent.change(document.getElementById("task") as HTMLElement, { target: { value } });
@@ -87,19 +80,6 @@ const effort = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Ef
 const account = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Account" });
 const start = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
 const sessions = (calls: { url: string; body?: unknown }[]) => calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body);
-
-describe("the composer before Grok opens", () => {
-  it("shows nothing of it, on any machine", async () => {
-    opened.grok = false;
-    daemon();
-    await show();
-    for (const id of ["m1", "m2", "m3"]) {
-      await on(id);
-      await openPicker();
-      expect(document.body.textContent).not.toMatch(/grok/i);
-    }
-  });
-});
 
 describe("the composer on Grok", () => {
   it("starts on Grok's own default and the machine's first account by label", async () => {

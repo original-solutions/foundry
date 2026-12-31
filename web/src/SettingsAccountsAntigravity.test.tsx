@@ -7,13 +7,6 @@ import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ antigravity: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  get ANTIGRAVITY_OPEN() {
-    return opened.antigravity;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -23,7 +16,6 @@ vi.mock("./TerminalPane", () => ({
 beforeEach(() => FakeSocket.install());
 async function endThisTest() {
   await endTest();
-  opened.antigravity = true;
 }
 afterEach(endThisTest);
 
@@ -56,15 +48,6 @@ const started = () => json(200, { sign_in: "s1", terminal: "t1" });
 const answering = (routes: Routes = {}) => fakeDaemon({ [START]: started, [ASK]: () => json(200, { state: "pending" }), [CANCEL]: () => json(200, {}), ...routes });
 const signIn = async () => fireEvent.click(within(await rowOf("w5")).getByRole("button", { name: "Sign in" }));
 const ends = (reads: { url: string }[]) => reads.filter((c) => /\/(cancel|close)$/.test(c.url));
-
-describe("Settings, AI accounts, before Antigravity opens", () => {
-  it("shows nothing of it", async () => {
-    opened.antigravity = false;
-    await page();
-    await screen.findByRole("heading", { level: 3, name: "Codex" });
-    expect(document.body.textContent).not.toMatch(/antigravity/i);
-  });
-});
 
 describe("Settings, AI accounts, Antigravity", () => {
   it("has a row for each machine with agy, and its help", async () => {
@@ -136,13 +119,6 @@ describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
   ] as const)("has no row while %s", async (_, protocols, offline) => {
     await page(protocols, true, [...offline]);
     expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet"]);
-  });
-
-  it("shows nothing before Antigravity opens", async () => {
-    opened.antigravity = false;
-    await page(since(INSTALL_CLI_SINCE));
-    await screen.findByRole("heading", { level: 3, name: "Codex" });
-    expect(document.body.textContent).not.toMatch(/antigravity|not installed/i);
   });
 });
 

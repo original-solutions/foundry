@@ -8,7 +8,7 @@ The daemon takes three blank limit boxes as clearing the limits, and one blank b
 
 ## Decision
 
-A machine's blank limit follows the fleet's, as [decision 186](0186-a-machine-with-no-limit-of-its-own-follows-the-fleets.md) says, and its row reads "Inherited". Three blank limits send one clear, shown as one change to "fleet defaults". A refusal of the clear shows on every limit row.
+A machine's blank limit follows the fleet's, as [decision 190](0190-a-machine-with-no-limit-of-its-own-follows-the-fleets.md) says, and its row reads "Inherited". Three blank limits send one clear, shown as one change to "fleet defaults". A refusal of the clear shows on every limit row.
 
 ## Code
 

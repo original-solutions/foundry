@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type UiMessage } from "./api";
 import { routeTree } from "./App";
 import { COLUMN_NAMES } from "./flow/place";
+import { preloadPages } from "./pages";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { FactoryOverview, MachineList } from "./generated/rest";
 import { fakeDaemon, FakeSocket, json } from "./test-utils";
@@ -50,6 +51,19 @@ vi.mock("./flow/FlowTopBar", async (importOriginal) => {
   };
 });
 
+const panes = vi.hoisted(() => ({ t2: false }));
+
+vi.mock("./TerminalPane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./TerminalPane")>();
+  return {
+    ...actual,
+    TerminalPane: (props: Parameters<typeof actual.TerminalPane>[0]) => {
+      if (panes.t2 && props.id === "t2") throw new Error("the terminal has no screen");
+      return <actual.TerminalPane {...props} />;
+    },
+  };
+});
+
 vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(0));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
@@ -62,7 +76,9 @@ const live: UiMessage & { type: "state" } = {
   settings: settings(),
 };
 
-async function open(path: string) {
+const two: typeof live = { ...live, records: [...live.records, terminal(ME, "t2", "w1", "running"), session(ME, "s2", "w1", "t2", "working")] };
+
+async function open(path: string, state = live) {
   const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) });
   await fresh.load();
   const client = new QueryClient();
@@ -74,10 +90,12 @@ async function open(path: string) {
   );
   for (const events of sockets("/api/events").slice(-1)) {
     act(() => events.open());
-    act(() => events.deliver(JSON.stringify(live)));
+    act(() => events.deliver(JSON.stringify(state)));
   }
   return fresh;
 }
+
+beforeAll(preloadPages);
 
 beforeEach(() => {
   localStorage.clear();
@@ -85,6 +103,7 @@ beforeEach(() => {
   elsewhere.machines = false;
   elsewhere.settings = false;
   elsewhere.topBar = false;
+  panes.t2 = false;
   FakeSocket.install();
   vi.stubGlobal(
     "ResizeObserver",
@@ -246,6 +265,37 @@ describe("a page that fails to render", () => {
       expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
       expect(router.state.location.pathname).toBe("/nowhere");
     });
+  });
+
+  it("shows a terminal's error in its own pane, keeps the other terminal and its socket, and draws the terminal on Try again", async () => {
+    const router = await open("/terminals/t1", two);
+    const pane = screen.getByTestId("pane-t1");
+    const socket = sockets("/api/terminals/t1").at(-1)!;
+    act(() => socket.open());
+
+    panes.t2 = true;
+    await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t2" } }));
+
+    const alert = await within(screen.getByTestId("pane-t2")).findByRole("alert");
+    expect(alert.textContent).toContain("This part of the page could not be drawn.");
+    expect(alert.textContent).toContain("the terminal has no screen");
+    expect(screen.queryByText("The page could not be drawn.")).toBeNull();
+    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
+    expect(screen.getByTestId("pane-t1")).toBe(pane);
+    expect(pane.isConnected).toBe(true);
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    expect(sockets("/api/terminals/t1")).toHaveLength(1);
+    expect(socket.live).toBe(true);
+    expect(sockets("/api/terminals/t2")).toHaveLength(0);
+
+    panes.t2 = false;
+    fireEvent.click(within(screen.getByTestId("pane-t2")).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(sockets("/api/terminals/t2")).toHaveLength(1));
+    expect(within(screen.getByTestId("pane-t2")).queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("pane-t1")).toBe(pane);
+    expect(sockets("/api/terminals/t1")).toHaveLength(1);
+    expect(socket.live).toBe(true);
   });
 
   it("says the whole page could not be drawn when Layout itself throws, not the router's unstyled text", async () => {
