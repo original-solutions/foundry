@@ -606,8 +606,6 @@ async fn an_edit_that_names_nothing_or_something_else_is_refused() {
 }
 
 mod what_a_save_leaves_out {
-    use foundry_proto::settings::StampKey;
-
     use super::*;
 
     #[test]
@@ -677,5 +675,35 @@ mod what_a_save_leaves_out {
         };
         let filled = members("sonnet").with(CouncilLens::Intent, on_claude("opus"));
         assert_eq!(answer(later).await, filled);
+    }
+
+    #[tokio::test]
+    async fn a_save_made_behind_the_acting_copy_keeps_what_it_left_out_and_answers_with_the_result()
+    {
+        let newer = members("haiku").with(CouncilLens::Intent, on_claude("opus"));
+        let seat = json!({ "lens": "intent", "model": "sonnet", "effort": "high" });
+        let member = json!({ "model": "sonnet", "effort": "high" });
+        for (body, keeps_members) in [
+            (json!({ "seats": [seat] }), true),
+            (json!({ "members": [member] }), false),
+        ] {
+            let served = Served::behind_the_acting_copy(newer.clone()).await;
+            assert!(served.settings().council.is_default());
+            let mut changes = served.acting.lock().unwrap().changes();
+            changes.mark_unchanged();
+            let (acting, store) = (served.acting.clone(), served.store.clone());
+            let passed_on = tokio::spawn(async move {
+                changes.changed().await.unwrap();
+                let held = acting.lock().unwrap().settings().unwrap();
+                store.lock().unwrap().apply_settings(held).unwrap();
+            });
+            let answer = saved(&served, body).await;
+            passed_on.await.unwrap();
+            let held = served.acting.lock().unwrap().settings().unwrap().council;
+            assert_eq!(answer, held);
+            assert_eq!(held.members == newer.members, keeps_members);
+            assert_eq!(held.seats() == newer.seats(), !keeps_members);
+            assert!(!held.members.is_empty() && !held.seats().is_empty());
+        }
     }
 }

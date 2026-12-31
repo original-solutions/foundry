@@ -634,7 +634,9 @@ mod tests {
     use foundry_proto::factory::{AgentModel, Provider};
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
-    use foundry_proto::settings::{CouncilSeat, CouncilSettings, Machine, SharedSettings};
+    use foundry_proto::settings::{
+        CouncilSeat, CouncilSettings, Machine, SharedSettings, StampKey,
+    };
     use futures::future::BoxFuture;
     use serde_json::Value;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -655,6 +657,7 @@ mod tests {
     struct Served {
         _data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
+        acting: Arc<Mutex<Store>>,
         addr: std::net::SocketAddr,
         _server: tokio::task::JoinHandle<()>,
     }
@@ -674,8 +677,36 @@ mod tests {
             });
             store.apply_settings(held).unwrap();
             let store = Arc::new(Mutex::new(store));
-            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
-            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            Self::on(data, me, store.clone(), store).await
+        }
+
+        async fn behind_the_acting_copy(newer: CouncilSettings) -> Self {
+            let Self {
+                _data: data, store, ..
+            } = Self::new().await;
+            let mut held = store.lock().unwrap().settings().unwrap();
+            let me = held.machines[0].id;
+            held.seq += 1;
+            held.council = newer;
+            let stamp = Stamp {
+                seq: held.seq,
+                by: me,
+            };
+            let key = StampKey::Setting(SettingKey::Council);
+            held.stamps.insert(key, stamp);
+            let mut acting = Store::open(data.path().join("acting.db")).unwrap();
+            acting.apply_settings(held).unwrap();
+            Self::on(data, me, store, Arc::new(Mutex::new(acting))).await
+        }
+
+        async fn on(
+            data: tempfile::TempDir,
+            me: MachineId,
+            store: Arc<Mutex<Store>>,
+            acting: Arc<Mutex<Store>>,
+        ) -> Self {
+            let peers = Peers::new(me, acting.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, acting.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
             let app = router(coordinator, store.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -686,6 +717,7 @@ mod tests {
             Self {
                 _data: data,
                 store,
+                acting,
                 addr,
                 _server: server,
             }
