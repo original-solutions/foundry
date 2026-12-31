@@ -1354,6 +1354,30 @@ describe("a project default that cannot be read", () => {
     expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
   });
 
+  it.each([
+    ["the page", undefined],
+    ["the form", "Add account"],
+  ])("stays said in %s while it is being read again, and focus stays, with no account listed", async (_, opens) => {
+    let factory: () => Response | Promise<Response> = broken;
+    const { client } = await show({ factory: () => factory(), held: {} });
+    const said = "The project default login could not be read: the store is locked";
+    await screen.findByText(said);
+    if (opens) press(opens);
+    const focused = opens ? token() : screen.getByRole("button", { name: "Add account" });
+    act(() => focused.focus());
+    const again = pending();
+    factory = () => again.promise;
+    await act(async () => void client.refetchQueries({ queryKey: ["factory"] }));
+    await waitFor(() => expect(client.getQueryState(["factory"])).toMatchObject({ fetchStatus: "fetching", status: "pending" }));
+    expect(screen.getByText(said)).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(document.activeElement).toBe(focused);
+    expect(focused.isConnected).toBe(true);
+    await again.resolve(json(500, { error: "the store is gone" }));
+    expect(await screen.findByText("The project default login could not be read: the store is gone")).toBeTruthy();
+    expect(screen.queryByText(said)).toBeNull();
+  });
+
   it("is not said when the default was read", async () => {
     await show();
     expect(body()).not.toContain("could not be read");
