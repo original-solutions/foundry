@@ -197,4 +197,5 @@
 - [195. The council's members, lenses and gate are stored before they work](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md)
 - [196. A check is kept by the digest of its folder](0196-a-check-is-kept-by-the-digest-of-its-folder.md)
 - [197. A check runs in a sandbox of its own](0197-a-check-runs-in-a-sandbox-of-its-own.md)
-- [198. An issue is named by a key that can carry a prefix](0198-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
+- [198. The Director is given what it can search, and only words that count](0198-the-director-is-given-what-it-can-search-and-only-words-that-count.md)
+- [199. An issue is named by a key that can carry a prefix](0199-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)

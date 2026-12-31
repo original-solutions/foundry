@@ -116,7 +116,7 @@ ask("/gh", { args: process.argv.slice(2), token: process.env.GH_TOKEN ?? "" }).t
 
 const claudeProgram = (url: string, agent: string, steps: string) => `#!${process.execPath}
 ${ask(url)}
-const { execFileSync, spawn, spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { mkdtempSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const args = process.argv.slice(2);
@@ -142,7 +142,7 @@ const play = (list) => new Promise((resolve) => {
   });
 });
 (async () => {
-  const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+  const branch = (spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).stdout ?? "").trim();
   const tools = args.includes("--tools") ? args[args.indexOf("--tools") + 1] : null;
   let steps = [{ hook: { event: "SessionStart" } }, "wait_prompt"];
   for (let turn = 1; ; turn += 1) {

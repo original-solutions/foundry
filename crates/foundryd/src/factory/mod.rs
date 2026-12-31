@@ -1454,12 +1454,20 @@ fn run_project<H: Host + ?Sized>(
     watched: &Watched,
     settings: &SharedSettings,
 ) -> runs::RunProject {
+    project_of(watched, settings, host.bot(repo_owner(&watched.repo)))
+}
+
+pub(crate) fn project_of(
+    watched: &Watched,
+    settings: &SharedSettings,
+    bot: Option<String>,
+) -> runs::RunProject {
     runs::RunProject {
         id: watched.project,
         repo: watched.repo.clone(),
         fleet_login: watched.login.clone(),
         logins: watched.logins.clone(),
-        bot: host.bot(repo_owner(&watched.repo)),
+        bot,
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
         host_login: watched.host_login.clone(),

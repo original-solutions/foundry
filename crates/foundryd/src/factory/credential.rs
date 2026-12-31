@@ -584,6 +584,16 @@ impl Trackers {
         self.bots.of(owner, self.app_tokens.bot(owner))
     }
 
+    pub(crate) fn known_bot(&self, owner: &str) -> Result<Option<String>, String> {
+        let read = self.app_tokens.bot(owner);
+        let failed = match &read {
+            Ok(_) | Err(github::app::MintError::NoApp { .. }) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        let bot = self.bots.of(owner, read);
+        failed.map_or(Ok(bot), Err)
+    }
+
     pub(crate) fn gh(&self, login: &str) -> Option<github::GhCli> {
         let token = match usable_token(&*self.secrets, login) {
             Ok(token) => token?,

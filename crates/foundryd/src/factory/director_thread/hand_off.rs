@@ -697,8 +697,8 @@ mod tests {
 
     use super::HandOff;
     use crate::factory::director_thread::sessions::{
-        NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
-        ThreadState, ThreadTranscript,
+        LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
+        ThreadStart, ThreadState, ThreadTranscript,
     };
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
     use crate::factory::ledger::{Hide, WallClock, format_ts};
@@ -853,6 +853,10 @@ mod tests {
             Ok(machine(GATE))
         }
 
+        fn takes_sight(&self, _: MachineId) -> bool {
+            true
+        }
+
         fn start(
             &self,
             machine: MachineId,
@@ -898,6 +902,14 @@ mod tests {
         fn end(&self, session: &ThreadSession) -> Result<(), WorkerError> {
             self.0.lock().unwrap().ended.push(session.session);
             Ok(())
+        }
+
+        fn last_messages(
+            &self,
+            _: MachineId,
+            _: &[SessionId],
+        ) -> Result<LastMessages, WorkerError> {
+            panic!("a hand-off asks for no session's last message")
         }
     }
 

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -13,10 +13,10 @@ use serde_json::Value;
 
 use super::factory::{Sent, one_word, read_fields, start_refused};
 use super::session_job::write_new;
-use super::{Api, ApiError, carry, error, unprocessable};
+use super::{Api, ApiError, blocking, carry, error, on_store, unprocessable};
 use crate::factory::director_thread::sessions::{
-    ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState, ThreadTranscript,
-    conversation_folder, thread_folder,
+    LastMessages, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState,
+    ThreadTranscript, conversation_folder, thread_folder,
 };
 use crate::factory::messages::Message;
 use crate::private_folder;
@@ -24,11 +24,13 @@ use crate::secrets::redact;
 use crate::sessions::factory::{
     SendRefused, ThreadLook, ThreadSessionKind, ThreadSessionStart, ThreadStanding,
 };
+use crate::tail::tail_bytes;
 
 const WORKSPACE: &str = "workspace";
 const WORKSPACE_WRITING: &str = ".workspace.part";
 const NAME_LIMIT: usize = 255;
 const HIDDEN: &str = "***";
+const LAST_MESSAGE_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 struct StartAsk {
@@ -47,6 +49,11 @@ struct SendAsk {
 #[derive(Deserialize)]
 struct ReadAsk {
     session: ThreadSession,
+}
+
+#[derive(Deserialize)]
+struct LastMessagesAsk {
+    sessions: Vec<SessionId>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +297,59 @@ pub(super) async fn end(api: &Api, machine: MachineId, body: &Bytes) -> Result<R
     .await
     .map_err(|_| failed("the end did not finish".to_owned()))??;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn last_messages(
+    api: &Api,
+    machine: MachineId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let LastMessagesAsk { sessions } = read_fields(body, "sessions")?;
+    if machine != api.peers.me() {
+        return Ok(carry::misdirected(machine));
+    }
+    let asked = sessions.clone();
+    let turns = on_store(&api.store, move |store| {
+        let mut turns = BTreeMap::new();
+        for session in asked {
+            if let Some(turn) = store.session_turn(session)? {
+                turns.insert(session, turn.turn);
+            }
+        }
+        Ok(turns)
+    })
+    .await?;
+    let mut briefs = api.sessions.briefs();
+    let mut said = BTreeMap::new();
+    for session in sessions {
+        let turn = match turns.get(&session) {
+            Some(turn) => api.sessions.turn_text(session, *turn).await,
+            None => None,
+        };
+        let text = turn
+            .map(|turn| turn.message)
+            .filter(|text| !text.is_empty())
+            .or_else(|| briefs.remove(&session).and_then(|brief| brief.said));
+        if let Some(text) = text {
+            said.insert(session, text);
+        }
+    }
+    let hide = api.sessions.hides();
+    let messages = blocking(move || {
+        said.into_iter()
+            .map(|(session, text)| (session, end_of(&hide(&text))))
+            .collect()
+    })
+    .await?;
+    Ok(Json(LastMessages { messages }).into_response())
+}
+
+fn end_of(text: &str) -> String {
+    let kept = tail_bytes(text, LAST_MESSAGE_BYTES);
+    match text.len() - kept.len() {
+        0 => text.to_owned(),
+        left_out => format!("[the first {left_out} bytes are left out]\n{kept}"),
+    }
 }
 
 async fn end_hand_off(api: &Api, workspace: WorkspaceId) -> Result<(), ApiError> {
@@ -849,6 +909,63 @@ mod director_thread {
 
     fn note_2(session: &ThreadSession) -> Value {
         json!({"session": session, "files": [{"name": "note-2.txt", "text": "two"}], "line": NEXT})
+    }
+
+    mod last_messages {
+        use super::super::{LAST_MESSAGE_BYTES, end_of};
+        use super::*;
+
+        const SAID: &str = "\
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: $T}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: $T}
+- hook: {event: Stop, session_id: conv-a, transcript_path: $T, last_assistant_message: the key is gw-key-madeUp0123456789 here}
+- wait_input
+";
+
+        #[tokio::test]
+        async fn a_session_s_newest_message_is_given_with_a_known_secret_hidden() {
+            let f = Fx::new(SAID).await;
+            let session = f.started(conversation(&[("note-1.txt", "one")])).await;
+            f.until_rest(&session, 1).await;
+            let unknown = SessionId::random();
+            let (status, said) = f
+                .call(
+                    "last-messages",
+                    json!({"sessions": [session.session, unknown]}),
+                )
+                .await;
+            assert_eq!(status, 200, "{said}");
+            assert!(!said.contains(SECRET), "{said}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            let messages = said["messages"].as_object().unwrap();
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            let text = messages[&session.session.to_string()].as_str().unwrap();
+            assert!(
+                text.starts_with("the key is ") && text.ends_with(" here"),
+                "{text}"
+            );
+        }
+
+        #[tokio::test]
+        async fn another_machine_s_call_is_not_answered_here() {
+            let f = Fx::new(SAID).await;
+            let path = format!(
+                "/api/machines/{}/director-thread/last-messages",
+                MachineId::random()
+            );
+            let answer = factory::call(&f.api, &path, br#"{"sessions": []}"#).await;
+            assert!(answer.is_err() || answer.unwrap().status != 200);
+        }
+
+        #[test]
+        fn a_message_past_its_limit_keeps_its_end_and_says_how_much_is_left_out() {
+            let whole = "a".repeat(LAST_MESSAGE_BYTES);
+            assert_eq!(end_of(&whole), whole);
+            assert_eq!(
+                end_of(&format!("12345{whole}")),
+                format!("[the first 5 bytes are left out]\n{whole}")
+            );
+        }
     }
 
     #[tokio::test]
