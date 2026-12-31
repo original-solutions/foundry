@@ -5,8 +5,7 @@ use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd}
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
-    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE,
-    RULING_UNSEEN_SINCE,
+    RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE, RULING_UNSEEN_SINCE,
 };
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
@@ -29,13 +28,11 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepared};
 use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
-use crate::factory::worker::{
-    CreateWorkspace, RulingStart, RulingState, RulingStop, Target, WorkerError,
-};
+use crate::factory::worker::{RulingStart, RulingState, RulingStop, Target, WorkerError};
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSettle, Setup};
+use crate::workspaces::ReviewSettle;
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
 pub(super) const NO_SETTLES_READER: &str = "the project names no Director login, and no machine that can \
@@ -1295,25 +1292,13 @@ impl Arbiter<'_, '_> {
             Err(step) => return Ok(step),
         };
         let base = self.recorded_or_tip(seen, base)?;
-        let request = CreateWorkspace {
-            project: self.ctx.project.id,
-            name: gate::arbiter_name(self.run, k),
-            checkout: Checkout::Commit {
-                sha: head.to_owned(),
-            },
-            setup: Setup::None,
-            tag: FactoryTag {
-                project: self.ctx.project.id,
-                run: self.run.to_string(),
-            },
-            turn_mode: Default::default(),
-            login: self
-                .ctx
-                .view
-                .protocol(target)
-                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                .then(|| self.ctx.project.fleet_login.clone()),
-        };
+        let request = self.ctx.project.read_only_workspace(
+            self.ctx.view,
+            target,
+            gate::arbiter_name(self.run, k),
+            head,
+            self.run.to_string(),
+        );
         let workspace = match self.ctx.create(target, request) {
             Ok(workspace) => workspace,
             Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(GateStep::Running),
