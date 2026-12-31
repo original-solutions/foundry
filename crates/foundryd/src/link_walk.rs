@@ -45,13 +45,17 @@ pub(crate) fn walk(
         if links.len() == MOST_LINKS {
             return Ok(Walked { links, end: None });
         }
-        left.extend(parts(&std::fs::read_link(&next)?));
+        left.extend(parts(&target(&next)?));
         links.push(next);
     }
     Ok(Walked {
         links,
         end: Some(end),
     })
+}
+
+pub(crate) fn target(link: &Path) -> io::Result<PathBuf> {
+    std::fs::read_link(link)
 }
 
 fn parts(path: &Path) -> Vec<OsString> {
