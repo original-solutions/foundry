@@ -1,15 +1,13 @@
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::secrets::{is_plugin_name, is_plugin_secret_name};
+use super::fields::{Fields, owned};
 
 pub const FILE: &str = "plugin.json";
 
 const CONTRACT: u32 = 1;
 const STAGE: &str = "review";
-const MINUTES_MAX: u32 = 30;
-const VERSION_MAX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -25,102 +23,40 @@ pub struct Package {
 
 impl Package {
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let path = folder.join(FILE);
-        let unread = |error: std::io::Error| format!("{FILE}: cannot be read: {error}");
-        if !std::fs::symlink_metadata(&path).map_err(unread)?.is_file() {
-            return Err(format!("{FILE}: must be a file, not a link or a folder"));
-        }
-        Self::parse(&std::fs::read(&path).map_err(unread)?)
+        Self::parse(&manifest_in(folder)?)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let fields: Map<String, Value> = serde_json::from_slice(bytes)
-            .map_err(|error| format!("{FILE}: must be one JSON object: {error}"))?;
-        let field = |name: &str, rule: &str| -> Result<&Value, String> {
-            fields
-                .get(name)
-                .ok_or_else(|| format!("{FILE}: {name}: is missing; it must be {rule}"))
-        };
-        let wrong = |name: &str, rule: &str| format!("{FILE}: {name}: must be {rule}");
-
-        let rule = "lowercase letters, digits and -, starting with a letter or a digit, at most \
-                    40 characters, and not review-gate or council";
-        let name = field("name", rule)?
-            .as_str()
-            .filter(|name| is_plugin_name(name))
-            .ok_or_else(|| wrong("name", rule))?;
-
-        let rule = "1 to 64 visible ASCII characters with no space";
-        let version = field("version", rule)?
-            .as_str()
-            .filter(|version| {
-                (1..=VERSION_MAX).contains(&version.len())
-                    && version.bytes().all(|byte| byte.is_ascii_graphic())
-            })
-            .ok_or_else(|| wrong("version", rule))?;
-
-        let rule = "1, the only contract this foundryd runs";
-        if field("contract", rule)?.as_u64() != Some(u64::from(CONTRACT)) {
-            return Err(wrong("contract", rule));
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let fields = Fields::of_file(FILE, bytes)?;
+        if fields.get("kind").is_some() {
+            return Err(fields.wrong("kind", "\"script\", or left out for a check"));
         }
-
-        let rule = "\"review\", the only stage a check runs at";
-        if field("stage", rule)?.as_str() != Some(STAGE) {
-            return Err(wrong("stage", rule));
-        }
-
-        let rule = "a list of the command and its arguments, with a command that is not empty";
-        let run = strings(field("run", rule)?)
-            .filter(|run| {
-                run.first().is_some_and(|command| !command.is_empty())
-                    && run.iter().all(|argument| !argument.contains('\0'))
-            })
-            .ok_or_else(|| wrong("run", rule))?;
-
-        let rule = "a whole number from 1 to 30";
-        let minutes = field("minutes", rule)?
-            .as_u64()
-            .and_then(|minutes| u32::try_from(minutes).ok())
-            .filter(|minutes| (1..=MINUTES_MAX).contains(minutes))
-            .ok_or_else(|| wrong("minutes", rule))?;
-
-        let network = match fields.get("network") {
-            None => false,
-            Some(network) => network
-                .as_bool()
-                .ok_or_else(|| wrong("network", "true or false"))?,
-        };
-
-        let rule = "a list of names, each letters, digits and _, not starting with a digit, at \
-                    most 64 characters, and named once";
-        let secrets = strings(field("secrets", rule)?)
-            .filter(|secrets| {
-                secrets
-                    .iter()
-                    .enumerate()
-                    .all(|(at, name)| is_plugin_secret_name(name) && !secrets[..at].contains(name))
-            })
-            .ok_or_else(|| wrong("secrets", rule))?;
-
         Ok(Self {
-            name: name.to_owned(),
-            version: version.to_owned(),
-            contract: CONTRACT,
-            stage: STAGE.to_owned(),
-            run,
-            minutes,
-            network,
-            secrets,
+            name: fields.name()?,
+            version: fields.version()?,
+            contract: fields.contract(CONTRACT)?,
+            stage: fields.needed(
+                "stage",
+                "\"review\", the only stage a check runs at",
+                |value| owned(value, |stage| stage == STAGE),
+            )?,
+            run: fields.run()?,
+            minutes: fields.minutes_needed()?,
+            network: fields
+                .given("network", "true or false", Value::as_bool)?
+                .unwrap_or_default(),
+            secrets: fields.secrets_needed()?,
         })
     }
 }
 
-fn strings(value: &Value) -> Option<Vec<String>> {
-    value
-        .as_array()?
-        .iter()
-        .map(|item| item.as_str().map(str::to_owned))
-        .collect()
+pub(crate) fn manifest_in(folder: &Path) -> Result<Vec<u8>, String> {
+    let path = folder.join(FILE);
+    let unread = |error: std::io::Error| format!("{FILE}: cannot be read: {error}");
+    if !std::fs::symlink_metadata(&path).map_err(unread)?.is_file() {
+        return Err(format!("{FILE}: must be a file, not a link or a folder"));
+    }
+    std::fs::read(&path).map_err(unread)
 }
 
 #[cfg(test)]
