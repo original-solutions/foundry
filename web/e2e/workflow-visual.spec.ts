@@ -1,20 +1,14 @@
 /// <reference lib="dom" />
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
-import { diff, FACES, FONT_FACES, missingFonts, SHOT, size, TEST_CSS, THRESHOLD } from "./visual";
-
-type Api = Record<string, unknown>;
-
-type Snapshot = { settings: Record<string, unknown> } & Record<string, unknown>;
+import type { FactoryConfig } from "../src/generated/rest";
+import type { DirectorSettings, ProjectFactory } from "../src/generated/wire";
+import { appUrl, REFERENCE, SHOT, size, TEST_CSS, THRESHOLD, visualHarness, type Api, type Guard, type Snapshot } from "./visual";
 
 type Theme = "dark" | "light";
 
 type Board = "workflow" | "mobile-workflow";
-
-interface Guard {
-  check: () => void;
-}
 
 interface Shot {
   png: Buffer;
@@ -29,20 +23,21 @@ interface Keep {
 
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
 const references = path.resolve(import.meta.dirname, "../../docs/specs/plugins");
-const fonts = path.resolve(import.meta.dirname, "../src/fonts");
 const renders = path.resolve(import.meta.dirname, "../test-results/workflow-visual");
-const REFERENCE = "http://reference.test";
 const MAX_DIFF_PIXELS = 100;
 
 const PROJECT = "a25c26ea-1811-5562-97c2-aa8a948769b8";
 const NAME = "os-people-hub";
-const FACTORY = { on: true, logins: ["alex"], paused: false, priority: "normal", merge_queue: "automatic", release_manager: true };
+const FACTORY: ProjectFactory = { on: true, logins: ["alex"], paused: false, priority: "normal", merge_queue: "auto", release_manager: true };
 const ISSUES = "The issues of acme/os-people-hub on GitHub.";
+
+const CONFIG: FactoryConfig = { text: "factory:\n  gate: []\n", head: "0ef2bb0af0ef2bb0af0ef2bb0af0ef2bb0af0ef2", branch: "main", errors: [], gate: { commands: 5, in_ci: false }, review: "shadow" };
+const DIRECTOR: Partial<DirectorSettings> = { needs_info: "draft", stuck_retry: "draft", answers_per_issue: 2, paused: false };
 
 const api: Api = {
   ...fleet.api,
   "GET /api/factory": { ...(fleet.api["GET /api/factory"] as object), projects: [{ id: PROJECT, name: NAME, factory: FACTORY, writer: null, status: null }] },
-  [`GET /api/projects/${PROJECT}/factory-config`]: { text: "factory:\n  gate: []\n", head: "0ef2bb0af0ef2bb0af0ef2bb0af0ef2bb0af0ef2", branch: "main", errors: [], gate: { commands: 5, in_ci: false }, review: "shadow" },
+  [`GET /api/projects/${PROJECT}/factory-config`]: CONFIG,
 };
 
 const snapshot: Snapshot = {
@@ -51,7 +46,7 @@ const snapshot: Snapshot = {
     ...fleet.snapshot.settings,
     projects: [{ id: PROJECT, name: NAME, repo: "https://github.com/acme/os-people-hub" }],
     project_factory: { [PROJECT]: FACTORY },
-    director: { needs_info: "draft", stuck_retry: "draft", answers_per_issue: 2, paused: false },
+    director: DIRECTOR,
   },
 };
 
@@ -89,63 +84,7 @@ const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep:
   },
 };
 
-function appUrl(): string {
-  const url = process.env.FOUNDRY_E2E_URL;
-  if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
-  return url;
-}
-
-function referenceHtml(board: Board, theme: Theme): string {
-  const html = readFileSync(path.join(references, `${board}-${theme}.html`), "utf8");
-  const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
-  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`the ${theme} ${board} reference still names Google Fonts after stripping its links`);
-  return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
-}
-
-function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/(workflow|mobile-workflow)-(dark|light)\.html$/.exec(pathname);
-  if (page) return { body: referenceHtml(page[1] as Board, page[2] as Theme), contentType: "text/html; charset=utf-8" };
-  const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
-  if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
-  return undefined;
-}
-
-async function own(page: Page): Promise<Guard> {
-  const app = new URL(appUrl());
-  const unanswered: string[] = [];
-  await page.route(
-    () => true,
-    async (route) => {
-      const request = route.request();
-      const url = new URL(request.url());
-      const key = `${request.method()} ${url.pathname}`;
-      if (url.origin === app.origin && !url.pathname.startsWith("/api/")) return route.continue();
-      if (url.origin === app.origin && url.search === "" && key in api) return route.fulfill({ status: 200, json: api[key] });
-      const answer = url.origin === REFERENCE ? referenceAnswer(url.pathname) : undefined;
-      if (answer) return route.fulfill({ status: 200, ...answer });
-      unanswered.push(url.href);
-      return route.abort("blockedbyclient");
-    },
-  );
-  await page.routeWebSocket(
-    () => true,
-    (ws) => {
-      const url = new URL(ws.url());
-      if (url.host === app.host && url.pathname === "/api/events") {
-        ws.onMessage(() => {});
-        ws.send(JSON.stringify(snapshot));
-        return;
-      }
-      unanswered.push(url.href);
-      void ws.close({ code: 1008, reason: "not in the fixture" });
-    },
-  );
-  return {
-    check: () => {
-      if (unanswered.length > 0) throw new Error(unanswered.map((url) => `unanswered request: ${url}`).join("\n"));
-    },
-  };
-}
+const { own, settle, snapshotOf, writeRenders } = visualHarness({ references, renders, boards: ["workflow", "mobile-workflow"], api, snapshot });
 
 const test = base.extend<{ guard: Guard }>({
   guard: async ({ page }, provide) => {
@@ -160,13 +99,6 @@ test.use({ deviceScaleFactor: 1, timezoneId: "Australia/Brisbane", locale: "en-A
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fleet.now);
 });
-
-async function settle(page: Page, guard: Guard) {
-  guard.check();
-  expect(await missingFonts(page), "fonts that are not loaded").toEqual([]);
-  await page.mouse.move(0, 0);
-  guard.check();
-}
 
 async function lines(locator: Locator): Promise<string[]> {
   const text = await locator.innerText();
@@ -236,24 +168,6 @@ async function openWorkflow(page: Page, guard: Guard, theme: Theme): Promise<Loc
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
   return region;
-}
-
-function snapshotOf(name: string, reference: Buffer) {
-  const info = test.info();
-  expect(info.config.updateSnapshots, "the update-snapshots mode, which may not overwrite a reference").toBe("none");
-  const file = info.snapshotPath(name, { kind: "screenshot" });
-  expect(path.dirname(file), "the snapshot directory").toBe(renders);
-  mkdirSync(renders, { recursive: true });
-  writeFileSync(file, reference);
-}
-
-async function writeRenders(page: Page, stem: string, app: Buffer, reference: Buffer) {
-  writeFileSync(path.join(renders, `${stem}-app.png`), app);
-  writeFileSync(path.join(renders, `${stem}-reference.png`), reference);
-  if (size(app) !== size(reference)) return;
-  const { count, png } = await diff(page, app, reference);
-  writeFileSync(path.join(renders, `${stem}-diff.png`), png);
-  writeFileSync(path.join(renders, `${stem}-diff.txt`), `${count}\n`);
 }
 
 test("a request or socket the fixture does not answer fails the test with its URL", async ({ page }) => {

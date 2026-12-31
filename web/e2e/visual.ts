@@ -1,5 +1,7 @@
 /// <reference lib="dom" />
-import type { Page } from "@playwright/test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { expect, test, type Page } from "@playwright/test";
 
 export const THRESHOLD = 0.1;
 
@@ -179,4 +181,102 @@ export async function textLines(page: Page): Promise<string[]> {
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter((line) => line !== "");
   });
+}
+
+export const REFERENCE = "http://reference.test";
+
+export type Api = Record<string, unknown>;
+
+export type Snapshot = { settings: Record<string, unknown> } & Record<string, unknown>;
+
+export interface Guard {
+  check: () => void;
+}
+
+export function appUrl(): string {
+  const url = process.env.FOUNDRY_E2E_URL;
+  if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
+  return url;
+}
+
+function referenceHtml(file: string): string {
+  const html = readFileSync(file, "utf8");
+  const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
+  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`${path.basename(file)} still names Google Fonts after stripping its links`);
+  return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
+}
+
+export function visualHarness({ references, renders, boards, api, snapshot }: { references: string; renders: string; boards: readonly string[]; api: Api; snapshot: Snapshot }) {
+  const pages = new Set(boards.flatMap((board) => [`/${board}-dark.html`, `/${board}-light.html`]));
+
+  function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
+    if (pages.has(pathname)) return { body: referenceHtml(path.join(references, pathname)), contentType: "text/html; charset=utf-8" };
+    const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
+    if (face) return { body: readFileSync(path.resolve(import.meta.dirname, "../src/fonts", face[2])), contentType: "font/woff2" };
+    return undefined;
+  }
+
+  async function own(page: Page): Promise<Guard> {
+    const app = new URL(appUrl());
+    const unanswered: string[] = [];
+    await page.route(
+      () => true,
+      async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const key = `${request.method()} ${url.pathname}`;
+        if (url.origin === app.origin && !url.pathname.startsWith("/api/")) return route.continue();
+        if (url.origin === app.origin && url.search === "" && key in api) return route.fulfill({ status: 200, json: api[key] });
+        const answer = url.origin === REFERENCE ? referenceAnswer(url.pathname) : undefined;
+        if (answer) return route.fulfill({ status: 200, ...answer });
+        unanswered.push(url.href);
+        return route.abort("blockedbyclient");
+      },
+    );
+    await page.routeWebSocket(
+      () => true,
+      (ws) => {
+        const url = new URL(ws.url());
+        if (url.host === app.host && url.pathname === "/api/events") {
+          ws.onMessage(() => {});
+          ws.send(JSON.stringify(snapshot));
+          return;
+        }
+        unanswered.push(url.href);
+        void ws.close({ code: 1008, reason: "not in the fixture" });
+      },
+    );
+    return {
+      check: () => {
+        if (unanswered.length > 0) throw new Error(unanswered.map((url) => `unanswered request: ${url}`).join("\n"));
+      },
+    };
+  }
+
+  async function settle(page: Page, guard: Guard) {
+    guard.check();
+    expect(await missingFonts(page), "fonts that are not loaded").toEqual([]);
+    await page.mouse.move(0, 0);
+    guard.check();
+  }
+
+  function snapshotOf(name: string, reference: Buffer) {
+    const info = test.info();
+    expect(info.config.updateSnapshots, "the update-snapshots mode, which may not overwrite a reference").toBe("none");
+    const file = info.snapshotPath(name, { kind: "screenshot" });
+    expect(path.dirname(file), "the snapshot directory").toBe(renders);
+    mkdirSync(renders, { recursive: true });
+    writeFileSync(file, reference);
+  }
+
+  async function writeRenders(page: Page, stem: string, app: Buffer, reference: Buffer) {
+    writeFileSync(path.join(renders, `${stem}-app.png`), app);
+    writeFileSync(path.join(renders, `${stem}-reference.png`), reference);
+    if (size(app) !== size(reference)) return;
+    const { count, png } = await diff(page, app, reference);
+    writeFileSync(path.join(renders, `${stem}-diff.png`), png);
+    writeFileSync(path.join(renders, `${stem}-diff.txt`), `${count}\n`);
+  }
+
+  return { own, settle, snapshotOf, writeRenders };
 }
