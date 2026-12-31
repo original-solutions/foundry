@@ -28,8 +28,12 @@ export interface Account {
   isDefault: boolean;
 }
 
-export const spelled = (held: MachineHeld | undefined, login: string) => heldSpelling(held?.logins ?? [], held?.default ?? null, login);
-export const holds = (held: MachineHeld | undefined, login: string) => spelled(held, login) !== undefined;
+export function spelled(held: MachineHeld | undefined, login: string): string {
+  const own = held?.default ?? "";
+  if (loginKey(own) === loginKey(login)) return own;
+  return heldSpelling(held?.logins ?? [], null, login) ?? login;
+}
+export const holds = (held: MachineHeld | undefined, login: string) => held?.logins.includes(spelled(held, login)) ?? false;
 
 export function targetsOf(machines: MachineView[], capabilities: Record<string, Capabilities>, here: string | undefined): Target[] {
   return rankedMachines(machines).map((machine) => {
