@@ -42,7 +42,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
 - `crates/foundryd/src/factory/ledger/steps.rs`: `QueueOrdered`, `QueueSentBack`
 - `crates/foundryd/src/factory/github/read.rs`: `branch_rules`, `plan_has_no_rulesets`
 - `crates/foundryd/src/coordinator/edit_rules.rs`: `merge_queue_verdict`
-- `crates/foundryd/src/api/factory.rs`: `queue_cannot_run`
+- `crates/foundryd/src/api/factory/settings.rs`: `queue_cannot_run`
 - `crates/foundry-proto/src/messages.rs`: `MERGE_QUEUE_SINCE`
 - `crates/foundry-proto/src/factory.rs`: `MergeQueue`
 - `crates/foundry-proto/src/settings.rs`: `names_behind`
