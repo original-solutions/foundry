@@ -53,7 +53,7 @@ function Live({ machine, sample }: { machine: MachineView; sample: MachineSample
 
 function OverrideMark({ text, chosen = false }: { text: string; chosen?: boolean }) {
   return (
-    <span className={`relative z-[1] inline-flex h-7 min-w-16 items-center justify-center gap-2.5 rounded-md border border-(--set-accent-text)/35 px-2.5 text-(--set-accent-text) ring-4 ring-(--row) ${chosen ? "bg-[color-mix(in_oklab,var(--set-accent)_14%,var(--set-card))]" : "bg-[color-mix(in_oklab,var(--set-accent)_7%,var(--set-card))]"}`}>
+    <span className={`relative z-[1] inline-flex h-7 min-w-16 items-center justify-center gap-2.5 rounded-md border border-(--set-accent-text)/35 px-2.5 text-(--set-accent-text) ring-4 ring-(--row) ${chosen ? "bg-(--set-accent-mark)" : "bg-(--set-accent-row)"}`}>
       <BranchIcon className="size-3.5 shrink-0" />
       <span className="font-flow-mono text-[13px] font-medium">{text}</span>
     </span>
@@ -61,7 +61,7 @@ function OverrideMark({ text, chosen = false }: { text: string; chosen?: boolean
 }
 
 export const FollowMark = ({ dot = false }: { dot?: boolean }) => (
-  <span aria-hidden className={`relative z-[1] inline-grid shrink-0 place-items-center rounded-full bg-(--set-card) ${dot ? "size-3.5 border-[1.5px] border-(--set-accent-text)" : "size-[11px] border-2 border-(--rail)"}`}>
+  <span aria-hidden className={`relative z-[1] inline-grid shrink-0 place-items-center rounded-full bg-(--set-card) ${dot ? "size-3.5 border-[1.5px] border-(--set-accent-text)" : "size-[11px] border-2 border-(--set-rail)"}`}>
     {dot && <span className="size-[3px] rounded-full bg-(--set-accent-text)" />}
   </span>
 );
@@ -74,7 +74,7 @@ const ownText = (machine: MachineView, field: LimitField) => {
 function Rail({ first, last, children }: { first: boolean; last: boolean; children: React.ReactNode }) {
   return (
     <span className={`relative grid self-stretch place-items-center ${limitColumn}`}>
-      <span aria-hidden className={`absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--rail) ${first ? "top-0" : "-top-px"} ${last ? "bottom-1/2" : "bottom-0"}`} />
+      <span aria-hidden className={`absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--set-rail) ${first ? "top-0" : "-top-px"} ${last ? "bottom-1/2" : "bottom-0"}`} />
       {children}
     </span>
   );
@@ -115,7 +115,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
       onDrop={(e: DragEvent) => {
         if (ranked && reorder.drop(machine.id)) e.preventDefault();
       }}
-      className={`group relative flex min-h-[58px] items-center border-b border-(--set-border) pr-4 pl-3.5 last:border-b-0 data-over:shadow-[inset_0_2px_0_var(--set-accent)] ${compact && chosen ? "shadow-[inset_2px_0_0_var(--set-accent)]" : ""} ${chosen ? "[--row:color-mix(in_oklab,var(--set-accent)_7%,var(--set-card))]" : "[--row:var(--set-card)] hover:[--row:color-mix(in_oklab,var(--set-accent)_7%,var(--set-card))]"} bg-(--row)`}
+      className={`group relative flex min-h-[58px] items-center border-b border-(--set-border) pr-4 pl-3.5 last:border-b-0 data-over:shadow-[inset_0_2px_0_var(--set-accent)] ${compact && chosen ? "shadow-[inset_2px_0_0_var(--set-accent)]" : ""} ${chosen ? "[--row:var(--set-accent-row)]" : "[--row:var(--set-card)] hover:[--row:var(--set-accent-row)]"} bg-(--row)`}
     >
       <span className="flex w-10 shrink-0 items-center gap-2">
         {movable ? (

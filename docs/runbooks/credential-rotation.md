@@ -54,7 +54,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 ## One machine is suspected of a leak
 
 1. While the machine is still listed, write down everything it holds. Its page goes and the account rows stop naming it once it is removed, and removing it does not delete anything stored on it. When you cannot tell whether it holds something, write it down as held.
-   - **Settings → Machines**, the machine's page, under **Kept on this machine**: each of the **GitHub logins**, and whether **Gateway key**, **Gateway management key**, **Vims token** and **Notification webhook** are `set`. An offline machine shows what it last reported. A machine on `issued` goes on showing both gateway keys as `Set` after a clear.
+   - **Settings → Machines**, the machine's page, under **Kept on this machine**: each of the **GitHub logins**, and whether **Gateway key**, **Gateway management key**, **Vims token** and **Notification webhook** are `set`. An offline machine shows what it last reported. A machine on `issued` goes on showing both gateway keys as `set, not used` after a clear.
    - A GitHub App key, which that page does not list. It is stored on the coordinator and on every machine that can be coordinator ([A GitHub App key](../install.md#a-github-app-key)). If this machine is one of them, write down each App the factory uses.
    - **Settings → AI accounts**: every Claude and Codex sign-in, key and endpoint whose row names the machine.
    - Every Grok account whose row on the same page names the machine, under **Grok**.

@@ -25,6 +25,12 @@ describe("what runs on a machine", () => {
     ]);
   });
 
+  it("leaves out a run that builds on Vims, and says a run waiting for an answer needs info", () => {
+    const elsewhere = factoryStatus("p1", { [RUN]: ["w1"] }, { [HELD]: { kind: "needs_info", machine: ME, title: "Fix the cart" } });
+    elsewhere.p1.runs[0] = { ...elsewhere.p1.runs[0], host: { kind: "vims", workspace: "v1", unreachable: false } };
+    expect(workOn({ ...state, factory: elsewhere }, { ...studio, workspaces: [] }).map(({ title, aside }) => [title, aside])).toEqual([["Fix the cart", "needs info"]]);
+  });
+
   it("leaves out what another machine runs", () => {
     expect(workOn(state, { ...studio, id: OTHER, workspaces: [] })).toEqual([]);
   });

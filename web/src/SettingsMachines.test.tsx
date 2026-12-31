@@ -390,6 +390,48 @@ describe("the fleet's limits", () => {
   });
 });
 
+describe("unsaved fleet limits", () => {
+  const sessions = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Max sessions for all machines" });
+  const given: SharedSettings = { ...laptopFirst, fleet_limits: { max_sessions: 2, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } };
+  const page = () => <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, protocol: FLEET_LIMITS_SINCE }, machines: fleet(records, given, {}, [ME, OTHER]), here: ME })} />;
+
+  it("asks before leaving, and Cancel stays with the edit", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await renderApp(page(), "/settings/machines");
+    fireEvent.click(within(entry("laptop")).getByRole("link", { name: "laptop" }));
+    await waitFor(() => expect(confirm).not.toHaveBeenCalled());
+    fireEvent.change(sessions(), { target: { value: "3" } });
+    fireEvent.click(within(entry("studio")).getByRole("link", { name: "studio" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(sessions().value).toBe("3");
+    confirm.mockRestore();
+  });
+
+  it("goes back to the saved limit on Discard", async () => {
+    await renderApp(page(), "/settings/machines");
+    fireEvent.change(sessions(), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(sessions().value).toBe("2");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+});
+
+describe("a paused machine's row", () => {
+  it("reads No new sessions while it runs none, and its live numbers while it runs some", async () => {
+    const paused = { ...laptopFirst, paused: [OTHER] };
+    const running = (sessions: number) => {
+      const held = [at(ME, 1), sample(OTHER, 1, { sessions })];
+      return renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: paused, records: held }, machines: fleet(held, paused, {}, [ME, OTHER]), here: ME })} />);
+    };
+    const idle = await running(0);
+    expect(within(entry("laptop")).getByText("No new sessions")).toBeDefined();
+    idle.unmount();
+    await running(4);
+    expect(within(entry("laptop")).queryByText("No new sessions")).toBeNull();
+    expect(within(entry("laptop")).getByText("4 sessions")).toBeDefined();
+  });
+});
+
 describe("the release line", () => {
   it("says every machine is on the same release only when all report the same one", async () => {
     const same = await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.0" })]);
@@ -398,6 +440,11 @@ describe("the release line", () => {
     await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.1" })]);
     expect(screen.queryByText(/^Every machine is on the same release\./)).toBeNull();
     expect(screen.getByText(/^Machines run different releases\./)).toBeDefined();
+  });
+
+  it("does not call it one release while a machine has not reported its own", async () => {
+    await show(laptopFirst, undefined, [at(ME, 1), at(OTHER, 1)]);
+    expect(screen.getByText("No release is waiting. Some machines have not reported the release they run.")).toBeDefined();
   });
 });
 

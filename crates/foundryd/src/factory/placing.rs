@@ -5760,5 +5760,20 @@ mod tests {
                 assert_eq!(placed.is_ok(), taken, "{placed:?}");
             }
         }
+
+        #[test]
+        fn a_gate_goes_past_the_fleets_session_limit_and_its_pause() {
+            let held = MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            };
+            for (need, max_sessions) in [(Need::Gate, 0), (Need::Gate, 2), (Need::GateSession, 2)] {
+                let (mac, settings) = followed(max_sessions);
+                let view = one(mac, 2, held.clone(), PROTOCOL);
+                let placed =
+                    place_check(&view, &settings, LOGIN, need, &|_| 0, &ForGates::default());
+                assert_eq!(placed, Ok(mac), "{need:?} at {max_sessions}");
+            }
+        }
     }
 }

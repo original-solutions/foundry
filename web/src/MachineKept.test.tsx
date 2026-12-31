@@ -282,6 +282,32 @@ describe("MachineKept", () => {
     expect(screen.queryByText(/is the default once/)).toBeNull();
   });
 
+  it("keeps a refusal of Make default that arrives after the row was closed", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show({ held: held({ logins: ["octo"], default: null }) });
+    fireEvent.click(screen.getByRole("button", { name: "Add login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Make octo default" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close GitHub login" }));
+    expect(screen.queryByRole("button", { name: "Make octo default" })).toBeNull();
+    await act(async () => answer(json(400, { error: "no token held for that login" })));
+    expect(screen.getByRole("alert").textContent).toBe("no token held for that login");
+    expect(screen.queryByRole("button", { name: "Make octo default" })).toBeNull();
+  });
+
+  it("keeps a refused GitHub sign-in that arrives after the row was closed", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Add login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with GitHub" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close GitHub login" }));
+    expect(screen.queryByRole("button", { name: "Sign in with GitHub" })).toBeNull();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await act(async () => answer(json(409, { error: "gh is not installed on laptop" })));
+    expect((await screen.findByRole("alert")).textContent).toBe("gh is not installed on laptop");
+  });
+
   it("reports a 504 on Make default as unconfirmed", async () => {
     mockFetch(json(504, { error: "link dropped" }));
     await show({ held: held({ logins: ["octo", "work"] }) });

@@ -7,7 +7,7 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, compactButton, dangerButton, field, lostFocus, primaryButton } from "./Modal";
+import { button, compactButton, dangerButton, lostFocus, primaryButton } from "./Modal";
 import { SettingInput } from "./SettingSelect";
 import { Section } from "./SettingsRow";
 import { SignInWithGithub } from "./SignInWithGithub";
@@ -145,10 +145,10 @@ function Logins({ machine, held, editable, here, prefill, landed }: { machine: M
   const shown = editable && open;
   return (
     <KeptRow title="GitHub login" state={state} unset={none} action={editable && <RowAction label={open ? "Close" : "Add login"} name={open ? "Close GitHub login" : undefined} onClick={() => setOpen(!open)} />}>
-      {(logins.length > 1 || shown || orphan !== undefined) && (
-        <ul aria-label="GitHub logins" className={`${panel} flex flex-col gap-1`}>
+      {(logins.length > 0 || orphan !== undefined) && (
+        <ul aria-label="GitHub logins" className={`${panel} flex flex-col gap-1 empty:hidden`}>
           {logins.map((login) => (
-            <LoginRow key={login} machine={machine} login={login} isDefault={def === login} editable={editable} />
+            <LoginRow key={login} machine={machine} login={login} isDefault={def === login} editable={editable} listed={logins.length > 1 || shown || orphan !== undefined} />
           ))}
           {orphan !== undefined && (
             <li className="text-[12px] text-(--set-text)">
@@ -157,22 +157,23 @@ function Logins({ machine, held, editable, here, prefill, landed }: { machine: M
           )}
         </ul>
       )}
-      <div className={shown ? panel : ""}>
-        {open && <SignInWithGithub machine={machine} editable={editable} here={here} />}
+      <div className={`${panel} empty:hidden`}>
+        <SignInWithGithub machine={machine} editable={shown} here={here} />
         <AddToken machine={machine} editable={shown} logins={logins} defaultLogin={def} prefill={prefill} />
       </div>
     </KeptRow>
   );
 }
 
-function LoginRow({ machine, login, isDefault, editable }: { machine: MachineView; login: string; isDefault: boolean; editable: boolean }) {
+function LoginRow({ machine, login, isDefault, editable, listed }: { machine: MachineView; login: string; isDefault: boolean; editable: boolean; listed: boolean }) {
   const send = useSend(machine.name);
   if (isDefault && send.result?.tone === "ok") send.forget();
+  if (!listed && !send.result) return null;
   return (
     <li className="text-xs text-neutral-200">
       <span className="font-mono">{login}</span>
       {isDefault && <span className="ml-2 text-neutral-400">default</span>}
-      {editable && !isDefault && (
+      {editable && listed && !isDefault && (
         <button
           type="button"
           className={`${button} ml-2`}
@@ -234,12 +235,10 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         );
       }}
     >
-      <label className="text-xs text-neutral-300">
+      <label className="flex flex-col gap-1 text-xs text-neutral-300">
         Login
-        <input
-          className={field}
-          autoComplete="off"
-          spellCheck={false}
+        <SettingInput
+          compact
           value={login}
           onChange={(e) => {
             send.forget();
@@ -253,10 +252,10 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         </p>
       )}
       {heldAs !== undefined && <p className="text-xs text-amber-300">{heldAs} already has a token here; Add token replaces it.</p>}
-      <label className="text-xs text-neutral-300">
+      <label className="flex flex-col gap-1 text-xs text-neutral-300">
         Token
-        <input
-          className={field}
+        <SettingInput
+          compact
           type="password"
           autoComplete="new-password"
           value={token}

@@ -127,7 +127,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
           </div>
           <span className="hidden w-6 shrink-0 @3xl:block" />
         </div>
-        <ol aria-label="Coordinator order" className="[--rail:color-mix(in_oklab,var(--set-accent-text)_70%,var(--set-card))]">
+        <ol aria-label="Coordinator order">
           {listed.map((machine, i) => (
             <MachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={sampleOf(machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} first={i === 0} last={i === listed.length - 1} />
           ))}
@@ -139,7 +139,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
         </p>
       ))}
       <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />
-      <div className="mt-4 flex flex-wrap items-center gap-x-9 gap-y-2 text-[13px] text-(--set-muted) [--rail:color-mix(in_oklab,var(--set-accent-text)_70%,var(--set-card))]">
+      <div className="mt-4 flex flex-wrap items-center gap-x-9 gap-y-2 text-[13px] text-(--set-muted)">
         <span className="flex items-center gap-2.5">
           <FollowMark />
           Fleet default
