@@ -954,4 +954,5 @@ mod seats {
 
 mod codex_builds;
 mod codex_seats_open;
+mod council_members;
 mod multi_provider_seats;
