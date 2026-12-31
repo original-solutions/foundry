@@ -71,3 +71,12 @@ for (const [width, height] of [
     });
   });
 }
+
+test("the theme pictures show from 720 wide and not one pixel below it", async ({ page }) => {
+  const pictures = page.getByRole("radiogroup", { name: "Theme" }).locator("[data-look]").filter({ visible: true });
+  await page.setViewportSize({ width: 720, height: 900 });
+  await page.goto(url("/settings/browser"));
+  await expect(pictures).toHaveCount(3);
+  await page.setViewportSize({ width: 719, height: 900 });
+  await expect(pictures).toHaveCount(0);
+});

@@ -135,7 +135,7 @@ describe("SettingsAppearance System choice", () => {
     render(<SettingsAppearance {...pageProps()} />);
     const group = screen.getByRole("radiogroup", { name: "Theme" });
     expect(group.className.split(" ")).toEqual(expect.arrayContaining(["grid", "grid-cols-3"]));
-    for (const radio of radios()) expect(radio.querySelector("[data-look]")?.className).toContain("max-[719px]:hidden");
+    for (const radio of radios()) expect(radio.querySelector("[data-look]")?.className).toContain("max-[720px]:hidden");
   });
 
   it.each([
