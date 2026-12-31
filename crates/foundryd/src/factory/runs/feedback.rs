@@ -277,7 +277,7 @@
 //! `a_refused_comment_followed_by_a_sendable_edit_sends_the_edit` and
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
-use foundry_proto::factory::{RunEvent, RunId, RunQueue, RunQueueState};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId, RunQueue, RunQueueState};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
@@ -1074,7 +1074,7 @@ struct Dropped {
     reason: Option<DropReason>,
 }
 
-fn drop_notice(ctx: &RunContext<'_>, issue: u64, dropped: &Dropped) -> Notice {
+fn drop_notice(ctx: &RunContext<'_>, issue: IssueKey, dropped: &Dropped) -> Notice {
     let reason = match dropped.reason {
         Some(DropReason::EditedByOther) => CommentDropReason::EditedByOther,
         Some(DropReason::Unverifiable) => CommentDropReason::Unverifiable,
@@ -1884,7 +1884,7 @@ fn forward_may_have_typed(seen: &Seen, forward: &Forward) -> bool {
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
-fn to_message(repo: &str, issue: u64, pr: u64, item: &Item) -> messages::Feedback {
+fn to_message(repo: &str, issue: IssueKey, pr: u64, item: &Item) -> messages::Feedback {
     let kind = match &item.kind {
         ItemKind::Review { state } => messages::FeedbackKind::Review {
             state: state.clone(),

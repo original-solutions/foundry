@@ -49,7 +49,7 @@ fn finish(ledger: &Ledger, run: &RunId) {
 }
 
 fn read(ledger: &Ledger, kind: CouncilKind) -> Record {
-    Record::read(ledger, REPO, ISSUE, PR, kind).unwrap()
+    Record::read(ledger, REPO, ISSUE.into(), PR, kind).unwrap()
 }
 
 fn owned(ids: &[&str]) -> Vec<String> {
@@ -1135,7 +1135,7 @@ mod settle_from_foundry {
             asked("c2", "twice"),
         ];
         assert_eq!(ledger.settle_council(&again).unwrap(), 1);
-        let (_, settles) = ledger.council_history(REPO, ISSUE).unwrap();
+        let (_, settles) = ledger.council_history(REPO, ISSUE.into()).unwrap();
         let held: Vec<(&str, &str)> = settles
             .iter()
             .map(|settle| (settle.finding.as_str(), settle.reason.as_str()))
@@ -1182,7 +1182,7 @@ mod settle_from_foundry {
             .unwrap();
         let both = [asked("c1", "fine"), asked("c2", "fine")];
         assert!(ledger.settle_council(&both).is_err());
-        assert_eq!(ledger.council_history(REPO, ISSUE).unwrap().1, []);
+        assert_eq!(ledger.council_history(REPO, ISSUE.into()).unwrap().1, []);
         assert_eq!(ledger.settle_council(&both[..1]).unwrap(), 1);
     }
 
@@ -1867,7 +1867,7 @@ mod council {
                 saved(2, &[], &["c1"], &[]),
             ],
         );
-        let read: Vec<(u32, Vec<String>)> = reviews(&ledger, REPO, ISSUE, PR)
+        let read: Vec<(u32, Vec<String>)> = reviews(&ledger, REPO, ISSUE.into(), PR)
             .unwrap()
             .into_iter()
             .map(|review| (review.review, review.open))
@@ -1891,7 +1891,7 @@ mod council {
                 saved(2, &["c1"], &[], &[]),
             ],
         );
-        let events: Vec<RunEvent> = ledger.issue_events(REPO, ISSUE).unwrap();
+        let events: Vec<RunEvent> = ledger.issue_events(REPO, ISSUE.into()).unwrap();
         let read = marks(&events);
         let open: BTreeSet<String> = ["c1".to_owned()].into();
         assert_eq!(
@@ -1920,7 +1920,7 @@ mod council {
             ],
         );
         assert!(no_progress(&marks(
-            &ledger.issue_events(REPO, ISSUE).unwrap()
+            &ledger.issue_events(REPO, ISSUE.into()).unwrap()
         )));
     }
 }

@@ -5,7 +5,7 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
     DirectorQuote, DirectorReply, DirectorSummary, DirectorWork, ProposedLearning, in_thread_order,
 };
-use foundry_proto::factory::{FactoryBody, RunId};
+use foundry_proto::factory::{FactoryBody, IssueKey, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Stamp;
 
@@ -60,7 +60,7 @@ pub enum DirectorThreadError {
 #[derive(Clone, Debug)]
 pub struct Happened {
     pub project: Option<ProjectId>,
-    pub issue: Option<u64>,
+    pub issue: Option<IssueKey>,
     pub run: Option<RunId>,
     pub event: DirectorEventKind,
     pub text: String,
@@ -280,7 +280,7 @@ mod tests {
     fn made(text: &str) -> Happened {
         Happened {
             project: Some(project()),
-            issue: Some(1991),
+            issue: Some(1991.into()),
             run: Some(RunId::new("acme/app", 1991, 1).unwrap()),
             event: DirectorEventKind::DraftMade,
             text: text.into(),
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(event.place, Stamp { seq: 1, by: me });
         assert_eq!(event.at, "2026-10-04T10:13:16.123Z");
         assert_eq!(event.project, Some(project()));
-        assert_eq!(event.issue, Some(1991));
+        assert_eq!(event.issue, Some(1991.into()));
         assert_eq!(event.run, Some(RunId::new("acme/app", 1991, 1).unwrap()));
         assert_eq!(event.event, DirectorEventKind::DraftMade);
         assert_eq!(event.text, "Use the lease generation.");

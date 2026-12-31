@@ -574,11 +574,10 @@ impl Desk<'_> {
             .find(|comment| posted_for(comment, sending, &known, poster.login()));
         match found {
             Some(comment) => {
-                let url = format!(
-                    "{}#issuecomment-{}",
-                    crate::factory::issue_url(self.repo, run.issue()),
-                    comment.id
-                );
+                let url = match crate::factory::issue_url(self.repo, run.issue()) {
+                    Some(page) => format!("{page}#issuecomment-{}", comment.id),
+                    None => format!("{}#issuecomment-{}", run.issue(), comment.id),
+                };
                 let posted = Move {
                     comment: Some(url),
                     ..Move::to(DirectorState::Posted)

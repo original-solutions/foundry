@@ -29,6 +29,16 @@ fn is_written_as_a_number_or_a_prefix_a_dash_and_a_number() {
 }
 
 #[test]
+fn is_shown_to_a_person_with_a_hash_only_when_it_has_no_prefix() {
+    assert_eq!(key("123").shown(), "#123");
+    assert_eq!(format!("{:#}", key("123")), "#123");
+    assert_eq!(key("ISS-123").shown(), "ISS-123");
+    assert_eq!(format!("{:#}", key("ISS-123")), "ISS-123");
+    assert_eq!(key("123").in_repo("acme/app"), "acme/app#123");
+    assert_eq!(key("ISS-123").in_repo("acme/app"), "acme/app ISS-123");
+}
+
+#[test]
 fn is_read_only_in_the_form_it_is_written_in() {
     for text in [
         "",
@@ -209,5 +219,59 @@ mod in_a_record_a_build_from_before_reads {
     fn is_refused_with_a_prefix() {
         assert!(serde_json::from_str::<OldWaiting>(&waiting(key("ISS-123"))).is_err());
         assert_eq!(old_run_id("acme__widgets__ISS-123__2"), None);
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct OldBlocker {
+        number: u64,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct OldEvent {
+        issue: Option<u64>,
+    }
+
+    #[test]
+    fn is_so_in_a_foreign_claim_a_blocker_and_a_director_event() {
+        let claim = |issue| {
+            serde_json::to_string(&ForeignClaim {
+                issue,
+                title: "t".into(),
+                state: "building".into(),
+            })
+            .unwrap()
+        };
+        let blocker = |number| serde_json::to_string(&IssueRef { repo: None, number }).unwrap();
+        let event = |issue| {
+            serde_json::to_string(&DirectorEvent {
+                place: Stamp::default(),
+                at: "2026-12-31T00:00:00Z".into(),
+                project: None,
+                issue: Some(issue),
+                run: None,
+                event: crate::director_thread::DirectorEventKind::DraftMade,
+                text: "t".into(),
+                work: None,
+            })
+            .unwrap()
+        };
+
+        let old: OldWaiting = serde_json::from_str(&claim(key("123"))).unwrap();
+        assert_eq!(old.issue, 123);
+        let old: OldBlocker = serde_json::from_str(&blocker(key("123"))).unwrap();
+        assert_eq!(old.number, 123);
+        let old: OldEvent = serde_json::from_str(&event(key("123"))).unwrap();
+        assert_eq!(old.issue, Some(123));
+
+        assert!(serde_json::from_str::<OldWaiting>(&claim(key("ISS-123"))).is_err());
+        assert!(serde_json::from_str::<OldBlocker>(&blocker(key("ISS-123"))).is_err());
+        assert!(serde_json::from_str::<OldEvent>(&event(key("ISS-123"))).is_err());
+
+        let read: ForeignClaim = serde_json::from_str(&claim(key("ISS-123"))).unwrap();
+        assert_eq!(read.issue, key("ISS-123"));
+        let read: IssueRef = serde_json::from_str(&blocker(key("ISS-123"))).unwrap();
+        assert_eq!(read.number, key("ISS-123"));
+        let read: DirectorEvent = serde_json::from_str(&event(key("ISS-123"))).unwrap();
+        assert_eq!(read.issue, Some(key("ISS-123")));
     }
 }

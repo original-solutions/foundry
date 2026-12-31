@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = TRACKERS_SINCE;
+pub const PROTOCOL: u16 = ISSUE_KEYS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -130,6 +130,7 @@ pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
+pub const ISSUE_KEYS_SINCE: u16 = 85;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2369,8 +2370,19 @@ mod trackers {
     use super::*;
 
     #[test]
-    fn a_projects_tracker_is_the_newest_thing_this_build_speaks() {
+    fn a_projects_tracker_is_newer_than_the_fleets_limits() {
         assert_eq!(TRACKERS_SINCE, FLEET_LIMITS_SINCE + 1);
-        assert_eq!(PROTOCOL, TRACKERS_SINCE);
+        const { assert!(PROTOCOL >= TRACKERS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod issue_keys {
+    use super::*;
+
+    #[test]
+    fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ISSUE_KEYS_SINCE, TRACKERS_SINCE + 1);
+        assert_eq!(PROTOCOL, ISSUE_KEYS_SINCE);
     }
 }

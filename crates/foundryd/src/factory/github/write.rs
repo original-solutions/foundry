@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use foundry_proto::factory::{RunId, TurnMode};
+use foundry_proto::factory::{IssueKey, RunId, TurnMode};
 use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
@@ -18,7 +18,7 @@ use super::read::{
     FactoryIdentity, encode_segment, gh_json, gh_pages, held_pull_label, is_branch_path,
     is_plain_file_path, is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
 };
-use super::{CodeHost, Commenting, Gh, IssueHost, OtherKind, TextCheck, TrackerError};
+use super::{CodeHost, Commenting, Gh, IssueHost, OtherKind, TextCheck, TrackerError, gh_number};
 use crate::factory::decision;
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -195,7 +195,9 @@ pub fn retry_stuck<G: Gh + ?Sized, T: IssueHost + CodeHost + ?Sized>(
         Ok(instructors) => instructors,
         Err(why) => return Ok(Retried::NoInstructors(why)),
     };
-    if tracker.text_check(repo, issue, approved_at, &instructors, &[])? != TextCheck::Unchanged {
+    if tracker.text_check(repo, issue.into(), approved_at, &instructors, &[])?
+        != TextCheck::Unchanged
+    {
         return Ok(Retried::TextNotApproved);
     }
     move_to(gh, repo, issue, &current, State::Ready)?;
@@ -308,7 +310,7 @@ pub fn as_posted_body(body: &str) -> String {
 pub fn own_comments<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     identity: &FactoryIdentity,
 ) -> Result<Vec<OwnComment>, TrackerError> {
     Ok(own_among(&tracker.issue_comments(repo, issue)?, identity))
@@ -346,7 +348,7 @@ pub fn newest_opening(
 pub fn newest_own<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     identity: &FactoryIdentity,
 ) -> Result<Option<OwnComment>, TrackerError> {
     Ok(own_comments(tracker, repo, issue, identity)?
@@ -531,9 +533,14 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         Ok(text::for_comment(&self.shown(text)?))
     }
 
-    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+    fn post_comment(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        text: &str,
+    ) -> Result<String, TrackerError> {
         let body = self.as_posted(text)?;
-        let url = self.posted(repo, issue, &body, ".html_url")?;
+        let url = self.posted(repo, gh_number(repo, issue)?, &body, ".html_url")?;
         match url.trim() {
             "" => Err(TrackerError::Other {
                 kind: OtherKind::Parse,
@@ -543,9 +550,13 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         }
     }
 
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
-        let comments =
-            issue_comments(&self.gh, repo, issue).map_err(|error| self.without_token(error))?;
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<Vec<IssueComment>, TrackerError> {
+        let comments = issue_comments(&self.gh, repo, gh_number(repo, issue)?)
+            .map_err(|error| self.without_token(error))?;
         comments
             .into_iter()
             .map(|comment| {
@@ -565,22 +576,23 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     fn move_label(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         from: State,
         to: State,
     ) -> Result<(), TrackerError> {
         if from == to {
             return Ok(());
         }
-        let current = labels(&self.gh, repo, issue).map_err(|error| self.without_token(error))?;
+        let number = gh_number(repo, issue)?;
+        let current = labels(&self.gh, repo, number).map_err(|error| self.without_token(error))?;
         if !current.iter().any(|name| name == from.label()) {
             return Err(not_carrying(repo, issue, from, to));
         }
-        move_to(&self.gh, repo, issue, &current, to).map_err(|error| self.without_token(error))
+        move_to(&self.gh, repo, number, &current, to).map_err(|error| self.without_token(error))
     }
 }
 
-pub(super) fn not_carrying(repo: &str, issue: u64, from: State, to: State) -> TrackerError {
+pub(super) fn not_carrying(repo: &str, issue: IssueKey, from: State, to: State) -> TrackerError {
     TrackerError::Other {
         kind: OtherKind::InvalidArgument,
         message: format!(
@@ -625,7 +637,7 @@ pub fn edit_issue_comment<G: Gh + ?Sized>(
 pub fn post_comment<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     body: &str,
 ) -> Result<(), TrackerError> {
     post_comment_if(gh, repo, issue, body, |_| true).map(drop)
@@ -634,7 +646,7 @@ pub fn post_comment<G: Commenting + ?Sized>(
 pub fn post_comment_if<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     body: &str,
     keep: impl FnOnce(&str) -> bool,
 ) -> Result<bool, TrackerError> {
@@ -649,7 +661,7 @@ pub fn post_comment_if<G: Commenting + ?Sized>(
 pub fn post_decision<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     run: &RunId,
     body: &str,
 ) -> Result<(), TrackerError> {
@@ -670,7 +682,7 @@ pub fn comment_on_pr<G: Commenting + ?Sized>(
 pub fn upsert_status_comment<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     identity: &FactoryIdentity,
     body: &str,
 ) -> Result<(), TrackerError> {
@@ -727,7 +739,7 @@ pub fn claim_comment_in(run: &RunId, target: &Target, mode: TurnMode) -> String 
 pub fn post_claim<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     run: &RunId,
     target: &Target,
     mode: TurnMode,
@@ -1722,7 +1734,7 @@ mod tests {
     fn set_state_from_one_wrong_label() {
         let fake =
             FakeTracker::answering([Answer::ok(labels_reply(&["factory:ready"])), Answer::ok("")]);
-        fake.set_state(REPO, 6, State::Triage).unwrap();
+        fake.set_state(REPO, 6.into(), State::Triage).unwrap();
         assert_eq!(
             fake.calls(),
             vec![
@@ -1743,7 +1755,7 @@ mod tests {
             Answer::ok(labels_reply(&["factory:ready", "factory:stuck"])),
             Answer::ok(""),
         ]);
-        fake.set_state(REPO, 6, State::Building).unwrap();
+        fake.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(
             fake.calls(),
             vec![
@@ -1766,7 +1778,7 @@ mod tests {
             Answer::ok(labels_reply(&["factory:triage", "factory:ready"])),
             Answer::ok(""),
         ]);
-        fake.set_state(REPO, 6, State::Triage).unwrap();
+        fake.set_state(REPO, 6.into(), State::Triage).unwrap();
         assert_eq!(
             fake.calls(),
             vec![
@@ -1779,7 +1791,7 @@ mod tests {
     #[test]
     fn set_state_adds_when_there_is_no_factory_label() {
         let fake = FakeTracker::answering([Answer::ok(labels_reply(&["phase:1"])), Answer::ok("")]);
-        fake.set_state(REPO, 6, State::Ready).unwrap();
+        fake.set_state(REPO, 6.into(), State::Ready).unwrap();
         assert_eq!(
             fake.calls(),
             vec![
@@ -1793,7 +1805,7 @@ mod tests {
     fn set_state_already_correct_makes_no_edit() {
         let fake =
             FakeTracker::answering([Answer::ok(labels_reply(&["phase:1", "factory:building"]))]);
-        fake.set_state(REPO, 6, State::Building).unwrap();
+        fake.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(fake.calls(), vec![view_labels_call()]);
     }
 
@@ -1808,7 +1820,7 @@ mod tests {
             ])),
             Answer::ok(""),
         ]);
-        fake.set_state(REPO, 6, State::Triage).unwrap();
+        fake.set_state(REPO, 6.into(), State::Triage).unwrap();
         assert_eq!(
             fake.calls()[1],
             edit_call(&[
@@ -1824,7 +1836,7 @@ mod tests {
     fn set_state_reads_the_real_view_shape() {
         let real = "{\"assignees\":[{\"login\":\"rawphp\"}],\"labels\":[{\"id\":\"x\",\"name\":\"factory:ready\",\"description\":\"d\",\"color\":\"0e8a16\"},{\"name\":\"phase:1\"}]}";
         let fake = FakeTracker::answering([Answer::ok(real), Answer::ok("")]);
-        fake.set_state(REPO, 6, State::Triage).unwrap();
+        fake.set_state(REPO, 6.into(), State::Triage).unwrap();
         assert_eq!(fake.calls().len(), 2);
     }
 
@@ -1834,7 +1846,7 @@ mod tests {
             Answer::ok(labels_reply(&["factory:ready"])),
             Answer::fail(1, "label does not exist"),
         ]);
-        let error = fake.set_state(REPO, 6, State::Triage).unwrap_err();
+        let error = fake.set_state(REPO, 6.into(), State::Triage).unwrap_err();
         assert!(is_failed(&error), "{error}");
         let message = error.to_string();
         assert!(message.contains("label does not exist"), "{message}");
@@ -1858,7 +1870,10 @@ mod tests {
             Some(CONFIG),
             TextCheck::Unchanged,
         );
-        assert_eq!(gh.retry_stuck(REPO, 6, APPROVED).unwrap(), Retried::Ready);
+        assert_eq!(
+            gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap(),
+            Retried::Ready
+        );
         assert_eq!(
             gh.checked(),
             vec![(APPROVED.to_owned(), vec!["tomkaczocha".to_owned()])]
@@ -1886,7 +1901,7 @@ mod tests {
         ));
         let hiding = Hiding::new(checked.clone(), hider());
         assert_eq!(
-            hiding.retry_stuck(REPO, 6, APPROVED).unwrap(),
+            hiding.retry_stuck(REPO, 6.into(), APPROVED).unwrap(),
             Retried::Ready
         );
         assert_eq!(checked.checked().len(), 1);
@@ -1913,7 +1928,7 @@ mod tests {
                 TextCheck::Unchanged,
             );
             assert_eq!(
-                gh.retry_stuck(REPO, 6, APPROVED).unwrap(),
+                gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap(),
                 Retried::NotStuck
             );
             assert_eq!(gh.fake.calls(), vec![view_labels_call()]);
@@ -1929,7 +1944,7 @@ mod tests {
                 check,
             );
             assert_eq!(
-                gh.retry_stuck(REPO, 6, APPROVED).unwrap(),
+                gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap(),
                 Retried::TextNotApproved,
                 "{check:?}"
             );
@@ -1948,7 +1963,8 @@ mod tests {
                 config,
                 TextCheck::Unchanged,
             );
-            let Retried::NoInstructors(reason) = gh.retry_stuck(REPO, 6, APPROVED).unwrap() else {
+            let Retried::NoInstructors(reason) = gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap()
+            else {
                 panic!("{why}: not refused");
             };
             assert!(reason.contains(".dw/config.yml on main"), "{reason}");
@@ -1974,7 +1990,7 @@ mod tests {
         let failing_tip = TextChecked::new(stuck(), Some(CONFIG), TextCheck::Unchanged)
             .failing_tip(refused.clone());
         for (gh, error, checks) in [(failing_check, timeout, 1), (failing_tip, refused, 0)] {
-            assert_eq!(gh.retry_stuck(REPO, 6, APPROVED).unwrap_err(), error);
+            assert_eq!(gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap_err(), error);
             assert_eq!(gh.checked().len(), checks, "{error}");
             assert_eq!(gh.fake.calls(), vec![view_labels_call()], "{error}");
         }
@@ -1990,7 +2006,7 @@ mod tests {
             Some(CONFIG),
             TextCheck::Unchanged,
         );
-        let error = gh.retry_stuck(REPO, 6, APPROVED).unwrap_err();
+        let error = gh.retry_stuck(REPO, 6.into(), APPROVED).unwrap_err();
         assert!(is_failed(&error), "{error}");
         assert_eq!(gh.fake.calls().len(), 2);
     }
@@ -1998,7 +2014,7 @@ mod tests {
     #[test]
     fn unassign_removes_the_user() {
         let fake = FakeTracker::answering([Answer::ok("")]);
-        fake.unassign(REPO, 6, "rawphp").unwrap();
+        fake.unassign(REPO, 6.into(), "rawphp").unwrap();
         assert_eq!(
             fake.calls(),
             vec![edit_call(&["--remove-assignee", "rawphp"])]
@@ -2008,11 +2024,11 @@ mod tests {
     #[test]
     fn assign_adds_the_user_and_a_failure_is_an_error() {
         let fake = FakeTracker::answering([Answer::ok("")]);
-        fake.assign(REPO, 6, "rawphp").unwrap();
+        fake.assign(REPO, 6.into(), "rawphp").unwrap();
         assert_eq!(fake.calls(), vec![edit_call(&["--add-assignee", "rawphp"])]);
 
         let failing = FakeTracker::answering([Answer::fail(1, "HTTP 403\n")]);
-        let error = failing.assign(REPO, 6, "rawphp").unwrap_err();
+        let error = failing.assign(REPO, 6.into(), "rawphp").unwrap_err();
         assert!(is_failed(&error), "{error}");
     }
 
@@ -2025,7 +2041,7 @@ mod tests {
         let fake = FakeTracker::answering([Answer::ok(
             "https://github.com/rawphp/softfac/issues/6#issuecomment-1\n",
         )]);
-        plain(&fake).post_comment(REPO, 6, "hello").unwrap();
+        plain(&fake).post_comment(REPO, 6.into(), "hello").unwrap();
         assert_eq!(
             fake.calls(),
             vec![comment_call("6", "hello\n\n<!-- softfac -->")]
@@ -2044,7 +2060,7 @@ mod tests {
         #[test]
         fn is_posted_with_its_own_marker_last_and_not_the_common_one() {
             let fake = FakeTracker::answering([Answer::ok("")]);
-            post_decision(&plain(&fake), REPO, 6, &run(), "Which?").unwrap();
+            post_decision(&plain(&fake), REPO, 6.into(), &run(), "Which?").unwrap();
             assert_eq!(
                 fake.calls(),
                 vec![comment_call("6", "Which?\n\n<!-- foundry-decision 6-2 -->")]
@@ -2054,7 +2070,7 @@ mod tests {
         #[test]
         fn an_ordinary_comment_never_carries_its_marker() {
             let fake = FakeTracker::answering([Answer::ok("")]);
-            plain(&fake).post_comment(REPO, 6, "hello").unwrap();
+            plain(&fake).post_comment(REPO, 6.into(), "hello").unwrap();
             assert!(!fake.calls()[0].concat().contains("foundry-decision"));
         }
     }
@@ -2066,12 +2082,12 @@ mod tests {
         let status = format!("{nasty}\n\n{STATUS_MARKER}");
 
         let post = FakeTracker::answering([Answer::ok("")]);
-        plain(&post).post_comment(REPO, 6, nasty).unwrap();
+        plain(&post).post_comment(REPO, 6.into(), nasty).unwrap();
         assert_eq!(post.calls(), vec![comment_call("6", &expected)]);
 
         let create = FakeTracker::answering([Answer::ok("[]"), Answer::ok("")]);
         plain(&create)
-            .upsert_status_comment(REPO, 6, &rawphp(None), nasty)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), nasty)
             .unwrap();
         assert_eq!(create.calls()[1], comment_call("6", &status));
 
@@ -2082,7 +2098,7 @@ mod tests {
             Answer::ok(""),
         ]);
         plain(&patch)
-            .upsert_status_comment(REPO, 6, &rawphp(None), nasty)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), nasty)
             .unwrap();
         assert_eq!(patch.calls()[1], patch_call("77", &status));
     }
@@ -2090,7 +2106,7 @@ mod tests {
     #[test]
     fn post_comment_errors_carry_the_status_and_stderr() {
         let fake = FakeTracker::answering([Answer::fail(1, "issue is locked")]);
-        let error = plain(&fake).post_comment(REPO, 6, "x").unwrap_err();
+        let error = plain(&fake).post_comment(REPO, 6.into(), "x").unwrap_err();
         assert!(is_failed(&error), "{error}");
         let message = error.to_string();
         assert!(message.contains("exited with status 1"), "{message}");
@@ -2102,7 +2118,7 @@ mod tests {
         let listing = "[{\"id\":1,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"a person's comment\"},{\"id\":2,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"questions\\n\\n<!-- softfac -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "state: building")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "state: building")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2118,7 +2134,7 @@ mod tests {
         let listing = "[{\"id\":1,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"hi\"},{\"id\":5978910929,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"state: triage\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "state: building")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "state: building")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2141,10 +2157,10 @@ mod tests {
             Answer::ok("{}"),
         ]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "one")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "one")
             .unwrap();
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "two")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "two")
             .unwrap();
         let calls = fake.calls();
         assert_eq!(calls.len(), 4);
@@ -2173,7 +2189,7 @@ mod tests {
         let listing = "[{\"id\":20,\"user\":{\"login\":\"rawphp\"},\"body\":\"a\\n\\n<!-- softfac:status -->\"},{\"id\":10,\"user\":{\"login\":\"rawphp\"},\"body\":\"b\\n\\n<!-- softfac:status -->\"},{\"id\":30,\"user\":{\"login\":\"rawphp\"},\"body\":\"c\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2189,7 +2205,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"stranger\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"gotcha\\n\\n<!-- softfac:status -->\"},{\"id\":11,\"user\":null,\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"ghost\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "real status")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "real status")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2211,7 +2227,7 @@ mod tests {
             );
             let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
             plain(&fake)
-                .upsert_status_comment(REPO, 6, &rawphp(Some(APP_BOT)), "s")
+                .upsert_status_comment(REPO, 6.into(), &rawphp(Some(APP_BOT)), "s")
                 .unwrap();
             assert_eq!(
                 fake.calls(),
@@ -2231,7 +2247,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(listing.clone()), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(Some(APP_BOT)), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(Some(APP_BOT)), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2245,7 +2261,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(bots), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2261,7 +2277,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"quoting <!-- softfac:status --> and more text\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2277,7 +2293,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"stranger\"},\"body\":\"fake\\n\\n<!-- softfac:status -->\"},{\"id\":12,\"user\":{\"login\":\"RawPhp\"},\"body\":\"state: triage\\n\\n<!-- softfac:status -->\\n\\n\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls()[1],
@@ -2290,7 +2306,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"rawphp-bot\"},\"body\":\"a\\n\\n<!-- softfac:status -->\"},{\"id\":11,\"user\":{\"login\":\"raw\"},\"body\":\"b\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2307,7 +2323,7 @@ mod tests {
         let pages = "[{\"id\":1,\"body\":\"a\"}][{\"id\":2,\"body\":\"b\"},{\"id\":3,\"user\":{\"login\":\"rawphp\"},\"body\":\"state\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(pages), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "x")
             .unwrap();
         assert_eq!(fake.calls()[1][3], "repos/rawphp/softfac/issues/comments/3");
     }
@@ -2317,7 +2333,7 @@ mod tests {
         let spawn = FakeTracker::new();
         assert!(matches!(
             plain(&spawn)
-                .upsert_status_comment(REPO, 6, &rawphp(None), "x")
+                .upsert_status_comment(REPO, 6.into(), &rawphp(None), "x")
                 .unwrap_err(),
             TrackerError::Other {
                 kind: OtherKind::NotStarted,
@@ -2327,14 +2343,14 @@ mod tests {
 
         let oops = FakeTracker::answering([Answer::ok("oops")]);
         let error = plain(&oops)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "x")
             .unwrap_err();
         assert!(is_parse(&error), "{error}");
         assert_eq!(oops.calls().len(), 1);
 
         let empty = FakeTracker::answering([Answer::ok("")]);
         let error = plain(&empty)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "x")
             .unwrap_err();
         assert!(is_parse(&error), "{error}");
         let message = error.to_string();
@@ -2348,7 +2364,7 @@ mod tests {
 
         let failing = FakeTracker::answering([Answer::ok("[]"), Answer::fail(1, "rate limited")]);
         let error = plain(&failing)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "x")
             .unwrap_err();
         assert!(is_failed(&error), "{error}");
         assert!(error.to_string().contains("rate limited"), "{error}");
@@ -2360,7 +2376,7 @@ mod tests {
         let fake =
             FakeTracker::answering([Answer::ok(listing), Answer::fail(1, "validation failed")]);
         let error = plain(&fake)
-            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), "s")
             .unwrap_err();
         assert!(is_failed(&error), "{error}");
         let message = error.to_string();
@@ -2400,7 +2416,7 @@ mod tests {
     fn issue_comments_reads_every_page_with_the_exact_call() {
         let pages = "[{\"id\":1,\"user\":{\"login\":\"rawphp\"},\"author_association\":\"MEMBER\",\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"a\"}][{\"id\":2,\"user\":null,\"body\":null},{\"id\":3}]";
         let fake = FakeTracker::answering([Answer::ok(pages)]);
-        let comments = fake.issue_comments(REPO, 6).unwrap();
+        let comments = fake.issue_comments(REPO, 6.into()).unwrap();
         assert_eq!(fake.calls(), vec![list_comments_call()]);
         assert_eq!(
             comments,
@@ -2454,13 +2470,13 @@ mod tests {
                 "[{\"id\":77,\"user\":{\"login\":\"rawphp\"},\"body\":\"old\\n\\n<!-- softfac:status -->\"}]",
             ))
             .then(Answer::ok(""));
-        tracker.post_comment(REPO, 6, &body).unwrap();
+        tracker.post_comment(REPO, 6.into(), &body).unwrap();
         tracker.comment_on_pr(REPO, 9, &body).unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), &body)
             .unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), &body)
             .unwrap();
         let calls = fake.calls();
         assert_eq!(calls[0], comment_call("6", &format!("{shown}\n\n{MARKER}")));
@@ -2505,13 +2521,13 @@ mod tests {
             ))
             .then(Answer::ok(""));
         let body = format!("the key is {SECRET}.");
-        tracker.post_comment(REPO, 6, &body).unwrap();
+        tracker.post_comment(REPO, 6.into(), &body).unwrap();
         tracker.comment_on_pr(REPO, 9, &body).unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), &body)
             .unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
+            .upsert_status_comment(REPO, 6.into(), &rawphp(None), &body)
             .unwrap();
         let posted: Vec<String> = fake
             .calls()
@@ -2533,7 +2549,7 @@ mod tests {
         tracker
             .post_comment(
                 REPO,
-                6,
+                6.into(),
                 "hunter2 https://github.com/rawphp/softfac/pull/123",
             )
             .unwrap();
@@ -2849,7 +2865,7 @@ mod tests {
         let fake = Arc::new(FakeTracker::answering([Answer::ok("")]));
         let tracker = Hiding::new(fake.clone(), hider());
         tracker
-            .post_claim(REPO, 6, &run(), &target(), TurnMode::Headless)
+            .post_claim(REPO, 6.into(), &run(), &target(), TurnMode::Headless)
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -2949,7 +2965,7 @@ mod tests {
             let fake = Arc::new(FakeTracker::answering([Answer::ok("")]));
             let tracker = Hiding::new(fake.clone(), hider());
             tracker
-                .post_claim(REPO, 6, &run(), &vims(), TurnMode::Relay)
+                .post_claim(REPO, 6.into(), &run(), &vims(), TurnMode::Relay)
                 .unwrap();
             assert_eq!(
                 fake.calls(),
@@ -3155,7 +3171,7 @@ mod tests {
             );
             let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
             plain(&fake)
-                .upsert_status_comment(REPO, 6, &fallen_back(), "s")
+                .upsert_status_comment(REPO, 6.into(), &fallen_back(), "s")
                 .unwrap();
             assert_eq!(
                 fake.calls(),
@@ -3329,7 +3345,7 @@ mod tests {
         fn adds_an_absent_label() {
             let fake =
                 FakeTracker::answering([Answer::ok(labels_reply(&["phase:1"])), Answer::ok("")]);
-            fake.set_issue_label(REPO, 6, "priority:high", true)
+            fake.set_issue_label(REPO, 6.into(), "priority:high", true)
                 .unwrap();
             assert_eq!(
                 fake.calls(),
@@ -3347,7 +3363,8 @@ mod tests {
                 Answer::ok(labels_reply(&["Postponed", "bug"])),
                 Answer::ok(""),
             ]);
-            fake.set_issue_label(REPO, 6, "postponed", false).unwrap();
+            fake.set_issue_label(REPO, 6.into(), "postponed", false)
+                .unwrap();
             assert_eq!(
                 fake.calls(),
                 vec![
@@ -3361,7 +3378,8 @@ mod tests {
         #[test]
         fn adding_a_present_label_in_another_case_writes_nothing() {
             let fake = FakeTracker::answering([Answer::ok(labels_reply(&["Postponed"]))]);
-            fake.set_issue_label(REPO, 6, "postponed", true).unwrap();
+            fake.set_issue_label(REPO, 6.into(), "postponed", true)
+                .unwrap();
             assert_eq!(fake.calls(), vec![view_labels_call()]);
             assert_eq!(fake.label_writes(REPO), 0);
         }
@@ -3369,7 +3387,7 @@ mod tests {
         #[test]
         fn removing_an_absent_label_writes_nothing() {
             let fake = FakeTracker::answering([Answer::ok(labels_reply(&["bug"]))]);
-            fake.set_issue_label(REPO, 6, "priority:high", false)
+            fake.set_issue_label(REPO, 6.into(), "priority:high", false)
                 .unwrap();
             assert_eq!(fake.calls(), vec![view_labels_call()]);
             assert_eq!(fake.label_writes(REPO), 0);
@@ -3382,7 +3400,7 @@ mod tests {
                 Answer::fail(1, "HTTP 403"),
             ]);
             let error = fake
-                .set_issue_label(REPO, 6, "priority:high", true)
+                .set_issue_label(REPO, 6.into(), "priority:high", true)
                 .unwrap_err();
             assert!(is_failed(&error));
         }
@@ -4172,7 +4190,7 @@ mod director {
         )]);
         let text = "The answer.\n\n<!-- foundry-director 6-1 -->";
         assert_eq!(
-            poster.post_comment(REPO, 6, text).unwrap(),
+            poster.post_comment(REPO, 6.into(), text).unwrap(),
             "https://github.com/rawphp/softfac/issues/6#issuecomment-41"
         );
         let calls = poster.gh.calls();
@@ -4195,7 +4213,7 @@ mod director {
     #[test]
     fn a_post_that_answers_no_url_is_an_error() {
         let poster = director([Answer::ok("  \n")]);
-        assert!(poster.post_comment(REPO, 6, "x").is_err());
+        assert!(poster.post_comment(REPO, 6.into(), "x").is_err());
     }
 
     #[test]
@@ -4204,7 +4222,7 @@ mod director {
             "[{\"id\":7,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-12-18T10:00:00Z\",\"body\":\"a question\"}]",
         )]);
         assert_eq!(
-            poster.issue_comments(REPO, 6).unwrap(),
+            poster.issue_comments(REPO, 6.into()).unwrap(),
             vec![IssueComment {
                 id: 7,
                 author: Some("rawphp".into()),
@@ -4229,7 +4247,7 @@ mod director {
             Answer::ok(""),
         ]);
         poster
-            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .move_label(REPO, 6.into(), State::NeedsInfo, State::Ready)
             .unwrap();
         assert_eq!(
             poster.gh.calls(),
@@ -4257,7 +4275,7 @@ mod director {
             Answer::ok(""),
         ]);
         poster
-            .move_label(REPO, 6, State::Stuck, State::Ready)
+            .move_label(REPO, 6.into(), State::Stuck, State::Ready)
             .unwrap();
         assert_eq!(
             poster.gh.calls()[1],
@@ -4281,7 +4299,7 @@ mod director {
     fn a_move_from_a_label_the_issue_no_longer_carries_writes_nothing_and_says_so() {
         let poster = director([Answer::ok(labels_reply(&["factory:building", "bug"]))]);
         let error = poster
-            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .move_label(REPO, 6.into(), State::NeedsInfo, State::Ready)
             .unwrap_err();
         assert_eq!(
             error,
@@ -4299,7 +4317,7 @@ mod director {
     fn a_move_to_the_label_it_has_makes_no_call() {
         let poster = director([]);
         poster
-            .move_label(REPO, 6, State::Ready, State::Ready)
+            .move_label(REPO, 6.into(), State::Ready, State::Ready)
             .unwrap();
         assert_eq!(poster.gh.calls(), Vec::<Vec<String>>::new());
     }
@@ -4314,12 +4332,12 @@ mod director {
             Answer::fail(1, format!("HTTP 404: Not Found {TOKEN}")),
         ]);
         let errors: Vec<TrackerError> = vec![
-            poster.post_comment(REPO, 6, "x").unwrap_err(),
-            poster.issue_comments(REPO, 6).unwrap_err(),
+            poster.post_comment(REPO, 6.into(), "x").unwrap_err(),
+            poster.issue_comments(REPO, 6.into()).unwrap_err(),
             poster
-                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .move_label(REPO, 6.into(), State::Stuck, State::Ready)
                 .unwrap_err(),
-            poster.post_comment(REPO, 6, "x").unwrap_err(),
+            poster.post_comment(REPO, 6.into(), "x").unwrap_err(),
         ];
         for error in errors {
             let text = format!("{error} {error:?}");
@@ -4336,15 +4354,21 @@ mod director {
                 "[{{\"id\":7,\"user\":{{\"login\":\"rawphp\"}},\"body\":\"{TOKEN}\"}}]"
             )),
         ]);
-        assert_eq!(poster.post_comment(REPO, 6, "x").unwrap(), "https://x/***");
-        assert_eq!(poster.issue_comments(REPO, 6).unwrap()[0].body, "***");
+        assert_eq!(
+            poster.post_comment(REPO, 6.into(), "x").unwrap(),
+            "https://x/***"
+        );
+        assert_eq!(
+            poster.issue_comments(REPO, 6.into()).unwrap()[0].body,
+            "***"
+        );
     }
 
     #[test]
     fn a_text_holding_the_token_is_posted_with_it_replaced() {
         let poster = director([Answer::ok("https://x/1")]);
         poster
-            .post_comment(REPO, 6, &format!("see {TOKEN} here"))
+            .post_comment(REPO, 6.into(), &format!("see {TOKEN} here"))
             .unwrap();
         let calls = poster.gh.calls();
         assert!(
@@ -4366,13 +4390,13 @@ mod director {
             Answer::fail(1, stderr),
         ]);
         let errors: Vec<TrackerError> = vec![
-            poster.post_comment(REPO, 6, "x").unwrap_err(),
-            poster.issue_comments(REPO, 6).unwrap_err(),
+            poster.post_comment(REPO, 6.into(), "x").unwrap_err(),
+            poster.issue_comments(REPO, 6.into()).unwrap_err(),
             poster
-                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .move_label(REPO, 6.into(), State::Stuck, State::Ready)
                 .unwrap_err(),
             poster
-                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .move_label(REPO, 6.into(), State::Stuck, State::Ready)
                 .unwrap_err(),
         ];
         for error in errors {
@@ -4414,7 +4438,7 @@ mod director {
         poster
             .post_comment(
                 REPO,
-                6,
+                6.into(),
                 &format!("see {FLEET_SECRET}, https://user:pass@example.com/x and {word}"),
             )
             .unwrap();
@@ -4438,12 +4462,15 @@ mod director {
             Answer::fail(1, format!("HTTP 422: Validation Failed {FLEET_SECRET}")),
         ]);
         assert_eq!(
-            poster.post_comment(REPO, 6, "x").unwrap(),
+            poster.post_comment(REPO, 6.into(), "x").unwrap(),
             "https://x/[fleet]"
         );
-        assert_eq!(poster.issue_comments(REPO, 6).unwrap()[0].body, "[fleet]");
+        assert_eq!(
+            poster.issue_comments(REPO, 6.into()).unwrap()[0].body,
+            "[fleet]"
+        );
         let error = poster
-            .move_label(REPO, 6, State::Stuck, State::Ready)
+            .move_label(REPO, 6.into(), State::Stuck, State::Ready)
             .unwrap_err();
         let text = format!("{error} {error:?}");
         assert!(!text.contains(FLEET_SECRET), "{text}");
@@ -4473,7 +4500,7 @@ mod director {
         let poster = unreadable([Answer::ok(
             "https://github.com/rawphp/softfac/issues/6#issuecomment-41",
         )]);
-        a_later(poster.post_comment(REPO, 6, "The answer."));
+        a_later(poster.post_comment(REPO, 6.into(), "The answer."));
         assert!(poster.gh.calls().is_empty());
     }
 
@@ -4482,7 +4509,7 @@ mod director {
         let poster = unreadable([Answer::ok(
             "[{\"id\":7,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-12-18T10:00:00Z\",\"body\":\"a question\"}]",
         )]);
-        a_later(poster.issue_comments(REPO, 6));
+        a_later(poster.issue_comments(REPO, 6.into()));
     }
 
     #[test]

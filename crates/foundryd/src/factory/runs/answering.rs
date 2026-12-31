@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
-    AnswerFailure, AnswerKind, AnswerPart, GivenAnswer, RunAnswerRecord, RunId, RunRulingFinding,
+    AnswerFailure, AnswerKind, AnswerPart, GivenAnswer, IssueKey, RunAnswerRecord, RunId,
+    RunRulingFinding,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::RUN_ANSWER_SINCE;
@@ -68,8 +69,10 @@ impl Drop for Busy<'_> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenDecision {
-    pub issue: u32,
-    pub issue_url: String,
+    pub issue: IssueKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub issue_url: Option<String>,
     pub pr: u32,
     pub pr_url: String,
     pub questions: Vec<OpenQuestion>,
@@ -300,7 +303,7 @@ impl Desk {
         let (repo, asked) = (run.repo(), &held.asked);
         held.guard.check().map_err(|lost| lost.reason)?;
         let earlier: Vec<_> = poster
-            .issue_comments(repo, asked.pr)
+            .issue_comments(repo, asked.pr.into())
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|comment| {
@@ -334,7 +337,7 @@ impl Desk {
         poster
             .post_comment(
                 repo,
-                asked.pr,
+                asked.pr.into(),
                 &decision::answered_comment(run, &record.answers),
             )
             .map_err(|error| error.to_string())
@@ -347,7 +350,7 @@ impl Desk {
         let (repo, issue) = (run.repo(), run.issue());
         let Some(approved_at) = &held.seen.approved_at else {
             return Err(format!(
-                "no approval of the text of issue #{issue} is recorded: review the issue text, \
+                "no approval of the text of issue {issue:#} is recorded: review the issue text, \
                  then apply factory:ready on GitHub"
             ));
         };
@@ -360,14 +363,14 @@ impl Desk {
             Retried::Ready => Ok(()),
             Retried::NotStuck if going(&*held.tracker, repo, issue)? => Ok(()),
             Retried::NotStuck => Err(format!(
-                "issue #{issue} no longer carries factory:stuck: apply factory:ready on GitHub"
+                "issue {issue:#} no longer carries factory:stuck: apply factory:ready on GitHub"
             )),
             Retried::TextNotApproved => Err(format!(
-                "the text of issue #{issue} is not as an instructor approved it, or that cannot \
+                "the text of issue {issue:#} is not as an instructor approved it, or that cannot \
                  be told: review the issue text, then apply factory:ready on GitHub"
             )),
             Retried::NoInstructors(why) => Err(format!(
-                "{why}, so the text of issue #{issue} cannot be checked against its approval"
+                "{why}, so the text of issue {issue:#} cannot be checked against its approval"
             )),
         }
     }
@@ -536,7 +539,7 @@ impl Desk {
         let posted = given.as_ref().is_some_and(|given| given.posted.is_some());
         let working = self.answering.busy().contains(run);
         Ok(OpenDecision {
-            issue: number(run.issue())?,
+            issue: run.issue(),
             issue_url: issue_url(run.repo(), run.issue()),
             pr: number(asked.pr)?,
             pr_url: asked.url.clone(),
@@ -569,7 +572,7 @@ impl Desk {
     }
 }
 
-fn going(tracker: &dyn IssueHost, repo: &str, issue: u64) -> Result<bool, String> {
+fn going(tracker: &dyn IssueHost, repo: &str, issue: IssueKey) -> Result<bool, String> {
     let labels = tracker
         .issue_labels(repo, &[issue])
         .map_err(|error| error.to_string())?;
@@ -927,7 +930,10 @@ mod the_project_connection {
         else {
             panic!("expected one posted answer, got {calls:?}");
         };
-        assert_eq!((login.as_str(), repo.as_str(), *issue), (LOGIN, REPO, PR));
+        assert_eq!(
+            (login.as_str(), repo.as_str(), *issue),
+            (LOGIN, REPO, PR.into())
+        );
         assert!(
             text.contains("settle F1: Keep the change as it is."),
             "{text}"

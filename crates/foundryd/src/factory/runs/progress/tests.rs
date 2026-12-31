@@ -3051,12 +3051,12 @@ mod the_text_of_a_building_run {
         let mut rig = Rig::new();
         rig.project.bot = Some(APP_BOT.into());
         rig.sim.set_approval(edited_by_the_bot());
-        assert_eq!(text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(), None);
+        assert_eq!(text_stop(&rig.ctx(), ISSUE.into(), &seen()).unwrap(), None);
 
         let rig = Rig::new();
         rig.sim.set_approval(edited_by_the_bot());
         assert_eq!(
-            text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
+            text_stop(&rig.ctx(), ISSUE.into(), &seen()).unwrap(),
             Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD))
         );
     }
@@ -3117,7 +3117,9 @@ mod the_text_of_a_building_run {
                 ..seen()
             };
             assert_eq!(
-                text_stop(&rig.ctx(), ISSUE, &seen).unwrap().is_none(),
+                text_stop(&rig.ctx(), ISSUE.into(), &seen)
+                    .unwrap()
+                    .is_none(),
                 stands,
                 "{accepted} {editor}"
             );

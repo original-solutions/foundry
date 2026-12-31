@@ -341,7 +341,7 @@ fn say(rig: &Rig, message: &str) {
 fn resumed_message(run: &RunId, branch: &str) -> messages::Message {
     messages::resumed(
         REPO,
-        ISSUE,
+        ISSUE.into(),
         LOGIN,
         &ResumeFrom::Interrupted {
             run: run.clone(),
@@ -353,7 +353,7 @@ fn resumed_message(run: &RunId, branch: &str) -> messages::Message {
 }
 
 fn plain_message() -> messages::Message {
-    messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
+    messages::launch(REPO, ISSUE.into(), LOGIN, None, BODY_PATH)
 }
 
 fn create_request(rig: &Rig, call: &Call) -> CreateWorkspace {
@@ -1477,7 +1477,7 @@ mod interrupted_a_thread_that_is_gone {
         );
         assert_eq!(
             first_message(&rig),
-            messages::launch(REPO, ISSUE, LOGIN, Some("feature/x"), BODY_PATH)
+            messages::launch(REPO, ISSUE.into(), LOGIN, Some("feature/x"), BODY_PATH)
         );
         let launched = rig
             .events(&run)
@@ -7849,7 +7849,7 @@ mod director {
             first_message(&rig),
             messages::directed_launch(
                 REPO,
-                ISSUE,
+                ISSUE.into(),
                 LOGIN,
                 Some(&ResumeFrom::Interrupted {
                     run: run.clone(),

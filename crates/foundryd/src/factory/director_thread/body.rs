@@ -196,7 +196,11 @@ fn line(text: &str) -> String {
 }
 
 fn named(run: &RunId) -> String {
-    format!("{}#{}, attempt {}", run.repo(), run.issue(), run.attempt())
+    format!(
+        "{}, attempt {}",
+        run.issue().in_repo(run.repo()),
+        run.attempt()
+    )
 }
 
 fn entry(heading: &str, text: &str) -> String {
@@ -359,7 +363,7 @@ fn change(event: &DirectorEvent, names: &HashMap<ProjectId, &str>) -> String {
         .run
         .as_ref()
         .map(named)
-        .or_else(|| event.issue.map(|issue| format!("#{issue}")));
+        .or_else(|| event.issue.map(|issue| issue.shown()));
     let place: Vec<String> = [project, run, Some(line(&event.at))]
         .into_iter()
         .flatten()
@@ -462,7 +466,7 @@ mod tests {
                 place: place(seq, 1),
                 at: format!("time-{seq}"),
                 project: Some(project_id(1)),
-                issue: Some(7),
+                issue: Some(7.into()),
                 run: Some(run(7)),
                 event: kind,
                 text: text.into(),

@@ -951,7 +951,7 @@ mod director {
             .poster()
             .unwrap();
         let text = "The answer.\n\n<!-- foundry-director 6-1 -->";
-        let url = poster.post_comment("o/r", 6, text).unwrap();
+        let url = poster.post_comment("o/r", 6.into(), text).unwrap();
         assert_eq!(url, "https://github.com/o/r/issues/6#issuecomment-41");
         assert_eq!(fs::read_to_string(dir.path().join("token")).unwrap(), TOKEN);
         let args = fs::read_to_string(dir.path().join("args")).unwrap();
@@ -979,7 +979,7 @@ mod director {
             .poster()
             .unwrap();
         poster
-            .move_label("o/r", 6, State::NeedsInfo, State::Ready)
+            .move_label("o/r", 6.into(), State::NeedsInfo, State::Ready)
             .unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("token")).unwrap(), TOKEN);
         assert_eq!(
@@ -1000,7 +1000,7 @@ mod director {
             .director_posting("o/r", &logins())
             .poster()
             .unwrap();
-        let comments = poster.issue_comments("o/r", 6).unwrap();
+        let comments = poster.issue_comments("o/r", 6.into()).unwrap();
         assert_eq!(
             comments,
             vec![IssueComment {
@@ -1071,10 +1071,10 @@ mod director {
             .poster()
             .unwrap();
         let errors = [
-            poster.post_comment("o/r", 6, "x").unwrap_err(),
-            poster.issue_comments("o/r", 6).unwrap_err(),
+            poster.post_comment("o/r", 6.into(), "x").unwrap_err(),
+            poster.issue_comments("o/r", 6.into()).unwrap_err(),
             poster
-                .move_label("o/r", 6, State::Stuck, State::Ready)
+                .move_label("o/r", 6.into(), State::Stuck, State::Ready)
                 .unwrap_err(),
         ];
         for error in errors {
@@ -1097,7 +1097,7 @@ mod director {
             .poster()
             .unwrap();
         poster
-            .post_comment("o/r", 6, "it said ghp_otherLoginToken012345 back")
+            .post_comment("o/r", 6.into(), "it said ghp_otherLoginToken012345 back")
             .unwrap();
         let args = fs::read_to_string(dir.path().join("args")).unwrap();
         assert!(!args.contains("ghp_otherLoginToken012345"), "{args}");
@@ -1117,7 +1117,7 @@ mod director {
             .director_posting("o/r", &logins())
             .poster()
             .unwrap();
-        let error = poster.post_comment("o/r", 6, "x").unwrap_err();
+        let error = poster.post_comment("o/r", 6.into(), "x").unwrap_err();
         let text = format!("{error} {error:?}");
         assert!(!text.contains("ghp_otherLoginToken012345"), "{text}");
     }
@@ -1131,7 +1131,10 @@ mod director {
             .director_posting("o/r", &logins())
             .poster()
             .unwrap();
-        assert_eq!(poster.post_comment("o/r", 6, "x").unwrap(), "https://x/***");
+        assert_eq!(
+            poster.post_comment("o/r", 6.into(), "x").unwrap(),
+            "https://x/***"
+        );
     }
 }
 

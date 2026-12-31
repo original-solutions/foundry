@@ -437,7 +437,7 @@ fn that_may_have_typed_holds_back_a_forward_to_the_session() {
     };
     let error = apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[crate::factory::lifecycle::Action::ForwardComment {
             comment_id: "77".into(),
@@ -534,7 +534,7 @@ fn that_may_have_typed_and_was_answered_by_a_newer_turn_holds_back_nothing_after
     };
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[crate::factory::lifecycle::Action::SendGateFailure { output: "x".into() }],
         &Cause::new(CauseStep::Gate, "gate-failed"),
@@ -550,7 +550,7 @@ fn that_may_have_typed_and_was_answered_by_a_newer_turn_holds_back_nothing_after
     );
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[crate::factory::lifecycle::Action::ForwardComment {
             comment_id: "77".into(),

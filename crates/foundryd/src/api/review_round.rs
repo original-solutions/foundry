@@ -1172,7 +1172,7 @@ mod tests {
                 review: ReviewSetup {
                     repo: "rawphp/softfac".into(),
                     pr: 12,
-                    issue: 9,
+                    issue: 9.into(),
                     attempt: 1,
                     k,
                     base: "main".into(),
@@ -3552,7 +3552,7 @@ mod tests {
             ReviewSetup {
                 repo: "acme/repo".into(),
                 pr: 12,
-                issue: 9,
+                issue: 9.into(),
                 attempt: 1,
                 k: 1,
                 base: "main".into(),

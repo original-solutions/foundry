@@ -6,7 +6,9 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
     DirectorWork, in_thread_order,
 };
-use foundry_proto::factory::{DirectorState, FactoryBody, FactoryStatus, RunEvent, RunId};
+use foundry_proto::factory::{
+    DirectorState, FactoryBody, FactoryStatus, IssueKey, RunEvent, RunId,
+};
 use foundry_proto::ids::MachineId;
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::{self, CompactAt, SharedSettings};
@@ -688,7 +690,7 @@ struct Open {
     unchecked: bool,
 }
 
-fn last_attempts(runs: &[RunId]) -> HashMap<u64, u32> {
+fn last_attempts(runs: &[RunId]) -> HashMap<IssueKey, u32> {
     let mut last = HashMap::new();
     for run in runs {
         let attempt = last.entry(run.issue()).or_insert(0);
@@ -697,7 +699,7 @@ fn last_attempts(runs: &[RunId]) -> HashMap<u64, u32> {
     last
 }
 
-fn waits(read: Option<&IssueSnapshot>, issue: u64) -> Option<bool> {
+fn waits(read: Option<&IssueSnapshot>, issue: IssueKey) -> Option<bool> {
     let read = read?;
     let Some(issue) = read.issue(issue) else {
         return (!read.cut).then_some(false);
@@ -1145,7 +1147,7 @@ mod tests {
     };
     use foundry_proto::factory::{
         DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, FactorySettings,
-        ProjectFactory, RunEvent, RunId,
+        IssueKey, ProjectFactory, RunEvent, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -1256,7 +1258,7 @@ mod tests {
         let issues = issues
             .iter()
             .map(|(number, labels)| SnapshotIssue {
-                number: *number,
+                number: (*number).into(),
                 title: format!("Issue {number}"),
                 body: String::new(),
                 updated_at: format_ts(T0),
@@ -2423,7 +2425,7 @@ mod tests {
             rig.thread
                 .event(crate::factory::director_thread::Happened {
                     project: Some(ProjectId(Uuid::from_u128(91))),
-                    issue: Some(7),
+                    issue: Some(7.into()),
                     run: None,
                     event: DirectorEventKind::DraftSent,
                     text: "Answered.".into(),
@@ -2714,7 +2716,7 @@ mod tests {
             rig.starts().remove(0).1.files
         }
 
-        fn issues(records: &str, repo: &str) -> Vec<u64> {
+        fn issues(records: &str, repo: &str) -> Vec<IssueKey> {
             records
                 .lines()
                 .filter_map(|line| serde_json::from_str::<DirectorRecord>(line).ok())
@@ -2800,7 +2802,10 @@ mod tests {
             let records = text(&files, "director-records.jsonl");
             assert!(records.len() <= RECORDS_BYTES, "{}", records.len());
             assert_eq!(issues(records, FOUNDRY), [1, 2, 3]);
-            let kept = issues(records, ACME);
+            let kept: Vec<u64> = issues(records, ACME)
+                .iter()
+                .map(|issue| issue.number())
+                .collect();
             let first = kept[0];
             assert!((2..=30).contains(&first), "{kept:?}");
             assert_eq!(kept, (first..=70).collect::<Vec<_>>());
@@ -3203,7 +3208,7 @@ mod tests {
             rig.thread
                 .event(crate::factory::director_thread::Happened {
                     project: Some(ProjectId(Uuid::from_u128(91))),
-                    issue: Some(7),
+                    issue: Some(7.into()),
                     run: None,
                     event: DirectorEventKind::DraftSent,
                     text: text.into(),

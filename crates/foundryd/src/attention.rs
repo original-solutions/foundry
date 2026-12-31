@@ -689,7 +689,7 @@ pub fn relay_items(
                 Kind::KeyboardHeld,
                 session.session,
                 session.owner,
-                format!("You hold the keyboard of #{}", run.issue()),
+                format!("You hold the keyboard of {:#}", run.issue()),
                 match session.keyboard {
                     Keyboard::HandingBack { .. } => {
                         "It is being handed back; the factory takes the keyboard once the session is idle"
@@ -816,7 +816,7 @@ fn factory_items(
                 redact(&held.reason),
                 todo.to_owned(),
             );
-            item.issue_url = Some(issue_url(&held.run));
+            item.issue_url = issue_url(&held.run);
             item.retryable = kind == Kind::RunStuck && held.retryable && held.approved_at.is_some();
             item.approved_at = held.approved_at.clone();
             item.pr_url = held
@@ -850,7 +850,7 @@ fn factory_items(
                  its slot"
                     .to_owned(),
             );
-            item.issue_url = Some(issue_url(run));
+            item.issue_url = issue_url(run);
             item.project = Some(project.id);
             items.push(item);
         }
@@ -890,7 +890,7 @@ fn factory_items(
                 }
                 None => fleet.item(Kind::GateInfra, run, writer, title, todo),
             };
-            item.issue_url = Some(issue_url(run));
+            item.issue_url = issue_url(run);
             item.project = Some(project.id);
             items.push(item);
         }
@@ -905,7 +905,7 @@ fn factory_items(
                  Machines; the ruling is asked on the next pass once the coordinator holds it"
                     .to_owned(),
             );
-            item.issue_url = Some(issue_url(run));
+            item.issue_url = issue_url(run);
             item.project = Some(project.id);
             items.push(item);
         }
@@ -915,7 +915,7 @@ fn factory_items(
                 format!("{}__{}", project.id, claim.issue),
                 writer,
                 format!(
-                    "Issue #{} of {}, {}, is in factory:{} under a claim that is not Foundry's",
+                    "Issue {:#} of {}, {}, is in factory:{} under a claim that is not Foundry's",
                     claim.issue,
                     project.name,
                     redact(&claim.title),
@@ -929,7 +929,7 @@ fn factory_items(
             );
             item.project = Some(project.id);
             item.issue_url = crate::factory::github_repo(&project.repo)
-                .map(|repo| crate::factory::issue_url(&repo, claim.issue));
+                .and_then(|repo| crate::factory::issue_url(&repo, claim.issue));
             items.push(item);
         }
     }
@@ -937,13 +937,13 @@ fn factory_items(
 }
 
 /// The GitHub page of `run`'s issue.
-fn issue_url(run: &RunId) -> String {
+fn issue_url(run: &RunId) -> Option<String> {
     crate::factory::issue_url(run.repo(), run.issue())
 }
 
 /// `owner/name#N` of `run`'s issue.
 fn issue(run: &RunId) -> String {
-    format!("{}#{}", run.repo(), run.issue())
+    run.issue().in_repo(run.repo())
 }
 
 fn run_stuck_todo(code: Option<&StuckCode>, reason: &str) -> &'static str {
@@ -2126,19 +2126,19 @@ impl Attention {
             Ok(None) => Err(no_token(self.me, &login)),
             Ok(Some(Ok(Retried::Ready))) => Ok(()),
             Ok(Some(Ok(Retried::NotStuck))) => Err(Refusal::Conflict(format!(
-                "issue #{} of {} no longer carries factory:stuck, so nothing was changed",
+                "issue {:#} of {} no longer carries factory:stuck, so nothing was changed",
                 run.issue(),
                 run.repo()
             ))),
             Ok(Some(Ok(Retried::TextNotApproved))) => Err(Refusal::Conflict(format!(
-                "the text of issue #{} of {} is not as an instructor approved it, or that \
+                "the text of issue {:#} of {} is not as an instructor approved it, or that \
                  cannot be told, so nothing was changed: review the issue text, then apply \
                  factory:ready on GitHub",
                 run.issue(),
                 run.repo()
             ))),
             Ok(Some(Ok(Retried::NoInstructors(why)))) => Err(Refusal::Conflict(format!(
-                "{why}, so the text of issue #{} of {} cannot be checked against its approval \
+                "{why}, so the text of issue {:#} of {} cannot be checked against its approval \
                  and nothing was changed",
                 run.issue(),
                 run.repo()

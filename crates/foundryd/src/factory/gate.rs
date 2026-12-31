@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::state::TerminalState;
 
@@ -19,7 +19,7 @@ use crate::factory::config::ProjectConfig;
 use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
 use crate::factory::runs::progress::{build_name, names_a_factory_workspace};
-use crate::factory::text::{code_span, command_line, short_sha};
+use crate::factory::text::{code_span, command_line, digits, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -67,6 +67,15 @@ pub fn is_shadow(run: &RunId, name: &str) -> bool {
 
 pub fn worker_run(run: &RunId, k: u32) -> String {
     format!("{}-{}-a{k}", run.issue(), run.attempt())
+}
+
+pub fn read_worker_run(run: &str, kind: char) -> Option<(IssueKey, u32, u32)> {
+    let (rest, k) = run.rsplit_once('-')?;
+    let (issue, attempt) = rest.rsplit_once('-')?;
+    let issue: IssueKey = issue.parse().ok()?;
+    let attempt: u32 = digits(attempt)?;
+    let k: u32 = digits(k.strip_prefix(kind)?)?;
+    (issue.number() > 0 && attempt > 0 && k > 0).then_some((issue, attempt, k))
 }
 
 pub fn director_name(run: &RunId) -> String {

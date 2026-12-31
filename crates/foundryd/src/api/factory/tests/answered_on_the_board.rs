@@ -252,7 +252,10 @@ fn posts(machine: &Served) -> Vec<String> {
                 issue,
                 text,
             } => {
-                assert_eq!((login.as_str(), repo.as_str(), issue), (DIRECTOR, REPO, PR));
+                assert_eq!(
+                    (login.as_str(), repo.as_str(), issue),
+                    (DIRECTOR, REPO, PR.into())
+                );
                 Some(text)
             }
             DirectorCall::MoveLabel { .. } => None,

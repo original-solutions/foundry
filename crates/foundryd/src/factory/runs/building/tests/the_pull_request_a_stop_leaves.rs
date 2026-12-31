@@ -379,7 +379,7 @@ fn assert_the_second_attempt_continues(message: &str, edits: &[(&str, &str)]) {
     let closing = ctx
         .tracker()
         .unwrap()
-        .open_pull_requests_closing(ctx.repo(), ISSUE)
+        .open_pull_requests_closing(ctx.repo(), ISSUE.into())
         .unwrap();
     assert!(closing.is_empty(), "GitHub links it to the issue");
     drop(ctx);
@@ -392,7 +392,7 @@ fn assert_claimed_and_continued(rig: &mut Rig) {
     let second = match start::claim(
         &rig.ctx(),
         &SharedSettings::default(),
-        ISSUE,
+        ISSUE.into(),
         Target::Machine(rig.machine),
     )
     .unwrap()
@@ -441,7 +441,7 @@ fn assert_claimed_and_continued(rig: &mut Rig) {
         firsts,
         [&messages::resumed(
             REPO,
-            ISSUE,
+            ISSUE.into(),
             LOGIN,
             &ResumeFrom::ExistingPr {
                 branch: BRANCH.into(),
@@ -486,7 +486,7 @@ fn is_looked_for_by_the_claim_that_takes_the_place_of_a_run_whose_lookup_failed(
                 start::claim(
                     &rig.ctx(),
                     &SharedSettings::default(),
-                    ISSUE,
+                    ISSUE.into(),
                     Target::Machine(rig.machine)
                 ),
                 Err(RunError::Tracker(_))

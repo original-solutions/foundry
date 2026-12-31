@@ -1,4 +1,4 @@
-use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
+use foundry_proto::factory::{IssueKey, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
 
 use super::*;
 use crate::factory::github::Comment;
@@ -160,7 +160,7 @@ impl Pass<'_, '_> {
                 Err(ResumeAskError::Store(error)) => unread = Some(error),
                 Err(error) => tracing::warn!(
                     project = %self.world.project.id,
-                    issue = run.issue(),
+                    issue = %run.issue(),
                     "factory: a refused resume was not recorded, so the next pass records it: {error}"
                 ),
             }
@@ -180,8 +180,8 @@ impl Pass<'_, '_> {
     pub(super) fn stuck_comments(&mut self, known: &[Known]) -> Result<(), Ended> {
         self.settle_owed()?;
         let listing = self.listing(State::Stuck);
-        let issues: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
-        let mut newest: BTreeMap<u64, RunId> = BTreeMap::new();
+        let issues: BTreeSet<IssueKey> = listing.items.iter().map(|issue| issue.number).collect();
+        let mut newest: BTreeMap<IssueKey, RunId> = BTreeMap::new();
         if !issues.is_empty() {
             let runs = self.ledger.lock().runs_of(&self.world.project.repo)?;
             for run in runs {
@@ -260,7 +260,7 @@ impl Pass<'_, '_> {
             Err(error) => {
                 tracing::warn!(
                     project = %project.id,
-                    issue,
+                    %issue,
                     "factory: a stuck issue's comments could not be read, so the next poll reads them: {error}"
                 );
                 return Ok(());
@@ -365,7 +365,7 @@ impl Pass<'_, '_> {
             Err(RunError::Tracker(error)) => {
                 tracing::warn!(
                     project = %world.project.id,
-                    issue = run.issue(),
+                    issue = %run.issue(),
                     "factory: a stuck run's own comment could not be read, so the next poll reads it: {error}"
                 );
                 return Ok(None);

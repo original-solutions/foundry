@@ -1997,7 +1997,11 @@ mod kept_apart {
         side.flow
             .rig
             .ctx()
-            .council_record(8, 12, crate::factory::ledger::steps::CouncilKind::Shadow)
+            .council_record(
+                8.into(),
+                12,
+                crate::factory::ledger::steps::CouncilKind::Shadow,
+            )
             .unwrap()
             .open()
     }
@@ -2183,7 +2187,11 @@ mod reopening {
         side.flow
             .rig
             .ctx()
-            .council_record(8, 12, crate::factory::ledger::steps::CouncilKind::Shadow)
+            .council_record(
+                8.into(),
+                12,
+                crate::factory::ledger::steps::CouncilKind::Shadow,
+            )
             .unwrap()
             .open()
     }

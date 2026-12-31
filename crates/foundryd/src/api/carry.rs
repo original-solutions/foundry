@@ -385,7 +385,7 @@ fn target(path: &str) -> Option<Target> {
         }
         ["projects", id, "issues", issue, "labels"] => {
             id.parse::<uuid::Uuid>().ok()?;
-            issue.parse::<u64>().ok()?;
+            issue.parse::<foundry_proto::factory::IssueKey>().ok()?;
             Some(Target::View)
         }
         ["factory", "room"] | ["issues", "search"] => Some(Target::View),
@@ -3402,6 +3402,17 @@ mod tests {
             assert!(carries(&path), "{path}");
             assert!(matches!(target(&path), Some(Target::View)), "{path}");
             assert!(worker(&path).is_none(), "{path}");
+        }
+
+        #[test]
+        fn a_key_with_a_prefix_is_an_issue_and_one_written_wrong_is_not() {
+            let project = uuid::Uuid::new_v4();
+            let path = |issue: &str| format!("/api/projects/{project}/issues/{issue}/labels");
+            assert!(carries(&path("ISS-12")));
+            assert!(matches!(target(&path("ISS-12")), Some(Target::View)));
+            for issue in ["iss-12", "ISS-012", "ISS12", "-12"] {
+                assert!(!carries(&path(issue)), "{issue}");
+            }
         }
 
         #[test]

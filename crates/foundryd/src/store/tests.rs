@@ -2471,11 +2471,17 @@ mod runs_of_issue {
                 .unwrap();
         }
 
-        assert_eq!(store.runs_of_issue("rawphp/softfac", 8).unwrap(), attempts);
-        assert_eq!(store.runs_of_issue("RawPHP/SoftFac", 8).unwrap(), attempts);
-        assert_eq!(store.runs_of_issue("not a repo", 8).unwrap(), []);
         assert_eq!(
-            store.runs_of_issue("rawphp/softfac__8", 1).unwrap(),
+            store.runs_of_issue("rawphp/softfac", 8.into()).unwrap(),
+            attempts
+        );
+        assert_eq!(
+            store.runs_of_issue("RawPHP/SoftFac", 8.into()).unwrap(),
+            attempts
+        );
+        assert_eq!(store.runs_of_issue("not a repo", 8.into()).unwrap(), []);
+        assert_eq!(
+            store.runs_of_issue("rawphp/softfac__8", 1.into()).unwrap(),
             [inside_the_key_range]
         );
     }
@@ -2491,9 +2497,12 @@ mod runs_of_issue {
                 .apply_factory(&run_event(owner, version, run, 1, 1), owner)
                 .unwrap();
         }
-        assert_eq!(store.runs_of_issue("rawphp/softfac", 8).unwrap(), [plain]);
         assert_eq!(
-            store.runs_of_issue("rawphp/softfac__8", 8).unwrap(),
+            store.runs_of_issue("rawphp/softfac", 8.into()).unwrap(),
+            [plain]
+        );
+        assert_eq!(
+            store.runs_of_issue("rawphp/softfac__8", 8.into()).unwrap(),
             [lookalike]
         );
     }

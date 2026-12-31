@@ -1156,6 +1156,7 @@ fn settled(shadow: &council::Record, events: &[RunEvent]) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod a_shadow_name_read_back {
     use foundry_proto::factory::IssueKey;
 

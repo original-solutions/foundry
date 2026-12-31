@@ -501,7 +501,7 @@ type Entry = (&'static [&'static str], String);
 
 fn entries(digest: &Digest, settings: &SharedSettings, root: &str) -> Vec<Entry> {
     let runs = |path: &'static [&'static str], word: &'static str, runs: &[DigestRun]| {
-        let lines = runs.iter().map(|run| (path, run_line(word, run)));
+        let lines = runs.iter().map(|run| (path, run_line(word, run, root)));
         lines.collect::<Vec<Entry>>()
     };
     let needs = digest.needs_you.iter();
@@ -549,13 +549,15 @@ fn need_line(need: &DigestNeed, root: &str) -> String {
     format!("{title}: {} {}", one_line(about), link(root, item))
 }
 
-fn run_line(word: &str, run: &DigestRun) -> String {
+fn run_line(word: &str, run: &DigestRun, root: &str) -> String {
     format!(
-        "{word}: {}#{}, {} {}",
-        run.run.repo(),
-        run.issue,
+        "{word}: {}, {} {}",
+        run.issue.in_repo(run.run.repo()),
         one_line(&run.project_name),
-        run.pr_url.as_ref().unwrap_or(&run.issue_url)
+        run.pr_url
+            .as_deref()
+            .or(run.issue_url.as_deref())
+            .unwrap_or(root)
     )
 }
 
@@ -563,14 +565,13 @@ fn held_line(held: &DigestHeld, settings: &SharedSettings, root: &str) -> String
     let repo = settings
         .project(held.project)
         .and_then(|project| crate::factory::github_repo(&project.repo));
-    let link = repo.as_ref().map_or_else(
-        || root.to_owned(),
-        |repo| crate::factory::issue_url(repo, held.issue),
-    );
+    let link = repo
+        .as_ref()
+        .and_then(|repo| crate::factory::issue_url(repo, held.issue))
+        .unwrap_or_else(|| root.to_owned());
     format!(
-        "Held: {}#{}, {} {link}",
-        repo.unwrap_or_default(),
-        held.issue,
+        "Held: {}, {} {link}",
+        held.issue.in_repo(&repo.unwrap_or_default()),
         one_line(&held.project_name)
     )
 }
@@ -2377,9 +2378,9 @@ mod webhook {
             project: ProjectId::random(),
             project_name: "Site\nwork".to_owned(),
             run: RunId::new(repo, issue, 1).unwrap(),
-            issue,
+            issue: issue.into(),
             title: Some("MARKER title".to_owned()),
-            issue_url: format!("https://github.com/{repo}/issues/{issue}"),
+            issue_url: Some(format!("https://github.com/{repo}/issues/{issue}")),
             pr_url: pr.map(|pr| format!("https://github.com/{repo}/pull/{pr}")),
             code: None,
             reason: Some("MARKER stuck reason".to_owned()),
@@ -2417,7 +2418,7 @@ mod webhook {
             held: vec![DigestHeld {
                 project: serde_json::from_value(json!(HELD_PROJECT)).unwrap(),
                 project_name: "Site".to_owned(),
-                issue: 5,
+                issue: 5.into(),
                 title: "MARKER title".to_owned(),
                 reason: "MARKER held reason".to_owned(),
             }],
@@ -2509,7 +2510,7 @@ mod webhook {
             held: vec![DigestHeld {
                 project: ProjectId::random(),
                 project_name: "Gone".to_owned(),
-                issue: 5,
+                issue: 5.into(),
                 title: String::new(),
                 reason: String::new(),
             }],

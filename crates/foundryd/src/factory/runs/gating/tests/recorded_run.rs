@@ -31,11 +31,17 @@ fn played() -> Value {
     );
     rig.worker.on_create(Ok(workspace()));
     rig.worker.on_start_session(Ok(session()));
-    let run =
-        match start::claim(&rig.ctx(), &shared(), ISSUE, Target::Machine(rig.machine)).unwrap() {
-            ClaimOutcome::Claimed { run } => run,
-            other => panic!("{other:?}"),
-        };
+    let run = match start::claim(
+        &rig.ctx(),
+        &shared(),
+        ISSUE.into(),
+        Target::Machine(rig.machine),
+    )
+    .unwrap()
+    {
+        ClaimOutcome::Claimed { run } => run,
+        other => panic!("{other:?}"),
+    };
     assert_eq!(
         start::advance(&rig.ctx(), &run, &shared()).unwrap(),
         StartStep::Waiting(Wait::Workspace)

@@ -1,6 +1,7 @@
 use super::*;
 use crate::factory::github::fake::Op;
 use crate::factory::github::{FakePull, Retried, TrackerError};
+use foundry_proto::factory::IssueKey;
 
 const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -113,10 +114,10 @@ impl IssueHost for Refusing {
     fn retry_stuck(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
     }
 }
 
@@ -613,10 +614,10 @@ mod while_the_queue_is_on {
         fn retry_stuck(
             &self,
             repo: &str,
-            issue: u64,
+            issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
+            IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
         }
     }
 

@@ -101,7 +101,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, ProjectHost,
+    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, IssueKey, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -169,8 +169,12 @@ pub fn pull_url(repo: &str, number: u64) -> String {
     format!("{GITHUB_WEB}{repo}/pull/{number}")
 }
 
-pub fn issue_url(repo: &str, issue: u64) -> String {
-    format!("{GITHUB_WEB}{repo}/issues/{issue}")
+pub fn issue_url(repo: &str, issue: IssueKey) -> Option<String> {
+    issue.plain().map(|number| github_issue_url(repo, number))
+}
+
+pub(crate) fn github_issue_url(repo: &str, number: u64) -> String {
+    format!("{GITHUB_WEB}{repo}/issues/{number}")
 }
 
 pub(crate) fn commit_url(repo: &str, sha: &str) -> String {
@@ -1977,8 +1981,13 @@ mod issue_url_owner {
     #[test]
     fn issue_url_is_the_issues_github_page() {
         assert_eq!(
-            issue_url("rawphp/softfac", 12),
-            "https://github.com/rawphp/softfac/issues/12"
+            issue_url("rawphp/softfac", 12.into()),
+            Some("https://github.com/rawphp/softfac/issues/12".to_owned())
         );
+    }
+
+    #[test]
+    fn a_key_with_a_prefix_has_no_github_page() {
+        assert_eq!(issue_url("rawphp/softfac", "ISS-12".parse().unwrap()), None);
     }
 }

@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,7 @@ pub(super) async fn issue_labels(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
-    let issue: u64 = issue
+    let issue: IssueKey = issue
         .parse()
         .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
     let change = match serde_json::from_slice::<LabelChange>(&body) {
@@ -206,7 +206,7 @@ async fn issue_labels_here(
     settings: &SharedSettings,
     project: ProjectId,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     change: LabelChange,
 ) -> Result<Response, ApiError> {
     let LabelChange {
@@ -597,7 +597,7 @@ async fn queue_add(
             }
             hosts
                 .issues
-                .set_issue_label(repo, pr, queue_records::OUT_LABEL, false)
+                .set_issue_label(repo, pr.into(), queue_records::OUT_LABEL, false)
                 .map_err(not_added)?;
             Ok(LabelOff::Done)
         },
@@ -680,7 +680,7 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
                 return Ok(Err(lost));
             }
             tracker
-                .set_issue_label(repo, pr, queue_records::OUT_LABEL, true)
+                .set_issue_label(repo, pr.into(), queue_records::OUT_LABEL, true)
                 .map_err(not_taken_out)?;
             Ok(Ok(()))
         },

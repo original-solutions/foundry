@@ -49,7 +49,7 @@ fn start() -> FactoryStart {
 }
 
 fn first() -> Message {
-    messages::launch("acme/widgets", 7, "tomkaczocha", None, BODY_PATH)
+    messages::launch("acme/widgets", 7.into(), "tomkaczocha", None, BODY_PATH)
 }
 
 fn gate_failed() -> Message {

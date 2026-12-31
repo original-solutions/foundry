@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{RunId, TurnMode};
+use foundry_proto::factory::{IssueKey, RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
@@ -194,7 +194,7 @@ impl IssueHost for TextChecked {
     fn text_check(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         since: &str,
         instructors: &[String],
         _: &[String],
@@ -520,8 +520,8 @@ struct Repo {
     default_branch: String,
     tips: BTreeMap<String, String>,
     files: BTreeMap<(String, String), String>,
-    issues: BTreeMap<u64, FakeIssue>,
-    comments: BTreeMap<u64, Vec<IssueComment>>,
+    issues: BTreeMap<IssueKey, FakeIssue>,
+    comments: BTreeMap<IssueKey, Vec<IssueComment>>,
     typed: BTreeMap<u64, (String, u64)>,
     comment_edits: BTreeMap<u64, (String, String)>,
     pulls: BTreeMap<u64, FakePull>,
@@ -619,11 +619,11 @@ impl Repo {
         ended
     }
 
-    fn issue(&self, number: u64) -> Result<&FakeIssue, TrackerError> {
+    fn issue(&self, number: IssueKey) -> Result<&FakeIssue, TrackerError> {
         self.issues.get(&number).ok_or_else(not_found)
     }
 
-    fn issue_mut(&mut self, number: u64) -> Result<&mut FakeIssue, TrackerError> {
+    fn issue_mut(&mut self, number: IssueKey) -> Result<&mut FakeIssue, TrackerError> {
         self.issues.get_mut(&number).ok_or_else(not_found)
     }
 
@@ -651,7 +651,7 @@ impl Repo {
             .collect()
     }
 
-    fn set_label(&mut self, number: u64, label: &str, on: bool) -> Result<(), TrackerError> {
+    fn set_label(&mut self, number: IssueKey, label: &str, on: bool) -> Result<(), TrackerError> {
         let known = self
             .labels
             .iter()
@@ -678,7 +678,7 @@ impl Repo {
         Ok(())
     }
 
-    fn move_to(&mut self, number: u64, state: State) -> Result<(), TrackerError> {
+    fn move_to(&mut self, number: IssueKey, state: State) -> Result<(), TrackerError> {
         let issue = self.issue_mut(number)?;
         let label = state.label();
         let present = issue.labels.iter().any(|name| name == label);
@@ -992,7 +992,7 @@ struct Hub {
     fails: Vec<(Op, usize)>,
     loses: Vec<(Op, usize)>,
     fail_at: Option<(usize, bool)>,
-    close_after: Option<(String, u64, Op, usize)>,
+    close_after: Option<(String, IssueKey, Op, usize)>,
     quiet: Option<std::thread::ThreadId>,
     director: Option<String>,
     director_calls: Vec<DirectorCall>,
@@ -1028,13 +1028,13 @@ pub enum DirectorCall {
     Post {
         login: String,
         repo: String,
-        issue: u64,
+        issue: IssueKey,
         text: String,
     },
     MoveLabel {
         login: String,
         repo: String,
-        issue: u64,
+        issue: IssueKey,
         from: State,
         to: State,
     },
@@ -1104,12 +1104,15 @@ impl CouncilPoster for FakeCouncil {
             let id = hub.comment_id();
             let at = hub.repo_mut(repo)?;
             at.typed.insert(id, ("Bot".into(), id * 1_000));
-            at.comments.entry(pr).or_default().push(IssueComment {
-                id,
-                author: Some(self.0.login.clone()),
-                body,
-                created_at: stamp(id),
-            });
+            at.comments
+                .entry(pr.into())
+                .or_default()
+                .push(IssueComment {
+                    id,
+                    author: Some(self.0.login.clone()),
+                    body,
+                    created_at: stamp(id),
+                });
             Ok(id)
         })
     }
@@ -1117,7 +1120,7 @@ impl CouncilPoster for FakeCouncil {
     fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError> {
         self.0.call(Op::CouncilMarked, pr.to_string(), || {
             let hub = self.0.lock();
-            let comments = hub.repo(repo)?.comments.get(&pr);
+            let comments = hub.repo(repo)?.comments.get(&pr.into());
             Ok(comments
                 .and_then(|comments| super::write::marked_by(comments, &self.0.login, marker)))
         })
@@ -1129,7 +1132,12 @@ impl DirectorPoster for FakeDirector {
         &self.login
     }
 
-    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+    fn post_comment(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        text: &str,
+    ) -> Result<String, TrackerError> {
         let body = self.as_posted(text)?;
         self.call(Op::DirectorPost, format!("{issue} {text}"), || {
             let mut hub = self.lock();
@@ -1155,12 +1163,16 @@ impl DirectorPoster for FakeDirector {
             });
             Ok(format!(
                 "{}#issuecomment-{id}",
-                crate::factory::issue_url(repo, issue)
+                crate::factory::issue_url(repo, issue).unwrap_or_else(|| issue.to_string())
             ))
         })
     }
 
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<Vec<IssueComment>, TrackerError> {
         self.call(Op::DirectorComments, issue.to_string(), || {
             let hub = self.lock();
             Ok(hub
@@ -1175,7 +1187,7 @@ impl DirectorPoster for FakeDirector {
     fn move_label(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         from: State,
         to: State,
     ) -> Result<(), TrackerError> {
@@ -1503,7 +1515,8 @@ impl FakeGitHub {
         });
     }
 
-    pub fn put_issue(&self, repo: &str, number: u64, issue: FakeIssue) {
+    pub fn put_issue(&self, repo: &str, number: impl Into<IssueKey>, issue: FakeIssue) {
+        let number = number.into();
         self.edit(repo, |at| {
             at.issues.insert(number, issue);
         });
@@ -1621,7 +1634,14 @@ impl FakeGitHub {
         self.lock().director_calls.clone()
     }
 
-    pub fn add_comment(&self, repo: &str, issue: u64, author: Option<&str>, body: &str) {
+    pub fn add_comment(
+        &self,
+        repo: &str,
+        issue: impl Into<IssueKey>,
+        author: Option<&str>,
+        body: &str,
+    ) {
+        let issue = issue.into();
         let mut hub = self.lock();
         let id = hub.comment_id();
         hub.repos
@@ -1641,11 +1661,12 @@ impl FakeGitHub {
     pub fn add_typed_comment(
         &self,
         repo: &str,
-        issue: u64,
+        issue: impl Into<IssueKey>,
         (author, typename): (&str, &str),
         at_ms: u64,
         body: &str,
     ) {
+        let issue = issue.into();
         self.add_comment(repo, issue, Some(author), body);
         let mut hub = self.lock();
         let id = hub.next_comment;
@@ -1656,7 +1677,15 @@ impl FakeGitHub {
             .insert(id, (typename.to_owned(), at_ms));
     }
 
-    pub fn edit_last_comment(&self, repo: &str, issue: u64, editor: &str, at: &str, body: &str) {
+    pub fn edit_last_comment(
+        &self,
+        repo: &str,
+        issue: impl Into<IssueKey>,
+        editor: &str,
+        at: &str,
+        body: &str,
+    ) {
+        let issue = issue.into();
         self.edit(repo, |known| {
             let comment = known
                 .comments
@@ -1670,7 +1699,8 @@ impl FakeGitHub {
         });
     }
 
-    pub fn comments_on(&self, repo: &str, issue: u64) -> Vec<IssueComment> {
+    pub fn comments_on(&self, repo: &str, issue: impl Into<IssueKey>) -> Vec<IssueComment> {
+        let issue = issue.into();
         self.lock()
             .repos
             .get(&key(repo))
@@ -1743,7 +1773,8 @@ impl FakeGitHub {
         self.lock().fail_at = Some((index, lose));
     }
 
-    pub fn close_after(&self, repo: &str, issue: u64, op: Op, times: usize) {
+    pub fn close_after(&self, repo: &str, issue: impl Into<IssueKey>, op: Op, times: usize) {
+        let issue = issue.into();
         self.lock().close_after = Some((repo.to_owned(), issue, op, times));
     }
 
@@ -1768,35 +1799,42 @@ impl FakeGitHub {
         });
     }
 
-    pub fn set_closed(&self, repo: &str, issue: u64, closed: bool) {
+    pub fn set_closed(&self, repo: &str, issue: impl Into<IssueKey>, closed: bool) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| known.closed = closed);
     }
 
-    pub fn set_body(&self, repo: &str, issue: u64, body: &str) {
+    pub fn set_body(&self, repo: &str, issue: impl Into<IssueKey>, body: &str) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| body.clone_into(&mut known.body));
     }
 
-    pub fn set_labels(&self, repo: &str, issue: u64, labels: &[&str]) {
+    pub fn set_labels(&self, repo: &str, issue: impl Into<IssueKey>, labels: &[&str]) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| {
             known.labels = labels.iter().map(|label| (*label).to_owned()).collect();
         });
     }
 
-    pub fn set_assignees(&self, repo: &str, issue: u64, assignees: &[&str]) {
+    pub fn set_assignees(&self, repo: &str, issue: impl Into<IssueKey>, assignees: &[&str]) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| {
             known.assignees = assignees.iter().map(|login| (*login).to_owned()).collect();
         });
     }
 
-    pub fn set_activity(&self, repo: &str, issue: u64, activity: Activity) {
+    pub fn set_activity(&self, repo: &str, issue: impl Into<IssueKey>, activity: Activity) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| known.activity = activity);
     }
 
-    pub fn set_history(&self, repo: &str, issue: u64, history: ApprovalIssue) {
+    pub fn set_history(&self, repo: &str, issue: impl Into<IssueKey>, history: ApprovalIssue) {
+        let issue = issue.into();
         self.edit_issue(repo, issue, |known| known.history = history);
     }
 
-    pub fn comments(&self, repo: &str, issue: u64) -> Vec<String> {
+    pub fn comments(&self, repo: &str, issue: impl Into<IssueKey>) -> Vec<String> {
+        let issue = issue.into();
         self.lock()
             .repos
             .get(&key(repo))
@@ -1805,7 +1843,8 @@ impl FakeGitHub {
             .unwrap_or_default()
     }
 
-    pub fn labels(&self, repo: &str, issue: u64) -> Vec<String> {
+    pub fn labels(&self, repo: &str, issue: impl Into<IssueKey>) -> Vec<String> {
+        let issue = issue.into();
         self.known_issue(repo, issue).labels
     }
 
@@ -1821,7 +1860,8 @@ impl FakeGitHub {
             .unwrap_or_default()
     }
 
-    pub fn assignees(&self, repo: &str, issue: u64) -> Vec<String> {
+    pub fn assignees(&self, repo: &str, issue: impl Into<IssueKey>) -> Vec<String> {
+        let issue = issue.into();
         self.known_issue(repo, issue).assignees
     }
 
@@ -1834,7 +1874,7 @@ impl FakeGitHub {
             .collect()
     }
 
-    fn known_issue(&self, repo: &str, issue: u64) -> FakeIssue {
+    fn known_issue(&self, repo: &str, issue: IssueKey) -> FakeIssue {
         self.lock()
             .repos
             .get(&key(repo))
@@ -1843,7 +1883,7 @@ impl FakeGitHub {
             .unwrap_or_else(|| panic!("no issue {issue} in {repo}"))
     }
 
-    fn edit_issue(&self, repo: &str, issue: u64, change: impl FnOnce(&mut FakeIssue)) {
+    fn edit_issue(&self, repo: &str, issue: IssueKey, change: impl FnOnce(&mut FakeIssue)) {
         change(
             self.lock()
                 .repos
@@ -1913,7 +1953,7 @@ impl FakeGitHub {
         self.call(op, line, || change(self.lock().repo_mut(repo)?))
     }
 
-    fn open_blockers_of(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+    fn open_blockers_of(&self, repo: &str, issue: IssueKey) -> Result<Vec<Blocker>, TrackerError> {
         let hub = self.lock();
         let blocked_by = hub.repo(repo)?.issue(issue)?.blocked_by.clone();
         Ok(blocked_by
@@ -1932,7 +1972,10 @@ impl FakeGitHub {
         let mut open = Vec::new();
         for named in crate::factory::lifecycle::depends_on::blockers(body) {
             let in_repo = named.repo.unwrap_or_else(|| repo.to_owned());
-            let readable = match hub.repo(&in_repo).and_then(|at| at.issue(named.number)) {
+            let readable = match hub
+                .repo(&in_repo)
+                .and_then(|at| at.issue(named.number.into()))
+            {
                 Ok(known) if known.closed => continue,
                 Ok(_) => true,
                 Err(TrackerError::NotFound { .. }) => false,
@@ -1940,14 +1983,19 @@ impl FakeGitHub {
             };
             open.push(Blocker {
                 repo: in_repo,
-                number: named.number,
+                number: named.number.into(),
                 readable,
             });
         }
         Ok(open)
     }
 
-    fn retry_stuck_of(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
+    fn retry_stuck_of(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        since: &str,
+    ) -> Result<Retried, TrackerError> {
         let stuck = self
             .lock()
             .repo(repo)?
@@ -1972,13 +2020,15 @@ impl FakeGitHub {
     fn add_own_comment(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
         let mut hub = self.lock();
         let id = hub.comment_id();
         let at = hub.repo_mut(repo)?;
-        if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
+        if !at.issues.contains_key(&issue)
+            && !issue.plain().is_some_and(|pr| at.pulls.contains_key(&pr))
+        {
             return Err(not_found());
         }
         at.comments.entry(issue).or_default().push(IssueComment {
@@ -2046,7 +2096,7 @@ impl IssueHost for FakeGitHub {
         })
     }
 
-    fn issue(&self, repo: &str, number: u64) -> Result<IssueDetail, TrackerError> {
+    fn issue(&self, repo: &str, number: IssueKey) -> Result<IssueDetail, TrackerError> {
         self.read(Op::Issue, number.to_string(), repo, |at| {
             let issue = at.issue(number)?;
             Ok(IssueDetail {
@@ -2065,13 +2115,13 @@ impl IssueHost for FakeGitHub {
     fn issue_labels(
         &self,
         repo: &str,
-        numbers: &[u64],
-    ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+        numbers: &[IssueKey],
+    ) -> Result<BTreeMap<IssueKey, IssueLabels>, TrackerError> {
         self.read(
             Op::IssueLabels,
             numbers
                 .iter()
-                .map(u64::to_string)
+                .map(IssueKey::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
             repo,
@@ -2098,7 +2148,7 @@ impl IssueHost for FakeGitHub {
     fn approval(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         instructors: &[String],
         bots: &[String],
     ) -> Result<Approval, TrackerError> {
@@ -2116,7 +2166,7 @@ impl IssueHost for FakeGitHub {
     fn claimed_approval(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         identity: &FactoryIdentity,
         instructors: &[String],
     ) -> Result<Approval, TrackerError> {
@@ -2134,7 +2184,7 @@ impl IssueHost for FakeGitHub {
     fn text_check(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         since: &str,
         instructors: &[String],
         bots: &[String],
@@ -2152,7 +2202,12 @@ impl IssueHost for FakeGitHub {
         })
     }
 
-    fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError> {
+    fn text_edited_since(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        since: &str,
+    ) -> Result<bool, TrackerError> {
         self.read(
             Op::TextEditedSince,
             format!("{issue} {since}"),
@@ -2164,7 +2219,7 @@ impl IssueHost for FakeGitHub {
     fn merged_hold(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         prs: &BTreeSet<u64>,
         branches: &BTreeSet<String>,
         instructors: &[String],
@@ -2200,7 +2255,7 @@ impl IssueHost for FakeGitHub {
         })
     }
 
-    fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+    fn open_blockers(&self, repo: &str, issue: IssueKey) -> Result<Vec<Blocker>, TrackerError> {
         self.call(Op::OpenBlockers, issue.to_string(), || {
             self.open_blockers_of(repo, issue)
         })
@@ -2209,7 +2264,7 @@ impl IssueHost for FakeGitHub {
     fn text_blockers(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         body: &str,
     ) -> Result<Vec<Blocker>, TrackerError> {
         self.call(Op::TextBlockers, issue.to_string(), || {
@@ -2220,7 +2275,7 @@ impl IssueHost for FakeGitHub {
     fn activity_since(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         since: &str,
         instructors: &[String],
     ) -> Result<Activity, TrackerError> {
@@ -2230,7 +2285,7 @@ impl IssueHost for FakeGitHub {
         })
     }
 
-    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
+    fn set_state(&self, repo: &str, issue: IssueKey, state: State) -> Result<(), TrackerError> {
         self.write(
             Op::SetState,
             format!("{issue} {}", state.label()),
@@ -2242,7 +2297,7 @@ impl IssueHost for FakeGitHub {
     fn set_issue_label(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         label: &str,
         on: bool,
     ) -> Result<(), TrackerError> {
@@ -2254,13 +2309,18 @@ impl IssueHost for FakeGitHub {
         )
     }
 
-    fn retry_stuck(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        since: &str,
+    ) -> Result<Retried, TrackerError> {
         self.call(Op::RetryStuck, format!("{issue} {since}"), || {
             self.quietly(|| self.retry_stuck_of(repo, issue, since))
         })
     }
 
-    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+    fn assign(&self, repo: &str, issue: IssueKey, login: &str) -> Result<(), TrackerError> {
         self.write(Op::Assign, format!("{issue} {login}"), repo, |at| {
             let known = at.issue_mut(issue)?;
             if !known.assignees.iter().any(|a| a == login) {
@@ -2270,16 +2330,22 @@ impl IssueHost for FakeGitHub {
         })
     }
 
-    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+    fn unassign(&self, repo: &str, issue: IssueKey, login: &str) -> Result<(), TrackerError> {
         self.write(Op::Unassign, format!("{issue} {login}"), repo, |at| {
             at.issue_mut(issue)?.assignees.retain(|a| a != login);
             Ok(())
         })
     }
 
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<Vec<IssueComment>, TrackerError> {
         self.read(Op::IssueComments, issue.to_string(), repo, |at| {
-            if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
+            if !at.issues.contains_key(&issue)
+                && !issue.plain().is_some_and(|pr| at.pulls.contains_key(&pr))
+            {
                 return Err(not_found());
             }
             Ok(at.comments.get(&issue).cloned().unwrap_or_default())
@@ -2289,7 +2355,7 @@ impl IssueHost for FakeGitHub {
     fn instructor_comments(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         instructors: &[String],
     ) -> Result<InstructorComments, TrackerError> {
         self.read(Op::InstructorComments, issue.to_string(), repo, |at| {
@@ -2372,7 +2438,7 @@ impl IssueHost for FakeGitHub {
     fn create_issue_comment(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
         self.call(
@@ -2506,11 +2572,14 @@ impl CodeHost for FakeGitHub {
     fn open_pull_requests_closing(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
     ) -> Result<Vec<OpenPullRequest>, TrackerError> {
         self.read(Op::OpenPullRequestsClosing, issue.to_string(), repo, |at| {
             Ok(at.open_pulls(
-                |fake| fake.closes.contains(&issue) && fake.pull.base_ref == at.default_branch,
+                |fake| {
+                    issue.plain().is_some_and(|n| fake.closes.contains(&n))
+                        && fake.pull.base_ref == at.default_branch
+                },
                 repo,
                 &self.login,
             ))
@@ -2644,7 +2713,7 @@ impl CodeHost for FakeGitHub {
     fn instructor_wrote(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         pr: u64,
         instructors: &[String],
     ) -> Result<InstructorWords, TrackerError> {
@@ -2733,10 +2802,10 @@ impl CodeHost for FakeGitHub {
         issue: u64,
     ) -> Result<Vec<crate::factory::council::Comment>, TrackerError> {
         self.read(Op::TypedComments, issue.to_string(), repo, |at| {
-            if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
+            if !at.issues.contains_key(&issue.into()) && !at.pulls.contains_key(&issue) {
                 return Err(not_found());
             }
-            let comments = at.comments.get(&issue).cloned().unwrap_or_default();
+            let comments = at.comments.get(&issue.into()).cloned().unwrap_or_default();
             Ok(comments
                 .into_iter()
                 .map(|comment| {
@@ -2835,7 +2904,8 @@ impl CodeHost for FakeGitHub {
             let number = at
                 .issues
                 .keys()
-                .chain(at.pulls.keys())
+                .map(|issue| issue.number())
+                .chain(at.pulls.keys().copied())
                 .max()
                 .map_or(1, |last| last + 1);
             let head_sha = at.tips.get(head).cloned().unwrap_or_default();
@@ -3030,7 +3100,7 @@ impl Commenting for FakeGitHub {
         }
     }
 
-    fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {
+    fn post_comment(&self, repo: &str, issue: IssueKey, body: &str) -> Result<(), TrackerError> {
         self.call(Op::PostComment, format!("{issue} {body}"), || {
             self.quietly(|| super::write::post_comment(self, repo, issue, body))
         })
@@ -3039,7 +3109,7 @@ impl Commenting for FakeGitHub {
     fn post_decision(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         run: &RunId,
         body: &str,
     ) -> Result<(), TrackerError> {
@@ -3057,7 +3127,7 @@ impl Commenting for FakeGitHub {
     fn upsert_status_comment(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         identity: &FactoryIdentity,
         body: &str,
     ) -> Result<(), TrackerError> {
@@ -3069,7 +3139,7 @@ impl Commenting for FakeGitHub {
     fn post_claim(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         run: &RunId,
         target: &Target,
         mode: TurnMode,
@@ -3082,7 +3152,7 @@ impl Commenting for FakeGitHub {
     fn newest_own(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         identity: &FactoryIdentity,
     ) -> Result<Option<OwnComment>, TrackerError> {
         self.call(Op::NewestOwn, issue.to_string(), || {
@@ -3400,28 +3470,30 @@ mod fake_github {
             snapshot.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
             [1, 2]
         );
-        let one = hub.issue(REPO, 1).unwrap();
+        let one = hub.issue(REPO, 1.into()).unwrap();
         assert_eq!(one.title, "ready one");
         assert_eq!(one.state, Some(State::Ready));
         assert!(!one.closed);
-        assert!(is_not_found(&hub.issue(REPO, 99).unwrap_err()));
-        let labels = hub.issue_labels(REPO, &[2, 4, 99]).unwrap();
+        assert!(is_not_found(&hub.issue(REPO, 99.into()).unwrap_err()));
+        let labels = hub
+            .issue_labels(REPO, &[2.into(), 4.into(), 99.into()])
+            .unwrap();
         assert_eq!(labels.keys().copied().collect::<Vec<_>>(), [2, 4]);
-        assert!(labels[&4].closed);
-        assert_eq!(labels[&2].labels, ["factory:building"]);
+        assert!(labels[&4.into()].closed);
+        assert_eq!(labels[&2.into()].labels, ["factory:building"]);
     }
 
     #[test]
     fn set_state_moves_the_factory_label_and_counts_one_label_write() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &["factory:ready", "bug"]));
-        hub.set_state(REPO, 6, State::Building).unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(
-            hub.issue(REPO, 6).unwrap().labels,
+            hub.issue(REPO, 6.into()).unwrap().labels,
             ["bug", "factory:building"]
         );
         assert_eq!(hub.label_writes(REPO), 1);
-        hub.set_state(REPO, 6, State::Building).unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(hub.label_writes(REPO), 1);
         let snapshot = hub.snapshot(REPO, Duration::ZERO).unwrap();
         assert_eq!(snapshot.label_writes, 1);
@@ -3431,9 +3503,9 @@ mod fake_github {
     fn set_state_writes_nothing_when_the_label_is_there_and_no_other_factory_label_is() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &["factory:building", "help wanted"]));
-        hub.set_state(REPO, 6, State::Building).unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(
-            hub.issue(REPO, 6).unwrap().labels,
+            hub.issue(REPO, 6.into()).unwrap().labels,
             ["factory:building", "help wanted"]
         );
         assert_eq!(hub.label_writes(REPO), 0);
@@ -3447,9 +3519,9 @@ mod fake_github {
             6,
             labelled("t", &["factory:building", "bug", "factory:stuck"]),
         );
-        hub.set_state(REPO, 6, State::Building).unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(
-            hub.issue(REPO, 6).unwrap().labels,
+            hub.issue(REPO, 6.into()).unwrap().labels,
             ["factory:building", "bug"]
         );
         assert_eq!(hub.label_writes(REPO), 1);
@@ -3476,19 +3548,22 @@ mod fake_github {
             },
         );
         assert_eq!(
-            hub.retry_stuck(REPO, 1, "2026-01-01T00:00:00Z").unwrap(),
+            hub.retry_stuck(REPO, 1.into(), "2026-01-01T00:00:00Z")
+                .unwrap(),
             Retried::Ready
         );
-        assert_eq!(hub.issue(REPO, 1).unwrap().state, Some(State::Ready));
+        assert_eq!(hub.issue(REPO, 1.into()).unwrap().state, Some(State::Ready));
         assert_eq!(
-            hub.retry_stuck(REPO, 2, "2026-01-01T00:00:00Z").unwrap(),
+            hub.retry_stuck(REPO, 2.into(), "2026-01-01T00:00:00Z")
+                .unwrap(),
             Retried::NotStuck
         );
         assert_eq!(
-            hub.retry_stuck(REPO, 3, "2026-01-01T00:00:00Z").unwrap(),
+            hub.retry_stuck(REPO, 3.into(), "2026-01-01T00:00:00Z")
+                .unwrap(),
             Retried::TextNotApproved
         );
-        assert_eq!(hub.issue(REPO, 3).unwrap().state, Some(State::Stuck));
+        assert_eq!(hub.issue(REPO, 3.into()).unwrap().state, Some(State::Stuck));
     }
 
     #[test]
@@ -3497,20 +3572,21 @@ mod fake_github {
         hub.set_tip(REPO, "main", TIP);
         hub.put_issue(REPO, 1, labelled("stuck", &["factory:stuck"]));
         assert!(matches!(
-            hub.retry_stuck(REPO, 1, "2026-01-01T00:00:00Z").unwrap(),
+            hub.retry_stuck(REPO, 1.into(), "2026-01-01T00:00:00Z")
+                .unwrap(),
             Retried::NoInstructors(_)
         ));
-        assert_eq!(hub.issue(REPO, 1).unwrap().state, Some(State::Stuck));
+        assert_eq!(hub.issue(REPO, 1.into()).unwrap().state, Some(State::Stuck));
     }
 
     #[test]
     fn assign_and_unassign_change_the_assignees() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &[]));
-        hub.assign(REPO, 6, LOGIN).unwrap();
-        assert_eq!(hub.issue(REPO, 6).unwrap().assignees, [LOGIN]);
-        hub.unassign(REPO, 6, LOGIN).unwrap();
-        assert!(hub.issue(REPO, 6).unwrap().assignees.is_empty());
+        hub.assign(REPO, 6.into(), LOGIN).unwrap();
+        assert_eq!(hub.issue(REPO, 6.into()).unwrap().assignees, [LOGIN]);
+        hub.unassign(REPO, 6.into(), LOGIN).unwrap();
+        assert!(hub.issue(REPO, 6.into()).unwrap().assignees.is_empty());
         assert_eq!(hub.label_writes(REPO), 0);
     }
 
@@ -3524,7 +3600,7 @@ mod fake_github {
         };
         let blocker = Blocker {
             repo: REPO.into(),
-            number: 2,
+            number: 2.into(),
             readable: true,
         };
         hub.put_issue(
@@ -3542,37 +3618,40 @@ mod fake_github {
         let refused = Approval::Refused(Refusal::EditedAfterLabel {
             labeled_at: "2026-01-01T00:00:00Z".into(),
         });
-        assert_eq!(hub.approval(REPO, 1, &instructors(), &[]).unwrap(), refused);
         assert_eq!(
-            hub.claimed_approval(REPO, 1, &identity(), &instructors())
+            hub.approval(REPO, 1.into(), &instructors(), &[]).unwrap(),
+            refused
+        );
+        assert_eq!(
+            hub.claimed_approval(REPO, 1.into(), &identity(), &instructors())
                 .unwrap(),
             refused
         );
         assert_eq!(
-            hub.approval(REPO, 5, &instructors(), &[]).unwrap(),
+            hub.approval(REPO, 5.into(), &instructors(), &[]).unwrap(),
             Approval::Refused(Refusal::LabelNotFound)
         );
         assert_eq!(
-            hub.text_check(REPO, 1, "2026-01-01T00:00:00Z", &instructors(), &[])
+            hub.text_check(REPO, 1.into(), "2026-01-01T00:00:00Z", &instructors(), &[])
                 .unwrap(),
             TextCheck::Changed
         );
         assert_eq!(
-            hub.text_check(REPO, 5, "2026-01-01T00:00:00Z", &instructors(), &[])
+            hub.text_check(REPO, 5.into(), "2026-01-01T00:00:00Z", &instructors(), &[])
                 .unwrap(),
             TextCheck::Unchanged
         );
         assert!(
-            hub.text_edited_since(REPO, 1, "2026-01-01T00:00:00Z")
+            hub.text_edited_since(REPO, 1.into(), "2026-01-01T00:00:00Z")
                 .unwrap()
         );
         assert!(
-            !hub.text_edited_since(REPO, 5, "2026-01-01T00:00:00Z")
+            !hub.text_edited_since(REPO, 5.into(), "2026-01-01T00:00:00Z")
                 .unwrap()
         );
-        assert_eq!(hub.open_blockers(REPO, 1).unwrap(), [blocker]);
+        assert_eq!(hub.open_blockers(REPO, 1.into()).unwrap(), [blocker]);
         assert_eq!(
-            hub.activity_since(REPO, 1, "2026-01-01T00:00:00Z", &instructors())
+            hub.activity_since(REPO, 1.into(), "2026-01-01T00:00:00Z", &instructors())
                 .unwrap(),
             activity
         );
@@ -3587,7 +3666,7 @@ mod fake_github {
             FakeIssue {
                 blocked_by: vec![Blocker {
                     repo: REPO.into(),
-                    number: 2,
+                    number: 2.into(),
                     readable: true,
                 }],
                 ..labelled("t", &[])
@@ -3601,7 +3680,7 @@ mod fake_github {
                 ..labelled("done", &[])
             },
         );
-        assert!(hub.open_blockers(REPO, 1).unwrap().is_empty());
+        assert!(hub.open_blockers(REPO, 1.into()).unwrap().is_empty());
     }
 
     #[test]
@@ -3618,19 +3697,19 @@ mod fake_github {
         );
         let body = "Text.\n\n## Depends on\n\n- #7\n- #8\n";
         assert_eq!(
-            hub.text_blockers(REPO, 1, body).unwrap(),
+            hub.text_blockers(REPO, 1.into(), body).unwrap(),
             [Blocker {
                 repo: REPO.into(),
-                number: 7,
+                number: 7.into(),
                 readable: true,
             }]
         );
         assert_eq!(
-            hub.text_blockers(REPO, 1, "## Depends on\n- #99\n")
+            hub.text_blockers(REPO, 1.into(), "## Depends on\n- #99\n")
                 .unwrap(),
             [Blocker {
                 repo: REPO.into(),
-                number: 99,
+                number: 99.into(),
                 readable: false,
             }]
         );
@@ -3645,8 +3724,9 @@ mod fake_github {
         hub.add_repo(REPO, "main");
         hub.put_issue(REPO, 6, labelled("t", &[]));
         hub.add_comment(REPO, 6, Some("alice"), "a question");
-        hub.post_comment(REPO, 6, "the secret is out").unwrap();
-        let comments = hub.issue_comments(REPO, 6).unwrap();
+        hub.post_comment(REPO, 6.into(), "the secret is out")
+            .unwrap();
+        let comments = hub.issue_comments(REPO, 6.into()).unwrap();
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[0].author.as_deref(), Some("alice"));
         assert_eq!(comments[1].author.as_deref(), Some(LOGIN));
@@ -3659,26 +3739,33 @@ mod fake_github {
     fn newest_own_is_the_newest_marked_comment_of_the_factory() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &[]));
-        hub.post_comment(REPO, 6, "first").unwrap();
-        hub.post_comment(REPO, 6, "second").unwrap();
+        hub.post_comment(REPO, 6.into(), "first").unwrap();
+        hub.post_comment(REPO, 6.into(), "second").unwrap();
         hub.add_comment(REPO, 6, Some(LOGIN), "unmarked, by hand");
         hub.add_comment(REPO, 6, Some("alice"), &format!("copied\n\n{MARKER}"));
-        let own = hub.newest_own(REPO, 6, &identity()).unwrap().unwrap();
+        let own = hub
+            .newest_own(REPO, 6.into(), &identity())
+            .unwrap()
+            .unwrap();
         assert_eq!(own.body, format!("second\n\n{MARKER}"));
         assert!(!own.created_at.is_empty());
         hub.put_issue(REPO, 7, labelled("t", &[]));
-        assert!(hub.newest_own(REPO, 7, &identity()).unwrap().is_none());
+        assert!(
+            hub.newest_own(REPO, 7.into(), &identity())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn the_status_comment_is_posted_once_and_then_edited_in_place() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &[]));
-        hub.upsert_status_comment(REPO, 6, &identity(), "building")
+        hub.upsert_status_comment(REPO, 6.into(), &identity(), "building")
             .unwrap();
-        hub.upsert_status_comment(REPO, 6, &identity(), "stuck")
+        hub.upsert_status_comment(REPO, 6.into(), &identity(), "stuck")
             .unwrap();
-        let comments = hub.issue_comments(REPO, 6).unwrap();
+        let comments = hub.issue_comments(REPO, 6.into()).unwrap();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].body, format!("stuck\n\n{STATUS_MARKER}"));
     }
@@ -3691,9 +3778,9 @@ mod fake_github {
         let target = Target::Machine(MachineId(
             "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".parse().unwrap(),
         ));
-        hub.post_claim(REPO, 6, &run, &target, TurnMode::Headless)
+        hub.post_claim(REPO, 6.into(), &run, &target, TurnMode::Headless)
             .unwrap();
-        let comments = hub.issue_comments(REPO, 6).unwrap();
+        let comments = hub.issue_comments(REPO, 6.into()).unwrap();
         assert_eq!(
             newest_claim(&comments, &identity()),
             Some(Claim::Foundry {
@@ -3740,7 +3827,7 @@ mod fake_github {
         let on_head = hub.open_pull_requests_on_head(REPO, "fac/6-1").unwrap();
         assert_eq!(on_head.iter().map(|p| p.number).collect::<Vec<_>>(), [7]);
         assert_eq!(on_head[0].url, "https://github.com/o/r/pull/7");
-        let closing = hub.open_pull_requests_closing(REPO, 6).unwrap();
+        let closing = hub.open_pull_requests_closing(REPO, 6.into()).unwrap();
         assert_eq!(closing.iter().map(|p| p.number).collect::<Vec<_>>(), [7]);
         let files = hub.pull_request_files(REPO, 7).unwrap();
         assert!(files.complete);
@@ -3799,7 +3886,7 @@ mod fake_github {
                 ..FakePull::new(8, "fac/6-2", HEAD)
             },
         );
-        let closing = hub.open_pull_requests_closing(REPO, 6).unwrap();
+        let closing = hub.open_pull_requests_closing(REPO, 6.into()).unwrap();
         assert_eq!(closing.iter().map(|p| p.number).collect::<Vec<_>>(), [8]);
         assert_eq!(closing[0].base_ref, "main");
     }
@@ -4006,19 +4093,19 @@ mod fake_github {
         hub.put_issue(REPO, 6, labelled("t", &["factory:ready"]));
         hub.fail(Op::Issue, 1);
         assert!(matches!(
-            hub.issue(REPO, 6).unwrap_err(),
+            hub.issue(REPO, 6.into()).unwrap_err(),
             TrackerError::Other {
                 kind: OtherKind::Failed,
                 ..
             }
         ));
-        assert_eq!(hub.issue(REPO, 6).unwrap().number, 6);
+        assert_eq!(hub.issue(REPO, 6.into()).unwrap().number, 6);
         hub.fail(Op::SetState, 1);
         assert!(matches!(
-            hub.set_state(REPO, 6, State::Building).unwrap_err(),
+            hub.set_state(REPO, 6.into(), State::Building).unwrap_err(),
             TrackerError::Other { .. }
         ));
-        assert_eq!(hub.issue(REPO, 6).unwrap().state, Some(State::Ready));
+        assert_eq!(hub.issue(REPO, 6.into()).unwrap().state, Some(State::Ready));
         assert_eq!(hub.label_writes(REPO), 0);
     }
 
@@ -4028,12 +4115,12 @@ mod fake_github {
         hub.put_issue(REPO, 6, labelled("t", &[]));
         hub.fail(Op::PostComment, 1);
         assert!(matches!(
-            hub.post_comment(REPO, 6, "x").unwrap_err(),
+            hub.post_comment(REPO, 6.into(), "x").unwrap_err(),
             TrackerError::Other { .. }
         ));
-        assert!(hub.issue_comments(REPO, 6).unwrap().is_empty());
-        hub.post_comment(REPO, 6, "x").unwrap();
-        assert_eq!(hub.issue_comments(REPO, 6).unwrap().len(), 1);
+        assert!(hub.issue_comments(REPO, 6.into()).unwrap().is_empty());
+        hub.post_comment(REPO, 6.into(), "x").unwrap();
+        assert_eq!(hub.issue_comments(REPO, 6.into()).unwrap().len(), 1);
     }
 
     #[test]
@@ -4041,15 +4128,15 @@ mod fake_github {
         let hub = Arc::new(hub());
         hub.put_issue(REPO, 6, labelled("t", &[]));
         let shared: Arc<dyn Commenting> = hub.clone();
-        shared.post_comment(REPO, 6, "direct").unwrap();
+        shared.post_comment(REPO, 6.into(), "direct").unwrap();
         let hiding = Hiding::new(
             hub.clone(),
             Arc::new(|text: &str| text.replace("direct", "wrapped")),
         );
-        hiding.post_comment(REPO, 6, "direct").unwrap();
-        hiding.set_state(REPO, 6, State::Building).unwrap();
+        hiding.post_comment(REPO, 6.into(), "direct").unwrap();
+        hiding.set_state(REPO, 6.into(), State::Building).unwrap();
         let bodies: Vec<String> = hub
-            .issue_comments(REPO, 6)
+            .issue_comments(REPO, 6.into())
             .unwrap()
             .into_iter()
             .map(|comment| comment.body)
@@ -4145,11 +4232,11 @@ mod fake_github_typed_calls {
     fn every_call_is_logged_typed_and_in_order_a_refused_one_included() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
-        hub.issue(REPO, 6).unwrap();
+        hub.issue(REPO, 6.into()).unwrap();
         hub.fail(Op::SetState, 1);
-        hub.set_state(REPO, 6, State::Building).unwrap_err();
-        hub.assign(REPO, 6, LOGIN).unwrap();
-        hub.post_comment(REPO, 6, "hi").unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap_err();
+        hub.assign(REPO, 6.into(), LOGIN).unwrap();
+        hub.post_comment(REPO, 6.into(), "hi").unwrap();
         assert_eq!(
             hub.calls(),
             [
@@ -4212,8 +4299,8 @@ mod fake_github_typed_calls {
     fn a_composite_call_logs_itself_alone_and_the_calls_after_it_are_logged_again() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
-        hub.post_comment(REPO, 6, "hi").unwrap();
-        hub.issue(REPO, 6).unwrap();
+        hub.post_comment(REPO, 6.into(), "hi").unwrap();
+        hub.issue(REPO, 6.into()).unwrap();
         assert_eq!(
             hub.calls(),
             [line(Op::PostComment, "6 hi"), line(Op::Issue, "6")]
@@ -4225,7 +4312,7 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_pull(REPO, FakePull::new(12, "feat", "0"));
-        hub.issue(REPO, 6).unwrap();
+        hub.issue(REPO, 6.into()).unwrap();
         hub.pr_feedback(
             REPO,
             12,
@@ -4234,7 +4321,7 @@ mod fake_github_typed_calls {
             &instructors(),
         )
         .unwrap();
-        hub.activity_since(REPO, 6, "2026-10-04T10:00:00Z", &instructors())
+        hub.activity_since(REPO, 6.into(), "2026-10-04T10:00:00Z", &instructors())
             .unwrap();
         assert_eq!(
             hub.feedback_reads(),
@@ -4255,13 +4342,13 @@ mod fake_github_typed_calls {
         hub.fail(Op::SetState, 2);
         for _ in 0..2 {
             assert!(matches!(
-                hub.set_state(REPO, 6, State::Building).unwrap_err(),
+                hub.set_state(REPO, 6.into(), State::Building).unwrap_err(),
                 TrackerError::Other { .. }
             ));
         }
         assert_eq!(hub.labels(REPO, 6), ["factory:ready"]);
         assert_eq!(hub.label_writes(REPO), 0);
-        hub.set_state(REPO, 6, State::Building).unwrap();
+        hub.set_state(REPO, 6.into(), State::Building).unwrap();
         assert_eq!(hub.labels(REPO, 6), ["factory:building"]);
         assert_eq!(hub.calls().len(), 3);
     }
@@ -4271,9 +4358,9 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.lose(Op::PostComment, 1);
-        hub.post_comment(REPO, 6, "once").unwrap_err();
+        hub.post_comment(REPO, 6.into(), "once").unwrap_err();
         assert_eq!(hub.comments(REPO, 6), [format!("once\n\n{MARKER}")]);
-        hub.post_comment(REPO, 6, "twice").unwrap();
+        hub.post_comment(REPO, 6.into(), "twice").unwrap();
         assert_eq!(
             hub.comments(REPO, 6),
             [format!("once\n\n{MARKER}"), format!("twice\n\n{MARKER}")]
@@ -4285,14 +4372,14 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.fail_at(1, false);
-        hub.issue(REPO, 6).unwrap();
-        hub.assign(REPO, 6, LOGIN).unwrap_err();
-        hub.assign(REPO, 6, "carol").unwrap();
+        hub.issue(REPO, 6.into()).unwrap();
+        hub.assign(REPO, 6.into(), LOGIN).unwrap_err();
+        hub.assign(REPO, 6.into(), "carol").unwrap();
         assert_eq!(hub.assignees(REPO, 6), ["carol"]);
         hub.fail_at(3, true);
-        hub.assign(REPO, 6, LOGIN).unwrap_err();
+        hub.assign(REPO, 6.into(), LOGIN).unwrap_err();
         assert_eq!(hub.assignees(REPO, 6), ["carol", LOGIN]);
-        hub.unassign(REPO, 6, LOGIN).unwrap();
+        hub.unassign(REPO, 6.into(), LOGIN).unwrap();
         assert_eq!(hub.assignees(REPO, 6), ["carol"]);
     }
 
@@ -4301,10 +4388,10 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.close_after(REPO, 6, Op::Issue, 2);
-        assert!(!hub.issue(REPO, 6).unwrap().closed);
-        hub.issue_comments(REPO, 6).unwrap();
-        assert!(!hub.issue(REPO, 6).unwrap().closed);
-        assert!(hub.issue(REPO, 6).unwrap().closed);
+        assert!(!hub.issue(REPO, 6.into()).unwrap().closed);
+        hub.issue_comments(REPO, 6.into()).unwrap();
+        assert!(!hub.issue(REPO, 6.into()).unwrap().closed);
+        assert!(hub.issue(REPO, 6.into()).unwrap().closed);
     }
 
     #[test]
@@ -4313,13 +4400,13 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(history("alice", &[])));
         hub.close_after(REPO, 6, Op::Issue, 1);
-        hub.issue(REPO, 7).unwrap();
-        assert!(!hub.issue(REPO, 6).unwrap().closed);
-        hub.issue(REPO, 7).unwrap();
-        assert!(!hub.known_issue(REPO, 6).closed);
-        assert!(hub.issue(REPO, 6).unwrap().closed);
+        hub.issue(REPO, 7.into()).unwrap();
+        assert!(!hub.issue(REPO, 6.into()).unwrap().closed);
+        hub.issue(REPO, 7.into()).unwrap();
+        assert!(!hub.known_issue(REPO, 6.into()).closed);
+        assert!(hub.issue(REPO, 6.into()).unwrap().closed);
         hub.set_closed(REPO, 6, false);
-        assert!(!hub.issue(REPO, 6).unwrap().closed);
+        assert!(!hub.issue(REPO, 6.into()).unwrap().closed);
     }
 
     fn edited_by_mallory() -> ApprovalIssue {
@@ -4350,11 +4437,11 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         assert_eq!(
-            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
+            hub.approval(REPO, 6.into(), &instructors(), &[]).unwrap(),
             approved_by_alice()
         );
         assert_eq!(
-            hub.approval(REPO, 7, &instructors(), &[]).unwrap(),
+            hub.approval(REPO, 7.into(), &instructors(), &[]).unwrap(),
             edited_after_the_label()
         );
     }
@@ -4365,12 +4452,12 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         assert_eq!(
-            hub.claimed_approval(REPO, 6, &identity(), &instructors())
+            hub.claimed_approval(REPO, 6.into(), &identity(), &instructors())
                 .unwrap(),
             approved_by_alice()
         );
         assert_eq!(
-            hub.claimed_approval(REPO, 7, &identity(), &instructors())
+            hub.claimed_approval(REPO, 7.into(), &identity(), &instructors())
                 .unwrap(),
             edited_after_the_label()
         );
@@ -4386,9 +4473,9 @@ mod fake_github_typed_calls {
             hub.text_check(REPO, issue, LABELED_AT, &instructors(), &[])
                 .unwrap()
         };
-        assert_eq!(check(6), TextCheck::Unchanged);
-        assert_eq!(check(7), TextCheck::Changed);
-        assert_eq!(check(8), TextCheck::Unjudged);
+        assert_eq!(check(6.into()), TextCheck::Unchanged);
+        assert_eq!(check(7.into()), TextCheck::Changed);
+        assert_eq!(check(8.into()), TextCheck::Unjudged);
     }
 
     #[test]
@@ -4406,7 +4493,7 @@ mod fake_github_typed_calls {
             )),
         );
         assert_eq!(
-            hub.text_check(REPO, 6, LABELED_AT, &instructors(), &[])
+            hub.text_check(REPO, 6.into(), LABELED_AT, &instructors(), &[])
                 .unwrap(),
             TextCheck::Unchanged
         );
@@ -4418,13 +4505,13 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         hub.put_issue(REPO, 8, ready(cut_off(history("alice", &[]))));
-        assert!(!hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
-        assert!(hub.text_edited_since(REPO, 7, LABELED_AT).unwrap());
+        assert!(!hub.text_edited_since(REPO, 6.into(), LABELED_AT).unwrap());
+        assert!(hub.text_edited_since(REPO, 7.into(), LABELED_AT).unwrap());
         assert!(
-            !hub.text_edited_since(REPO, 7, "2026-10-04T10:06:00Z")
+            !hub.text_edited_since(REPO, 7.into(), "2026-10-04T10:06:00Z")
                 .unwrap()
         );
-        assert!(hub.text_edited_since(REPO, 8, LABELED_AT).unwrap());
+        assert!(hub.text_edited_since(REPO, 8.into(), LABELED_AT).unwrap());
     }
 
     #[test]
@@ -4432,7 +4519,7 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("mallory", &[])));
         assert_eq!(
-            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
+            hub.approval(REPO, 6.into(), &instructors(), &[]).unwrap(),
             Approval::Refused(Refusal::LabeledByNonInstructor {
                 by: Some("mallory".into()),
                 labeled_at: LABELED_AT.into(),
@@ -4440,7 +4527,7 @@ mod fake_github_typed_calls {
         );
         hub.set_history(REPO, 6, history("alice", &[]));
         assert!(matches!(
-            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
+            hub.approval(REPO, 6.into(), &instructors(), &[]).unwrap(),
             Approval::Approved { .. }
         ));
     }
@@ -4452,7 +4539,7 @@ mod fake_github_typed_calls {
         hub.set_labels(REPO, 6, &["factory:pr-open"]);
         hub.set_assignees(REPO, 6, &[LOGIN]);
         hub.set_closed(REPO, 6, true);
-        let detail = hub.issue(REPO, 6).unwrap();
+        let detail = hub.issue(REPO, 6.into()).unwrap();
         assert_eq!(detail.labels, ["factory:pr-open"]);
         assert_eq!(detail.assignees, [LOGIN]);
         assert!(detail.closed);
@@ -4460,7 +4547,7 @@ mod fake_github_typed_calls {
         assert_eq!(hub.assignees(REPO, 6), [LOGIN]);
         hub.set_activity(REPO, 6, activity("more"));
         assert_eq!(
-            hub.activity_since(REPO, 6, LABELED_AT, &instructors())
+            hub.activity_since(REPO, 6.into(), LABELED_AT, &instructors())
                 .unwrap(),
             activity("more")
         );
@@ -4504,7 +4591,7 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.add_comment(REPO, 6, Some("alice"), "first");
-        hub.post_comment(REPO, 6, "second").unwrap();
+        hub.post_comment(REPO, 6.into(), "second").unwrap();
         assert_eq!(
             hub.comments(REPO, 6),
             ["first".to_owned(), format!("second\n\n{MARKER}")]
@@ -4616,13 +4703,13 @@ mod fake_github_director {
         hub.set_director(Some("foundry-director"));
         let poster = hub.director_poster().unwrap();
         assert_eq!(poster.login(), "foundry-director");
-        let url = poster.post_comment(REPO, 6, "The answer.").unwrap();
+        let url = poster.post_comment(REPO, 6.into(), "The answer.").unwrap();
         assert!(
             url.starts_with("https://github.com/o/r/issues/6#issuecomment-"),
             "{url}"
         );
         poster
-            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .move_label(REPO, 6.into(), State::NeedsInfo, State::Ready)
             .unwrap();
         assert_eq!(
             hub.director_calls(),
@@ -4630,20 +4717,20 @@ mod fake_github_director {
                 DirectorCall::Post {
                     login: "foundry-director".into(),
                     repo: REPO.into(),
-                    issue: 6,
+                    issue: 6.into(),
                     text: "The answer.".into(),
                 },
                 DirectorCall::MoveLabel {
                     login: "foundry-director".into(),
                     repo: REPO.into(),
-                    issue: 6,
+                    issue: 6.into(),
                     from: State::NeedsInfo,
                     to: State::Ready,
                 },
             ]
         );
         assert_eq!(hub.labels(REPO, 6), vec!["bug", "factory:ready"]);
-        let comments = poster.issue_comments(REPO, 6).unwrap();
+        let comments = poster.issue_comments(REPO, 6.into()).unwrap();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].author.as_deref(), Some("foundry-director"));
         assert_eq!(comments[0].body, "The answer.");
@@ -4657,7 +4744,7 @@ mod fake_github_director {
         let poster = hub.director_poster().unwrap();
         assert!(
             poster
-                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .move_label(REPO, 6.into(), State::Stuck, State::Ready)
                 .is_err()
         );
         assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
@@ -4682,7 +4769,7 @@ mod fake_github_director {
         hub.set_director(Some("foundry-director"));
         hub.director_poster()
             .unwrap()
-            .move_label(REPO, 7, State::Stuck, State::Ready)
+            .move_label(REPO, 7.into(), State::Stuck, State::Ready)
             .unwrap();
         assert_eq!(hub.labels(REPO, 7), vec!["bug", "factory:ready"]);
     }
@@ -4694,7 +4781,7 @@ mod fake_github_director {
         assert!(
             hub.director_poster()
                 .unwrap()
-                .move_label(REPO, 99, State::NeedsInfo, State::Ready)
+                .move_label(REPO, 99.into(), State::NeedsInfo, State::Ready)
                 .is_err()
         );
         assert_eq!(hub.director_calls(), Vec::new());
@@ -4707,16 +4794,16 @@ mod fake_github_director {
         hub.fail(Op::DirectorPost, 1);
         hub.fail(Op::DirectorMoveLabel, 1);
         let poster = hub.director_poster().unwrap();
-        assert!(poster.post_comment(REPO, 6, "The answer.").is_err());
+        assert!(poster.post_comment(REPO, 6.into(), "The answer.").is_err());
         assert!(
             poster
-                .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+                .move_label(REPO, 6.into(), State::NeedsInfo, State::Ready)
                 .is_err()
         );
         assert_eq!(hub.director_calls(), Vec::new());
-        assert_eq!(poster.issue_comments(REPO, 6).unwrap(), Vec::new());
+        assert_eq!(poster.issue_comments(REPO, 6.into()).unwrap(), Vec::new());
         assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
-        poster.post_comment(REPO, 6, "The answer.").unwrap();
+        poster.post_comment(REPO, 6.into(), "The answer.").unwrap();
         assert_eq!(hub.director_calls().len(), 1);
     }
 }
@@ -4773,7 +4860,8 @@ mod fake_github_issue_labels {
     #[test]
     fn a_label_is_added_and_counted_as_one_label_write() {
         let hub = hub_with(&["bug"]);
-        hub.set_issue_label(REPO, 6, "priority:high", true).unwrap();
+        hub.set_issue_label(REPO, 6.into(), "priority:high", true)
+            .unwrap();
         assert_eq!(hub.labels(REPO, 6), ["bug", "priority:high"]);
         assert_eq!(hub.label_writes(REPO), 1);
         assert_eq!(
@@ -4785,7 +4873,8 @@ mod fake_github_issue_labels {
     #[test]
     fn a_label_is_removed_whatever_its_case() {
         let hub = hub_with(&["Postponed", "bug"]);
-        hub.set_issue_label(REPO, 6, "postponed", false).unwrap();
+        hub.set_issue_label(REPO, 6.into(), "postponed", false)
+            .unwrap();
         assert_eq!(hub.labels(REPO, 6), ["bug"]);
         assert_eq!(hub.label_writes(REPO), 1);
     }
@@ -4793,8 +4882,9 @@ mod fake_github_issue_labels {
     #[test]
     fn a_change_that_changes_nothing_counts_no_label_write() {
         let hub = hub_with(&["Postponed"]);
-        hub.set_issue_label(REPO, 6, "postponed", true).unwrap();
-        hub.set_issue_label(REPO, 6, "priority:high", false)
+        hub.set_issue_label(REPO, 6.into(), "postponed", true)
+            .unwrap();
+        hub.set_issue_label(REPO, 6.into(), "priority:high", false)
             .unwrap();
         assert_eq!(hub.labels(REPO, 6), ["Postponed"]);
         assert_eq!(hub.label_writes(REPO), 0);
@@ -4803,7 +4893,9 @@ mod fake_github_issue_labels {
     #[test]
     fn adding_a_label_the_repo_lacks_is_refused_as_gh_refuses_it() {
         let hub = hub_with(&["bug"]);
-        let error = hub.set_issue_label(REPO, 6, "phase:1", true).unwrap_err();
+        let error = hub
+            .set_issue_label(REPO, 6.into(), "phase:1", true)
+            .unwrap_err();
         assert_eq!(error.to_string(), "'phase:1' not found");
         assert_eq!(hub.labels(REPO, 6), ["bug"]);
         assert_eq!(hub.label_writes(REPO), 0);
@@ -4812,7 +4904,8 @@ mod fake_github_issue_labels {
     #[test]
     fn a_repo_label_in_another_case_is_the_same_label() {
         let hub = hub_with(&["bug"]);
-        hub.set_issue_label(REPO, 6, "Priority:High", true).unwrap();
+        hub.set_issue_label(REPO, 6.into(), "Priority:High", true)
+            .unwrap();
         assert_eq!(hub.labels(REPO, 6), ["bug", "Priority:High"]);
     }
 }

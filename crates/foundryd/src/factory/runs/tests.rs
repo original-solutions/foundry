@@ -155,7 +155,7 @@ mod a_stuck_decision_replayed {
         };
         let (reason, end) = finish_decision(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             decision,
             Some("the private detail".into()),
@@ -186,7 +186,8 @@ mod a_stuck_decision_replayed {
         let run = run_id(1);
         building(&rig, &run);
         let mut at = progress(&rig, &run, State::Building);
-        let end = finish_reason(&rig.ctx(), ISSUE, &mut at, "the words it recorded").unwrap();
+        let end =
+            finish_reason(&rig.ctx(), ISSUE.into(), &mut at, "the words it recorded").unwrap();
         assert_eq!(end, StuckEnd::Stuck);
         assert_eq!(StuckCode::StuckResumed.as_str(), "stuck-resumed");
         let comments = rig.sim.comments();
@@ -224,7 +225,7 @@ mod director {
         let mut at = progress(&rig, &run, State::Building);
         let end = go_stuck(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             StuckCode::SessionApiError,
             api_error_stop(api_error),
@@ -377,7 +378,7 @@ mod finishing_a_launch {
         rig.sim.set_labels(&["factory:triage"]);
         let mut at = progress(&rig, &run, State::Triage);
         at.thread_id = Some(SESSION.into());
-        finish_building(&rig.ctx(), ISSUE, &mut at).unwrap();
+        finish_building(&rig.ctx(), ISSUE.into(), &mut at).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:building"]);
         let comments = rig.sim.comments();
         assert_eq!(comments.len(), 1);
@@ -398,7 +399,7 @@ mod finishing_a_launch {
         building(&rig, &run);
         let mut at = progress(&rig, &run, State::Triage);
         assert!(matches!(
-            finish_building(&rig.ctx(), ISSUE, &mut at),
+            finish_building(&rig.ctx(), ISSUE.into(), &mut at),
             Err(RunError::Transition(_))
         ));
     }
@@ -561,11 +562,11 @@ fn a_lost_lease_stops_every_change_on_github_and_every_call_to_a_worker() {
         provider: foundry_proto::factory::Provider::Claude,
     };
     let results: Vec<(&str, Result<(), RunError>)> = vec![
-        ("set_state", ctx.set_state(ISSUE, State::Triage)),
-        ("assign", ctx.assign(ISSUE, LOGIN)),
-        ("unassign", ctx.unassign(ISSUE)),
-        ("post_comment", ctx.post_comment(ISSUE, "x")),
-        ("upsert_status", ctx.upsert_status(ISSUE, "x")),
+        ("set_state", ctx.set_state(ISSUE.into(), State::Triage)),
+        ("assign", ctx.assign(ISSUE.into(), LOGIN)),
+        ("unassign", ctx.unassign(ISSUE.into())),
+        ("post_comment", ctx.post_comment(ISSUE.into(), "x")),
+        ("upsert_status", ctx.upsert_status(ISSUE.into(), "x")),
         ("comment_on_pr", ctx.comment_on_pr(1, "x")),
         ("mark_pr_ready", ctx.mark_pr_ready(1)),
         ("mark_pr_draft", ctx.mark_pr_draft(1)),
@@ -1046,7 +1047,7 @@ mod the_status_comment_of_a_projects_app_bot {
         let mut rig = Rig::new();
         rig.project.bot = Some(APP_BOT.into());
         let id = rig.sim.comment_as(APP_BOT, &old);
-        rig.ctx().upsert_status(ISSUE, "new").unwrap();
+        rig.ctx().upsert_status(ISSUE.into(), "new").unwrap();
         assert_eq!(rig.sim.comments().len(), 1);
         assert!(rig.sim.comments()[0].starts_with("new"));
         let writes = rig.sim.writes();
@@ -1058,7 +1059,7 @@ mod the_status_comment_of_a_projects_app_bot {
 
         let rig = Rig::new();
         rig.sim.comment_as(APP_BOT, &old);
-        rig.ctx().upsert_status(ISSUE, "new").unwrap();
+        rig.ctx().upsert_status(ISSUE.into(), "new").unwrap();
         assert_eq!(rig.sim.comments().len(), 2);
         assert_eq!(rig.sim.comments()[0], old);
         let writes = rig.sim.writes();
@@ -1078,11 +1079,11 @@ mod the_newest_own_comment_of_a_projects_app_bot {
         let mut rig = Rig::new();
         rig.project.bot = Some(APP_BOT.into());
         let id = rig.sim.comment_as(APP_BOT, &marked);
-        let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+        let found = newest_own(&rig.ctx(), ISSUE.into()).unwrap();
         assert_eq!(found.map(|own| own.id), Some(id));
 
         rig.sim.comment_as("other-app[bot]", &marked);
-        let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+        let found = newest_own(&rig.ctx(), ISSUE.into()).unwrap();
         assert_eq!(
             found.map(|own| own.id),
             Some(id),
@@ -1091,7 +1092,7 @@ mod the_newest_own_comment_of_a_projects_app_bot {
 
         let rig = Rig::new();
         rig.sim.comment_as(APP_BOT, &marked);
-        assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        assert!(newest_own(&rig.ctx(), ISSUE.into()).unwrap().is_none());
     }
 }
 
@@ -1111,7 +1112,7 @@ mod factory_identity_after_a_fallback {
         let rig = fallen_back();
         let id = rig.sim.comment_as(LOGIN, &marked);
         rig.sim.comment_as("mallory", &marked);
-        let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+        let found = newest_own(&rig.ctx(), ISSUE.into()).unwrap();
         assert_eq!(found.map(|own| own.id), Some(id));
     }
 
@@ -1120,7 +1121,7 @@ mod factory_identity_after_a_fallback {
         let marked = format!("said\n\n{MARKER}");
         let rig = fallen_back();
         rig.sim.comment_as("mallory", &marked);
-        assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        assert!(newest_own(&rig.ctx(), ISSUE.into()).unwrap().is_none());
     }
 
     #[test]
@@ -1128,7 +1129,7 @@ mod factory_identity_after_a_fallback {
         let old = format!("old\n\n{STATUS_MARKER}");
         let rig = fallen_back();
         let id = rig.sim.comment_as(LOGIN, &old);
-        rig.ctx().upsert_status(ISSUE, "new").unwrap();
+        rig.ctx().upsert_status(ISSUE.into(), "new").unwrap();
         assert_eq!(rig.sim.comments().len(), 1);
         assert!(rig.sim.comments()[0].starts_with("new"));
         let writes = rig.sim.writes();
@@ -1144,7 +1145,7 @@ mod factory_identity_after_a_fallback {
         let old = format!("old\n\n{STATUS_MARKER}");
         let rig = fallen_back();
         rig.sim.comment_as("mallory", &old);
-        rig.ctx().upsert_status(ISSUE, "new").unwrap();
+        rig.ctx().upsert_status(ISSUE.into(), "new").unwrap();
         assert_eq!(rig.sim.comments().len(), 2);
         assert_eq!(rig.sim.comments()[0], old);
     }
@@ -1200,7 +1201,7 @@ mod each_run_as_its_own_hosts_login {
         let rig = two_logins();
         let id = rig.sim.comment_as(HOST_LOGIN, &marked);
         rig.sim.comment_as("mallory", &marked);
-        let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+        let found = newest_own(&rig.ctx(), ISSUE.into()).unwrap();
         assert_eq!(found.map(|own| own.id), Some(id));
     }
 
@@ -1209,7 +1210,7 @@ mod each_run_as_its_own_hosts_login {
         let marked = format!("said\n\n{MARKER}");
         let rig = two_logins();
         rig.sim.comment_as("mallory", &marked);
-        assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        assert!(newest_own(&rig.ctx(), ISSUE.into()).unwrap().is_none());
     }
 
     fn assigned_to_machine(rig: &Rig, claim: Target) -> Vec<String> {
@@ -1222,7 +1223,7 @@ mod each_run_as_its_own_hosts_login {
         rig.sim.set_assignees(&[]);
         apply_actions(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             &[Action::AssignToMachine],
             &Cause::new(CauseStep::Start, "test"),
@@ -1301,7 +1302,7 @@ mod each_run_as_its_own_hosts_login {
         let marked = format!("said\n\n{MARKER}");
         let rig = fleet_with_host_off();
         rig.sim.comment_as(HOST_LOGIN, &marked);
-        assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        assert!(newest_own(&rig.ctx(), ISSUE.into()).unwrap().is_none());
     }
 }
 

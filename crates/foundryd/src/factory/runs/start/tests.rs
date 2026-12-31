@@ -10,7 +10,7 @@ use crate::factory::messages::CUT_SHORT_COMMENT;
 use crate::factory::worker::Lost;
 
 fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
-    super::claim(ctx, &SharedSettings::default(), issue, target)
+    super::claim(ctx, &SharedSettings::default(), issue.into(), target)
 }
 
 fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
@@ -69,7 +69,7 @@ fn login_identity(bot: Option<&str>) -> FactoryIdentity {
 }
 
 fn newest(rig: &Rig) -> Option<Claim> {
-    let comments = rig.tracker.issue_comments(REPO, ISSUE).unwrap();
+    let comments = rig.tracker.issue_comments(REPO, ISSUE.into()).unwrap();
     newest_claim(&comments, &login_identity(None))
 }
 
@@ -144,7 +144,12 @@ mod claims_paused_by_hand {
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -272,7 +277,12 @@ mod a_fresh_ready_issue {
         assert_eq!(comments.len(), 1);
         assert!(comments[0].contains("did not start on this issue"));
         assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
         assert!(rig.worker.calls().is_empty());
     }
 
@@ -430,7 +440,12 @@ mod a_fresh_ready_issue {
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -444,7 +459,12 @@ mod a_fresh_ready_issue {
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -467,7 +487,12 @@ mod a_fresh_ready_issue {
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -479,7 +504,12 @@ mod a_fresh_ready_issue {
             ClaimOutcome::Skipped { .. }
         ));
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     pub(super) struct Issues {
@@ -566,7 +596,12 @@ mod a_fresh_ready_issue {
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn blocked_for(rig: &Rig, reason: &str, blockers: &[(&str, u64)]) {
@@ -578,14 +613,19 @@ mod a_fresh_ready_issue {
                     .iter()
                     .map(|&(repo, number)| Blocker {
                         repo: repo.into(),
-                        number,
+                        number: number.into(),
                         readable: true,
                     })
                     .collect(),
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -629,7 +669,12 @@ mod a_fresh_ready_issue {
         let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![]);
         assert!(claim_it(&rig).is_err());
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -654,13 +699,18 @@ mod a_fresh_ready_issue {
                     .into(),
                 blockers: vec![Blocker {
                     repo: "Trilogy-Care/tc-review-gate".into(),
-                    number: 42,
+                    number: 42.into(),
                     readable: false,
                 }],
             }
         );
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(issues.reads.lock().unwrap().len(), 1);
     }
 
@@ -712,7 +762,12 @@ mod a_fresh_ready_issue {
             Err(RunError::LeaseLost(_))
         ));
         assert!(rig.sim.writes().is_empty());
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -778,7 +833,12 @@ mod a_claim_cut_short {
         assert_eq!(writes.len(), 2, "{writes:#?}");
         assert!(writes[0].contains("foundry:claim"));
         assert!(writes[1].contains("--add-label"));
-        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        assert!(
+            rig.ledger
+                .issue_runs(REPO, ISSUE.into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -811,7 +871,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         let run = run_id(1);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run, LOGIN, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE.into(), &run, LOGIN, error).unwrap();
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
 
@@ -820,7 +880,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
     }
 
@@ -831,7 +891,7 @@ mod a_claim_cut_short {
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -841,7 +901,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_labels(&[]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -872,7 +932,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         rig.sim.set_assignees(&["someone"]);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error);
+        let result = repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -882,7 +942,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.fail("issue view", usize::MAX);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error);
+        let result = repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -1194,7 +1254,7 @@ mod older_runs_of_the_issue {
             matches!(result, Err(RunError::GateRunning { .. })),
             "{result:?}"
         );
-        assert_eq!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().len(), 1);
+        assert_eq!(rig.ledger.issue_runs(REPO, ISSUE.into()).unwrap().len(), 1);
     }
 
     #[test]
@@ -1671,7 +1731,7 @@ mod the_launch {
     }
 
     fn launch_message() -> Message {
-        messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
+        messages::launch(REPO, ISSUE.into(), LOGIN, None, BODY_PATH)
     }
 
     mod factory_build_session {
@@ -1858,7 +1918,7 @@ mod the_launch {
                 [Call::StartSession { first, login, .. }] => {
                     assert_eq!(
                         first,
-                        &messages::launch(REPO, ISSUE, HOST_LOGIN, None, BODY_PATH)
+                        &messages::launch(REPO, ISSUE.into(), HOST_LOGIN, None, BODY_PATH)
                     );
                     assert_eq!(login, HOST_LOGIN);
                 }
@@ -3219,7 +3279,7 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .approval(REPO, ISSUE, &rig.ctx().config.instructors, &[])
+                    .approval(REPO, ISSUE.into(), &rig.ctx().config.instructors, &[])
                     .unwrap(),
                 Approval::Refused(Refusal::LabelNotFound)
             );
@@ -3301,7 +3361,13 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, &[])
+                    .text_check(
+                        REPO,
+                        ISSUE.into(),
+                        LABELED_AT,
+                        &rig.ctx().config.instructors,
+                        &[]
+                    )
                     .unwrap(),
                 TextCheck::Unjudged
             );
@@ -4040,7 +4106,12 @@ mod the_launch {
                 DIRECTOR
             }
 
-            fn post_comment(&self, _: &str, pr: u64, body: &str) -> Result<String, TrackerError> {
+            fn post_comment(
+                &self,
+                _: &str,
+                pr: IssueKey,
+                body: &str,
+            ) -> Result<String, TrackerError> {
                 assert_eq!(pr, 12);
                 if *self.refused.lock().unwrap() {
                     return Err(no_answer());
@@ -4049,7 +4120,11 @@ mod the_launch {
                 Ok(String::new())
             }
 
-            fn issue_comments(&self, _: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+            fn issue_comments(
+                &self,
+                _: &str,
+                pr: IssueKey,
+            ) -> Result<Vec<IssueComment>, TrackerError> {
                 assert_eq!(pr, 12);
                 Ok(self
                     .posted
@@ -4066,7 +4141,13 @@ mod the_launch {
                     .collect())
             }
 
-            fn move_label(&self, _: &str, _: u64, _: State, _: State) -> Result<(), TrackerError> {
+            fn move_label(
+                &self,
+                _: &str,
+                _: IssueKey,
+                _: State,
+                _: State,
+            ) -> Result<(), TrackerError> {
                 panic!("an answer moves no label as the director")
             }
         }
@@ -4167,7 +4248,7 @@ mod the_launch {
             let mut at = progress_from(&run, CauseStep::Start, &seen, State::Building);
             let end = go_stuck(
                 &rig.ctx(),
-                ISSUE,
+                ISSUE.into(),
                 &mut at,
                 StuckCode::ArbiterUnsure,
                 Stop::new("the Director was unsure about a disputed finding"),
@@ -4847,7 +4928,7 @@ mod the_launch {
                 let outcome = super::super::super::claim(
                     &rig.ctx(),
                     &shared,
-                    ISSUE,
+                    ISSUE.into(),
                     Target::Machine(rig.machine),
                 )
                 .unwrap();
@@ -4948,7 +5029,7 @@ mod the_launch {
             let mut at = progress_from(run, CauseStep::Start, &seen, seen.state.unwrap());
             let end = go_stuck(
                 &rig.ctx(),
-                ISSUE,
+                ISSUE.into(),
                 &mut at,
                 code,
                 Stop::new("the session gave up"),
@@ -5195,7 +5276,7 @@ mod the_launch {
             let mut at = progress_from(&second, CauseStep::Start, &seen, State::Building);
             let end = go_stuck(
                 &rig.ctx(),
-                ISSUE,
+                ISSUE.into(),
                 &mut at,
                 StuckCode::ArbiterUnsure,
                 Stop::new("the Director was unsure about a disputed finding"),
@@ -5297,7 +5378,7 @@ mod the_launch {
                     first,
                     &messages::resumed(
                         REPO,
-                        ISSUE,
+                        ISSUE.into(),
                         LOGIN,
                         &ResumeFrom::ExistingPr {
                             branch: "fac/8-1".into(),
@@ -5555,7 +5636,7 @@ mod the_launch {
                     first,
                     &messages::resumed(
                         REPO,
-                        ISSUE,
+                        ISSUE.into(),
                         LOGIN,
                         &ResumeFrom::ExistingPr {
                             branch: "fac/8-1".into(),
@@ -5638,7 +5719,7 @@ mod the_launch {
                     first,
                     &messages::resumed(
                         REPO,
-                        ISSUE,
+                        ISSUE.into(),
                         LOGIN,
                         &ResumeFrom::TimeLimit {
                             run: run_id(1),
@@ -5933,7 +6014,15 @@ mod the_launch {
         }
 
         fn directed(from: Option<&ResumeFrom>, paragraph: &str) -> Message {
-            messages::directed_launch(REPO, ISSUE, LOGIN, from, Some(paragraph), None, BODY_PATH)
+            messages::directed_launch(
+                REPO,
+                ISSUE.into(),
+                LOGIN,
+                from,
+                Some(paragraph),
+                None,
+                BODY_PATH,
+            )
         }
 
         fn person() -> String {
@@ -6769,7 +6858,12 @@ mod the_launch {
                             .ctx()
                             .tracker()
                             .unwrap()
-                            .approval(REPO, ISSUE, &rig.config.instructors, &[APP_BOT.into()])
+                            .approval(
+                                REPO,
+                                ISSUE.into(),
+                                &rig.config.instructors,
+                                &[APP_BOT.into()],
+                            )
                             .unwrap();
                         assert!(
                             matches!(
@@ -6907,7 +7001,7 @@ mod the_launch {
                 assert_eq!(events[0].project, Some(rig.ctx().project.id));
                 assert_eq!(
                     (events[0].issue, events[0].run.clone()),
-                    (Some(ISSUE), Some(stopped()))
+                    (Some(ISSUE.into()), Some(stopped()))
                 );
                 assert_eq!(events[0].work, None);
             }
@@ -6920,14 +7014,19 @@ mod the_launch {
                     "foundry-director"
                 }
 
-                fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+                fn post_comment(
+                    &self,
+                    _: &str,
+                    _: IssueKey,
+                    _: &str,
+                ) -> Result<String, TrackerError> {
                     panic!("a readied answer posts no comment")
                 }
 
                 fn issue_comments(
                     &self,
                     _: &str,
-                    _: u64,
+                    _: IssueKey,
                 ) -> Result<Vec<IssueComment>, TrackerError> {
                     panic!("a readied answer reads no comment as the director")
                 }
@@ -6935,7 +7034,7 @@ mod the_launch {
                 fn move_label(
                     &self,
                     _: &str,
-                    _: u64,
+                    _: IssueKey,
                     _: State,
                     _: State,
                 ) -> Result<(), TrackerError> {
@@ -7124,7 +7223,7 @@ mod the_launch {
             match &start_sessions(&rig)[..] {
                 [Call::StartSession { first, .. }] => assert_eq!(
                     first,
-                    &messages::launch(REPO, ISSUE, LOGIN, Some("release/2"), BODY_PATH)
+                    &messages::launch(REPO, ISSUE.into(), LOGIN, Some("release/2"), BODY_PATH)
                 ),
                 other => panic!("{other:?}"),
             }
@@ -7157,7 +7256,7 @@ mod the_launch {
             match &start_sessions(&rig)[..] {
                 [Call::StartSession { first, .. }] => assert_eq!(
                     first,
-                    &messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
+                    &messages::launch(REPO, ISSUE.into(), LOGIN, None, BODY_PATH)
                 ),
                 other => panic!("{other:?}"),
             }
@@ -8191,7 +8290,7 @@ mod the_launch {
                         first,
                         &messages::resumed(
                             REPO,
-                            ISSUE,
+                            ISSUE.into(),
                             LOGIN,
                             &ResumeFrom::Sandbox {
                                 run: run_id(1),
@@ -8393,7 +8492,7 @@ mod the_launch {
                         first,
                         &messages::resumed(
                             REPO,
-                            ISSUE,
+                            ISSUE.into(),
                             LOGIN,
                             &ResumeFrom::ApiError {
                                 run: run_id(1),
@@ -8707,7 +8806,7 @@ mod the_launch {
                     first,
                     &messages::resumed(
                         REPO,
-                        ISSUE,
+                        ISSUE.into(),
                         LOGIN,
                         &ResumeFrom::Interrupted {
                             run: run_id(1),
@@ -8875,7 +8974,7 @@ mod the_launch {
             );
             let resumed = messages::resumed(
                 REPO,
-                ISSUE,
+                ISSUE.into(),
                 LOGIN,
                 &ResumeFrom::TimeLimit {
                     run: run_id(1),
@@ -9206,7 +9305,7 @@ mod the_launch {
                     .iter()
                     .all(|call| !call.join(" ").contains("git/ref/heads"))
             );
-            let wanted = messages::launch(REPO, ISSUE, LOGIN, Some("release/2"), BODY_PATH);
+            let wanted = messages::launch(REPO, ISSUE.into(), LOGIN, Some("release/2"), BODY_PATH);
             match &start_sessions(&rig)[..] {
                 [
                     Call::StartSession { first: one, .. },
@@ -9232,7 +9331,7 @@ mod the_launch {
             match &super::the_launch_asked_for_again::sends(&rig)[..] {
                 [Call::Send { message, .. }] => assert_eq!(
                     message,
-                    &messages::launch(REPO, ISSUE, LOGIN, Some("release/2"), BODY_PATH)
+                    &messages::launch(REPO, ISSUE.into(), LOGIN, Some("release/2"), BODY_PATH)
                 ),
                 other => panic!("{other:?}"),
             }
@@ -9258,7 +9357,7 @@ mod the_launch {
                     message,
                     &messages::resumed(
                         REPO,
-                        ISSUE,
+                        ISSUE.into(),
                         LOGIN,
                         &ResumeFrom::TimeLimit {
                             run: run_id(1),
@@ -9285,7 +9384,12 @@ mod the_launch {
                 Err(RunError::LeaseLost(_))
             ));
             assert!(rig.sim.writes().is_empty());
-            assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+            assert!(
+                rig.ledger
+                    .issue_runs(REPO, ISSUE.into())
+                    .unwrap()
+                    .is_empty()
+            );
             assert!(calls(&rig).is_empty());
         }
 
@@ -9334,7 +9438,7 @@ mod the_launch {
             rig.sim.set_labels(&["factory:triage"]);
             rig.sim.set_assignees(&["another-factory"]);
             let error = RunError::Invalid("the claim call failed".into());
-            assert!(repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).is_err());
+            assert!(repair_claim(&rig.ctx(), ISSUE.into(), &run_id(1), LOGIN, error).is_err());
             assert!(rig.sim.writes().is_empty());
             assert_eq!(rig.sim.assignees(), vec!["another-factory"]);
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
@@ -10792,7 +10896,7 @@ mod guarding_a_resumed_run {
             "{outcome:?}"
         );
         assert_eq!(rig.events(&first), before);
-        assert_eq!(rig.ledger.next_attempt(REPO, ISSUE).unwrap(), 2);
+        assert_eq!(rig.ledger.next_attempt(REPO, ISSUE.into()).unwrap(), 2);
     }
 
     #[test]

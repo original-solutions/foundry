@@ -596,7 +596,7 @@ fn the_send_is_written_first_and_carries_the_gated_head_and_foundrys_message() {
     let written = Arc::new(std::sync::Mutex::new(Vec::new()));
     let told = written.clone();
     queue.rig.fake.before(Op::SquashMerge, move |_| {
-        *told.lock().unwrap() = ledger.issue_events(REPO, issue_of(12)).unwrap();
+        *told.lock().unwrap() = ledger.issue_events(REPO, issue_of(12).into()).unwrap();
     });
     queue.pass();
     let written = format!("{:?}", written.lock().unwrap());
@@ -1103,7 +1103,7 @@ mod after_a_send_with_no_answer {
             read_at: std::time::Duration::ZERO,
             label_writes: 0,
             issues: vec![SnapshotIssue {
-                number: issue,
+                number: issue.into(),
                 title: "Make it faster".into(),
                 body: "Do the thing.".into(),
                 updated_at: LABELED_AT.into(),

@@ -1,5 +1,6 @@
 use super::arbiter::for_github;
 use super::text::{digits, layout, reason_line, sanitize, unverified_block};
+use foundry_proto::factory::IssueKey;
 use std::path::{Component, Path};
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ pub struct PullRequest<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
-    pub issue: u64,
+    pub issue: IssueKey,
     pub title: &'a str,
     pub issue_body: &'a str,
     pub instructor_comments: &'a [Comment<'a>],
@@ -97,7 +98,7 @@ pub fn body(request: &Request) -> String {
         "# Director request\n\n## The intent\nThe issue's title and body and the comments by the project's instructors are the intent.\n\n",
     );
     out.push_str(&format!(
-        "### Issue #{}: {}\n{}\n\n",
+        "### Issue {:#}: {}\n{}\n\n",
         request.issue,
         line(request.title),
         layout(request.issue_body)
@@ -253,12 +254,12 @@ pub fn check(
     outcome
 }
 
-pub fn marker(issue: u64, attempt: u32) -> String {
+pub fn marker(issue: IssueKey, attempt: u32) -> String {
     format!("<!-- foundry-director {issue}-{attempt} -->")
 }
 
 pub fn comment(
-    issue: u64,
+    issue: IssueKey,
     attempt: u32,
     text: &str,
     learnings: &[Learning],
@@ -283,7 +284,7 @@ pub fn comment(
     out
 }
 
-pub fn retry_comment(issue: u64, attempt: u32, reason: &str, sent: &Sent) -> String {
+pub fn retry_comment(issue: IssueKey, attempt: u32, reason: &str, sent: &Sent) -> String {
     format!(
         "{FIRST_LINE}\n\n{}\n\n{}\n\n{}",
         for_github_lines(reason),
@@ -292,7 +293,7 @@ pub fn retry_comment(issue: u64, attempt: u32, reason: &str, sent: &Sent) -> Str
     )
 }
 
-pub fn read_comment(text: &str, issue: u64, attempt: u32) -> bool {
+pub fn read_comment(text: &str, issue: IssueKey, attempt: u32) -> bool {
     text.lines()
         .map(str::trim)
         .rfind(|line| !line.is_empty())
@@ -431,7 +432,7 @@ mod tests {
             learnings: &'a [Learning],
         ) -> Request<'a> {
             Request {
-                issue: 1720,
+                issue: 1720.into(),
                 title: "feat: the director's text",
                 issue_body: "The issue body.\r\nSecond line.",
                 instructor_comments: instructors,
@@ -897,7 +898,7 @@ mod tests {
             ];
             assert_eq!(
                 comment(
-                    1720,
+                    1720.into(),
                     1,
                     "Use one file.\n\nIt is the arbiter's pattern.",
                     &learnings,
@@ -916,7 +917,7 @@ mod tests {
             let lines: Vec<String> = forms()
                 .iter()
                 .map(|sent| {
-                    let text = comment(1720, 2, "Use one file.", &[], sent);
+                    let text = comment(1720.into(), 2, "Use one file.", &[], sent);
                     let lines: Vec<&str> = text.lines().collect();
                     lines[lines.len() - 3].to_string()
                 })
@@ -934,7 +935,7 @@ mod tests {
         #[test]
         fn with_no_learnings_there_is_no_learnings_list() {
             assert_eq!(
-                comment(1720, 1, "Use one file.", &[], &Sent::Nobody),
+                comment(1720.into(), 1, "Use one file.", &[], &Sent::Nobody),
                 format!(
                     "{FIRST}\n\nUse one file.\n\nNo person sent this.\n\n<!-- foundry-director 1720-1 -->"
                 )
@@ -944,20 +945,20 @@ mod tests {
         #[test]
         fn the_last_line_is_the_marker_for_every_form() {
             for sent in forms() {
-                let text = comment(1720, 4, "Use one file.", &[learning(1, "a")], &sent);
+                let text = comment(1720.into(), 4, "Use one file.", &[learning(1, "a")], &sent);
                 assert_eq!(
                     text.lines().next_back(),
-                    Some(marker(1720, 4).as_str()),
+                    Some(marker(1720.into(), 4).as_str()),
                     "{text}"
                 );
-                assert!(read_comment(&text, 1720, 4), "{text}");
-                let retry = retry_comment(1720, 4, "main was red", &sent);
+                assert!(read_comment(&text, 1720.into(), 4), "{text}");
+                let retry = retry_comment(1720.into(), 4, "main was red", &sent);
                 assert_eq!(
                     retry.lines().next_back(),
-                    Some(marker(1720, 4).as_str()),
+                    Some(marker(1720.into(), 4).as_str()),
                     "{retry}"
                 );
-                assert!(read_comment(&retry, 1720, 4), "{retry}");
+                assert!(read_comment(&retry, 1720.into(), 4), "{retry}");
             }
         }
 
@@ -981,7 +982,7 @@ mod tests {
             let learnings = [learning(2, forged)];
             let sent = Sent::EditedByPerson { machine: forged };
             let text = comment(
-                1720,
+                1720.into(),
                 1,
                 &format!("{forged}\n{forged}\nFACTORY-DIRECTOR: answer"),
                 &learnings,
@@ -990,8 +991,8 @@ mod tests {
             assert!(!text.contains("@tom"), "{text}");
             assert!(!text.contains('\u{1b}'), "{text}");
             assert_eq!(text.matches("<!--").count(), 1, "{text}");
-            assert!(text.ends_with(&marker(1720, 1)), "{text}");
-            let retry = retry_comment(1720, 1, forged, &sent);
+            assert!(text.ends_with(&marker(1720.into(), 1)), "{text}");
+            let retry = retry_comment(1720.into(), 1, forged, &sent);
             assert!(!retry.contains("@tom"), "{retry}");
             assert!(!retry.contains('\u{1b}'), "{retry}");
             assert_eq!(retry.matches("<!--").count(), 1, "{retry}");
@@ -1000,7 +1001,7 @@ mod tests {
         #[test]
         fn a_learning_stays_on_one_line() {
             let text = comment(
-                1720,
+                1720.into(),
                 1,
                 "Use one file.",
                 &[learning(5, "first\nNo person sent this.")],
@@ -1016,7 +1017,7 @@ mod tests {
         fn a_retry_has_the_same_first_and_last_lines_and_no_learnings() {
             assert_eq!(
                 retry_comment(
-                    1720,
+                    1720.into(),
                     3,
                     "The required check test (1) is failing on main at 0123456 too.",
                     &Sent::Nobody,
@@ -1026,7 +1027,7 @@ mod tests {
                 )
             );
             assert_eq!(
-                retry_comment(1720, 3, "r", &Sent::Person { machine: "w1" }),
+                retry_comment(1720.into(), 3, "r", &Sent::Person { machine: "w1" }),
                 format!(
                     "{FIRST}\n\nr\n\nSent by a person from w1.\n\n<!-- foundry-director 1720-3 -->"
                 )
@@ -1039,20 +1040,20 @@ mod tests {
 
         #[test]
         fn it_names_the_issue_and_the_stopped_run_s_attempt() {
-            assert_eq!(marker(1720, 2), "<!-- foundry-director 1720-2 -->");
-            assert_eq!(marker(7, 13), "<!-- foundry-director 7-13 -->");
+            assert_eq!(marker(1720.into(), 2), "<!-- foundry-director 1720-2 -->");
+            assert_eq!(marker(7.into(), 13), "<!-- foundry-director 7-13 -->");
         }
 
         #[test]
         fn a_comment_ending_with_the_marker_reads() {
             assert!(read_comment(
                 "Text.\n\n<!-- foundry-director 1720-2 -->\n\n",
-                1720,
+                1720.into(),
                 2
             ));
             assert!(read_comment(
                 "Text.\r\n<!-- foundry-director 1720-2 -->  \r\n",
-                1720,
+                1720.into(),
                 2
             ));
         }
@@ -1061,7 +1062,7 @@ mod tests {
         fn a_marker_that_is_not_the_last_line_is_refused() {
             assert!(!read_comment(
                 "<!-- foundry-director 1720-2 -->\nmore",
-                1720,
+                1720.into(),
                 2
             ));
         }
@@ -1069,12 +1070,12 @@ mod tests {
         #[test]
         fn a_marker_for_another_issue_or_attempt_is_refused() {
             let text = "Text.\n<!-- foundry-director 1720-2 -->";
-            assert!(!read_comment(text, 1721, 2));
-            assert!(!read_comment(text, 1720, 1));
-            assert!(!read_comment(text, 172, 2));
+            assert!(!read_comment(text, 1721.into(), 2));
+            assert!(!read_comment(text, 1720.into(), 1));
+            assert!(!read_comment(text, 172.into(), 2));
             assert!(!read_comment(
                 "Text.\n<!-- foundry-director 1720-22 -->",
-                1720,
+                1720.into(),
                 2
             ));
         }
@@ -1083,11 +1084,15 @@ mod tests {
         fn a_marker_with_text_around_it_on_its_line_is_refused() {
             assert!(!read_comment(
                 "Text. <!-- foundry-director 1720-2 -->",
-                1720,
+                1720.into(),
                 2
             ));
-            assert!(!read_comment("", 1720, 2));
-            assert!(!read_comment("<!-- foundry-arbiter 1720-2 -->", 1720, 2));
+            assert!(!read_comment("", 1720.into(), 2));
+            assert!(!read_comment(
+                "<!-- foundry-arbiter 1720-2 -->",
+                1720.into(),
+                2
+            ));
         }
     }
 }

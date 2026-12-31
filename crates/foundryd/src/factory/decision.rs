@@ -1,6 +1,6 @@
 use super::arbiter::{Finding, Ruling, SETTLE, Verdict, for_github, last_line, names};
 use super::text::{code_block, digits, reason_line, sanitize};
-use foundry_proto::factory::{AnswerKind, GivenAnswer, RunId};
+use foundry_proto::factory::{AnswerKind, GivenAnswer, IssueKey, RunId};
 use serde::{Deserialize, Serialize};
 
 pub const QUESTION_LINE: &str = "FACTORY-QUESTION: ";
@@ -417,9 +417,9 @@ pub fn is_marker(line: &str) -> bool {
     line.strip_prefix(MARKER_PREFIX)
         .and_then(|rest| rest.strip_prefix(' '))
         .and_then(|rest| rest.strip_suffix(" -->"))
-        .and_then(|rest| rest.split_once('-'))
+        .and_then(|rest| rest.rsplit_once('-'))
         .is_some_and(|(issue, attempt)| {
-            digits::<u64>(issue).is_some() && digits::<u32>(attempt).is_some()
+            issue.parse::<IssueKey>().is_ok() && digits::<u32>(attempt).is_some()
         })
 }
 

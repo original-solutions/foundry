@@ -17,7 +17,10 @@ fn only(rig: &Rig, run: &RunId, kind: &DirectorEventKind, text: &str) -> Directo
     let event = events[0].clone();
     assert_eq!((&event.event, event.text.as_str()), (kind, text));
     assert_eq!(event.project, Some(project_id()));
-    assert_eq!((event.issue, event.run.as_ref()), (Some(5), Some(run)));
+    assert_eq!(
+        (event.issue, event.run.as_ref()),
+        (Some(5.into()), Some(run))
+    );
     assert_eq!(event.work, None);
     event
 }

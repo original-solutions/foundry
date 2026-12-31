@@ -321,7 +321,7 @@ mod the_coordinators_own_request {
             suite_elsewhere: true,
             provider: Provider::Codex,
         };
-        let first = messages::launch("octocat/spoon-knife", 9, "octocat", None, BODY_PATH);
+        let first = messages::launch("octocat/spoon-knife", 9.into(), "octocat", None, BODY_PATH);
         let sent = Bytes::from(fleet::start_body(&start, &first).to_string());
 
         let (status, said) =

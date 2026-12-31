@@ -742,7 +742,7 @@ mod tests {
             place,
             at: days_ago(days),
             project: of.map(project),
-            issue: Some(1997),
+            issue: Some(1997.into()),
             run: None,
             event: DirectorEventKind::DraftEdited,
             text: text.into(),

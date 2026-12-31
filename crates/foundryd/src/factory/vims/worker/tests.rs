@@ -8085,7 +8085,7 @@ mod director {
             effort: "high".into(),
             head: "a".repeat(40),
             request: DirectorRequest {
-                issue: 9,
+                issue: 9.into(),
                 title: "t".into(),
                 issue_body: "b".into(),
                 instructor_comments: Vec::new(),

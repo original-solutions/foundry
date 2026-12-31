@@ -289,7 +289,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::SessionState;
@@ -1994,7 +1994,11 @@ fn closing_step(
 }
 
 /// A run that went to `triage` with a session recorded is moved to `building`.
-fn ensure_building(ctx: &RunContext<'_>, issue: u64, at: &mut Progress) -> Result<(), RunError> {
+fn ensure_building(
+    ctx: &RunContext<'_>,
+    issue: IssueKey,
+    at: &mut Progress,
+) -> Result<(), RunError> {
     if at.state == State::Triage {
         finish_building(ctx, issue, at)?;
     }
@@ -2021,7 +2025,7 @@ fn stuck(
 /// Where the resume continues: the open pull request's head, else the run's own branch when it
 /// is on `origin`, else none. A pull request from a fork is not resumed from. A head that is
 /// not a plain branch name is refused.
-fn choose_branch(ctx: &RunContext<'_>, issue: u64, seen: &Seen) -> Result<Branch, RunError> {
+fn choose_branch(ctx: &RunContext<'_>, issue: IssueKey, seen: &Seen) -> Result<Branch, RunError> {
     if let Some(last) = &seen.last_pr
         && let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?
         && pull.open

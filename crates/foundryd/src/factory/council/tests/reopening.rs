@@ -492,7 +492,7 @@ fn a_shadow_was_given_closed_what_was_closed_when_that_run_last_asked_for_it() {
         ],
     );
     write(&ledger, &attempt(2), &[saved_as(1, &[], &["c3"]), asked(2)]);
-    let history = ledger.council_history(REPO, ISSUE).unwrap();
+    let history = ledger.council_history(REPO, ISSUE.into()).unwrap();
     let given = |n: u32, k: u32| closed_when_shadow_asked(&history, &attempt(n), PR, k);
     assert_eq!(given(1, 2), ["c1"]);
     assert_eq!(given(1, 4), ["c1", "c2"]);

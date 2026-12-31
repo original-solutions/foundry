@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::ops::Deref;
 
 use foundry_proto::factory::{
-    DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
-    ResumeFailure, ResumeState, RunEvent, RunId, Target,
+    DirectorState, DirectorStateName, DirectorStop, FactorySettings, IssueKey, ResumeAsk,
+    ResumeAsker, ResumeFailure, ResumeState, RunEvent, RunId, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
@@ -268,7 +268,7 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
     })
 }
 
-fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
+fn left_stuck(issue: IssueKey, closed: bool, labels: &[String]) -> Option<String> {
     if closed {
         return Some(format!("issue {issue} is closed"));
     }
@@ -728,7 +728,7 @@ fn no_longer_allowed(
     Ok(changed.then(|| text_changed(run.issue())))
 }
 
-fn text_changed(issue: u64) -> String {
+fn text_changed(issue: IssueKey) -> String {
     format!("the text of issue {issue} changed since it was approved")
 }
 
@@ -927,7 +927,7 @@ fn floored(at: &str) -> Option<String> {
 
 pub(crate) fn stuck_comment(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     seen: &Seen,
 ) -> Result<Option<OwnComment>, RunError> {
     let is_stuck = |own: &OwnComment| {
@@ -957,7 +957,7 @@ pub(crate) struct StuckAt {
 
 pub(crate) fn stuck_at(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     seen: &Seen,
 ) -> Result<Option<StuckAt>, RunError> {
     if let Some(own) = stuck_comment(ctx, issue, seen)?
@@ -977,7 +977,7 @@ pub(crate) fn stuck_at(
     }))
 }
 
-fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
+fn floor(ctx: &RunContext<'_>, issue: IssueKey, before: &Seen) -> Result<String, RunError> {
     match stuck_at(ctx, issue, before)? {
         Some(stuck) => Ok(stuck.floor),
         None => floored_ms(before.claimed_ms.unwrap_or_default()),
@@ -1109,15 +1109,15 @@ mod a_repo_whose_owner_has_capitals {
         fn issue_labels(
             &self,
             repo: &str,
-            numbers: &[u64],
-        ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+            numbers: &[IssueKey],
+        ) -> Result<BTreeMap<IssueKey, IssueLabels>, TrackerError> {
             IssueHost::issue_labels(&self.issues, repo, numbers)
         }
 
         fn merged_hold(
             &self,
             _repo: &str,
-            _issue: u64,
+            _issue: IssueKey,
             _prs: &BTreeSet<u64>,
             _branches: &BTreeSet<String>,
             _instructors: &[String],
@@ -1128,10 +1128,10 @@ mod a_repo_whose_owner_has_capitals {
         fn retry_stuck(
             &self,
             repo: &str,
-            issue: u64,
+            issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            IssueHost::retry_stuck(self.rest(), repo, issue, approved_at)
+            IssueHost::retry_stuck(self.rest(), repo, issue.into(), approved_at)
         }
     }
 

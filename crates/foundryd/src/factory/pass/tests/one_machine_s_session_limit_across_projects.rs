@@ -24,7 +24,7 @@ impl Commenting for Meanwhile<'_> {
     fn post_claim(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         run: &RunId,
         target: &Target,
         mode: foundry_proto::factory::TurnMode,
@@ -33,7 +33,7 @@ impl Commenting for Meanwhile<'_> {
         if let Some(then) = then {
             then();
         }
-        write::post_claim(self, repo, issue, run, target, mode)
+        write::post_claim(self, repo, issue.into(), run, target, mode)
     }
 }
 

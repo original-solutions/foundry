@@ -1200,7 +1200,7 @@ impl Arbiter<'_, '_> {
         let comments = self
             .ctx
             .tracker()?
-            .issue_comments(self.ctx.repo(), self.pr)?;
+            .issue_comments(self.ctx.repo(), self.pr.into())?;
         let newest = comments
             .iter()
             .filter(|comment| {
@@ -1984,7 +1984,7 @@ impl Arbiter<'_, '_> {
         let comments = self
             .ctx
             .tracker()?
-            .issue_comments(self.ctx.repo(), self.pr)?;
+            .issue_comments(self.ctx.repo(), self.pr.into())?;
         let found = comments.iter().rev().find_map(|comment| {
             let by_arbiter = comment
                 .author

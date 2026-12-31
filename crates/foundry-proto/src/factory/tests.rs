@@ -41,7 +41,7 @@ fn new_run(repo: &str, issue: u64, attempt: u32) -> RunId {
 fn run_id_converts_to_and_from_its_string() {
     let id = RunId {
         repo: "rawphp/softfac".into(),
-        issue: 8,
+        issue: 8.into(),
         attempt: 1,
     };
     assert_eq!(id.to_string(), "rawphp__softfac__8__1");
@@ -49,7 +49,7 @@ fn run_id_converts_to_and_from_its_string() {
     assert_eq!(new_run("rawphp/softfac", 8, 1), id);
     assert_eq!(
         (id.repo(), id.issue(), id.attempt()),
-        ("rawphp/softfac", 8, 1)
+        ("rawphp/softfac", 8.into(), 1)
     );
 }
 
@@ -199,7 +199,6 @@ fn a_run_id_that_is_not_the_shape_is_refused() {
         "rawphp__softfac__-8__1",
         "rawphp__softfac__8__-1",
         "rawphp__softfac__eng-42__1",
-        "rawphp__softfac__ENG-42__1",
         "rawphp__softfac__8__4294967296",
         "rawphp__softfac__18446744073709551616__1",
         "rawphp__softfac__8__1.5",
@@ -233,7 +232,7 @@ fn a_hand_built_run_id_that_is_not_in_its_lowercase_form_cannot_be_written() {
     for repo in ["Rawphp/softfac", "../x", "a/b/c", "softfac"] {
         let id = RunId {
             repo: repo.into(),
-            issue: 1,
+            issue: 1.into(),
             attempt: 1,
         };
         assert!(serde_json::to_string(&id).is_err(), "{repo}");
@@ -309,7 +308,7 @@ pub(crate) fn status() -> FactoryStatus {
         idle: Some("`gh` failed three passes running".into()),
         owner_ignored: true,
         ready: vec![Waiting {
-            issue: 131,
+            issue: 131.into(),
             title: "feat: the clock".into(),
             reason: "no room".into(),
             run: None,
@@ -320,7 +319,7 @@ pub(crate) fn status() -> FactoryStatus {
             director: None,
         }],
         feedback_waiting: vec![Waiting {
-            issue: 130,
+            issue: 130.into(),
             title: "feat: the store".into(),
             reason: "every run slot is held".into(),
             run: Some(other.clone()),
@@ -435,7 +434,7 @@ pub(crate) fn status() -> FactoryStatus {
             pr_url: Some("https://github.com/original-solutions/foundry/pull/7".into()),
         }],
         foreign: vec![ForeignClaim {
-            issue: 12,
+            issue: 12.into(),
             title: "chore: claimed by the runner".into(),
             state: "building".into(),
         }],
@@ -1202,7 +1201,7 @@ mod flow_board_fields {
 
     fn todays_waiting() -> Waiting {
         Waiting {
-            issue: 131,
+            issue: 131.into(),
             title: "feat: the clock".into(),
             reason: "no room".into(),
             run: None,
@@ -1221,11 +1220,11 @@ mod flow_board_fields {
             blocked_by: vec![
                 IssueRef {
                     repo: None,
-                    number: 12,
+                    number: 12.into(),
                 },
                 IssueRef {
                     repo: Some("other/repo".into()),
-                    number: 3,
+                    number: 3.into(),
                 },
             ],
             blockers_read: true,
@@ -3116,7 +3115,7 @@ mod the_director_up_next_line {
 
     fn waiting(director: Option<WaitingDirector>) -> Waiting {
         Waiting {
-            issue: 131,
+            issue: 131.into(),
             title: "feat: the clock".into(),
             reason: "no room".into(),
             run: None,
@@ -3171,7 +3170,7 @@ mod waiting_postponed {
 
     fn waiting(postponed: bool) -> Waiting {
         Waiting {
-            issue: 131,
+            issue: 131.into(),
             title: "feat: the clock".into(),
             reason: "labelled postponed, so it is not claimed".into(),
             run: None,

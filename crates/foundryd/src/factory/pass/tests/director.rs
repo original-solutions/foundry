@@ -22,17 +22,17 @@ impl DirectorPoster for Poster {
         DIRECTOR
     }
 
-    fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+    fn post_comment(&self, _: &str, _: IssueKey, _: &str) -> Result<String, TrackerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(COMMENT.into())
     }
 
-    fn issue_comments(&self, _: &str, _: u64) -> Result<Vec<IssueComment>, TrackerError> {
+    fn issue_comments(&self, _: &str, _: IssueKey) -> Result<Vec<IssueComment>, TrackerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(vec![])
     }
 
-    fn move_label(&self, _: &str, _: u64, _: State, _: State) -> Result<(), TrackerError> {
+    fn move_label(&self, _: &str, _: IssueKey, _: State, _: State) -> Result<(), TrackerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -3469,7 +3469,12 @@ mod sending {
             self.named.lock().unwrap().unwrap_or(DIRECTOR)
         }
 
-        fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        fn post_comment(
+            &self,
+            repo: &str,
+            issue: IssueKey,
+            text: &str,
+        ) -> Result<String, TrackerError> {
             let (fault, hook, during) = {
                 let mut faults = self.faults();
                 faults.log.push("post".into());
@@ -3486,7 +3491,7 @@ mod sending {
                 return Err(timeout());
             }
             let id = self.hub.lock().next_comment;
-            self.hub.comment_as(issue, self.login(), text);
+            self.hub.comment_as(issue.number(), self.login(), text);
             if let Some(hook) = hook {
                 hook(&self.hub);
             }
@@ -3494,12 +3499,16 @@ mod sending {
                 Some(_) => Err(timeout()),
                 None => Ok(format!(
                     "{}#issuecomment-{id}",
-                    crate::factory::issue_url(repo, issue)
+                    crate::factory::github_issue_url(repo, issue.number())
                 )),
             }
         }
 
-        fn issue_comments(&self, _: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        fn issue_comments(
+            &self,
+            _: &str,
+            issue: IssueKey,
+        ) -> Result<Vec<IssueComment>, TrackerError> {
             {
                 let mut faults = self.faults();
                 faults.log.push("comments".into());
@@ -3513,7 +3522,7 @@ mod sending {
                 .lock()
                 .comments
                 .iter()
-                .filter(|row| row.1 == issue)
+                .filter(|row| issue == row.1)
                 .map(|(id, _, author, body)| IssueComment {
                     id: *id,
                     author: Some(author.clone()),
@@ -3526,7 +3535,7 @@ mod sending {
         fn move_label(
             &self,
             _: &str,
-            issue: u64,
+            issue: IssueKey,
             from: State,
             to: State,
         ) -> Result<(), TrackerError> {
@@ -3541,7 +3550,11 @@ mod sending {
                 return Err(timeout());
             }
             let mut hub = self.hub.lock();
-            let labels = &mut hub.issues.get_mut(&issue).expect("an issue").labels;
+            let labels = &mut hub
+                .issues
+                .get_mut(&issue.number())
+                .expect("an issue")
+                .labels;
             labels.retain(|label| label != from.label());
             labels.push(to.label().into());
             match fault {
@@ -3793,7 +3806,10 @@ mod sending {
     }
 
     fn sent_url() -> String {
-        format!("{}#issuecomment-102", crate::factory::issue_url(REPO, 5))
+        format!(
+            "{}#issuecomment-102",
+            crate::factory::github_issue_url(REPO, 5)
+        )
     }
 
     #[test]
@@ -3999,7 +4015,7 @@ mod sending {
         );
         assert_eq!(
             posted[0].lines().rfind(|line| !line.trim().is_empty()),
-            Some(director::marker(5, 1).as_str())
+            Some(director::marker(5.into(), 1).as_str())
         );
         assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
         assert!(!posted[0].contains("<!-- softfac"), "{}", posted[0]);
@@ -4632,7 +4648,7 @@ mod sending {
         assert_eq!(
             director_comments(&rig),
             vec![director::retry_comment(
-                5,
+                5.into(),
                 1,
                 "The checks failed on main.",
                 &director::Sent::Person { machine: "studio" }
@@ -4926,7 +4942,7 @@ mod sending {
 
         fn sent_by_nobody(reason: &str) -> Vec<String> {
             vec![director::retry_comment(
-                5,
+                5.into(),
                 1,
                 reason,
                 &director::Sent::Nobody,
@@ -5253,7 +5269,7 @@ mod sending {
             assert_eq!(
                 director_comments(&rig),
                 vec![director::retry_comment(
-                    5,
+                    5.into(),
                     1,
                     CHECKS_FAILED,
                     &director::Sent::Person { machine: "studio" }
@@ -5426,7 +5442,7 @@ mod sending {
             rig.hub.comment_as(
                 5,
                 author,
-                &format!("{ANSWER}\n\n{}", director::marker(5, attempt)),
+                &format!("{ANSWER}\n\n{}", director::marker(5.into(), attempt)),
             );
         }
 
@@ -5488,7 +5504,8 @@ mod sending {
                 let (run, hand) = as_the_project(&mut rig);
                 hand.faults().moves.push_back(Fault::Fail);
                 assert_eq!(send(&rig, &run), Ok(()));
-                rig.hub.comment_as(5, author, &director::marker(5, 1));
+                rig.hub
+                    .comment_as(5, author, &director::marker(5.into(), 1));
 
                 directed(&mut rig, DIRECTOR);
 
@@ -5500,7 +5517,7 @@ mod sending {
 
         #[test]
         fn the_read_before_the_label_move_still_stops_on_any_other_comment() {
-            let theirs = director::marker(5, 1);
+            let theirs = director::marker(5.into(), 1);
             for (author, body) in [
                 ("mallory", theirs.as_str()),
                 ("tom", theirs.as_str()),
@@ -6195,7 +6212,7 @@ mod sending {
                     let (run, hand) = counted(&mut rig);
                     hand.posts_as(LOGIN);
                     hand.faults().after_post = Some(Box::new(move |hub| {
-                        hub.comment_as(5, author, &crate::factory::director::marker(5, 1));
+                        hub.comment_as(5, author, &crate::factory::director::marker(5.into(), 1));
                     }));
 
                     let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
@@ -6250,7 +6267,7 @@ mod sending {
                 assert_eq!(
                     posted,
                     vec![director::comment(
-                        5,
+                        5.into(),
                         1,
                         EDITED,
                         &[],
@@ -6267,7 +6284,7 @@ mod sending {
                 assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
                 assert_eq!(
                     posted[0].lines().rfind(|line| !line.trim().is_empty()),
-                    Some(director::marker(5, 1).as_str())
+                    Some(director::marker(5.into(), 1).as_str())
                 );
             }
 
@@ -6289,7 +6306,7 @@ mod sending {
                 assert_eq!(
                     director_comments(&rig),
                     vec![director::comment(
-                        5,
+                        5.into(),
                         1,
                         ANSWER,
                         &[director::Learning {

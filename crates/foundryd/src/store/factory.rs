@@ -21,8 +21,8 @@ use foundry_proto::director_thread::{
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
-    HostRun, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk, RunAnswerRecord,
-    RunEvent, RunId, SessionTurn,
+    HostRun, HostSession, IssueKey, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
+    RunAnswerRecord, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -53,7 +53,7 @@ fn run_key_range(repo: &str) -> Option<(String, String, String)> {
     Some((probe.repo().to_owned(), prefix.to_owned(), to))
 }
 
-fn issue_key_range(repo: &str, issue: u64) -> Option<(String, String, String)> {
+fn issue_key_range(repo: &str, issue: IssueKey) -> Option<(String, String, String)> {
     let probe = RunId::new(repo, issue, 0).ok()?;
     let prefix = probe.to_string();
     let prefix = &prefix[..prefix.len() - "0".len()];
@@ -1306,7 +1306,7 @@ impl Store {
         self.runs_in(from, &to, |run| run.repo() == repo)
     }
 
-    pub fn runs_of_issue(&self, repo: &str, issue: u64) -> Result<Vec<RunId>, StoreError> {
+    pub fn runs_of_issue(&self, repo: &str, issue: IssueKey) -> Result<Vec<RunId>, StoreError> {
         let Some((repo, from, to)) = issue_key_range(repo, issue) else {
             return Ok(Vec::new());
         };
@@ -1434,7 +1434,7 @@ impl Store {
     pub fn director_records_of_issue(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
     ) -> Result<Vec<StoredDirector>, StoreError> {
         let Some((repo, from, to)) = issue_key_range(repo, issue) else {
             return Ok(Vec::new());
@@ -1445,7 +1445,7 @@ impl Store {
     pub fn council_settles_of_issue(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
     ) -> Result<Vec<CouncilSettleRecord>, StoreError> {
         const KIND: &str = "council_settle";
         let Some((repo, from, to)) = issue_key_range(repo, issue) else {
@@ -4999,7 +4999,9 @@ mod director_records {
         assert_eq!(read.version, 2);
         assert_eq!(read.record.generation, 2);
         assert_eq!(read.record.state, DirectorState::Sending);
-        let of_issue = store.director_records_of_issue("acme/app", 7).unwrap();
+        let of_issue = store
+            .director_records_of_issue("acme/app", 7.into())
+            .unwrap();
         assert_eq!(held(&of_issue), vec![("acme__app__7__1".to_owned(), 2, 2)]);
         let of_project = store.director_records("acme/app").unwrap();
         assert_eq!(held(&of_project), held(&of_issue));
@@ -5035,7 +5037,11 @@ mod director_records {
             );
         }
         assert_eq!(
-            held(&store.director_records_of_issue("acme/app", 7).unwrap()),
+            held(
+                &store
+                    .director_records_of_issue("acme/app", 7.into())
+                    .unwrap()
+            ),
             vec![
                 ("acme__app__7__1".to_owned(), 1, 1),
                 ("acme__app__7__2".to_owned(), 1, 2),
@@ -5054,7 +5060,7 @@ mod director_records {
         );
         assert!(
             store
-                .director_records_of_issue("acme/app", 9)
+                .director_records_of_issue("acme/app", 9.into())
                 .unwrap()
                 .is_empty()
         );
@@ -5152,7 +5158,11 @@ mod director_records {
             )
             .unwrap();
         assert!(store.director_record(&run("acme/app", 7, 1)).is_err());
-        assert!(store.director_records_of_issue("acme/app", 7).is_err());
+        assert!(
+            store
+                .director_records_of_issue("acme/app", 7.into())
+                .is_err()
+        );
         assert!(store.director_records("acme/app").is_err());
     }
 }
@@ -5637,7 +5647,7 @@ mod arrived_as_sent {
                     place: place(1),
                     at: AT.into(),
                     project: Some(ProjectId::random()),
-                    issue: Some(1),
+                    issue: Some(1.into()),
                     run: None,
                     event: DirectorEventKind::DraftMade,
                     text: "Use the lease generation.".into(),
@@ -6406,7 +6416,7 @@ mod settle_from_foundry {
 
     fn read(store: &Store, repo: &str, issue: u64) -> Vec<(String, String)> {
         store
-            .council_settles_of_issue(repo, issue)
+            .council_settles_of_issue(repo, issue.into())
             .unwrap()
             .into_iter()
             .map(|settle| (settle.run.to_string(), settle.finding))
