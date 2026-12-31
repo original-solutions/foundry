@@ -100,7 +100,7 @@ This replaces T6's "records only" for issues and sessions. Source code is still 
 - Every live session: project, machine, task, state and its last message. Not its terminal.
 - Each merge queue (DA14).
 
-These are files the session searches. The body names them and holds only counts and what is held up, so `Compact at` still holds. A file past its size limit says what was left out.
+These are files the session searches. The body names them and holds only counts and what is held up, so `Compact at` still holds. A file past its size limit says what was left out. A session on a machine older than `DIRECTOR_SIGHT_SINCE` gets none of these files, and the body says so.
 
 ## Whose words count
 
