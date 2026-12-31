@@ -394,7 +394,7 @@ fn target(path: &str) -> Option<Target> {
             issue.parse::<u64>().ok()?;
             Some(Target::View)
         }
-        ["factory", "room"] | ["issues", "search"] => Some(Target::View),
+        ["factory", "room"] | ["issues", "search"] | ["scripts", "starts"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
@@ -1277,6 +1277,7 @@ mod tests {
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
             "/api/factory/room".to_owned(),
+            "/api/scripts/starts".to_owned(),
         ] {
             assert!(carries(&path), "{path} is taken from a peer");
             assert!(matches!(target(&path), Some(Target::View)), "{path}");
@@ -1296,6 +1297,8 @@ mod tests {
             format!("/api/projects/{project}/factory/more"),
             "/api/factory/settings".to_owned(),
             "/api/factory/room/more".to_owned(),
+            "/api/scripts".to_owned(),
+            "/api/scripts/preview-link/on".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
         }

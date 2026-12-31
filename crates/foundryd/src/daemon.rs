@@ -832,6 +832,13 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         secrets.clone(),
     );
     let skill_routes = api::skills::router(coordinator.clone(), store.clone());
+    let script_routes = api::scripts::router(api::scripts::Parts {
+        me,
+        home: home.clone(),
+        coordinator: coordinator.clone(),
+        store: store.clone(),
+        peers: peers.clone(),
+    });
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
     let lister = Lister::new(coordinator.clone(), store.clone());
@@ -945,7 +952,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             projects: project_routes,
             schedules: schedule_routes,
             digest: digest_routes,
-            skills: skill_routes,
+            skills: skill_routes.merge(script_routes),
             lessons: lesson_routes,
             machine_names: machine_name_routes,
             join: join_routes,

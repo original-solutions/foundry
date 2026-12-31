@@ -206,6 +206,7 @@ pub mod projects;
 mod release_manager;
 mod review_round;
 pub mod schedules;
+pub mod scripts;
 pub mod search;
 mod session_job;
 pub mod shares;

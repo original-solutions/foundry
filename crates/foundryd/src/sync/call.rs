@@ -44,7 +44,7 @@ use foundry_proto::messages::{
     DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE,
     FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE,
     PeerMessage, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE,
-    RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    RUN_ANSWER_SINCE, SCRIPTS_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -131,6 +131,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "sessions", _, "factory", "resume"]
         | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
+        ["", "api", "scripts", "starts"] => SCRIPTS_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         ["", "api", "workspaces", _, "factory", "release-manager"]
@@ -2158,6 +2159,31 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(calling.await.unwrap().unwrap().status, 204);
+        }
+    }
+
+    mod script_starts {
+        use foundry_proto::messages::SCRIPTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_scripts_last_starts_need_scripts_since() {
+            assert_eq!(needs("/api/scripts/starts", b""), SCRIPTS_SINCE);
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_scripts_since_is_older_and_not_asked_for_them() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, SCRIPTS_SINCE - 1, link);
+            match peers.call(old, "/api/scripts/starts", None, b"").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty());
         }
     }
 
