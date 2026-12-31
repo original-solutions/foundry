@@ -2014,6 +2014,8 @@ mod tests {
                         { "key": "stuck_rounds", "value": 0, "default": true },
                         { "key": "stuck_window_hours", "value": 24, "default": true },
                     ],
+                    "gate": { "commands": 1, "in_ci": false },
+                    "review": "off",
                 })
             );
             assert_eq!(*served.tokens.asked.lock().unwrap(), [LOGIN]);
