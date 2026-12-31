@@ -814,3 +814,162 @@ async fn a_pause_sent_from_a_copy_behind_the_acting_machines_keeps_the_acting_ma
         until(|| factory_of(machine) == kept).await;
     }
 }
+
+mod queue_note {
+    use foundry_proto::factory::QueueNoteState;
+
+    use super::*;
+
+    const NOTE: &str = "#12 first, please.";
+
+    fn note_path() -> String {
+        format!("/api/projects/{}/merge-queue/note", project_id())
+    }
+
+    fn ask(note: &str) -> Option<Value> {
+        let reply = Stamp {
+            seq: 4,
+            by: foundry_proto::ids::MachineId(uuid::Uuid::from_u128(7)),
+        };
+        Some(json!({ "reply": reply, "index": 1, "note": note }))
+    }
+
+    async fn working(merge_queue: MergeQueue, release_manager: bool) -> Vec<Served> {
+        let factory = queued(merge_queue).map(|factory| ProjectFactory {
+            release_manager,
+            ..factory
+        });
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), factory).await;
+        held(&fleet[0], 3);
+        fleet
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_note_waits_in_the_queues_record_and_the_same_one_again_changes_nothing() {
+        let fleet = working(MergeQueue::Press, true).await;
+        let holder = &fleet[0];
+        for _ in 0..2 {
+            let (status, answer) = holder.post(&note_path(), ask(&"é".repeat(500))).await;
+            assert_eq!((status, &answer["noted"]), (200, &json!(true)), "{answer}");
+        }
+        let note = record(holder).unwrap().note.unwrap();
+        assert_eq!((note.index, note.state), (1, QueueNoteState::Waiting));
+        assert_eq!(note.text, "é".repeat(500));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_longer_an_empty_and_an_unreadable_note_are_400_and_kept_nowhere() {
+        let fleet = working(MergeQueue::Press, true).await;
+        let holder = &fleet[0];
+        for (body, why) in [
+            (ask(&"é".repeat(501)), "a note is at most 500 characters"),
+            (ask("  "), "the note is empty"),
+            (Some(json!({ "note": NOTE })), "send reply, index and note"),
+        ] {
+            let (status, answer) = holder.post(&note_path(), body).await;
+            assert_eq!(status, 400, "{answer}");
+            assert_eq!(error_of(&answer), why);
+        }
+        assert_eq!(record(holder), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn with_the_queue_or_the_release_manager_off_a_note_is_409_with_that_reason() {
+        for (queue, manager, why) in [
+            (
+                MergeQueue::Off,
+                true,
+                "the merge queue of this project is off, so the note was not passed on",
+            ),
+            (
+                MergeQueue::Press,
+                false,
+                "the Release Manager is off for this project, so the note was not passed on",
+            ),
+        ] {
+            let fleet = working(queue, manager).await;
+            let (status, answer) = fleet[0].post(&note_path(), ask(NOTE)).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(error_of(&answer), why);
+            assert_eq!(record(&fleet[0]), None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn while_the_queue_is_paused_a_note_is_409_with_what_is_paused() {
+        type Pause = fn(&mut SharedSettings, foundry_proto::ids::MachineId);
+        let cases: [(SettingKey, Pause, &str); 4] = [
+            (
+                SettingKey::Factory,
+                |shared, _| shared.factory.get_or_insert_default().paused = true,
+                "the factory is paused",
+            ),
+            (
+                SettingKey::ProjectFactory(project_id()),
+                |shared, _| {
+                    let factory = shared.project_factory.get_mut(&project_id());
+                    factory.unwrap().paused = true;
+                },
+                "the factory is off or paused for this project",
+            ),
+            (
+                SettingKey::ProjectFactory(project_id()),
+                |shared, _| {
+                    let factory = shared.project_factory.get_mut(&project_id());
+                    factory.unwrap().on = false;
+                },
+                "the factory is off or paused for this project",
+            ),
+            (
+                SettingKey::Factory,
+                |shared, me| {
+                    shared.paused.insert(me);
+                },
+                "the machine that runs this project's queue is paused",
+            ),
+        ];
+        for (key, pause, why) in cases {
+            let fleet = working(MergeQueue::Press, true).await;
+            let holder = &fleet[0];
+            let key = match why.contains("machine") {
+                true => SettingKey::Paused(holder.me),
+                false => key,
+            };
+            let mut paused = holder.settings();
+            paused.seq += 1;
+            let at = Stamp {
+                seq: paused.seq,
+                by: holder.me,
+            };
+            paused.stamps.insert(StampKey::Setting(key), at);
+            pause(&mut paused, holder.me);
+            assert!(holder.store.lock().unwrap().apply_settings(paused).unwrap());
+            let (status, answer) = holder.post(&note_path(), ask(NOTE)).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                format!("{why}, so the note was not passed on")
+            );
+            assert_eq!(record(holder), None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_note_pressed_elsewhere_is_carried_to_the_lease_holder() {
+        let fleet = machines(2).await;
+        let (first, second) = (&fleet[0], &fleet[1]);
+        let (status, answer) = second.post(&note_path(), ask(NOTE)).await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(
+            error_of(&answer).contains("the note was not passed on"),
+            "{answer}"
+        );
+        held(first, 3);
+        first.write_status(holding(3, 4));
+        until(|| second.statuses_of(project_id()).len() == 1).await;
+        let (status, answer) = second.post(&note_path(), ask(NOTE)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(record(first).unwrap().note.unwrap().text, NOTE);
+        assert_eq!(records(second, second.me), []);
+    }
+}

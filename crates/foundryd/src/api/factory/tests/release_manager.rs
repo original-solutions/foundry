@@ -98,6 +98,20 @@ async fn a_start_sent_twice_is_202_both_times_and_begins_one_job() {
 }
 
 #[tokio::test]
+async fn a_start_with_a_note_and_nothing_that_waits_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut api, id) = owned(dir.path());
+    waiting(&mut api);
+    let noted = start(|body| {
+        body["waiting"] = serde_json::json!([]);
+        body["note"] = "#9 first".into();
+    });
+    let (status, said) = answer(&api, Worker::ReleaseManager(id), noted).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+    assert!(api.release_managers.has(id, HEAD));
+}
+
+#[tokio::test]
 async fn ending_a_workspaces_factory_sessions_stops_its_release_manager() {
     let dir = tempfile::tempdir().unwrap();
     let (mut api, id) = owned(dir.path());

@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::ProjectId;
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{SharedSettings, Stamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -23,6 +23,7 @@ use crate::factory::ledger::read::events;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
+use crate::factory::release_manager::NOTE_LIMIT;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::{RunError, merging};
@@ -564,6 +565,7 @@ const NOT_MARKED: &str = "the pull request was not marked to merge next";
 const NOT_TAKEN_OUT: &str = "the pull request was not taken out of the merge queue";
 const STILL_STORED: &str = "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them";
 const NOT_ASKED_AGAIN: &str = "the merge queue was not asked to try again";
+const NOT_NOTED: &str = "the note was not passed on";
 
 impl QueueAsk {
     fn not_done(&self) -> &'static str {
@@ -589,11 +591,7 @@ struct QueueHere {
     records: QueueRecords,
 }
 
-fn queue_here(
-    view: &View,
-    project: ProjectId,
-    (guard, generation): (Arc<dyn Guard>, u64),
-) -> QueueHere {
+fn queue_here(view: &View, project: ProjectId, (guard, generation): Holding) -> QueueHere {
     QueueHere {
         project,
         guard,
@@ -651,21 +649,7 @@ pub(super) async fn queue_try_again(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
-    let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.project(project) else {
-        return Err(ApiError::NotFound(format!("no project {project} here")));
-    };
-    let Some(repo) = github_repo(&known.repo) else {
-        return Err(conflict(format!(
-            "project {:?} names no GitHub repo, so {NOT_ASKED_AGAIN}",
-            known.name
-        )));
-    };
-    let held = view
-        .leases
-        .of_repo(&repo)
-        .filter(|(leased_project, _): &(ProjectId, Leased)| *leased_project == project)
-        .and_then(|(_, leased)| leased.holding());
+    let (repo, held) = queue_held(&view, project, NOT_ASKED_AGAIN).await?;
     let Some(holding) = held else {
         return to_lease_holder(
             &view,
@@ -687,6 +671,95 @@ pub(super) async fn queue_try_again(
     let here = queue_here(&view, project, holding);
     queue_stored(&view, here, NOT_ASKED_AGAIN, QueueRecords::ask_try_again).await?;
     view.answer_made(serde_json::json!({ "asked": true })).await
+}
+
+type Holding = (Arc<dyn Guard>, u64);
+
+async fn queue_held(
+    view: &View,
+    project: ProjectId,
+    not_done: &str,
+) -> Result<(String, Option<Holding>), ApiError> {
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let Some(known) = settings.project(project) else {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    };
+    let Some(repo) = github_repo(&known.repo) else {
+        return Err(conflict(format!(
+            "project {:?} names no GitHub repo, so {not_done}",
+            known.name
+        )));
+    };
+    let held = view
+        .leases
+        .of_repo(&repo)
+        .filter(|(leased_project, _): &(ProjectId, Leased)| *leased_project == project)
+        .and_then(|(_, leased)| leased.holding());
+    Ok((repo, held))
+}
+
+#[derive(Deserialize)]
+struct QueueNoteAsk {
+    reply: Stamp,
+    index: u32,
+    note: String,
+}
+
+pub(super) async fn queue_note(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let bad = |why: String| ApiError::Rejected(StatusCode::BAD_REQUEST, why);
+    let ask = serde_json::from_slice::<QueueNoteAsk>(&body)
+        .map_err(|_| bad("send reply, index and note".to_owned()))?;
+    let note = ask.note.trim().to_owned();
+    if note.is_empty() {
+        return Err(bad("the note is empty".to_owned()));
+    }
+    if note.chars().count() > NOTE_LIMIT {
+        return Err(bad(format!("a note is at most {NOTE_LIMIT} characters")));
+    }
+    let (repo, held) = queue_held(&view, project, NOT_NOTED).await?;
+    let Some(holding) = held else {
+        return to_lease_holder(
+            &view,
+            &headers,
+            &repo,
+            Carry {
+                path: &format!("/api/projects/{project}/merge-queue/note"),
+                content_type: Some("application/json"),
+                body: &body,
+                not_done: NOT_NOTED,
+                holder_does: "passes it on",
+                project: Some(project),
+            },
+        )
+        .await;
+    };
+    view.readable().await?;
+    queue_is_on(&view, project, NOT_NOTED).await?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let ordering = settings
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| factory.release_manager);
+    if !ordering {
+        return Err(conflict(format!(
+            "the Release Manager is off for this project, so {NOT_NOTED}"
+        )));
+    }
+    if let Some(why) = merging::paused_why(&settings, project, view.peers.me()) {
+        return Err(conflict(format!("{why}, so {NOT_NOTED}")));
+    }
+    let here = queue_here(&view, project, holding);
+    queue_stored(&view, here, NOT_NOTED, move |records, project| {
+        records.note(project, ask.reply, ask.index, &note)
+    })
+    .await?;
+    view.answer_made(serde_json::json!({ "noted": true })).await
 }
 
 async fn queue_is_on(view: &View, project: ProjectId, not_done: &str) -> Result<(), ApiError> {
@@ -729,11 +802,11 @@ async fn lease_lost(view: &View, lost: &LeaseLost, not_done: &str) -> ApiError {
 
 async fn queue_refusal(view: &View, error: QueueError, not_done: &str) -> ApiError {
     let status = match &error {
-        QueueError::Superseded { .. } => StatusCode::CONFLICT,
+        QueueError::Superseded { .. } | QueueError::NoteSent => StatusCode::CONFLICT,
         QueueError::SecretInKey => StatusCode::BAD_REQUEST,
-        QueueError::SecretsUnreadable | QueueError::ReasonUnreadable => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+        QueueError::SecretsUnreadable
+        | QueueError::ReasonUnreadable
+        | QueueError::NoteUnreadable => StatusCode::SERVICE_UNAVAILABLE,
         QueueError::NotStored { .. } | QueueError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ApiError::Rejected(status, view.hide(format!("{error}, so {not_done}")).await)
