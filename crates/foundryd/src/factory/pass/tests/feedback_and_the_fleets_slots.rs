@@ -13,9 +13,27 @@ impl Watching {
     }
 }
 
-impl crate::factory::github::Tracker for Watching {
-    crate::factory::github::forward_tracker!(hub => ALL except activity_since, pr_feedback, mark_pr_ready, mark_pr_draft, pull_request);
+impl crate::factory::github::IssueHost for Watching {
+    crate::factory::github::forward_tracker!(hub => ISSUES except activity_since);
     crate::factory::github::forward_tracker!(hub => retry_stuck);
+
+    fn activity_since(
+        &self,
+        _: &str,
+        _: u64,
+        _: &str,
+        _: &[String],
+    ) -> Result<crate::factory::github::Activity, TrackerError> {
+        Ok(crate::factory::github::Activity {
+            comments: Vec::new(),
+            body_edit: None,
+            dropped: Vec::new(),
+        })
+    }
+}
+
+impl crate::factory::github::CodeHost for Watching {
+    crate::factory::github::forward_tracker!(hub => CODE except pr_feedback, mark_pr_ready, mark_pr_draft, pull_request);
 
     fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
         Ok(())
@@ -56,20 +74,6 @@ impl crate::factory::github::Tracker for Watching {
         let free = self.book.runs_free(1);
         self.free_during_reads.lock().unwrap().push(free);
         Ok(self.found.clone())
-    }
-
-    fn activity_since(
-        &self,
-        _: &str,
-        _: u64,
-        _: &str,
-        _: &[String],
-    ) -> Result<crate::factory::github::Activity, TrackerError> {
-        Ok(crate::factory::github::Activity {
-            comments: Vec::new(),
-            body_edit: None,
-            dropped: Vec::new(),
-        })
     }
 }
 

@@ -6,7 +6,7 @@ use crate::factory::council::Comment;
 use crate::factory::council::{Risk, Win};
 use crate::factory::github::write::SquashMerge;
 use crate::factory::github::{
-    Actor, Commenting, InstructorWords, Tracker, TrackerError, forward_tracker, read,
+    Actor, CodeHost, Commenting, InstructorWords, IssueHost, TrackerError, forward_tracker, read,
 };
 use crate::factory::ledger::steps::{
     CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
@@ -154,20 +154,9 @@ impl AllHolds {
     }
 }
 
-impl Tracker for AllHolds {
-    forward_tracker!(hub => ALL except activity_since, pr_feedback, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, typed_comments);
+impl IssueHost for AllHolds {
+    forward_tracker!(hub => ISSUES except activity_since);
     forward_tracker!(hub => retry_stuck);
-
-    fn pr_feedback(
-        &self,
-        _: &str,
-        _: u64,
-        _: &str,
-        _: &str,
-        _: &[String],
-    ) -> Result<Vec<read::Feedback>, TrackerError> {
-        Ok(vec![])
-    }
 
     fn activity_since(
         &self,
@@ -181,6 +170,21 @@ impl Tracker for AllHolds {
             body_edit: None,
             dropped: vec![],
         })
+    }
+}
+
+impl CodeHost for AllHolds {
+    forward_tracker!(hub => CODE except pr_feedback, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, typed_comments);
+
+    fn pr_feedback(
+        &self,
+        _: &str,
+        _: u64,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<Vec<read::Feedback>, TrackerError> {
+        Ok(vec![])
     }
 
     fn instructor_wrote(
