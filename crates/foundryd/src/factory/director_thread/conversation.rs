@@ -4156,6 +4156,85 @@ mod tests {
         }
 
         #[test]
+        fn text_older_than_its_approval_is_not_given() {
+            let (mut rig, hub) = rig_with(shown());
+            approved(&hub, &[(7, "SECRET TITLE", "SECRET BODY")], &rig);
+            let mut old = read(&[]);
+            old.issues = vec![SnapshotIssue {
+                number: 7,
+                title: "SECRET TITLE".into(),
+                body: "SECRET BODY".into(),
+                updated_at: "2020-01-01T00:00:00Z".into(),
+                author: Some("ann".into()),
+                assignees: vec![],
+                labels: vec!["factory:stuck".into()],
+            }];
+            rig.told(REPO, Some(old));
+
+            let start = asked(&mut rig);
+
+            nowhere(&start, "SECRET");
+            let why = lines(&start, ISSUES)[0]["not_read"].clone();
+            assert!(why.as_str().unwrap().contains("approved after"), "{why}");
+        }
+
+        #[test]
+        fn a_reason_that_changed_since_the_run_stopped_is_given_beside_the_first() {
+            let (mut rig, _hub) = rig_with(shown());
+            stuck_on(&mut rig, 7, "the gate failed", None);
+            let status = FactoryStatus {
+                held_up: vec![held(&run_of(7), "its pull request was closed")],
+                pass: 8,
+                ..idle()
+            };
+            writes(&mut rig, status);
+
+            let start = asked(&mut rig);
+
+            let held = lines(&start, HELD);
+            assert_eq!(held[0]["reason"], "the gate failed");
+            assert_eq!(held[0]["now"], "its pull request was closed");
+        }
+
+        #[test]
+        fn a_secret_where_a_long_message_is_cut_shows_no_part_of_itself() {
+            let (mut rig, _hub) = rig_with(hiding(TOKEN));
+            let kept = rig.session_at(600, "/h/a.jsonl", SessionState::Idle);
+            let before = "w".repeat(64 * 1024 - 8);
+            let said = format!("{before}{TOKEN}{}", "w".repeat(100));
+            rig.sessions.says(
+                machine(OTHER),
+                Ok(LastMessages {
+                    messages: BTreeMap::from([(kept.session, said)]),
+                }),
+            );
+
+            let start = asked(&mut rig);
+
+            nowhere(&start, &TOKEN[..8]);
+            let sessions = lines(&start, SESSIONS);
+            let text = sessions[0]["last_message"].as_str().unwrap();
+            assert!(text.ends_with("bytes are left out]"));
+        }
+
+        #[test]
+        fn older_comments_past_the_limit_are_counted_as_left_out() {
+            let (mut rig, hub) = rig_with(shown());
+            approved(&hub, &[(7, "Fix the pump", "The pump leaks.")], &rig);
+            for name in ["first", "second", "third"] {
+                let body = format!("{name} {}", "w".repeat(30_000));
+                hub.add_comment(REPO, 7, Some("tom"), &body);
+            }
+
+            let start = asked(&mut rig);
+
+            let issues = lines(&start, ISSUES);
+            assert_eq!(issues[0]["comments"].as_array().unwrap().len(), 2);
+            assert_eq!(issues[0]["older_comments_left_out"], 1);
+            nowhere(&start, "first w");
+        }
+
+        #[test]
         fn a_second_message_reads_no_issue_again_until_it_changes() {
             let (mut rig, hub) = rig_with(shown());
             approved(&hub, &[(7, "Fix the pump", "The pump leaks.")], &rig);
