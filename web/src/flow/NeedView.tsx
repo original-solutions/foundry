@@ -304,6 +304,7 @@ export function NeedView({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target) || !panel.current?.contains(event.target as Node)) return;
     const key = event.key.toLowerCase();
+    if (key.startsWith("arrow") && event.target instanceof HTMLInputElement) return;
     const to = key === "j" || key === "arrowright" ? after : key === "k" || key === "arrowleft" ? before : null;
     if (to === null) return;
     event.preventDefault();
