@@ -2,12 +2,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Stdio;
 
 use bytes::Bytes;
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncWriteExt as _;
 
 use super::*;
+use crate::sign_in_terminal::Watched;
+use crate::terminals::Output;
 use crate::test_log::Logged;
 
 const WAIT: Duration = Duration::from_secs(20);

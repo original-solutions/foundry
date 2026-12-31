@@ -14,11 +14,11 @@ use foundry_proto::settings::Machine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::accounts::GITHUB_SIGN_INS;
 use crate::claude_auth::CONFIG_DIR_VAR;
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
 use crate::lock::lock;
+use crate::sign_in_terminal::GITHUB_SIGN_INS;
 use crate::terminals::HELD;
 
 use super::factory::{
