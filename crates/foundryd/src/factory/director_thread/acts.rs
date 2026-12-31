@@ -14,8 +14,9 @@ use foundry_proto::settings::{SharedSettings, Stamp};
 use serde_json::{Value, json};
 
 use super::conversation::Part;
+use super::message::{MESSAGE_LIMIT, Telling};
 use super::sessions::ThreadSessions;
-use super::{DirectorThreadError, settled};
+use super::{DirectorThreadError, replies_in_order};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
@@ -32,7 +33,9 @@ const ONE_TURN: &str = "The turn after a refusal can take no action.";
 const OTHER_REPLY: &str = "Another reply to the same message was already acted on.";
 const NEWER_ACT: &str = "This build does not know the action.";
 const NOT_AN_ACTION: &str = "The Director has no such action.";
-const NEVER_SETTLES: &str = "The Director never settles a review finding.";
+pub(super) const NEVER_SETTLES: &str = "The Director never settles a review finding.";
+const NOT_A_PRESS: &str = "A message has no button.";
+const NO_TEXT: &str = "A message needs text.";
 const LABELS: &str = "The Director sets only factory:ready and factory:proposed.";
 const LABELS_UNREAD: &str =
     "The coordinator moved while this was done, and the issue's labels could not be read.";
@@ -105,7 +108,7 @@ fn act(item: Value) -> DirectorAct {
     let refused = |name: String, reason: String| DirectorAct::NotTaken { name, reason };
     if !matches!(
         name.as_str(),
-        "retry" | "resume" | "answer" | "stop" | "label"
+        "retry" | "resume" | "answer" | "stop" | "label" | "message"
     ) {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
@@ -118,6 +121,13 @@ fn act(item: Value) -> DirectorAct {
             issue,
             label,
         },
+        Ok(DirectorAct::Message { text, .. }) if text.trim().is_empty() => {
+            refused(name, NO_TEXT.to_owned())
+        }
+        Ok(DirectorAct::Message { text, .. }) if text.chars().count() > MESSAGE_LIMIT => refused(
+            name,
+            format!("A message holds at most {MESSAGE_LIMIT} characters."),
+        ),
         Ok(act) if settles(&act) => refused(name, NEVER_SETTLES.to_owned()),
         Ok(DirectorAct::Answer {
             text: Some(_),
@@ -138,6 +148,7 @@ fn settles(act: &DirectorAct) -> bool {
                     .iter()
                     .any(|answer| answer.kind == AnswerKind::Settle || settling_line(&answer.text))
         }
+        DirectorAct::Message { text, .. } => settling_line(text),
         _ => false,
     }
 }
@@ -183,6 +194,15 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             repo: hide(&repo),
             issue,
             label,
+        },
+        DirectorAct::Message {
+            session,
+            text,
+            answer,
+        } => DirectorAct::Message {
+            session,
+            text: hide(&text),
+            answer,
         },
         DirectorAct::NotTaken { name, reason } => DirectorAct::NotTaken {
             name: hide(&name),
@@ -243,6 +263,18 @@ impl Results {
                 .any(|(_, _, state)| *state != DirectorActionState::Done)
     }
 
+    pub(super) fn held(&self, reply: &DirectorReply, index: u32) -> Option<&DirectorAction> {
+        self.held.get(&(reply.place, index))
+    }
+
+    pub fn answer(&self, reply: &DirectorReply, index: u32) -> Option<&str> {
+        self.held(reply, index)?.answer.as_deref()
+    }
+
+    pub(super) fn hold(&mut self, action: DirectorAction) {
+        self.held.insert((action.reply, action.index), action);
+    }
+
     fn acted_on_another(&self, reply: &DirectorReply) -> bool {
         self.held.values().any(|action| {
             action.message == reply.message
@@ -292,17 +324,22 @@ pub struct Acting {
     cards: Arc<dyn Cards>,
     owed: Option<DirectorAction>,
     quiet: Option<(u64, i64)>,
+    telling: Telling,
 }
 
 impl Part for Acting {
-    fn tick(&mut self, _: &dyn ThreadSessions) {
+    fn tick(&mut self, threads: &dyn ThreadSessions) {
         if let Err(error) = self.turn() {
             tracing::warn!("the Director's actions wait: {error}");
+        }
+        if let Err(error) = self.telling.turn(threads) {
+            tracing::warn!("the Director's messages wait: {error}");
         }
     }
 
     fn stop(&mut self, _: &dyn ThreadSessions) {
         self.quiet = None;
+        self.telling.stop();
     }
 }
 
@@ -314,7 +351,9 @@ impl Acting {
         wall: WallClock,
         cards: Arc<dyn Cards>,
     ) -> Self {
+        let telling = Telling::new(me, store.clone(), hide.clone(), wall.clone());
         Self {
+            telling,
             me,
             store,
             hide,
@@ -343,18 +382,13 @@ impl Acting {
             )
         };
         let results = Results::of(actions);
-        let mut replies: Vec<_> = settled(thread)
-            .into_iter()
-            .filter_map(|body| match body {
-                FactoryBody::DirectorReply(reply) => Some(reply),
-                _ => None,
-            })
-            .collect();
-        replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
+        let replies = replies_in_order(thread);
         let next = replies.iter().find_map(|reply| {
             results
                 .each(reply)
-                .find(|(_, _, state)| !state.ended())
+                .find(|(_, act, state)| {
+                    !state.ended() && !matches!(act, DirectorAct::Message { .. })
+                })
                 .map(|(index, act, _)| (reply, index, act.clone()))
         });
         let Some((reply, index, act)) = next else {
@@ -386,6 +420,7 @@ impl Acting {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
+            answer: None,
             state: DirectorActionState::Asked,
         };
         if let Some(begun) = begun {
@@ -401,16 +436,7 @@ impl Acting {
                 Looked::NotDone => {}
             }
         }
-        let refusal = if reply.follow_up {
-            Some(ONE_TURN)
-        } else if settings.director.paused {
-            Some(PAUSED)
-        } else if results.acted_on_another(reply) {
-            Some(OTHER_REPLY)
-        } else {
-            None
-        };
-        if let Some(reason) = refusal {
+        if let Some(reason) = refusal(settings, reply, results) {
             return Ok(ended(fresh, refused(reason)));
         }
         let (path, body) = match self.card(settings, act) {
@@ -494,6 +520,7 @@ impl Acting {
                     Some(json!({ "label": label })),
                 )
             }
+            DirectorAct::Message { .. } => return Err(NOT_A_PRESS.to_owned()),
             DirectorAct::NotTaken { reason, .. } => return Err(reason.clone()),
             DirectorAct::Unknown => return Err(NEWER_ACT.to_owned()),
         })
@@ -574,7 +601,9 @@ impl Acting {
                 Some(labels) if before == Some(states(&labels).as_str()) => Looked::NotDone,
                 Some(_) => Looked::Unsure(LABEL_MOVED),
             },
-            DirectorAct::NotTaken { .. } | DirectorAct::Unknown => Looked::NotDone,
+            DirectorAct::Message { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => {
+                Looked::NotDone
+            }
         })
     }
 
@@ -604,17 +633,39 @@ impl Acting {
     }
 
     fn write(&self, action: DirectorAction) -> Result<(), DirectorThreadError> {
-        let (_, applied) = self
-            .lock()
-            .write_own_factory(self.me, FactoryBody::DirectorAction(action))?;
-        match applied {
-            Applied::Stored => Ok(()),
-            applied => Err(DirectorThreadError::NotStored { applied }),
-        }
+        write(&self.store, self.me, action)
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+}
+
+pub(super) fn write(
+    store: &Mutex<Store>,
+    me: MachineId,
+    action: DirectorAction,
+) -> Result<(), DirectorThreadError> {
+    let (_, applied) = lock(store).write_own_factory(me, FactoryBody::DirectorAction(action))?;
+    match applied {
+        Applied::Stored => Ok(()),
+        applied => Err(DirectorThreadError::NotStored { applied }),
+    }
+}
+
+pub(super) fn refusal(
+    settings: &SharedSettings,
+    reply: &DirectorReply,
+    results: &Results,
+) -> Option<&'static str> {
+    if reply.follow_up {
+        Some(ONE_TURN)
+    } else if settings.director.paused {
+        Some(PAUSED)
+    } else if results.acted_on_another(reply) {
+        Some(OTHER_REPLY)
+    } else {
+        None
     }
 }
 
@@ -630,7 +681,13 @@ pub fn next_message(thread: &[FactoryBody], results: &Results) -> Option<Directo
 }
 
 pub fn working(thread: &[FactoryBody], results: &Results) -> bool {
-    replies(thread).any(|reply| results.pending(reply))
+    replies(thread).any(|reply| {
+        results.each(reply).any(|(index, act, state)| {
+            let told =
+                matches!(act, DirectorAct::Message { .. }) && results.held(reply, index).is_some();
+            !state.ended() && !told
+        })
+    })
 }
 
 fn replies(thread: &[FactoryBody]) -> impl Iterator<Item = &DirectorReply> {
@@ -654,13 +711,13 @@ fn carries(labels: &[String], state: State) -> bool {
     labels.iter().any(|label| label == state.label())
 }
 
-fn refused(reason: &str) -> DirectorActionState {
+pub(super) fn refused(reason: &str) -> DirectorActionState {
     DirectorActionState::Refused {
         reason: reason.to_owned(),
     }
 }
 
-fn unknown(reason: &str) -> DirectorActionState {
+pub(super) fn unknown(reason: &str) -> DirectorActionState {
     DirectorActionState::Unknown {
         reason: reason.to_owned(),
     }

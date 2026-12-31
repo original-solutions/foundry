@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
+use super::message::{MessageAsk, MessageRead, Told};
 use crate::factory::worker::WorkerError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,8 @@ pub trait ThreadSessions: Send + Sync {
         machine: MachineId,
         sessions: &[SessionId],
     ) -> Result<LastMessages, WorkerError>;
+
+    fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +138,8 @@ pub struct FakeThreads {
 
 #[derive(Debug, Default)]
 struct FakeState {
+    told: VecDeque<Told>,
+    told_to: Vec<(MachineId, MessageAsk)>,
     calls: Vec<ThreadCall>,
     place: VecDeque<Result<MachineId, NotPlaced>>,
     start: VecDeque<Result<ThreadSession, WorkerError>>,
@@ -204,6 +209,15 @@ impl FakeThreads {
     pub fn older(&self, machines: &[MachineId]) -> &Self {
         self.lock().older = machines.iter().copied().collect();
         self
+    }
+
+    pub fn on_message(&self, answer: Told) -> &Self {
+        self.lock().told.push_back(answer);
+        self
+    }
+
+    pub fn told_to(&self) -> Vec<(MachineId, MessageAsk)> {
+        self.lock().told_to.clone()
     }
 
     pub fn asked_for_messages(&self) -> Vec<(MachineId, Vec<SessionId>)> {
@@ -283,6 +297,16 @@ impl ThreadSessions for FakeThreads {
             .get(&machine)
             .cloned()
             .unwrap_or(Ok(LastMessages::default()))
+    }
+
+    fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told {
+        let mut state = self.lock();
+        state.told_to.push((machine, ask.clone()));
+        state.told.pop_front().unwrap_or_else(|| {
+            Told::Read(MessageRead::Waiting {
+                reason: "The session is working.".to_owned(),
+            })
+        })
     }
 }
 

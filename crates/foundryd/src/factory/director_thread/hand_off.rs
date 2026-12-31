@@ -708,6 +708,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::HandOff;
+    use crate::factory::director_thread::message::{MessageAsk, Told};
     use crate::factory::director_thread::sessions::{
         LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
         ThreadStart, ThreadState, ThreadTranscript,
@@ -845,6 +846,7 @@ mod tests {
                 at: days_ago(20),
                 act: stop(),
                 before: None,
+                answer: None,
                 state,
             })
         }
@@ -1004,6 +1006,10 @@ mod tests {
             _: &[SessionId],
         ) -> Result<LastMessages, WorkerError> {
             panic!("a hand-off asks for no session's last message")
+        }
+
+        fn message(&self, _: MachineId, _: &MessageAsk) -> Told {
+            panic!("a hand-off sends no session a message")
         }
     }
 

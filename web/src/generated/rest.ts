@@ -50,7 +50,7 @@ export type DigestSlot = { schedule: ScheduleId, name: string, project?: Project
 
 export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
-export type DirectorActionLine = { act: DirectorAct, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+export type DirectorActionLine = { act: DirectorAct, answer?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorConversation = { machine: MachineId, workspace: WorkspaceId, terminal: TerminalId, session: SessionId, };
 

@@ -5,6 +5,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+mod draft;
+
 use bytes::Bytes;
 use foundry_holder::protocol::{self, ChildStatus, Reply, Request, UNKNOWN_EXIT};
 use foundry_holder::pty;
@@ -25,7 +27,9 @@ use tokio::task::AbortHandle;
 
 use crate::lock::lock;
 use crate::redraw;
+use crate::removal::gone;
 use crate::store::{SharedStore, Store, StoreError};
+use draft::Draft;
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
 /// most it waits after repeated failures.
@@ -205,6 +209,22 @@ struct Entry {
     /// terminal's writes never cross.
     body: tokio::sync::Mutex<Terminal>,
     watcher: Mutex<Option<AbortHandle>>,
+    draft: Arc<tokio::sync::Mutex<Draft>>,
+}
+
+pub struct Claim {
+    inner: Arc<Inner>,
+    entry: Arc<Entry>,
+    draft: tokio::sync::OwnedMutexGuard<Draft>,
+}
+
+impl Claim {
+    pub async fn send(mut self, keys: Bytes) -> Result<(), TerminalError> {
+        self.inner
+            .note_draft(&self.entry, &mut self.draft, Draft::sent)
+            .await;
+        self.entry.send(&Request::Input(keys)).await
+    }
 }
 
 impl std::ops::Deref for Entry {
@@ -645,8 +665,57 @@ impl Terminals {
     ) -> Result<(), TerminalError> {
         match (typed, what) {
             (Some(sender), what) => sender.send(what).await.map_err(|_| TerminalError::Gone(id)),
-            (None, Typed::Input(bytes)) => self.input(id, bytes).await,
+            (None, Typed::Input(bytes)) => {
+                self.with_draft(id, |draft| draft.typed(&bytes), Some(bytes.clone()))
+                    .await
+            }
             (None, Typed::Resize { cols, rows }) => self.resize(id, cols, rows).await,
+        }
+    }
+
+    pub async fn prompt(&self, id: TerminalId, keys: Bytes) -> Result<(), TerminalError> {
+        self.with_draft(id, Draft::sent, Some(keys)).await
+    }
+
+    pub async fn claim(&self, id: TerminalId) -> Result<Option<Claim>, TerminalError> {
+        let entry = self.inner.entry(id)?;
+        let draft = entry.draft.clone().lock_owned().await;
+        Ok(draft.is_clear().then(|| Claim {
+            inner: self.inner.clone(),
+            entry,
+            draft,
+        }))
+    }
+
+    pub async fn prompted(&self, id: TerminalId) {
+        self.with_draft(id, Draft::prompted, None).await.ok();
+    }
+
+    pub async fn asking(&self, id: TerminalId) {
+        self.with_draft(id, Draft::asking, None).await.ok();
+    }
+
+    pub async fn answered(&self, id: TerminalId) {
+        self.with_draft(id, Draft::answered, None).await.ok();
+    }
+
+    async fn with_draft(
+        &self,
+        id: TerminalId,
+        change: impl FnOnce(&mut Draft),
+        keys: Option<Bytes>,
+    ) -> Result<(), TerminalError> {
+        let Ok(entry) = self.inner.entry(id) else {
+            return match keys {
+                Some(keys) => self.input(id, keys).await,
+                None => Ok(()),
+            };
+        };
+        let mut draft = entry.draft.lock().await;
+        self.inner.note_draft(&entry, &mut draft, change).await;
+        match keys {
+            Some(keys) => entry.send(&Request::Input(keys)).await,
+            None => Ok(()),
         }
     }
 
@@ -915,6 +984,8 @@ impl Inner {
         if let Some(watcher) = lock(&entry.watcher).take() {
             watcher.abort();
         }
+        let _draft = entry.draft.lock().await;
+        tokio::fs::remove_file(self.typed(id)).await.ok();
         let files = self.files(id);
         tokio::task::spawn_blocking(move || std::fs::remove_dir_all(files))
             .await?
@@ -928,6 +999,33 @@ impl Inner {
 
     fn files(&self, id: TerminalId) -> PathBuf {
         self.dir.join(format!("{id}.files"))
+    }
+
+    fn typed(&self, id: TerminalId) -> PathBuf {
+        self.dir.join(format!("{id}.typed"))
+    }
+
+    async fn note_draft(&self, entry: &Entry, draft: &mut Draft, change: impl FnOnce(&mut Draft)) {
+        let was_clear = draft.is_clear();
+        change(draft);
+        if draft.is_clear() == was_clear || !self.is_entry(entry) {
+            return;
+        }
+        let file = self.typed(entry.id);
+        let kept = if was_clear {
+            tokio::fs::write(file, b"").await
+        } else {
+            gone(tokio::fs::remove_file(file).await)
+        };
+        if let Err(error) = kept {
+            tracing::warn!(terminal = %entry.id, %error, "whether a line is half typed was not kept");
+        }
+    }
+
+    fn is_entry(&self, entry: &Entry) -> bool {
+        lock(&self.live)
+            .get(&entry.id)
+            .is_some_and(|held| std::ptr::eq(held.as_ref(), entry))
     }
 
     fn entry(&self, id: TerminalId) -> Result<Arc<Entry>, TerminalError> {
@@ -948,14 +1046,18 @@ impl Inner {
     }
 
     fn is_live(&self, entry: &Arc<Entry>) -> bool {
-        lock(&self.live)
-            .get(&entry.id)
-            .is_some_and(|held| Arc::ptr_eq(held, entry))
+        self.is_entry(entry)
     }
 
     /// Makes `body`'s terminal live with no watcher.
     fn insert(&self, body: Terminal, socket: PathBuf) -> Arc<Entry> {
+        let draft = if self.typed(body.id).exists() {
+            Draft::unknown()
+        } else {
+            Draft::default()
+        };
         let entry = Arc::new(Entry {
+            draft: Arc::new(tokio::sync::Mutex::new(draft)),
             wire: Arc::new(Wire::new(body.id, socket)),
             body: tokio::sync::Mutex::new(body),
             watcher: Mutex::new(None),
@@ -3880,6 +3982,79 @@ mod tests {
                 String::from_utf8_lossy(s).contains("typed")
             })
             .await;
+        }
+
+        #[tokio::test]
+        async fn a_half_typed_line_keeps_a_claim_away_until_its_prompt_is_taken() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let typed = |keys: &'static [u8]| Typed::Input(Bytes::from_static(keys));
+
+            assert!(terminals.claim(id).await.unwrap().is_some());
+            terminals.type_into(id, None, typed(b"half")).await.unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals
+                .type_into(id, None, typed(b" a line\r"))
+                .await
+                .unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals.prompted(id).await;
+            assert!(terminals.claim(id).await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn keys_typed_while_a_claim_is_held_come_after_what_it_sends() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = setup.start(&terminals, "cat").await;
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+
+            let claim = terminals.claim(id).await.unwrap().unwrap();
+            let person = tokio::spawn({
+                let terminals = terminals.clone();
+                async move {
+                    let keys = Typed::Input(Bytes::from_static(b"mine\n"));
+                    terminals.type_into(id, None, keys).await
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!person.is_finished());
+            claim.send(Bytes::from_static(b"sent\n")).await.unwrap();
+            person.await.unwrap().unwrap();
+
+            let mut seen = Vec::new();
+            read_until(&mut output, &mut seen, |s| {
+                String::from_utf8_lossy(s).contains("mine")
+            })
+            .await;
+            let seen = String::from_utf8_lossy(&seen).into_owned();
+            assert!(seen.find("sent") < seen.find("mine"), "{seen}");
+            assert!(terminals.claim(id).await.unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn a_daemon_that_takes_a_terminal_up_still_knows_a_line_is_half_typed() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (half, clear) = (
+                setup.start(&terminals, "cat").await,
+                setup.start(&terminals, "cat").await,
+            );
+            let keys = Typed::Input(Bytes::from_static(b"half"));
+            terminals.type_into(half, None, keys).await.unwrap();
+            drop(terminals);
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            assert!(terminals.claim(half).await.unwrap().is_none());
+            assert!(terminals.claim(clear).await.unwrap().is_some());
+
+            let file = terminals.inner.typed(half);
+            assert!(file.exists());
+            terminals.close(half).await.unwrap();
+            assert!(!file.exists());
         }
 
         fn records(store: &Mutex<Store>, me: MachineId) -> usize {

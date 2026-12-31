@@ -2559,7 +2559,7 @@ impl Inner {
         };
         let keys = bytes::Bytes::from(claude::typed_prompt(&line));
         // A file of a send that was not typed stays: the sweeper removes it with the folder.
-        match self.terminals.input(body.terminal, keys).await {
+        match self.terminals.prompt(body.terminal, keys).await {
             Ok(()) => Ok(prompts),
             Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {
                 Err(SendRefused::NoSuchSession)

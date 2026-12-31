@@ -429,7 +429,10 @@ mod reading_the_list {
             .collect();
         kinds.sort();
         kinds.dedup();
-        assert_eq!(kinds, ["answer", "label", "resume", "retry", "stop"]);
+        assert_eq!(
+            kinds,
+            ["answer", "label", "message", "resume", "retry", "stop"]
+        );
         assert!(
             read.actions
                 .iter()

@@ -18,6 +18,7 @@ pub mod acts;
 pub mod body;
 pub mod conversation;
 pub mod hand_off;
+pub mod message;
 pub mod press;
 pub mod sessions;
 pub mod sight;
@@ -53,6 +54,18 @@ pub(crate) fn settled(entries: Vec<FactoryBody>) -> Vec<FactoryBody> {
             _ => true,
         })
         .collect()
+}
+
+fn replies_in_order(entries: Vec<FactoryBody>) -> Vec<DirectorReply> {
+    let mut replies: Vec<_> = settled(entries)
+        .into_iter()
+        .filter_map(|body| match body {
+            FactoryBody::DirectorReply(reply) => Some(reply),
+            _ => None,
+        })
+        .collect();
+    replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
+    replies
 }
 
 #[derive(Debug, thiserror::Error)]

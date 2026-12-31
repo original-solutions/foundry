@@ -5558,6 +5558,8 @@ mod director {
 
 mod director_thread;
 
+mod told;
+
 mod thread_start;
 
 mod agent_credit {

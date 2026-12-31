@@ -4,7 +4,7 @@ use std::time::Duration;
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::{Inner, Sessions, antigravity, codex, grok, is_busy, lock};
+use super::{Inner, Sessions, antigravity, codex, grok, is_busy, lock, told};
 use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -124,10 +124,12 @@ impl Inner {
         for id in &deleted {
             tracing::info!(session = %id, "an ended session expired and its record was deleted");
         }
-        let (data, gone) = (self.data.clone(), deleted);
+        let (data, dir, gone) = (self.data.clone(), self.dir.clone(), deleted);
         let _ = super::blocking(move || {
-            gone.iter()
-                .for_each(|id| antigravity::remove_folder(&data, *id));
+            for id in gone {
+                antigravity::remove_folder(&data, id);
+                told::remove(&dir, id);
+            }
         })
         .await;
         if let Some(error) = failure {

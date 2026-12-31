@@ -76,6 +76,7 @@ pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;
+pub mod told;
 pub mod turns;
 mod unsettle;
 mod walk;
@@ -2694,7 +2695,13 @@ impl Inner {
             };
             self.write(changed.clone()).await?;
             let moved = next != body.state;
+            let was = body.state;
             *body = changed;
+            if moved && next == SessionState::WaitingForYou {
+                self.terminals.asking(body.terminal).await;
+            } else if moved && was == SessionState::WaitingForYou {
+                self.terminals.answered(body.terminal).await;
+            }
             if moved && let Some(to) = trail_state(next) {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
@@ -3427,7 +3434,7 @@ impl Drop for FirstPrompt {
 /// Types the first prompt's keys. They are sent once: a prompt the holder does not take is
 /// lost, and the session goes on without it.
 async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) -> bool {
-    match inner.terminals.input(terminal, keys).await {
+    match inner.terminals.prompt(terminal, keys).await {
         Ok(()) => true,
         Err(
             error @ (TerminalError::Gone(_)

@@ -1,5 +1,6 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use super::brief::{Brief, acts_on};
 use super::claude;
 use super::grok;
 use super::state::{Event, Hook, at_rest_after};
+use super::told::Heeded;
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
 use crate::link_walk::{Step, walk};
@@ -139,6 +141,8 @@ async fn announced(inner: Arc<Inner>, live: Arc<Live>) -> StatusCode {
 
 const JOURNAL_EVERY: Duration = Duration::from_secs(60);
 
+const TURNS_KEPT: usize = 20;
+
 pub(super) struct Following(std::sync::Mutex<Journal>);
 
 struct Journal {
@@ -155,6 +159,7 @@ struct Unrecorded {
     prompts: usize,
     conversation: Option<String>,
     turn_ended: bool,
+    turns: VecDeque<(u64, String)>,
 }
 
 impl Following {
@@ -177,6 +182,7 @@ impl Following {
                 prompts: 0,
                 conversation: None,
                 turn_ended: false,
+                turns: VecDeque::new(),
             },
         }))
     }
@@ -196,6 +202,11 @@ impl Following {
             Err(error) => journal.failed(live.id, &error),
         }
         journal.unrecorded.clone()
+    }
+
+    pub(super) fn prompts(&self) -> Option<u64> {
+        let journal = lock(&self.0);
+        (!journal.replayed && !journal.unreadable).then_some(journal.unrecorded.prompts as u64)
     }
 
     pub(super) fn is_unreadable(&self) -> bool {
@@ -243,6 +254,13 @@ impl Unrecorded {
                 self.prompts += 1;
                 self.conversation = Some(prompted.conversation);
             }
+            if hook == Hook::Stop {
+                self.turns
+                    .push_back((self.prompts as u64, text_of(hook, event)));
+                if self.turns.len() > TURNS_KEPT {
+                    self.turns.pop_front();
+                }
+            }
         }
     }
 }
@@ -279,6 +297,12 @@ impl Inner {
         read: &Unrecorded,
     ) -> Result<(), SessionError> {
         let at = super::now();
+        self.heed_journal(
+            live,
+            read.prompts as u64,
+            read.turns.iter().cloned().collect(),
+        )
+        .await?;
         let kept = body.clone();
         if let Some(conversation) = &read.conversation {
             self.take_prompt(body, conversation, None).await;
@@ -293,6 +317,7 @@ impl Inner {
             return Err(error);
         }
         if read.conversation.is_some() {
+            self.terminals.prompted(body.terminal).await;
             self.trail_prompts(body, read.prompts, at).await?;
         }
         if read.turn_ended
@@ -2062,6 +2087,12 @@ async fn apply(
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let notice = said
+        .prompted
+        .as_ref()
+        .is_some_and(|prompted| prompted.notice);
+    let heeded = Heeded::of(hook, &said.text, said.api_error.as_deref(), notice);
+    let mut unheeded = heeded.as_ref();
     let at = super::now();
     let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
@@ -2078,6 +2109,13 @@ async fn apply(
             Some(at_rest) => inner.mark_at_rest(live, at_rest).await,
             None => Ok(()),
         };
+        let kept = match (kept, unheeded) {
+            (Ok(()), Some(heeded)) => inner.heed(live, heeded).await,
+            (kept, _) => kept,
+        };
+        if kept.is_ok() {
+            unheeded = None;
+        }
         let tried = if let Err(error) = kept {
             Err(error)
         } else if factory {
@@ -2109,7 +2147,13 @@ async fn apply(
             inner.hooked(live, hook, ran_model, at).await
         };
         let error = match tried {
-            Ok(_) => return StatusCode::NO_CONTENT,
+            Ok(_) => {
+                if matches!(heeded, Some(Heeded::Prompt)) {
+                    let terminal = live.body.lock().await.terminal;
+                    inner.terminals.prompted(terminal).await;
+                }
+                return StatusCode::NO_CONTENT;
+            }
             Err(error) => error,
         };
         if !again(&mut backoff, give_up_at, live.id, &error).await {
