@@ -21,7 +21,7 @@ The session's first message is one line:
 /<skill> <owner>/<repo>#<N> <path>
 ```
 
-- `<owner>/<repo>#<N>` is the issue to build.
+- `<owner>/<repo>#<N>` is the issue to build. For a ticket from a [tracker](trackers.md), `<N>` is its key, such as `ISS-123`. Foundry does not build from a tracker yet.
 - `<path>` is a file on the machine: the brief. The skill has to read it.
 
 Claude Code loads the skill from the `/<skill>` at the start of the line. A build on Codex is told to read the skill's own `SKILL.md` and follow it with the same two arguments.
@@ -32,7 +32,8 @@ The brief says what holds for this run:
 - the base branch to open the pull request against, only when the issue's `## Base` names one other than `factory.base` in the repo's `.dw/config.yml`. When the brief names none, it is the issue's `## Base`, or `factory.base` when the issue has none. It is not GitHub's default branch, which can be another one;
 - which GitHub login the session acts as, and to stop when `gh api user --jq .login` prints another;
 - which folders the sandbox keeps closed;
-- on a run that goes on from an earlier one, what it goes on from, and on a feedback round, the feedback.
+- on a run that goes on from an earlier one, what it goes on from, and on a feedback round, the feedback;
+- for a ticket from a tracker, the ticket itself, in a last section `## The issue`: its key, its address, its title, its body and the comments that instruct. The skill reads the ticket from there, not from GitHub, and the pull request names the key and the address and has no `Closes` line.
 
 The first launch, a run started again and a feedback round all begin with this line. Other messages can arrive later in the same session without it: a failed check or gate, the findings of a review, a ruling, an instructor's comment, or a person's **Resume** of a stuck run. A Resume asks the session to read its last result again, or the file that holds the person's message when they wrote one, and to carry on to one of the last lines below. The skill has to say what to do with those too, and a turn that answers one ends as any other does.
 

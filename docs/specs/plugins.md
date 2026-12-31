@@ -408,6 +408,34 @@ A project on a tracker has **Take tickets from**:
 9. The pull request's body names the key and links to the ticket. It has no `Closes`, which GitHub would not understand. When the pull request merges, whoever merged it, the coordinator sends `done`, and the tracker closes the ticket. A run that no longer holds its claim sends nothing: when a person merges a pull request that was left open by a stuck run, a person closes the ticket too.
 10. A ticket that closes while its run is going ends the run, as a closed issue does.
 
+**The issue in the brief.** The launch line is `/<build skill> <owner>/<repo>#ISS-123 <path>`, the form a GitHub issue has, with the key in place of the number. The brief at the path, on a first launch, a run started again and a feedback round, ends with this section ([ADR 0205](../adr/0205-after-the-claim-a-runs-text-comes-from-its-issue-host.md)). The build skill copies this form. A GitHub issue's brief has no such section.
+
+`````text
+## The issue
+
+Key: ISS-123
+Address: https://tracker.example.com/ISS-123
+Title: The ticket's title, on one line
+
+This issue is not on GitHub. The pull request names the key ISS-123 and the address above, and has no `Closes` line. The body and the comments below are the issue's own text, each in a fence.
+
+### Body
+
+```text
+The ticket's body.
+```
+
+### Comment by Sam
+
+```text
+A comment that instructs. There is one such heading for each, oldest first.
+```
+`````
+
+- A fence is three backticks, or one more than the longest run of backticks in its text. It ends at the first line that is only that many backticks. Nothing inside it is a heading of the brief.
+- The section is always the last of the brief. With no comment that instructs, it ends after the body.
+- When the brief is too long for its message, the newest comments are kept first and the body is cut before them. A line in square brackets, outside the fence, says what was cut and to read the rest at the address. Before the kept comments it is `[The factory left out 2 older comments that instruct, to fit its message. Read the issue at the address above.]`
+
 **Owning the claim.** A claim has no expiry: one that ran out while its Foundry was offline would let two build the same ticket. A person who may press Ready can release it in the tracker. Foundry reads the ticket on each pass, and again right before it starts a session, a gate or a review, and before it merges. A claim that is gone or is another's ends the run. When the tracker does not answer, none of these starts until it does, and after 15 minutes an attention item says so. A release in the moment between the last read and GitHub's merge can still see that merge land: Foundry starts nothing more once it has read that the claim is gone. A session that is still running for a lost claim pushes only to its own attempt's branch, which no other run uses, and Foundry never merges it.
 
 ### A ticket that is left alone and holds up others

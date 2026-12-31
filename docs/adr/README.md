@@ -202,3 +202,4 @@
 - [200. A script is started by one function that owns its whole life](0200-a-script-is-started-by-one-function-that-owns-its-whole-life.md)
 - [201. A sign-in's terminal is held in its own module, and four more rules have one owner](0201-a-sign-ins-terminal-is-held-in-its-own-module.md)
 - [202. An issue is named by a key that can carry a prefix](0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
+- [205. After the claim, a run's text comes from its issue host](0205-after-the-claim-a-runs-text-comes-from-its-issue-host.md)
