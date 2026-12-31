@@ -20,6 +20,7 @@ const groups = [
   "Vims",
   "Personal",
   "This browser",
+  "Labs",
 ];
 const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
 

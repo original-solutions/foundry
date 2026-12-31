@@ -1,8 +1,8 @@
 # The Director acts
 
-Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Today it can only reply with text.
+Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Before this it could only reply with text.
 
-Status: approved by Tom on 2026-12-31, and being built, starting with issue 1 of the Cut (#2791). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), and Cut 2, acting on runs (#2783). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## The brief
 
@@ -16,13 +16,13 @@ Tom, 2026-12-30, after the Director answered "unblock all stuck issues" with "I 
 - It uses the council for a decision it is not confident about.
 - Agents act under Tom's identity, and that counts as Tom. A comment by anyone else never drives an agent, and every agent that reads comments on a public repo follows that.
 
-## Why it cannot act today
+## Why it could not act before
 
-A rule, not a missing part. S1 says a message can only ask, and the prompt says "you cannot act" (`line` in `crates/foundryd/src/factory/director_thread/conversation.rs`). Retry, Resume with a message, Answer and Stop are built and run from the cards. The coordinator already posts comments and moves labels for the project.
+A rule, not a missing part. S1 said a message can only ask, and the prompt said "you cannot act". Retry, Resume with a message, Answer and Stop were built and run from the cards, and the coordinator already posted comments and moved labels for the project. Cut 2 (#2783) changed the rule and the prompt: a message can now ask for the first five actions below.
 
-Four things are missing:
+Four things were missing, and the later cuts add them:
 
-| Missing | Today |
+| Missing | Before |
 |---|---|
 | Full reasons | A held-up reason is cut at 300 characters (`REASON_MAX_CHARS`) |
 | Sight of issues and sessions | It is given the factory's status, its drafts and its rulings. It gets no issue text and no list of sessions a person started |
@@ -64,7 +64,7 @@ Exit criterion, over two weeks on Tom's fleet:
 | `resume` | a stuck run with a conversation, with a message | As **Resume** |
 | `answer` | a `needs-info` run, or an open Director's question | As **Send answer** or the question's screen |
 | `stop` | a live run | As **Stop** |
-| `label` | an issue: `factory:ready` or `factory:proposed` | No run of it is live. The other `factory:*` labels state what the factory did, so only the factory sets them |
+| `label` | an issue: `factory:ready` or `factory:proposed` | The issue is open and no run of it is live. For `factory:ready`, its text is as an instructor approved it: the label starts a build, so the Director never approves text no instructor has. The other `factory:*` labels state what the factory did, so only the factory sets them |
 | `comment` | an issue in a project | DA11 |
 | `close` | an issue | DA12 |
 | `message` | a live agent session | DA13 |

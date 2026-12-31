@@ -13,7 +13,7 @@ import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "plugins" | "vims" | "browser";
+export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "plugins" | "vims" | "browser" | "labs";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -66,6 +66,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "plugins", label: "Plugins" },
   { category: "vims", label: "Vims" },
   { category: "browser", label: "This browser" },
+  { category: "labs", label: "Labs" },
 ];
 
 export const categoryLink = (category: Category) =>
@@ -181,6 +182,7 @@ export function navEntries(input: NavInput): NavGroup[] {
       title: "Personal",
       entries: [
         { category: "browser", label: label("browser"), summary: browserSummary(input) },
+        { category: "labs", label: label("labs"), summary: "Experimental features" },
       ],
     },
   ];

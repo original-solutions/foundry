@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directorWork, type DirectorThreadEntry } from "./api";
 import { DirectorPage } from "./DirectorPage";
-import type { DirectorThreadList, DirectorWorkShown } from "./generated/rest";
+import type { DirectorReplyEntry, DirectorThreadList, DirectorWorkShown } from "./generated/rest";
 import { ME, OTHER } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, type Routes } from "./test-utils";
 
@@ -321,7 +321,7 @@ describe("DirectorPage conversation", () => {
   it("sends what a person writes, empties the box and reads the thread again", async () => {
     const { reads, answer } = await openPage({ ...threadOf(event(1)), ...sentAs(asked) });
     await screen.findByText("text of 1");
-    expect(screen.getByText("The Director answers here. To act, use the card.")).toBeDefined();
+    expect(screen.getByText("The Director answers and acts here. It never merges or changes settings.")).toBeDefined();
     expect(send().disabled).toBe(true);
     type("Why was 12 refused?");
     answer("GET /api/director/thread", threadOf(event(1), said(2, asked, "Why was 12 refused?"))["GET /api/director/thread"]);
@@ -540,5 +540,91 @@ describe("DirectorPage reply formatting", () => {
     expect(within(happened).getByText(marked, { normalizer: (shown) => shown })).toBeDefined();
     for (const article of [message, failed, happened]) expect(article.querySelectorAll("strong, code, ul, ol")).toHaveLength(0);
     expect(answered.querySelector("blockquote")?.querySelectorAll("strong, code, ul, ol")).toHaveLength(0);
+  });
+});
+
+describe("DirectorPage actions", () => {
+  const run = (issue: number, attempt = 1) => `acme__foundry__${issue}__${attempt}`;
+  const acted = (extra: Pick<DirectorReplyEntry, "actions" | "left" | "follow_up">, seq = 2): DirectorThreadEntry => ({ ...replyTo(seq, asked, "Unblock them.", { state: "answered", text: `Reply ${seq}.` }), ...extra }) as DirectorThreadEntry;
+  const lines = async () => within(await screen.findByRole("list", { name: "Actions" })).getAllByRole("listitem");
+
+  it("shows each action under the reply with what it did, its link and its state, in the reply's order", async () => {
+    await openPage(
+      threadOf(
+        said(1, asked, "Unblock them."),
+        acted({
+          actions: [
+            { act: { do: "retry", run: run(12, 2) }, state: "done" },
+            { act: { do: "resume", run: run(13), message: "Use port 7000." }, state: "asked" },
+            { act: { do: "answer", run: run(14), answers: [{ id: "F1", kind: "fix", text: "Bound the loop." }] }, state: "refused", reason: "The question is closed." },
+            { act: { do: "stop", run: run(15) }, state: "unknown", reason: "The machine did not answer." },
+            { act: { do: "label", repo: "acme/foundry", issue: 16, label: "factory:ready" }, state: "done" },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual([
+      "Retryacme/foundry#12, run 2Done",
+      "Resumeacme/foundry#13, run 1DoingUse port 7000.",
+      "Send answeracme/foundry#14, run 1Refused: The question is closed.F1: Bound the loop.",
+      "Stopacme/foundry#15, run 1Not known: The machine did not answer.",
+      "Label factory:readyacme/foundry#16Done",
+    ]);
+    const links = shown.map((line) => within(line).getByRole("link").getAttribute("href"));
+    expect(links[0]).toBe(`/?card=${run(12, 2)}`);
+    expect(links[4]).toBe("https://github.com/acme/foundry/issues/16");
+  });
+
+  it("names an action it was not given, and one a newer Foundry wrote, with no link", async () => {
+    await openPage(
+      threadOf(
+        said(1, asked, "Unblock them."),
+        acted({
+          actions: [
+            { act: { do: "not_taken", name: "merge", reason: "The Director has no such action." }, state: "refused", reason: "The Director has no such action." },
+            { act: { do: "unknown" }, state: "later" },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual(["mergeRefused: The Director has no such action.", "An action a newer Foundry wroteNot known: a newer Foundry wrote the result"]);
+    expect(shown.flatMap((line) => within(line).queryAllByRole("link"))).toEqual([]);
+  });
+
+  it.each([
+    [1, "The Director does the first 20 actions of a message. 1 action is left."],
+    [5, "The Director does the first 20 actions of a message. 5 actions are left."],
+  ])("says how many are left past the first 20: %i", async (left, words) => {
+    await openPage(threadOf(said(1, asked, "Unblock them."), acted({ actions: [{ act: { do: "stop", run: run(12) }, state: "done" }], left })));
+    expect(await screen.findByText(words)).toBeDefined();
+  });
+
+  it("shows no actions and nothing left under a reply that had none", async () => {
+    await openPage(threadOf(said(1, asked, "Unblock them."), acted({})));
+    await screen.findByText("Reply 2.");
+    expect(screen.queryByRole("list", { name: "Actions" })).toBeNull();
+    expect(screen.queryByText(/left\.$/)).toBeNull();
+  });
+
+  it("titles the turn that says what the actions did as its own reply", async () => {
+    await openPage(threadOf(said(1, asked, "Unblock them."), acted({}), acted({ follow_up: true }, 3)));
+    expect((await screen.findAllByRole("heading", { level: 2 })).map((title) => title.textContent)).toEqual(["Message to the Director", "The Director's reply", "What the Director's actions did"]);
+  });
+
+  const refused = { act: { do: "stop" as const, run: run(12) }, state: "refused" as const, reason: "It ended." };
+  it.each([
+    ["an action is being done", [acted({ actions: [{ act: { do: "stop", run: run(12) }, state: "asked" }] })], true],
+    ["a refused action waits for the turn that tells it", [acted({ actions: [refused] })], true],
+    ["that turn has come", [acted({ actions: [refused] }), acted({ follow_up: true, actions: [refused] }, 3)], false],
+    ["every action is done", [acted({ actions: [{ act: { do: "stop", run: run(12) }, state: "done" }] })], false],
+  ] satisfies [string, DirectorThreadEntry[], boolean][])("reads the thread every 3 seconds only while something is to come: %s", async (_, replies, fast) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { reads } = await openPage(threadOf(said(1, asked, "Unblock them."), ...replies));
+    await screen.findByText("Reply 2.");
+    const before = reads.length;
+    await act(() => vi.advanceTimersByTimeAsync(7000));
+    expect(reads.length > before).toBe(fast);
   });
 });

@@ -182,7 +182,7 @@ fn handed_over(machine: &Served, replacement: Session) {
     stored(machine, a_session(None, Some("conversation-1")), true);
 }
 
-fn ready(machine: &Served) {
+pub(super) fn ready(machine: &Served) {
     held(machine, 3);
     stuck_events(machine, &run_id(), 3, "machine-0", "gate-retries-used-up");
     the_issue(machine, &["factory:stuck"], &[]);
@@ -197,7 +197,7 @@ fn configure(machine: &Served, edit: impl FnOnce(&mut SharedSettings)) {
     assert!(store.apply_settings(settings).unwrap());
 }
 
-fn runs_allowed(machine: &Served, max: u32) {
+pub(super) fn runs_allowed(machine: &Served, max: u32) {
     configure(machine, |settings| {
         settings.factory = Some(FactorySettings {
             max_runs: max,
@@ -219,7 +219,7 @@ fn free_slots(machine: &Served, max: u32) -> u32 {
     taken
 }
 
-fn ask_of(machine: &Served) -> Option<ResumeAsk> {
+pub(super) fn ask_of(machine: &Served) -> Option<ResumeAsk> {
     machine
         .store
         .lock()

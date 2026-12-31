@@ -13,6 +13,7 @@ import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
 import { notifyChoices, type Notify } from "./notify";
+import { experiments, useEnabledExperiments } from "./experiments";
 import { useThemeChoice, type ThemeChoice } from "./theme";
 
 let picks = 0;
@@ -42,6 +43,7 @@ export interface FindInput {
   notify: Notify;
   desktop: DesktopStatus;
   theme: ThemeChoice;
+  experiments?: readonly string[];
 }
 
 const notifyKeys = ["cards", "desktop", "away"] as const;
@@ -186,6 +188,7 @@ const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
 const among = (keys: () => readonly string[]) => (at: string) => keys().includes(at);
 
 const spots = {
+  labs: among(() => experiments.map((e) => e.key)),
   factory: among(factorySpots),
   browser: among(() => [...notifyKeys, "notifications", "theme", "keyboard"]),
   vims: among(() => vimsFields.map((f) => f.key)),
@@ -260,16 +263,18 @@ export function settingsToFind(input: FindInput): Setting[] {
       href: "/settings/browser#theme",
       words: "Theme This browser Appearance Dark, light or system, kept in this browser. colour color device",
     },
+    ...experiments.map((e) => setting("/settings/labs", "Labs", { key: e.key, label: e.title, help: e.help }, input.experiments?.includes(e.key) ? "On" : "Off", "experiment experimental")),
   ];
 }
 
-export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme">): Setting[] {
+export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme" | "experiments">): Setting[] {
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false, retry: false });
   const theme = useThemeChoice();
+  const enabled = useEnabledExperiments();
   const factory = data?.settings;
   const { machines, fleetLimits, host, director, council, accounts, notify, desktop } = input;
   return useMemo(
-    () => settingsToFind({ factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme }),
-    [factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme],
+    () => settingsToFind({ factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, experiments: enabled }),
+    [factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, enabled],
   );
 }

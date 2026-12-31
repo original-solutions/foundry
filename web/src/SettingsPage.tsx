@@ -12,6 +12,7 @@ import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
 import { integrationOf } from "./integrations";
 import { SettingsIntegrations } from "./SettingsIntegrations";
+import { SettingsLabs } from "./SettingsLabs";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
 import { SettingsPlugins } from "./SettingsPlugins";
@@ -110,5 +111,7 @@ function PageFor({ category, machine, integration, project, watching, props }: {
       return <SettingsIntegrations {...props} integration={category} />;
     case "browser":
       return watching ? <SettingsAway {...props} holds={(id) => props.state.held[id]?.notify_webhook} /> : <SettingsBrowser {...props} />;
+    case "labs":
+      return <SettingsLabs {...props} />;
   }
 }

@@ -210,7 +210,7 @@ describe("the Settings pages in Jump to", () => {
 
   it("lists every page in the order of the menu", async () => {
     await renderApp(<Palette screen="board" />);
-    expect(pages().map((b) => b.textContent!.replace("Settings: ", ""))).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "This browser", "When nobody is watching"]);
+    expect(pages().map((b) => b.textContent!.replace("Settings: ", ""))).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "This browser", "When nobody is watching", "Labs"]);
   });
 
   it.each([
@@ -219,6 +219,7 @@ describe("the Settings pages in Jump to", () => {
     ["Council", "/settings/council"],
     ["Vims", "/settings/integrations/vims"],
     ["This browser", "/settings/browser"],
+    ["Labs", "/settings/labs"],
     ["When nobody is watching", "/settings/watching"],
   ])("opens %s at its own address", async (label, path) => {
     await renderApp(<Palette screen="board" />);
