@@ -130,6 +130,24 @@ describe("ProjectWorkflow", () => {
       "paused",
       ["Director", "Drafts an answer when a run needs info. Sends a retry when a run is stuck on a fault that is not its own. A person can always step in."],
     ],
+    [
+      "drafting both and ruling",
+      { ...on, disputed_finding: "rule" },
+      "paused",
+      ["Director", "Drafts an answer when a run stops. Rules on a finding a run disputes. A person can always step in."],
+    ],
+    [
+      "drafting answers and ruling",
+      { ...on, stuck_retry: "off", disputed_finding: "rule" },
+      "paused",
+      ["Director", "Drafts an answer when a run needs info. Rules on a finding a run disputes. A person can always step in."],
+    ],
+    [
+      "sending retries and ruling",
+      { ...on, needs_info: "off", stuck_retry: "send", disputed_finding: "rule" },
+      "paused",
+      ["Director", "Sends a retry when a run is stuck on a fault that is not its own. Rules on a finding a run disputes. A person can always step in."],
+    ],
   ] as const)("reads the Director %s, and links to what makes it so", async (_, director, spot, lines) => {
     await open({ settings: { director } });
     expect(words("Recover")).toEqual(lines);
