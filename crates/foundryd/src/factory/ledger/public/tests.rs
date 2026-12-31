@@ -1,0 +1,771 @@
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use foundry_proto::factory::{PrEnd, RunEvent, RunId, StuckCode};
+use foundry_proto::ids::MachineId;
+use foundry_proto::settings::CouncilLens;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::{Place, PublicEvent, TABLE, payloads};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, causes};
+use crate::factory::ledger::steps::{
+    CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, Step,
+};
+use crate::factory::ledger::testing::{T0, held, ledger, open_store, put, run, ticking};
+use crate::factory::ledger::{Ledger, read};
+use crate::factory::runs::{Stop, StuckStop};
+use crate::factory::worker::CouncilSeatStart;
+use crate::store::Store;
+
+const A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+const C: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+const MARK: &str = "zanzibar";
+const PULL: &str = "https://github.com/rawphp/softfac/pull/12";
+const PLACE: Place<'static> = Place {
+    project: "Softfac",
+    address: "https://foundry.example/",
+};
+
+struct Recorded {
+    _dir: TempDir,
+    store: Arc<Mutex<Store>>,
+    ledger: Ledger,
+    run: RunId,
+}
+
+impl Recorded {
+    fn new(issue: u64) -> Self {
+        let (dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        Recorded {
+            _dir: dir,
+            store,
+            ledger,
+            run: run(issue),
+        }
+    }
+
+    fn event(&self, event: Event) -> &Self {
+        self.because(event, CauseStep::Pass, "advanced")
+    }
+
+    fn because(&self, event: Event, step: CauseStep, reason: &str) -> &Self {
+        self.ledger
+            .write(&self.run, &event, &Cause::new(step, reason))
+            .unwrap();
+        self
+    }
+
+    fn step(&self, step: Step) -> &Self {
+        let written = step.to_string();
+        assert_eq!(Step::parse(&written), step);
+        self.event(Event::StepChanged { step: written })
+    }
+
+    fn finish(&self, outcome: Outcome, pr_url: Option<&str>, pr_end: Option<PrEnd>) -> &Self {
+        let cause = Cause::new(CauseStep::Watch, "over");
+        self.ledger
+            .finish(&self.run, outcome, None, pr_url, &cause, pr_end)
+            .unwrap();
+        self
+    }
+
+    fn events(&self) -> Vec<RunEvent> {
+        read::events(&self.store.lock().unwrap(), &self.run).unwrap()
+    }
+
+    fn given(&self) -> Vec<Value> {
+        payloads(&self.events(), PLACE)
+            .into_iter()
+            .map(|payload| serde_json::to_value(payload).unwrap())
+            .collect()
+    }
+
+    fn names(&self) -> Vec<String> {
+        names(&self.given())
+    }
+
+    fn heads(&self) -> Vec<(String, Option<String>)> {
+        self.given()
+            .iter()
+            .map(|payload| (text(payload, "event").unwrap(), text(payload, "head")))
+            .collect()
+    }
+}
+
+fn text(payload: &Value, field: &str) -> Option<String> {
+    payload[field].as_str().map(str::to_owned)
+}
+
+fn names(given: &[Value]) -> Vec<String> {
+    given
+        .iter()
+        .map(|payload| text(payload, "event").unwrap())
+        .collect()
+}
+
+fn at(event: &str, head: Option<&str>) -> (String, Option<String>) {
+    (event.to_owned(), head.map(str::to_owned))
+}
+
+fn claimed() -> Event {
+    Event::Claimed {
+        machine: "mac-mini".into(),
+        github_user: MARK.into(),
+    }
+}
+
+fn launched() -> Event {
+    Event::SessionLaunched {
+        thread_id: "thr_1".into(),
+        worktree: Some(format!("/tmp/{MARK}")),
+        branch: Some(format!("feat/{MARK}")),
+        model_instance: None,
+        model: None,
+        model_options: None,
+        resumed_from: None,
+        base: None,
+        title: Some(format!("feat: {MARK}")),
+    }
+}
+
+fn opened() -> Event {
+    Event::PrOpened {
+        pr: 12,
+        url: format!("{PULL}?{MARK}"),
+    }
+}
+
+fn gate_asked(attempt: u32, k: u32, head: &str) -> Step {
+    Step::GateSessionRequested {
+        attempt,
+        k,
+        head: head.into(),
+        base: C.into(),
+        target: "main".into(),
+        criteria: vec!["ab".repeat(32)],
+    }
+}
+
+fn review_asked(attempt: u32, k: u32, head: &str) -> Step {
+    Step::ReviewRequested {
+        attempt,
+        k,
+        head: head.into(),
+        target: "main".into(),
+    }
+}
+
+fn passed(sha: &str) -> Step {
+    Step::GatePassed {
+        sha: sha.into(),
+        n: 1,
+    }
+}
+
+fn failing(attempt: u32, kind: &str) -> Step {
+    Step::GateFailing {
+        attempt,
+        kind: kind.into(),
+    }
+}
+
+fn stop(code: StuckCode) -> Step {
+    Step::StuckStop {
+        decision: serde_json::to_string(&StuckStop {
+            code,
+            stop: Stop {
+                detail: Some(MARK.into()),
+                session_text: Some(MARK.into()),
+                ..Stop::new(MARK)
+            },
+        })
+        .unwrap(),
+    }
+}
+
+fn stuck() -> Event {
+    Event::Stuck {
+        reason: format!("the session said {MARK}"),
+        branch: Some(format!("feat/{MARK}")),
+        commits_ahead: Some(2),
+    }
+}
+
+fn finding(kind: CouncilKind, head: &str) -> Step {
+    Step::CouncilFinding {
+        pr: 12,
+        kind,
+        id: "c1".into(),
+        head: head.into(),
+        site: Some(CouncilSite {
+            path: format!("src/{MARK}.rs"),
+            line: 4,
+        }),
+        text: format!("the {MARK} is wrong"),
+    }
+}
+
+fn saved(kind: CouncilKind, head: &str, open: &[&str]) -> Step {
+    Step::CouncilSaved {
+        pr: 12,
+        kind,
+        review: 1,
+        head: head.into(),
+        base: C.into(),
+        clean: open.is_empty(),
+        open: open.iter().map(|id| (*id).to_owned()).collect(),
+        closed: vec![],
+        settled: vec![CouncilSettle {
+            id: "c9".into(),
+            login: MARK.into(),
+            reason: MARK.into(),
+        }],
+    }
+}
+
+fn council_asked(attempt: u32, k: u32, head: &str) -> Step {
+    Step::CouncilRequested {
+        attempt,
+        k,
+        head: head.into(),
+        target: "main".into(),
+        workspace: MachineId::random().to_string(),
+        review: 1,
+    }
+}
+
+fn seats(kind: CouncilKind, k: u32) -> Step {
+    Step::CouncilSeats {
+        kind,
+        k,
+        seats: vec![CouncilSeatStart {
+            lens: CouncilLens::Intent,
+            provider: Default::default(),
+            model: "opus".into(),
+            effort: "high".into(),
+        }],
+    }
+}
+
+fn council_ended(k: u32, ready: bool) -> Step {
+    Step::CouncilEnded {
+        k,
+        end: CouncilEnd {
+            seats: vec![CouncilSeatEnd {
+                lens: CouncilLens::Intent,
+                model: "opus".into(),
+                effort: "high".into(),
+                ready,
+                win: None,
+                risk: None,
+            }],
+            clean: ready,
+            diff_facts: None,
+            diff_facts_failed: String::new(),
+        },
+    }
+}
+
+fn merged_run() -> Recorded {
+    let run = Recorded::new(8);
+    run.event(claimed())
+        .event(launched())
+        .event(opened())
+        .step(gate_asked(1, 1, A))
+        .step(failing(1, "command"))
+        .step(gate_asked(2, 2, B))
+        .step(passed(B))
+        .step(review_asked(2, 3, B))
+        .step(finding(CouncilKind::Review, B))
+        .step(failing(2, "review"))
+        .step(gate_asked(3, 4, C))
+        .step(passed(C))
+        .step(review_asked(3, 5, C))
+        .step(Step::ReviewPassed { k: 5 })
+        .step(Step::GateReadyMarked { attempt: 3 })
+        .finish(Outcome::PrOpen, Some(PULL), Some(PrEnd::Merged));
+    run
+}
+
+fn asking_run() -> Recorded {
+    let run = Recorded::new(9);
+    run.event(claimed())
+        .event(Event::TriageResult {
+            passed: false,
+            reasons: vec![MARK.into()],
+        })
+        .event(Event::QuestionsPosted {
+            questions: format!("Which {MARK}?"),
+        })
+        .finish(Outcome::NeedsInfo, None, None);
+    run
+}
+
+fn stuck_run() -> Recorded {
+    let run = Recorded::new(10);
+    run.event(claimed())
+        .event(launched())
+        .event(opened())
+        .step(gate_asked(1, 1, A))
+        .step(stop(StuckCode::GateRetriesUsedUp))
+        .because(
+            stuck(),
+            CauseStep::Gate,
+            StuckCode::GateRetriesUsedUp.as_str(),
+        )
+        .finish(Outcome::Stuck, Some(PULL), Some(PrEnd::Closed));
+    run
+}
+
+mod the_table {
+    use super::*;
+
+    #[test]
+    fn names_the_twelve_events_of_the_spec() {
+        let names: Vec<&str> = PublicEvent::ALL.iter().map(|event| event.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "run.claimed",
+                "run.needs_info",
+                "run.stuck",
+                "run.ended",
+                "build.started",
+                "build.pull_request",
+                "gate.passed",
+                "gate.failed",
+                "review.passed",
+                "review.findings",
+                "pull_request.ready",
+                "pull_request.merged",
+            ]
+        );
+    }
+
+    #[test]
+    fn has_a_ledger_event_behind_each_of_the_twelve() {
+        let behind: BTreeSet<PublicEvent> = TABLE.iter().map(|(public, _)| *public).collect();
+        assert_eq!(behind, BTreeSet::from(PublicEvent::ALL));
+
+        let given: BTreeSet<String> = [merged_run(), asking_run(), stuck_run()]
+            .iter()
+            .flat_map(Recorded::names)
+            .collect();
+        let twelve = PublicEvent::ALL.map(|event| event.name().to_owned());
+        assert_eq!(given, BTreeSet::from(twelve));
+    }
+}
+
+mod a_payload {
+    use super::*;
+
+    #[test]
+    fn has_the_shape_of_the_specs_example() {
+        let run = merged_run();
+        let given = payloads(&run.events(), PLACE);
+        assert_eq!(
+            serde_json::to_string(&given[3]).unwrap(),
+            format!(
+                concat!(
+                    r#"{{"contract":1,"id":"rawphp__softfac__8__1:5","event":"gate.failed","#,
+                    r#""seq":5,"at":"2026-10-04T10:13:20.123Z","project":"Softfac","#,
+                    r#""repo":"rawphp/softfac","issue":"8","run":"rawphp__softfac__8__1","#,
+                    r#""head":"{}","pull_request":"{}","#,
+                    r#""link":"https://foundry.example/?card=rawphp__softfac__8__1"}}"#
+                ),
+                A, PULL
+            )
+        );
+    }
+
+    #[test]
+    fn leaves_out_what_the_event_does_not_have() {
+        let claimed = &merged_run().given()[0];
+        for field in ["head", "pull_request", "code"] {
+            assert!(claimed.get(field).is_none(), "{field} in {claimed}");
+        }
+    }
+
+    #[test]
+    fn carries_the_code_a_run_got_stuck_on() {
+        let given = stuck_run().given();
+        let stuck = given
+            .iter()
+            .find(|payload| payload["event"] == "run.stuck")
+            .unwrap();
+        assert_eq!(stuck["code"], "gate-retries-used-up");
+        assert_eq!(
+            given
+                .iter()
+                .filter(|payload| payload.get("code").is_some())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn takes_the_code_of_the_kept_stop_when_the_cause_has_none() {
+        let run = Recorded::new(8);
+        run.step(stop(StuckCode::ThreadGone)).event(stuck());
+        assert_eq!(run.given()[0]["code"], "thread-gone");
+    }
+
+    #[test]
+    fn has_the_same_id_each_time_the_ledger_is_read() {
+        let run = merged_run();
+        let ids = |given: Vec<Value>| -> Vec<Value> {
+            given.iter().map(|payload| payload["id"].clone()).collect()
+        };
+        let first = ids(run.given());
+        assert_eq!(first.len(), 10);
+        assert_eq!(first, ids(run.given()));
+        assert_eq!(
+            first
+                .iter()
+                .map(Value::to_string)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            10
+        );
+    }
+
+    #[test]
+    fn holds_no_word_a_session_an_issue_or_a_person_wrote() {
+        let odd = Recorded::new(11);
+        odd.step(Step::GateRequested {
+            attempt: 1,
+            k: 1,
+            head: MARK.into(),
+            base: C.into(),
+            target: "main".into(),
+        })
+        .step(failing(1, "command"))
+        .step(stop(StuckCode::Other(MARK.into())))
+        .because(stuck(), CauseStep::Gate, MARK)
+        .step(failing(1, MARK));
+        assert_eq!(
+            odd.heads(),
+            [at("gate.failed", None), at("run.stuck", None)]
+        );
+        for run in [merged_run(), asking_run(), stuck_run(), odd] {
+            let written = serde_json::to_string(&run.events()).unwrap();
+            assert!(written.contains(MARK), "the run holds no marker word");
+            for payload in run.given() {
+                assert!(!payload.to_string().contains(MARK), "{payload}");
+            }
+        }
+    }
+}
+
+mod a_recorded_run {
+    use super::*;
+
+    #[test]
+    fn that_merges_gives_its_events_in_order() {
+        assert_eq!(
+            merged_run().heads(),
+            [
+                at("run.claimed", None),
+                at("build.started", None),
+                at("build.pull_request", None),
+                at("gate.failed", Some(A)),
+                at("gate.passed", Some(B)),
+                at("review.findings", Some(B)),
+                at("gate.passed", Some(C)),
+                at("review.passed", Some(C)),
+                at("pull_request.ready", Some(C)),
+                at("pull_request.merged", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn that_asks_gives_its_questions_and_its_end() {
+        assert_eq!(
+            asking_run().names(),
+            ["run.claimed", "run.needs_info", "run.ended"]
+        );
+    }
+
+    #[test]
+    fn that_gets_stuck_and_is_closed_gives_its_last_gate_failure() {
+        assert_eq!(
+            stuck_run().heads(),
+            [
+                at("run.claimed", None),
+                at("build.started", None),
+                at("build.pull_request", None),
+                at("gate.failed", Some(A)),
+                at("run.stuck", None),
+                at("run.ended", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn is_unchanged_by_reading_its_events() {
+        let run = merged_run();
+        let before = held(&run.store, &run.run);
+        run.given();
+        assert_eq!(held(&run.store, &run.run), before);
+    }
+
+    #[test]
+    fn of_another_build_reads_without_an_error() {
+        let run = Recorded::new(8);
+        let owner = MachineId::random();
+        let odd = [
+            ("claimed", json!({"machine": "mac-mini"})),
+            (
+                "claimed",
+                json!({"machine": "mac-mini", "github_user": "rawphp"}),
+            ),
+            ("step_changed", json!({"step": "gate-passed"})),
+            ("step_changed", json!({"step": "a step of tomorrow"})),
+            ("an_event_of_tomorrow", json!([1, 2])),
+            ("stuck", json!({"reason": MARK})),
+            ("finished", Value::Null),
+        ];
+        for (version, (event, data)) in (1..).zip(odd) {
+            put(
+                &run.store,
+                owner,
+                version,
+                &run.run,
+                1,
+                T0 + version,
+                event,
+                data,
+                None,
+            );
+        }
+        let given = run.given();
+        assert_eq!(names(&given), ["run.claimed", "run.stuck"]);
+        assert_eq!(given[0]["seq"], 2);
+        assert_eq!(given[1]["seq"], 6);
+        assert!(given[1].get("code").is_none());
+    }
+}
+
+mod a_pull_request {
+    use super::*;
+
+    #[test]
+    fn is_opened_once_however_often_it_is_handed_off() {
+        let run = Recorded::new(8);
+        run.event(opened()).event(opened());
+        assert_eq!(run.names(), ["build.pull_request"]);
+    }
+
+    #[test]
+    fn carried_from_an_earlier_run_is_not_opened_again() {
+        let run = Recorded::new(8);
+        run.because(opened(), CauseStep::Start, causes::RESUMED)
+            .event(opened())
+            .event(launched());
+        assert_eq!(run.names(), ["build.started"]);
+        assert_eq!(run.given()[0]["pull_request"], PULL);
+    }
+
+    #[test]
+    fn a_stop_left_open_is_named_on_the_stop() {
+        let run = Recorded::new(8);
+        run.event(Event::PrLeft {
+            pr: 12,
+            url: PULL.into(),
+        })
+        .event(stuck());
+        assert_eq!(run.names(), ["run.stuck"]);
+        assert_eq!(run.given()[0]["pull_request"], PULL);
+    }
+}
+
+mod an_end {
+    use super::*;
+
+    #[test]
+    fn of_a_run_a_new_attempt_replaced_is_given() {
+        let run = Recorded::new(8);
+        run.finish(Outcome::PrOpen, None, None);
+        assert_eq!(run.names(), ["run.ended"]);
+    }
+
+    #[test]
+    fn that_cannot_say_merged_or_closed_is_not_given() {
+        let run = Recorded::new(8);
+        run.finish(Outcome::PrOpen, Some(PULL), None);
+        assert_eq!(run.names(), Vec::<String>::new());
+    }
+}
+
+mod a_gate {
+    use super::*;
+
+    #[test]
+    fn fails_for_each_kind_that_is_not_the_review() {
+        for kind in ["command", "conflict", "checks", "receipt"] {
+            let run = Recorded::new(8);
+            run.step(Step::CiWaiting {
+                attempt: 1,
+                head: A.into(),
+                generation: 1,
+                ms: T0,
+                base: C.into(),
+            })
+            .step(failing(1, kind));
+            assert_eq!(run.heads(), [at("gate.failed", Some(A))], "{kind}");
+        }
+    }
+
+    #[test]
+    fn failure_already_given_is_not_given_again_by_the_stop() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(failing(1, "conflict"))
+            .step(stop(StuckCode::ChecksRetriesUsedUp));
+        assert_eq!(run.names(), ["gate.failed"]);
+    }
+
+    #[test]
+    fn failed_for_the_last_time_when_the_checks_retries_are_used_up() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(failing(1, "checks"))
+            .step(gate_asked(2, 2, B))
+            .step(stop(StuckCode::ChecksRetriesUsedUp));
+        assert_eq!(
+            run.heads(),
+            [at("gate.failed", Some(A)), at("gate.failed", Some(B))]
+        );
+    }
+
+    #[test]
+    fn failed_when_the_rounds_were_spent_on_its_receipt() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(Step::GateReceiptFailed { k: 1 })
+            .step(stop(StuckCode::ReviewRoundsSpent));
+        assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+    }
+
+    #[test]
+    fn did_not_fail_when_the_run_stopped_for_the_review() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(Step::GateReceiptFailed { k: 1 })
+            .step(failing(1, "receipt"))
+            .step(gate_asked(2, 2, B))
+            .step(passed(B))
+            .step(review_asked(2, 3, B))
+            .step(stop(StuckCode::ReviewRoundsSpent));
+        assert_eq!(run.names(), ["gate.failed", "gate.passed"]);
+    }
+
+    #[test]
+    fn that_ran_again_for_a_ruling_on_one_head_passes_once() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(passed(A))
+            .step(failing(1, "review"))
+            .step(Step::RulingGateRequested {
+                attempt: 2,
+                k: 3,
+                head: A.into(),
+                target: "main".into(),
+                from: 1,
+            })
+            .step(passed(A));
+        assert_eq!(run.names(), ["gate.passed", "review.findings"]);
+    }
+
+    #[test]
+    fn that_failed_since_passes_again_on_the_same_head() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(passed(A))
+            .step(failing(1, "checks"))
+            .step(gate_asked(2, 2, A))
+            .step(passed(A));
+        assert_eq!(run.names(), ["gate.passed", "gate.failed", "gate.passed"]);
+    }
+}
+
+mod a_review {
+    use super::*;
+
+    fn council(kind: CouncilKind, open: &[&str], ready: bool) -> Recorded {
+        let run = Recorded::new(8);
+        run.step(council_asked(1, 1, A))
+            .step(seats(CouncilKind::Review, 1))
+            .step(council_ended(1, ready))
+            .step(finding(kind, A))
+            .step(saved(kind, A, open))
+            .step(Step::CouncilPosted { k: 1, comment: 77 });
+        run
+    }
+
+    #[test]
+    fn by_the_council_passes_with_nothing_open_and_every_seat_ready() {
+        assert_eq!(
+            council(CouncilKind::Review, &[], true).heads(),
+            [at("review.passed", Some(A))]
+        );
+    }
+
+    #[test]
+    fn by_the_council_does_not_pass_with_a_finding_open_or_a_seat_not_ready() {
+        for (open, ready) in [(&["c1"][..], true), (&[][..], false)] {
+            let run = council(CouncilKind::Review, open, ready);
+            assert_eq!(run.names(), Vec::<String>::new());
+            run.step(failing(1, "review"));
+            assert_eq!(run.heads(), [at("review.findings", Some(A))]);
+        }
+    }
+
+    #[test]
+    fn is_not_decided_by_what_the_shadow_council_saved() {
+        assert_eq!(
+            council(CouncilKind::Shadow, &[], true).names(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn with_a_shadow_council_gives_only_what_the_deciding_reviewer_said() {
+        let run = Recorded::new(8);
+        run.step(review_asked(1, 1, A))
+            .step(Step::CouncilShadowAsked {
+                k: 1,
+                workspace: MachineId::random().to_string(),
+                base: C.into(),
+                given: vec![],
+                machine: None,
+            })
+            .step(seats(CouncilKind::Shadow, 1))
+            .step(finding(CouncilKind::Shadow, A))
+            .step(saved(CouncilKind::Shadow, A, &["c1"]))
+            .step(Step::CouncilShadow {
+                k: 1,
+                head: A.into(),
+                complete: true,
+                comment: 78,
+            });
+        assert_eq!(run.names(), Vec::<String>::new());
+        run.step(Step::ReviewPassed { k: 1 });
+        assert_eq!(run.heads(), [at("review.passed", Some(A))]);
+    }
+
+    #[test]
+    fn carried_to_a_new_head_passes_on_that_head() {
+        let run = Recorded::new(8);
+        run.step(Step::ReviewCarried {
+            attempt: 2,
+            reviewed: A.into(),
+            head: B.into(),
+        });
+        assert_eq!(run.heads(), [at("review.passed", Some(B))]);
+    }
+}
