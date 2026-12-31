@@ -135,10 +135,7 @@ fn a_script_and_a_check_cannot_have_the_same_name_whichever_was_first() {
                 .to_owned()
         )
     );
-    assert_eq!(
-        kept::kept_on(home.path(), &CHECKS).unwrap().copies.len(),
-        1
-    );
+    assert_eq!(kept::kept_on(home.path(), &CHECKS).unwrap().copies.len(), 1);
 }
 
 #[test]

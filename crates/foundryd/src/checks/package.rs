@@ -2,7 +2,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use foundry_proto::factory::{CheckSecret, HeldCheck};
+
 use super::fields::{Fields, owned};
+use super::kept::{CHECKS, Packaged, Shelf};
 
 pub const FILE: &str = "plugin.json";
 
@@ -47,6 +50,42 @@ impl Package {
                 .unwrap_or_default(),
             secrets: fields.secrets_needed()?,
         })
+    }
+}
+
+impl Packaged for Package {
+    const SHELF: Shelf = CHECKS;
+    type Held = HeldCheck;
+
+    fn read(folder: &Path) -> Result<Self, String> {
+        Self::read(folder)
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn run(&self) -> &[String] {
+        &self.run
+    }
+
+    fn secrets(&self) -> &[String] {
+        &self.secrets
+    }
+
+    fn held(self, digest: String, secrets: Vec<CheckSecret>) -> HeldCheck {
+        HeldCheck {
+            name: self.name,
+            version: self.version,
+            digest,
+            minutes: self.minutes,
+            network: self.network,
+            secrets,
+        }
     }
 }
 

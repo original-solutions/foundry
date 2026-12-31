@@ -80,9 +80,7 @@ fn add_shows_the_script_and_that_it_has_no_sandbox_and_keeps_it_only_after_a_yes
     assert_eq!(done, Ok(()));
     assert!(out.contains("acme 1.2.0 is kept as "), "{out}");
     assert!(
-        out.ends_with(
-            "set PREVIEW_KEY with `foundryd secret set plugin:acme:PREVIEW_KEY`\n"
-        ),
+        out.ends_with("set PREVIEW_KEY with `foundryd secret set plugin:acme:PREVIEW_KEY`\n"),
         "{out}"
     );
     let (done, out) = case.add(case.source.path(), "");
@@ -95,14 +93,20 @@ fn a_name_the_other_kind_has_is_refused_before_anything_is_asked() {
     let case = case();
     add_package(case.home.path(), "acme", "1");
     let (done, out) = case.add(case.source.path(), "y\n");
-    assert!(done.unwrap_err().starts_with("a check named acme is already kept"));
+    assert!(
+        done.unwrap_err()
+            .starts_with("a check named acme is already kept")
+    );
     assert_eq!(out, "");
 
     add_script(case.home.path(), "other", "1");
     let source = tempfile::tempdir().unwrap();
     package(source.path(), "other", "1");
     let (done, out) = case.add(source.path(), "y\n");
-    assert!(done.unwrap_err().starts_with("a script named other is already kept"));
+    assert!(
+        done.unwrap_err()
+            .starts_with("a script named other is already kept")
+    );
     assert_eq!(out, "");
 }
 
@@ -127,7 +131,10 @@ fn another_kind_is_refused_by_name() {
 fn list_says_which_is_a_script_and_which_a_check() {
     let case = case();
     let first = add_script(case.home.path(), "acme", "1");
-    let expected = format!("scripts:\nacme 1 {}\n  PREVIEW_KEY: not set\n", first.digest);
+    let expected = format!(
+        "scripts:\nacme 1 {}\n  PREVIEW_KEY: not set\n",
+        first.digest
+    );
     assert_eq!(case.list(), expected);
 
     let check = add_package(case.home.path(), "lint", "2");

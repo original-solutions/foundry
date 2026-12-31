@@ -2,13 +2,19 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use super::package::Package;
-use super::{digest, kept};
+use foundry_proto::script::{SCRIPT_KIND, ScriptManifest};
+use serde_json::Value;
+
+use super::manifest;
+use crate::checks::kept::{self, CHECKS, Packaged, SCRIPTS, Shelf};
+use crate::checks::package::{Package, manifest_in};
 use crate::secrets::{self, Secrets, plugin_prefix, plugin_secret};
 
 const AGREED: &str = "This check is given the code, the issue's text and the secrets you set for \
                       it. What it finds is posted on the pull request, and it can put any of \
                       these there.";
+const NO_SANDBOX: &str =
+    "This script runs as you, with no sandbox. It can read and change anything you can.";
 const AGREED_NETWORK: &str = "It can also send them to anyone.";
 
 pub fn add_command(folder: &Path, yes: bool) -> ExitCode {
@@ -55,8 +61,19 @@ fn ran(
     }
 }
 
-fn kept(home: &Path) -> Result<kept::Kept, String> {
-    kept::kept(home).map_err(|error| format!("the kept checks cannot be read: {error}"))
+struct Asked {
+    yes: bool,
+    network: Option<bool>,
+    agreed: String,
+}
+
+fn kept(home: &Path, shelf: &Shelf) -> Result<kept::Kept, String> {
+    kept::kept_on(home, shelf)
+        .map_err(|error| format!("the kept {}s cannot be read: {error}", shelf.noun))
+}
+
+fn is_script(manifest: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(manifest).is_ok_and(|manifest| manifest["kind"] == SCRIPT_KIND)
 }
 
 fn add(
@@ -67,64 +84,101 @@ fn add(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let package = Package::read(folder)?;
-    let digest = digest(folder)?;
-    let kept = kept(home)?.copies;
-    let name = &package.name;
-    let version = &package.version;
-    if kept
+    let manifest = manifest_in(folder)?;
+    if is_script(&manifest) {
+        let script = manifest::parse(&manifest)?;
+        let asked = Asked {
+            yes,
+            network: None,
+            agreed: NO_SANDBOX.to_owned(),
+        };
+        return keep(home, secrets, folder, &script, &asked, input, out);
+    }
+    let check = Package::parse(&manifest)?;
+    let asked = Asked {
+        yes,
+        network: Some(check.network),
+        agreed: if check.network {
+            format!("{AGREED} {AGREED_NETWORK}")
+        } else {
+            AGREED.to_owned()
+        },
+    };
+    keep(home, secrets, folder, &check, &asked, input, out)
+}
+
+fn keep<P: Packaged>(
+    home: &Path,
+    secrets: &dyn Secrets,
+    folder: &Path,
+    package: &P,
+    asked: &Asked,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let digest = kept::digest_as::<P>(folder)?;
+    let (name, version) = (package.name(), package.version());
+    kept::name_is_free::<P>(home, name)?;
+    if kept(home, &P::SHELF)?
+        .copies
         .iter()
-        .any(|copy| copy.digest == digest && copy.verified().as_ref() == Ok(&package))
+        .any(|copy| copy.digest == digest && copy.read::<P>().as_ref() == Ok(package))
     {
         return say(
             out,
             &format!("{name} {version} is already kept as {digest}\n"),
         );
     }
-    say(out, &shown(&package, &digest))?;
-    if !yes && !agreed("Keep this check on this machine?", input, out)? {
+    say(out, &shown(package, &digest, asked))?;
+    let question = format!("Keep this {} on this machine?", P::SHELF.noun);
+    if !asked.yes && !agreed(&question, input, out)? {
         return Err("nothing was kept".to_owned());
     }
-    kept::add(home, folder, &package, &digest)?;
+    kept::add(home, folder, package, &digest)?;
     let mut said = format!("{name} {version} is kept as {digest}\n");
-    if !package.secrets.is_empty() {
-        said.push_str(&unset(&package, secrets));
+    if !package.secrets().is_empty() {
+        said.push_str(&unset(package, secrets));
     }
     say(out, &said)
 }
 
-fn unset(package: &Package, secrets: &dyn Secrets) -> String {
+fn unset<P: Packaged>(package: &P, secrets: &dyn Secrets) -> String {
     let held = match secrets.names() {
         Ok(held) => held,
         Err(error) => return format!("whether its secrets are set cannot be read: {error}\n"),
     };
     package
-        .secrets
+        .secrets()
         .iter()
-        .map(|secret| (secret, plugin_secret(&package.name, secret)))
+        .map(|secret| (secret, plugin_secret(package.name(), secret)))
         .filter(|(_, stored)| !held.contains(stored))
         .map(|(secret, stored)| format!("set {secret} with `foundryd secret set {stored}`\n"))
         .collect()
 }
 
-fn shown(package: &Package, digest: &str) -> String {
-    let command: Vec<String> = package.run.iter().map(|part| format!("{part:?}")).collect();
-    let secrets = if package.secrets.is_empty() {
+fn shown<P: Packaged>(package: &P, digest: &str, asked: &Asked) -> String {
+    let command: Vec<String> = package
+        .run()
+        .iter()
+        .map(|part| format!("{part:?}"))
+        .collect();
+    let secrets = if package.secrets().is_empty() {
         "none".to_owned()
     } else {
-        package.secrets.join(", ")
+        package.secrets().join(", ")
     };
-    let (network, agreed) = if package.network {
-        ("yes", format!("{AGREED} {AGREED_NETWORK}"))
-    } else {
-        ("no", AGREED.to_owned())
+    let network = match asked.network {
+        Some(true) => "network: yes\n",
+        Some(false) => "network: no\n",
+        None => "",
     };
     format!(
-        "name: {}\nversion: {}\ndigest: {digest}\ncommand: {}\nnetwork: {network}\nsecrets: \
-         {secrets}\n\n{agreed}\n",
-        package.name,
-        package.version,
+        "name: {}\nversion: {}\ndigest: {digest}\ncommand: {}\n{network}secrets: {secrets}\n\n\
+         {}\n",
+        package.name(),
+        package.version(),
         command.join(" "),
+        asked.agreed,
     )
 }
 
@@ -145,18 +199,31 @@ fn say(out: &mut dyn Write, text: &str) -> Result<(), String> {
 }
 
 fn list(home: &Path, secrets: &dyn Secrets, out: &mut dyn Write) -> Result<(), String> {
-    let kept::Kept { copies, unread } = kept(home)?;
-    if copies.is_empty() && unread.is_empty() {
+    let (checks, scripts) = (kept(home, &CHECKS)?, kept(home, &SCRIPTS)?);
+    if checks.is_empty() && scripts.is_empty() {
         return say(out, "no checks are kept on this machine\n");
     }
     let held = secrets.names().map_err(|error| error.to_string())?;
+    if scripts.is_empty() {
+        return say(out, &listed::<Package>(checks, &held));
+    }
     let mut said = String::new();
-    for copy in copies {
+    if !checks.is_empty() {
+        said.push_str(&format!("checks:\n{}\n", listed::<Package>(checks, &held)));
+    }
+    said.push_str("scripts:\n");
+    said.push_str(&listed::<ScriptManifest>(scripts, &held));
+    say(out, &said)
+}
+
+fn listed<P: Packaged>(kept: kept::Kept, held: &[String]) -> String {
+    let mut said = String::new();
+    for copy in kept.copies {
         let (name, digest) = (&copy.name, &copy.digest);
-        match copy.verified() {
+        match copy.read::<P>() {
             Ok(package) => {
-                said.push_str(&format!("{name} {} {digest}\n", package.version));
-                for secret in &package.secrets {
+                said.push_str(&format!("{name} {} {digest}\n", package.version()));
+                for secret in package.secrets() {
                     let set = held.contains(&plugin_secret(name, secret));
                     let set = if set { "set" } else { "not set" };
                     said.push_str(&format!("  {secret}: {set}\n"));
@@ -165,10 +232,10 @@ fn list(home: &Path, secrets: &dyn Secrets, out: &mut dyn Write) -> Result<(), S
             Err(why) => said.push_str(&format!("{name} {digest}\n  not used: {why}\n")),
         }
     }
-    for kept::Unread { name, why } in unread {
+    for kept::Unread { name, why } in kept.unread {
         said.push_str(&format!("{name}\n  not used: {why}\n"));
     }
-    say(out, &said)
+    said
 }
 
 fn remove(
@@ -179,9 +246,18 @@ fn remove(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let kept::Kept { copies, unread } = kept(home)?;
-    let digests = copies.iter().filter(|copy| copy.name == name).count();
-    let unread = unread.into_iter().find(|unread| unread.name == name);
+    let (checks, scripts) = (kept(home, &CHECKS)?, kept(home, &SCRIPTS)?);
+    let digests = checks
+        .copies
+        .iter()
+        .chain(&scripts.copies)
+        .filter(|copy| copy.name == name)
+        .count();
+    let unread = checks
+        .unread
+        .into_iter()
+        .chain(scripts.unread)
+        .find(|unread| unread.name == name);
     let prefix = plugin_prefix(name);
     let held: Vec<String> = secrets
         .names()
@@ -190,7 +266,7 @@ fn remove(
         .filter(|held| held.starts_with(&prefix))
         .collect();
     if digests == 0 && unread.is_none() && held.is_empty() {
-        return Err("no check of that name is kept on this machine".to_owned());
+        return Err("no check of that name, and no script, is kept on this machine".to_owned());
     }
     let versions = unread.map_or_else(|| format!("{digests} kept"), |unread| unread.why);
     say(
@@ -209,8 +285,9 @@ fn remove(
 
 #[cfg(test)]
 mod tests {
-    use super::super::kept::tests::{add_package, package};
     use super::*;
+    use crate::checks::digest;
+    use crate::checks::kept::tests::{add_package, package};
     use crate::secrets::{MemorySecrets, SecretsError};
 
     struct Case {
@@ -261,7 +338,7 @@ mod tests {
         }
 
         fn kept(&self) -> usize {
-            kept(self.home.path()).unwrap().copies.len()
+            super::kept::kept(self.home.path()).unwrap().copies.len()
         }
 
         fn rewrite(&self, field: &str, value: serde_json::Value) {
@@ -479,3 +556,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod script_tests;

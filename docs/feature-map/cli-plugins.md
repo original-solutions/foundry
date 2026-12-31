@@ -2,7 +2,7 @@
 
 A person keeps a check, a program that looks at a pull request in review, on this machine by running `foundryd plugin add <folder>`. The machine's record then lists it. No machine runs a check yet.
 
-Source: crates/foundryd/src/main.rs, crates/foundryd/src/checks/command.rs, crates/foundryd/src/checks/package.rs, crates/foundryd/src/checks/folder.rs, crates/foundryd/src/checks/kept.rs, crates/foundryd/src/checks/watch.rs
+Source: crates/foundryd/src/main.rs, crates/foundryd/src/scripts/command.rs, crates/foundryd/src/checks/package.rs, crates/foundryd/src/checks/folder.rs, crates/foundryd/src/checks/kept.rs, crates/foundryd/src/checks/watch.rs
 
 ## Sub-features
 

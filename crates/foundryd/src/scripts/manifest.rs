@@ -267,4 +267,4 @@ pub(crate) fn takes(control: &ScriptControl, value: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
