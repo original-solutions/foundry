@@ -1438,7 +1438,7 @@ mod tests {
     }
 
     #[test]
-    fn a_login_is_matched_in_its_exact_case_as_the_token_is_looked_up() {
+    fn a_login_held_in_another_case_takes_the_run_as_its_token_is_found() {
         let (mac, _, settings) = two();
         let view = StoreView::builder()
             .sample(sample(mac, 0, 0.1))
@@ -1448,7 +1448,7 @@ mod tests {
         let mut reserved = Reserved::default();
         assert_eq!(
             place_run(&view, &settings, LOGIN, &mut reserved),
-            Err(vec!["mac: no token for rawphp".to_owned()])
+            Ok(Target::Machine(mac))
         );
     }
 
@@ -5822,6 +5822,113 @@ mod tests {
                 let placed =
                     place_check(&view, &settings, LOGIN, need, &|_| 0, &ForGates::default());
                 assert_eq!(placed, Ok(mac), "{need:?} at {max_sessions}");
+            }
+        }
+    }
+
+    mod a_login_in_another_case {
+        use super::*;
+        use crate::git_auth::first_login_with_token;
+        use crate::secrets::{MemorySecrets, Secrets, github_logins};
+
+        #[test]
+        fn a_gate_is_placed_where_the_login_is_held_in_another_case() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, holds(&["RawPHP"], true), PROTOCOL);
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn a_login_that_differs_by_more_than_case_is_still_refused() {
+            let (mac, _, settings) = two();
+            let view = one(
+                mac,
+                0,
+                holds(&["RawPHP2", "Raw-PHP", "RawPH"], true),
+                PROTOCOL,
+            );
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec!["mac: no token for rawphp".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_machine_is_kept_for_a_project_whose_login_it_holds_in_another_case() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, holds(&[LOGIN, "FM_BOT"], true), PROTOCOL);
+            let refused = |login| {
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[kept(login, "alpha")],
+                    &[],
+                )
+                .map_err(|refused| refused.reasons)
+            };
+            assert_eq!(
+                refused("fm_bot"),
+                Err(vec!["mac: kept for alpha".to_owned()])
+            );
+            assert_eq!(refused("fm_bots"), Ok(Target::Machine(mac)));
+        }
+
+        fn picked(on: &[&str], of_mac: &[&str], of_vps: &[&str]) -> (Target, MachineId, MachineId) {
+            let (mac, vps, settings) = two();
+            let settings = with_factories(settings, on);
+            let view = StoreView::builder()
+                .sample(sample(mac, 1, 0.6))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, holds(of_mac, true))
+                .held(vps, holds(of_vps, true))
+                .online(mac)
+                .online(vps)
+                .build();
+            let target = place_run(&view, &settings, LOGIN, &mut Reserved::default()).unwrap();
+            (target, mac, vps)
+        }
+
+        #[test]
+        fn a_machine_is_as_wide_as_the_accounts_it_holds_in_any_case() {
+            let (target, mac, _) = picked(&[LOGIN, "fm_bot"], &[LOGIN], &[LOGIN, "FM_BOT"]);
+            assert_eq!(target, Target::Machine(mac));
+        }
+
+        #[test]
+        fn one_account_in_two_spellings_makes_a_machine_no_wider() {
+            let (target, _, vps) = picked(&[LOGIN, "RawPHP"], &[LOGIN], &[LOGIN, "RawPHP"]);
+            assert_eq!(target, Target::Machine(vps));
+        }
+
+        #[test]
+        fn a_run_is_placed_as_the_first_login_listed_that_the_machine_holds_in_any_case() {
+            let secrets = MemorySecrets::default();
+            for held in ["FM_BOT", "octo"] {
+                secrets
+                    .set(&format!("github:{held}"), &format!("token-of-{held}"))
+                    .unwrap();
+            }
+            let (mac, _, settings) = two();
+            let held = MachineHeld {
+                logins: github_logins(&secrets).unwrap(),
+                ..holds(&[], true)
+            };
+            let view = one(mac, 0, held, PROTOCOL);
+            for (listed, acting) in [(["fm_bot", "octo"], "fm_bot"), (["octo", "fm_bot"], "octo")] {
+                let login = first_login_with_token(&secrets, &listed.map(str::to_owned))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(login, acting);
+                assert_eq!(
+                    place_run(&view, &settings, login.as_str(), &mut Reserved::default()),
+                    Ok(Target::Machine(mac)),
+                    "{acting}"
+                );
             }
         }
     }
