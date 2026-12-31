@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{QueuePlace, QueueRecord, RunEvent, RunId, RunQueue};
+use foundry_proto::factory::{IssueKey, QueuePlace, QueueRecord, RunEvent, RunId, RunQueue};
 
 use super::entry::{Facts, Project};
 use super::history::{self, Now, Past};
@@ -11,6 +11,7 @@ use crate::factory::github::RefCheck;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::lifecycle::depends_on;
 use crate::factory::lifecycle::state::State;
+use crate::factory::runs::faults::Faults;
 use crate::factory::runs::gating;
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::{RunContext, RunError};
@@ -21,7 +22,7 @@ pub struct Queues {
     pub(super) passed: BTreeMap<String, Vec<RefCheck>>,
     pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,
     pub(super) shown: BTreeMap<RunId, RunQueue>,
-    pub(super) faults: BTreeMap<String, String>,
+    pub(super) faults: Faults,
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) closed: Option<u64>,
     pub(super) judged_under: Option<u64>,
@@ -82,7 +83,7 @@ pub(super) struct Member {
     pub(super) events: Vec<RunEvent>,
     pub(super) past: Past,
     pub(super) now: Now,
-    pub(super) blocks: Vec<u64>,
+    pub(super) blocks: Vec<IssueKey>,
     older: Past,
 }
 
@@ -92,7 +93,7 @@ impl Member {
         pull: u64,
         events: Vec<RunEvent>,
         older: Past,
-        blocks: Vec<u64>,
+        blocks: Vec<IssueKey>,
         config: &ProjectConfig,
     ) -> Member {
         let history = history::read(&events);
@@ -162,7 +163,7 @@ pub(super) struct Gathered {
 pub(super) fn gather(
     ctx: &RunContext<'_>,
     config: &ProjectConfig,
-    blocks: &BTreeMap<u64, Vec<u64>>,
+    blocks: &BTreeMap<IssueKey, Vec<IssueKey>>,
     only: Option<&BTreeSet<RunId>>,
 ) -> Result<Gathered, RunError> {
     let wanted = |run: &RunId| only.is_none_or(|only| only.contains(run));
@@ -227,24 +228,24 @@ pub(super) fn gather(
     Ok(Gathered { members, ended })
 }
 
-pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<u64, Vec<u64>> {
-    let mut blocked = BTreeMap::<u64, Vec<u64>>::new();
+pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<IssueKey, Vec<IssueKey>> {
+    let mut blocked = BTreeMap::<IssueKey, Vec<IssueKey>>::new();
     for other in ctx
         .snapshot
         .as_deref()
         .iter()
         .flat_map(|snapshot| &snapshot.issues)
     {
-        let blockers: BTreeSet<u64> = depends_on::blockers(&other.body)
+        let blockers: BTreeSet<IssueKey> = depends_on::blockers(&other.body)
             .into_iter()
             .filter(|blocker| {
-                blocker.number != other.number
+                other.number != blocker.number
                     && blocker
                         .repo
                         .as_deref()
                         .is_none_or(|repo| repo.eq_ignore_ascii_case(ctx.repo()))
             })
-            .map(|blocker| blocker.number)
+            .map(|blocker| blocker.number.into())
             .collect();
         for issue in blockers {
             blocked.entry(issue).or_default().push(other.number);

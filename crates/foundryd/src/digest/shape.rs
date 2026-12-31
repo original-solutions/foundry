@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use foundry_proto::away::TrailState;
-use foundry_proto::factory::{FactoryStatus, RunId, StuckCode};
+use foundry_proto::factory::{FactoryStatus, IssueKey, RunId, StuckCode};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId};
 use foundry_proto::units::EpochMs;
 use serde::Serialize;
@@ -46,11 +46,13 @@ pub struct DigestRun {
     pub project: ProjectId,
     pub project_name: String,
     pub run: RunId,
-    pub issue: u64,
+    pub issue: IssueKey,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
-    pub issue_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub issue_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub pr_url: Option<String>,
@@ -70,7 +72,7 @@ pub struct DigestRun {
 pub struct DigestHeld {
     pub project: ProjectId,
     pub project_name: String,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub title: String,
     pub reason: String,
 }

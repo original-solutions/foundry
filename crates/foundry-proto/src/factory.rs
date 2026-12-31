@@ -16,6 +16,10 @@ use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 use crate::tracker::TrackerConnection;
 
+mod issue_key;
+
+pub use issue_key::IssueKey;
+
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
 /// as `<owner>__<repo>__<issue>__<attempt>`, the runner's run id, which names its run file.
 ///
@@ -25,13 +29,13 @@ use crate::tracker::TrackerConnection;
 /// make one outside this module:
 ///
 /// ```compile_fail,E0451
-/// let id = foundry_proto::factory::RunId { repo: "Rawphp/SoftFac".into(), issue: 8, attempt: 1 };
+/// let id = foundry_proto::factory::RunId { repo: "Rawphp/SoftFac".into(), issue: 8.into(), attempt: 1 };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
 pub struct RunId {
     repo: String,
-    issue: u64,
+    issue: IssueKey,
     attempt: u32,
 }
 
@@ -46,11 +50,11 @@ const SHAPE: &str = "expected <owner>__<repo>__<issue>__<attempt>";
 const REPO_REASON: &str = "the repo must be <owner>/<name>: the owner uses letters, digits and `-` plus single `_` between them, the name uses letters, digits, `.`, `_` and `-` and is not `.` or `..`";
 
 impl RunId {
-    pub fn new(repo: &str, issue: u64, attempt: u32) -> Result<Self, String> {
+    pub fn new(repo: &str, issue: impl Into<IssueKey>, attempt: u32) -> Result<Self, String> {
         let repo = normalise_repo(repo).ok_or_else(|| refused(repo, REPO_REASON))?;
         Ok(Self {
             repo,
-            issue,
+            issue: issue.into(),
             attempt,
         })
     }
@@ -59,7 +63,7 @@ impl RunId {
         &self.repo
     }
 
-    pub fn issue(&self) -> u64 {
+    pub fn issue(&self) -> IssueKey {
         self.issue
     }
 
@@ -77,7 +81,7 @@ impl RunId {
 pub struct RunParts<'a> {
     pub owner: &'a str,
     pub repo: &'a str,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub attempt: u32,
 }
 
@@ -397,7 +401,7 @@ impl FromStr for RunId {
         let (rest, attempt) = rest.rsplit_once("__").ok_or_else(bad)?;
         let (name, issue) = rest.rsplit_once("__").ok_or_else(bad)?;
         let attempt = canonical(attempt).ok_or_else(bad)?;
-        let issue = canonical(issue).ok_or_else(bad)?;
+        let issue = issue.parse().map_err(|_| bad())?;
         let repo = format!("{owner}/{name}");
         let repo = normalise_repo(&repo).ok_or_else(|| refused(text, REPO_REASON))?;
         Ok(Self {
@@ -1743,7 +1747,7 @@ pub enum NotHolding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Waiting {
-    pub issue: u64,
+    pub issue: IssueKey,
     pub title: String,
     pub reason: String,
     #[serde(default)]
@@ -1781,7 +1785,7 @@ pub struct IssueRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub repo: Option<String>,
-    pub number: u64,
+    pub number: IssueKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2402,7 +2406,7 @@ pub enum PrEnd {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct ForeignClaim {
-    pub issue: u64,
+    pub issue: IssueKey,
     pub title: String,
     pub state: String,
 }

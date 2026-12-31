@@ -766,7 +766,7 @@ mod tests {
         let project = ProjectId::random();
         let machine = MachineId::random();
         let ready = vec![Waiting {
-            issue: 4,
+            issue: 4.into(),
             title: "four".into(),
             reason: "no room".into(),
             run: None,
@@ -777,7 +777,7 @@ mod tests {
             director: None,
         }];
         let feedback_waiting = vec![Waiting {
-            issue: 5,
+            issue: 5.into(),
             title: "five".into(),
             reason: "no room".into(),
             run: Some(run(5)),
@@ -837,7 +837,7 @@ mod tests {
             decision: None,
         }];
         let foreign = vec![ForeignClaim {
-            issue: 8,
+            issue: 8.into(),
             title: "eight".into(),
             state: "building".into(),
         }];

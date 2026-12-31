@@ -43,7 +43,7 @@ fn are_newest_first_by_when_each_finished_and_not_by_issue_number() {
     }
     finished_run(&rig, 1, 0);
     rig.pass();
-    let issues: Vec<u64> = rig
+    let issues: Vec<IssueKey> = rig
         .status()
         .finished
         .iter()
@@ -120,7 +120,7 @@ fn a_run_that_finishes_later_joins_the_kept_ones_at_the_front() {
     rig.pass();
     finish(&rig, &live);
     rig.pass();
-    let issues: Vec<u64> = rig
+    let issues: Vec<IssueKey> = rig
         .status()
         .finished
         .iter()

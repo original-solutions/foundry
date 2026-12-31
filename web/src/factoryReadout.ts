@@ -1,4 +1,4 @@
-import type { ActingAs, FactoryOverview, FactoryStatus, PoolLine, PoolMode, PoolState, SharedSettings } from "./api";
+import type { ActingAs, FactoryOverview, FactoryStatus, IssueKey, PoolLine, PoolMode, PoolState, SharedSettings } from "./api";
 import { type CardKind, cardKey, claimCard } from "./cards";
 import { projectLine } from "./factory";
 
@@ -159,7 +159,7 @@ function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "f
   if (factory.on) note(status?.credential?.kind === "login" ? "credential_login" : "credential_missing", `GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
   if (!poolShared && status?.pool) note(`pool_${poolState(status.pool)}`, poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
   if ((status?.to_remove ?? []).length > 0) found.push({ key: "to_remove", cards: [cardOf("workspaces_to_remove")], list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
-  const claimed = (claim: { issue: number }) => claimCard(entry.id, claim.issue);
+  const claimed = (claim: { issue: IssueKey }) => claimCard(entry.id, claim.issue);
   for (const hidden of [false, true]) {
     const claims = (status?.foreign ?? []).filter((claim) => gone.has(claimed(claim)) === hidden);
     if (claims.length > 0) found.push({ key: "foreign", cards: claims.map(claimed), list: "foreign", claims, todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });

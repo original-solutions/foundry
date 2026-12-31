@@ -8,7 +8,7 @@ fn review_of(sha: &str) -> ReviewSetup {
     ReviewSetup {
         repo: "rawphp/softfac".into(),
         pr: 12,
-        issue: 9,
+        issue: 9.into(),
         attempt: 1,
         k: 2,
         base: "main".into(),

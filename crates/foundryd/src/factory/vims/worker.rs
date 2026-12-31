@@ -1788,8 +1788,7 @@ impl<'a> VimsWorker<'a> {
 
     fn create_from(&self, run: &RunId, role: Role) -> u32 {
         self.entry(run, role)
-            .and_then(|held| held.attempts.get(&Step::Create.to_string()).copied())
-            .unwrap_or(1)
+            .map_or(1, |held| ends::attempt_of(&held, &Step::Create))
     }
 
     fn followed(

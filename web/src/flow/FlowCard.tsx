@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-q
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { mergeRun, type Project } from "../api";
 import type { IssueRef } from "../generated/wire";
-import { inReview, prNumber } from "../factory";
+import { inRepo, inReview, issueShown, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import { offlineNamed, type MachineView } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
@@ -96,7 +96,7 @@ function Activity({ card, machines, now, reach }: { card: Placed; machines: Mach
   );
 }
 
-const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
+const blockerText = (b: IssueRef) => inRepo(b.repo, b.number);
 
 function machineText(id: string, machines: MachineView[], reach: Reach | undefined): string {
   const machine = machines.find((m) => m.id === id);
@@ -215,12 +215,12 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
         (issue.url ? (
           <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
             <a href={issue.url} target="_blank" rel="noreferrer" onClick={looked} className={`${link} text-(--flow-muted)`}>
-              #{issue.issue}
+              {issueShown(issue.issue)}
             </a>
-            {!peek && <CopyLink url={issue.url} what={`#${issue.issue}`} />}
+            {!peek && <CopyLink url={issue.url} what={issueShown(issue.issue)} />}
           </span>
         ) : (
-          <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
+          <span className={`font-flow-mono ${size} text-(--flow-muted)`}>{issueShown(issue.issue)}</span>
         ))}
       {pr !== undefined && card.prUrl && (
         <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>

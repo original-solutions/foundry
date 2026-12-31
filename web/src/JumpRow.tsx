@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import { issueShown } from "./factory";
 import type { Row } from "./fleet";
 import type { Destination, Facet } from "./jump";
 import { because, clip, marks } from "./jumpMatch";
@@ -80,7 +81,7 @@ function Lead({ d, words, family }: { d: Destination; words: string[]; family?: 
     return (
       <>
         <span className="font-flow-mono text-neutral-400">
-          <Marked text={`#${d.work.issue}`} words={words} />
+          <Marked text={issueShown(d.work.issue)} words={words} />
         </span>{" "}
         <Marked text={d.work.title} words={words} />
       </>

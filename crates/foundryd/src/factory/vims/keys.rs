@@ -8,6 +8,7 @@
 //! Vims takes only a key matching `^[A-Za-z0-9:._-]{8,128}$`. P2c "Keys" says when a key names its
 //! run, or a cancel its operation id, by `h` and the first 32 hex digits of its SHA-256.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use foundry_proto::factory::RunId;
@@ -146,6 +147,10 @@ pub fn accepted(key: &str) -> bool {
 
 fn hashed(text: &str) -> String {
     format!("h{}", &crate::factory::text::sha256(text)[..32])
+}
+
+pub(super) fn attempt_held(attempts: &BTreeMap<String, u32>, step: &impl fmt::Display) -> u32 {
+    attempts.get(&step.to_string()).copied().unwrap_or(1)
 }
 
 #[cfg(test)]

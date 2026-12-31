@@ -102,6 +102,7 @@
 //! the value of an option, so a name as typed never reads as an option and never leaves the
 //! project's folder of worktrees.
 
+use foundry_proto::factory::IssueKey;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
@@ -592,7 +593,7 @@ pub const SETTLED_BY: &str = "foundry-director";
 pub struct ReviewSetup {
     pub repo: String,
     pub pr: u64,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub attempt: u32,
     pub k: u32,
     pub base: String,
@@ -1441,6 +1442,22 @@ impl Inner {
         lock(&self.projects).entry(project).or_default().clone()
     }
 
+    async fn source_of(
+        &self,
+        project: ProjectId,
+        login: Option<String>,
+    ) -> Result<(String, Option<Vec<String>>), WorkspaceError> {
+        let (repo, logins) = self
+            .with_store(move |store| {
+                let settings = store.settings_shared()?;
+                let logins = carried_logins(&settings, project, login);
+                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        Ok((repo, logins?))
+    }
+
     async fn fetch_unless_held(&self, project: ProjectId, sha: &str) -> Result<(), WorkspaceError> {
         let inner = self;
         let commit = format!("{sha}^{{commit}}");
@@ -1448,15 +1465,7 @@ impl Inner {
         if tokio::fs::try_exists(&clone).await? && inner.rev(&clone, &commit).await?.is_some() {
             return Ok(());
         }
-        let (repo, logins) = inner
-            .with_store(move |store| {
-                let settings = store.settings_shared()?;
-                let logins = carried_logins(&settings, project, None);
-                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
-            })
-            .await?
-            .ok_or(WorkspaceError::UnknownProject(project))?;
-        let logins = logins?;
+        let (repo, logins) = inner.source_of(project, None).await?;
         let lock = inner.lock(project);
         let _held = lock.lock().await;
         let clone = inner.clone_for(project, &repo).await?;

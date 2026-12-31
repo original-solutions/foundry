@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{Provider, RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
@@ -2103,7 +2103,7 @@ pub(crate) fn names_a_factory_workspace(name: &str) -> bool {
 
 pub(crate) fn run_of_build_name(repo: &str, name: &str) -> Option<RunId> {
     let (issue, attempt) = name.strip_prefix(FACTORY_WORKSPACE)?.rsplit_once('-')?;
-    let run = RunId::new(repo, issue.parse().ok()?, attempt.parse().ok()?).ok()?;
+    let run = RunId::new(repo, issue.parse::<IssueKey>().ok()?, attempt.parse().ok()?).ok()?;
     (build_name(&run) == name).then_some(run)
 }
 
@@ -2255,7 +2255,7 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
 /// as changed; a failed read is an error, never an answer.
 pub(super) fn text_stop(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     seen: &Seen,
 ) -> Result<TextAnswer, RunError> {
     let Some(approved_at) = &seen.approved_at else {

@@ -15,7 +15,7 @@ fn a_forward_without_its_payload_is_an_invalid_transition() {
     }];
     let result = apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &actions,
         &cause(),
@@ -56,7 +56,15 @@ fn a_forward_goes_to_the_session_and_is_recorded() {
         })
         .build();
     rig.worker.on_send(Ok(1));
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     assert_eq!(
         rig.worker.calls(),
         vec![Call::Send {
@@ -98,7 +106,15 @@ fn a_forward_wakes_the_runs_workspace_before_it_is_sent() {
         })
         .build();
     rig.worker.on_send(Ok(1));
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     assert_eq!(
         rig.worker.host_calls(),
         [(
@@ -122,8 +138,24 @@ fn the_gate_results_are_posted_once() {
         ..ActionPayload::default()
     };
     let actions = [Action::PostGateResults { pr: 12 }];
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let posted: Vec<String> = rig
         .sim
         .writes()
@@ -152,7 +184,17 @@ fn the_gate_results_whose_answer_was_lost_are_not_posted_twice() {
     let actions = [Action::PostGateResults { pr: 12 }];
     rig.sim.lose("pr comment", 1);
     let mut at = progress(&rig, &run, State::Building);
-    assert!(apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).is_err());
+    assert!(
+        apply_actions(
+            &rig.ctx(),
+            ISSUE.into(),
+            &mut at,
+            &actions,
+            &cause(),
+            &payload
+        )
+        .is_err()
+    );
     let steps = rig.steps(&run);
     assert!(
         steps
@@ -161,10 +203,18 @@ fn the_gate_results_whose_answer_was_lost_are_not_posted_twice() {
     );
     assert!(!steps.contains(&"gate-results-posted".to_string()));
     rig.tracker
-        .post_comment(REPO, 12, &payload.comment.clone().unwrap())
+        .post_comment(REPO, 12.into(), &payload.comment.clone().unwrap())
         .unwrap();
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let posted = rig
         .sim
         .writes()
@@ -186,12 +236,12 @@ fn gate_results_under_a_later_comment_of_the_factory_are_not_posted_again() {
         ..ActionPayload::default()
     };
     for body in ["gate passed", "A comment was dropped."] {
-        rig.tracker.post_comment(REPO, 12, body).unwrap();
+        rig.tracker.post_comment(REPO, 12.into(), body).unwrap();
     }
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostGateResults { pr: 12 }],
         &cause(),
@@ -219,12 +269,20 @@ fn a_second_rounds_gate_results_intended_and_not_landed_are_posted() {
     };
     let actions = [Action::PostGateResults { pr: 12 }];
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let id = rig
         .ctx()
         .tracker()
         .unwrap()
-        .issue_comments(REPO, 12)
+        .issue_comments(REPO, 12.into())
         .unwrap()
         .iter()
         .map(|c| c.id)
@@ -233,7 +291,15 @@ fn a_second_rounds_gate_results_intended_and_not_landed_are_posted() {
     rig.step(&run, &format!("gate-results-commenting {id}"));
     let mut at = progress(&rig, &run, State::Building);
     at.gate_results_posted = false;
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let posted = rig
         .sim
         .writes()
@@ -256,7 +322,7 @@ fn the_gate_results_intended_and_not_on_the_pull_request_are_posted() {
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostGateResults { pr: 12 }],
         &cause(),
@@ -285,11 +351,29 @@ fn gate_results_pasted_by_another_login_are_still_posted() {
     let actions = [Action::PostGateResults { pr: 12 }];
     rig.sim.fail("pr comment", 1);
     let mut at = progress(&rig, &run, State::Building);
-    assert!(apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).is_err());
+    assert!(
+        apply_actions(
+            &rig.ctx(),
+            ISSUE.into(),
+            &mut at,
+            &actions,
+            &cause(),
+            &payload
+        )
+        .is_err()
+    );
     rig.sim
         .comment_as("mallory", &as_posted(&rig.ctx(), "gate passed"));
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let posted = rig
         .sim
         .writes()
@@ -306,9 +390,9 @@ fn the_gate_results_intent_records_the_newest_own_comments_id() {
     let run = run_id(1);
     building(&rig, &run);
     rig.tracker
-        .post_comment(REPO, 12, "an earlier comment")
+        .post_comment(REPO, 12.into(), "an earlier comment")
         .unwrap();
-    let id = newest_own_id(&rig.ctx(), 12).unwrap();
+    let id = newest_own_id(&rig.ctx(), 12.into()).unwrap();
     assert!(id > 0);
     let payload = ActionPayload {
         comment: Some("gate passed".into()),
@@ -317,7 +401,7 @@ fn the_gate_results_intent_records_the_newest_own_comments_id() {
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostGateResults { pr: 12 }],
         &cause(),
@@ -363,7 +447,17 @@ fn a_forward_repeated_after_a_lost_answer_is_not_typed_twice() {
         prompts: Some(3),
     }));
     let mut at = progress(&rig, &run, State::Building);
-    assert!(apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).is_err());
+    assert!(
+        apply_actions(
+            &rig.ctx(),
+            ISSUE.into(),
+            &mut at,
+            &actions,
+            &cause(),
+            &payload
+        )
+        .is_err()
+    );
     assert!(
         rig.steps(&run)
             .contains(&"send-intent forward-comment c1 3".to_string())
@@ -371,7 +465,15 @@ fn a_forward_repeated_after_a_lost_answer_is_not_typed_twice() {
     rig.view = StoreView::builder().turn(turn(4)).build();
     rig.worker.on_send(Err(SendRefused::CountRose { now: 4 }));
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     let counts: Vec<Option<u64>> = rig
         .worker
         .calls()
@@ -451,7 +553,15 @@ fn a_send_answered_ok_with_no_delivery_line_is_not_typed_again() {
     set_prompts(&mut rig, 4);
     rig.worker.on_send(Err(SendRefused::CountRose { now: 4 }));
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
 }
 
@@ -460,7 +570,17 @@ fn a_first_send_refused_count_rose_is_not_delivered() {
     let (rig, run, payload, actions) = forward_rig(3);
     rig.worker.on_send(Err(SendRefused::CountRose { now: 4 }));
     let mut at = progress(&rig, &run, State::Building);
-    assert!(apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).is_err());
+    assert!(
+        apply_actions(
+            &rig.ctx(),
+            ISSUE.into(),
+            &mut at,
+            &actions,
+            &cause(),
+            &payload
+        )
+        .is_err()
+    );
     assert!(!rig.names(&run).contains(&"comment_forwarded".to_string()));
     assert!(
         rig.steps(&run)
@@ -473,11 +593,29 @@ fn a_send_refused_not_idle_is_sent_under_the_new_count_when_retried() {
     let (mut rig, run, payload, actions) = forward_rig(3);
     rig.worker.on_send(Err(SendRefused::NotIdle));
     let mut at = progress(&rig, &run, State::Building);
-    assert!(apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).is_err());
+    assert!(
+        apply_actions(
+            &rig.ctx(),
+            ISSUE.into(),
+            &mut at,
+            &actions,
+            &cause(),
+            &payload
+        )
+        .is_err()
+    );
     set_prompts(&mut rig, 4);
     rig.worker.on_send(Ok(5));
     let mut at = progress(&rig, &run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        &actions,
+        &cause(),
+        &payload,
+    )
+    .unwrap();
     assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
     assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
 }
@@ -590,7 +728,7 @@ fn a_send_missing_its_payload_session_or_step_is_an_invalid_transition() {
     let mut at = progress(&rig, &run, State::Building);
     at.thread_id = None;
     assert!(matches!(
-        apply_actions(&rig.ctx(), ISSUE, &mut at, &gate, &cause(), &send),
+        apply_actions(&rig.ctx(), ISSUE.into(), &mut at, &gate, &cause(), &send),
         Err(RunError::Transition(_))
     ));
     assert!(rig.worker.calls().is_empty());
@@ -603,7 +741,14 @@ fn forward(
     actions: &[Action],
 ) -> Result<(), RunError> {
     let mut at = progress(rig, run, State::Building);
-    apply_actions(&rig.ctx(), ISSUE, &mut at, actions, &cause(), payload)
+    apply_actions(
+        &rig.ctx(),
+        ISSUE.into(),
+        &mut at,
+        actions,
+        &cause(),
+        payload,
+    )
 }
 
 #[test]
@@ -1051,7 +1196,7 @@ fn a_label_that_does_not_move_the_state_writes_no_state_changed() {
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::SetLabel {
             state: State::Building,
@@ -1075,7 +1220,7 @@ fn an_action_the_runner_does_not_apply_is_an_invalid_transition() {
     assert!(matches!(
         apply_actions(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             &actions,
             &cause(),

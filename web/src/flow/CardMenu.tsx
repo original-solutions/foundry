@@ -1,7 +1,7 @@
 import { type PointerEvent, type MouseEvent, type ReactNode, useRef } from "react";
 import { DropdownMenu } from "radix-ui";
-import type { Project } from "../api";
-import { prNumber } from "../factory";
+import type { IssueKey, Project } from "../api";
+import { issueShown, prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, ActItems, claimPress, type Context, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
@@ -42,7 +42,7 @@ export function cardLinkTargets(card: FlowCard, projects: Project[]): CardLink[]
   const issue = issueOf(card, projects);
   const pr = prNumber(card.prUrl);
   return [
-    ...(issue?.url ? [{ key: "issue" as const, what: `#${issue.issue}`, url: issue.url }] : []),
+    ...(issue?.url ? [{ key: "issue" as const, what: issueShown(issue.issue), url: issue.url }] : []),
     ...(pr !== undefined && card.prUrl ? [{ key: "pr" as const, what: `PR #${pr}`, url: card.prUrl }] : []),
   ];
 }
@@ -62,17 +62,18 @@ export function useFleetActs(card: FlowCard): Act[] {
 }
 
 type Linked = { number: number; url: string };
+type LinkedIssue = { number: IssueKey; url: string };
 
 export type NewWork = { ref: string; from: NewTaskFrom };
 
-export function workFor(project: string, issue: Linked | undefined, pr: Linked | undefined): NewWork | undefined {
+export function workFor(project: string, issue: LinkedIssue | undefined, pr: Linked | undefined): NewWork | undefined {
   if (!issue && !pr) return undefined;
-  const lines = [...(issue ? [`Issue #${issue.number}: ${issue.url}`] : []), ...(pr ? [`PR #${pr.number}: ${pr.url}`] : [])];
+  const lines = [...(issue ? [`Issue ${issueShown(issue.number)}: ${issue.url}`] : []), ...(pr ? [`PR #${pr.number}: ${pr.url}`] : [])];
   const task = `${lines.join("\n")}\n\n`;
   const from: NewTaskFrom = pr
     ? { project, task, name: `pr-${pr.number}`, pr: pr.number }
     : { project, task, name: `issue-${issue?.number}` };
-  return { ref: issue ? `#${issue.number}` : `PR #${pr?.number}`, from };
+  return { ref: issue ? issueShown(issue.number) : `PR #${pr?.number}`, from };
 }
 
 export function newWorkFrom(card: FlowCard, projects: Project[]): NewWork | undefined {
@@ -251,7 +252,7 @@ export function CardMenuButton({ acts }: { acts: Act[] }) {
 export function StopDialog({ card, open, onOpenChange }: { card: FlowCard; open: boolean; onOpenChange: (open: boolean) => void }) {
   if (card.run === undefined || card.issue === undefined) return null;
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Stop this run" description={card.title || `#${card.issue}`}>
+    <Modal open={open} onOpenChange={onOpenChange} title="Stop this run" description={card.title || issueShown(card.issue)}>
       <div className="mt-3">
         <Stop run={card.run.item.run} issue={card.issue} onCancel={() => onOpenChange(false)} />
       </div>

@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::IssueKey;
 use serde_json::Value;
 
 use super::acts::{Cards, Pressed};
@@ -57,7 +58,7 @@ impl Cards for Presses {
         }
     }
 
-    fn labels(&self, repo: &str, issue: u64) -> Option<Vec<String>> {
+    fn labels(&self, repo: &str, issue: IssueKey) -> Option<Vec<String>> {
         let settings = lock(&self.store).settings().ok()?;
         let watched = watched(&settings)
             .into_iter()
@@ -181,10 +182,10 @@ mod tests {
         } } });
         let (_dir, _bin, presses) = reading(&format!("printf '%s' '{held}'"));
         assert_eq!(
-            presses.labels("Acme/App", 12),
+            presses.labels("Acme/App", 12.into()),
             Some(vec!["factory:stuck".to_owned(), "bug".to_owned()])
         );
-        assert_eq!(presses.labels("acme/other", 12), None);
+        assert_eq!(presses.labels("acme/other", 12.into()), None);
     }
 
     #[test]
@@ -195,13 +196,13 @@ mod tests {
             "echo 'HTTP 502' >&2; exit 1".to_owned(),
         ] {
             let (_dir, _bin, presses) = reading(&answer);
-            assert_eq!(presses.labels("acme/app", 12), None, "{answer}");
+            assert_eq!(presses.labels("acme/app", 12.into()), None, "{answer}");
         }
     }
 
     #[test]
     fn the_labels_of_a_repo_no_project_names_are_not_known() {
         let (_dir, presses) = presses(([127, 0, 0, 1], 9).into());
-        assert_eq!(presses.labels("acme/app", 12), None);
+        assert_eq!(presses.labels("acme/app", 12.into()), None);
     }
 }

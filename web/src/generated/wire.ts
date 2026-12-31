@@ -66,11 +66,11 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
-export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: number, label: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
 
 export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
-export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
+export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
 export type DirectorEventKind = { "kind": "draft_made" } | { "kind": "draft_edited" } | { "kind": "draft_sent" } | { "kind": "draft_left" } | { "kind": "draft_refused" } | { "kind": "ruling_asked" } | { "kind": "ruling_saved" } | { "kind": "ruling_ended", answer?: RulingEnd, } | { "kind": "conversation_rebuilt", reason: string, } | { "kind": "unknown" };
 
@@ -108,7 +108,7 @@ export type FleetScript = { digest: string, manifest: ScriptManifest, on: boolea
 
 export type Follows = { login: boolean, on: boolean, priority: boolean, };
 
-export type ForeignClaim = { issue: number, title: string, state: string, };
+export type ForeignClaim = { issue: IssueKey, title: string, state: string, };
 
 export type GateInfraDetail = { run: RunId, reason: string, failures: number, passes_left: number, };
 
@@ -158,7 +158,9 @@ export type HubSkill = { name: string, description: string, alias?: string, };
 
 export type IdentityKey = string;
 
-export type IssueRef = { repo?: string, number: number, };
+export type IssueKey = number | string;
+
+export type IssueRef = { repo?: string, number: IssueKey, };
 
 export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "holder": "handing_back", target: number, };
 
@@ -268,7 +270,7 @@ export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolea
 
 export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
-export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
+export type RunParts = { owner: string, repo: string, issue: IssueKey, attempt: number, };
 
 export type RunQuestion = { id: string, question: string, choices: Array<RunChoice>, answer?: RunAnswer, };
 
@@ -354,7 +356,7 @@ export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
-export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, postponed?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
+export type Waiting = { issue: IssueKey, title: string, reason: string, run: RunId | null, high_priority?: boolean, postponed?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
 
 export type WaitingDirector = "answered" | "retried" | "unknown";
 

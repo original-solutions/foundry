@@ -3,6 +3,7 @@ use crate::factory::github::IssueComment;
 use crate::workspaces::review_result::{
     COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
+use foundry_proto::factory::IssueKey;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
@@ -422,8 +423,8 @@ pub fn posted_pass(comments: &[IssueComment], poster: &str, head: &str) -> Resul
     }
 }
 
-pub fn request_body(pr_body: &str, issue: u64, issue_body: &str) -> String {
-    format!("{pr_body}\n\n## Issue #{issue}\n\n{issue_body}")
+pub fn request_body(pr_body: &str, issue: IssueKey, issue_body: &str) -> String {
+    format!("{pr_body}\n\n## Issue {issue:#}\n\n{issue_body}")
 }
 
 #[cfg(test)]
@@ -1248,14 +1249,18 @@ mod tests {
         #[test]
         fn the_body_is_the_pull_requests_body_then_the_issue_under_its_heading() {
             assert_eq!(
-                request_body("PR body\n\n## Gate\nok", 956, "## Outcome\nA pure module."),
+                request_body(
+                    "PR body\n\n## Gate\nok",
+                    956.into(),
+                    "## Outcome\nA pure module."
+                ),
                 "PR body\n\n## Gate\nok\n\n## Issue #956\n\n## Outcome\nA pure module."
             );
         }
 
         #[test]
         fn empty_bodies_keep_the_heading() {
-            assert_eq!(request_body("", 3, ""), "\n\n## Issue #3\n\n");
+            assert_eq!(request_body("", 3.into(), ""), "\n\n## Issue #3\n\n");
         }
     }
 

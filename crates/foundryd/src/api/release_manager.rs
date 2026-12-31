@@ -426,7 +426,7 @@ mod tests {
                 added: 4,
                 removed: 1,
             }],
-            blocks: vec![90 + number],
+            blocks: vec![(90 + number).into()],
             waited_minutes: 12,
         }
     }

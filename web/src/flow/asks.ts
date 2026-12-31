@@ -1,5 +1,6 @@
-import type { Project } from "../api";
+import type { IssueKey, Project } from "../api";
 import { retryable } from "../attention/attention";
+import { issueShown } from "../factory";
 import { rowLook } from "./cardText";
 import { kindWord, rowOf, type Tone } from "./needText";
 import { blockersOf, type FlowCard, QUIET } from "./place";
@@ -33,10 +34,10 @@ export function todosOf(card: FlowCard): string[] {
   return [...new Set(card.items.map((item) => item.todo).filter((todo) => todo !== ""))];
 }
 
-export function answerAt(card: FlowCard): { issue: number; url: string; words: string } | undefined {
+export function answerAt(card: FlowCard): { issue: IssueKey; url: string; words: string } | undefined {
   const held = card.run?.held;
   if (held === undefined || card.issue === undefined || card.issueUrl === undefined || card.items.some(retryable)) return undefined;
-  return { issue: card.issue, url: card.issueUrl, words: `${held === "needs_info" ? "Answer on" : "Open"} #${card.issue}` };
+  return { issue: card.issue, url: card.issueUrl, words: `${held === "needs_info" ? "Answer on" : "Open"} ${issueShown(card.issue)}` };
 }
 
 export function stepFrom(need: FlowCard[], at: string, spot: number, by: 1 | -1): FlowCard | undefined {

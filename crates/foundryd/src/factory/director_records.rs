@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
-    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunEvent, RunId,
+    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, IssueKey,
+    RunEvent, RunId,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Stamp;
@@ -149,11 +150,11 @@ impl DirectorRecords {
         self.lock().director_record(run)
     }
 
-    pub fn of_issue(&self, repo: &str, issue: u64) -> Result<Vec<StoredDirector>, StoreError> {
+    pub fn of_issue(&self, repo: &str, issue: IssueKey) -> Result<Vec<StoredDirector>, StoreError> {
         self.lock().director_records_of_issue(repo, issue)
     }
 
-    pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+    pub fn issue_events(&self, repo: &str, issue: IssueKey) -> Result<Vec<RunEvent>, StoreError> {
         issue_events(&self.lock(), repo, issue)
     }
 
@@ -1142,7 +1143,7 @@ mod tests {
             ),
             "{error}"
         );
-        let listed = old.of_issue("acme/app", 7).unwrap();
+        let listed = old.of_issue("acme/app", 7.into()).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].record, carried);
         assert_eq!(old.read(&stopped).unwrap().unwrap().record, carried);
@@ -1163,7 +1164,7 @@ mod tests {
             )
             .unwrap();
         let of_issue: Vec<_> = records
-            .of_issue("acme/app", 7)
+            .of_issue("acme/app", 7.into())
             .unwrap()
             .into_iter()
             .map(|held| (held.record.run, held.version))
@@ -1259,7 +1260,7 @@ mod tests {
         fn made(text: &str) -> Happened {
             Happened {
                 project: None,
-                issue: Some(7),
+                issue: Some(7.into()),
                 run: Some(run(7, 1)),
                 event: DirectorEventKind::DraftMade,
                 text: text.into(),
