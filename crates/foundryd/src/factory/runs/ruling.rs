@@ -1197,10 +1197,7 @@ impl Arbiter<'_, '_> {
         if !self.unforgeable(&login)? {
             return Ok(None);
         }
-        let comments = self
-            .ctx
-            .tracker()?
-            .issue_comments(self.ctx.repo(), self.pr)?;
+        let comments = self.ctx.tracker()?.pr_comments(self.ctx.repo(), self.pr)?;
         let newest = comments
             .iter()
             .filter(|comment| {
@@ -1981,10 +1978,7 @@ impl Arbiter<'_, '_> {
                 trusted.push(login.clone());
             }
         }
-        let comments = self
-            .ctx
-            .tracker()?
-            .issue_comments(self.ctx.repo(), self.pr)?;
+        let comments = self.ctx.tracker()?.pr_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
             let by_arbiter = comment
                 .author

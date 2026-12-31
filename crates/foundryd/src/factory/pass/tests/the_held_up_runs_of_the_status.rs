@@ -1,9 +1,9 @@
 use super::*;
 use crate::factory::ledger::events::Outcome;
 
-fn workspace_of(issue: u64, attempt: u32) -> WorkspaceId {
+fn workspace_of(issue: IssueKey, attempt: u32) -> WorkspaceId {
     WorkspaceId(uuid::Uuid::from_u128(
-        0xb000 + u128::from(issue) * 0x10 + u128::from(attempt),
+        0xb000 + u128::from(issue.number()) * 0x10 + u128::from(attempt),
     ))
 }
 
@@ -126,7 +126,7 @@ fn a_run_finished_stuck_is_held_up_while_its_issue_is_stuck() {
             run: run.clone(),
             kind: HeldUpKind::Stuck,
             reason: "the gate failed 3 times".into(),
-            workspaces: vec![workspace_of(5, 1)],
+            workspaces: vec![workspace_of(5.into(), 1)],
             pr_url: None,
             session: None,
             retryable: false,
@@ -154,7 +154,7 @@ fn a_run_finished_needs_info_is_held_up_while_its_issue_needs_info() {
             run: run.clone(),
             kind: HeldUpKind::NeedsInfo,
             reason: "Which login?".into(),
-            workspaces: vec![workspace_of(5, 1)],
+            workspaces: vec![workspace_of(5.into(), 1)],
             pr_url: None,
             session: None,
             retryable: false,
@@ -207,7 +207,7 @@ fn a_stuck_run_not_finished_yet_names_its_workspace() {
     let cause = Cause::new(CauseStep::Start, "test");
     for event in [
         Event::StepChanged {
-            step: format!("workspace-created {}", workspace_of(5, 1)),
+            step: format!("workspace-created {}", workspace_of(5.into(), 1)),
         },
         Event::StateChanged {
             from: State::Building,
@@ -220,7 +220,7 @@ fn a_stuck_run_not_finished_yet_names_its_workspace() {
     let held = rig.status().held_up;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].run, run);
-    assert_eq!(held[0].workspaces, vec![workspace_of(5, 1)]);
+    assert_eq!(held[0].workspaces, vec![workspace_of(5.into(), 1)]);
 }
 
 const PR: &str = "https://github.com/o/foundry/pull/40";
@@ -240,7 +240,7 @@ fn stuck_run_reporting(
     let cause = Cause::new(CauseStep::Start, "test");
     let mut events = vec![
         Event::StepChanged {
-            step: format!("workspace-created {}", workspace_of(issue, 1)),
+            step: format!("workspace-created {}", workspace_of(issue.into(), 1)),
         },
         Event::SessionLaunched {
             thread_id: thread_of(issue).to_string(),
@@ -623,7 +623,7 @@ fn a_live_run_resumed_on_another_machine_names_both_workspaces_and_the_new_machi
         &rig,
         &run,
         &[
-            vec![format!("workspace-created {}", workspace_of(5, 1))],
+            vec![format!("workspace-created {}", workspace_of(5.into(), 1))],
             resumed(5),
         ]
         .concat(),
@@ -633,7 +633,7 @@ fn a_live_run_resumed_on_another_machine_names_both_workspaces_and_the_new_machi
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(
         live[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 1)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 1)]
     );
     assert_eq!(live[0].machine, mover());
 }
@@ -647,7 +647,7 @@ fn a_live_run_with_a_feedback_round_names_the_feedback_workspace() {
         &rig,
         &run,
         &[
-            format!("workspace-created {}", workspace_of(5, 1)),
+            format!("workspace-created {}", workspace_of(5.into(), 1)),
             format!("feedback-machine 1 {}", mover()),
             format!("feedback-workspace 1 {}", round_workspace(5, 2)),
         ],
@@ -657,7 +657,7 @@ fn a_live_run_with_a_feedback_round_names_the_feedback_workspace() {
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(
         live[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 2)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 2)]
     );
     assert_eq!(live[0].machine, mover());
 }
@@ -671,8 +671,8 @@ fn a_run_names_a_round_workspace_once_and_keeps_the_claims_machine_without_a_rou
         &rig,
         &run,
         &[
-            format!("workspace-created {}", workspace_of(5, 1)),
-            format!("resume-workspace 1 {}", workspace_of(5, 1)),
+            format!("workspace-created {}", workspace_of(5.into(), 1)),
+            format!("resume-workspace 1 {}", workspace_of(5.into(), 1)),
             format!("feedback-workspace 1 {}", round_workspace(5, 2)),
             format!("feedback-workspace 1 {}", round_workspace(5, 2)),
         ],
@@ -682,7 +682,7 @@ fn a_run_names_a_round_workspace_once_and_keeps_the_claims_machine_without_a_rou
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(
         live[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 2)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 2)]
     );
     assert_eq!(live[0].machine, builder_machine());
 }
@@ -696,7 +696,7 @@ fn a_run_whose_round_gave_up_its_machine_forgets_the_workspace_made_there() {
         &rig,
         &run,
         &[
-            format!("workspace-created {}", workspace_of(5, 1)),
+            format!("workspace-created {}", workspace_of(5.into(), 1)),
             format!("resume-machine 1 {}", mover()),
             format!("resume-workspace 1 {}", round_workspace(5, 1)),
             format!("resume-machine-given-up 1 {}", mover()),
@@ -709,7 +709,7 @@ fn a_run_whose_round_gave_up_its_machine_forgets_the_workspace_made_there() {
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(
         live[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 2)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 2)]
     );
     assert_eq!(live[0].machine, other_mover());
 }
@@ -725,7 +725,7 @@ fn a_run_whose_round_gave_up_its_machine_after_the_workspace_names_only_the_buil
         &rig,
         &run,
         &[
-            vec![format!("workspace-created {}", workspace_of(5, 1))],
+            vec![format!("workspace-created {}", workspace_of(5.into(), 1))],
             given_up,
         ]
         .concat(),
@@ -733,7 +733,7 @@ fn a_run_whose_round_gave_up_its_machine_after_the_workspace_names_only_the_buil
     rig.pass();
     let live = rig.status().runs;
     assert_eq!(live.len(), 1, "{live:?}");
-    assert_eq!(live[0].workspaces, vec![workspace_of(5, 1)]);
+    assert_eq!(live[0].workspaces, vec![workspace_of(5.into(), 1)]);
     assert_eq!(live[0].machine, builder_machine());
 }
 
@@ -746,15 +746,15 @@ fn a_round_workspace_that_is_the_build_workspace_keeps_the_claims_machine() {
         &rig,
         &run,
         &[
-            format!("workspace-created {}", workspace_of(5, 1)),
+            format!("workspace-created {}", workspace_of(5.into(), 1)),
             format!("resume-machine 1 {}", mover()),
-            format!("resume-workspace 1 {}", workspace_of(5, 1)),
+            format!("resume-workspace 1 {}", workspace_of(5.into(), 1)),
         ],
     );
     rig.pass();
     let live = rig.status().runs;
     assert_eq!(live.len(), 1, "{live:?}");
-    assert_eq!(live[0].workspaces, vec![workspace_of(5, 1)]);
+    assert_eq!(live[0].workspaces, vec![workspace_of(5.into(), 1)]);
     assert_eq!(live[0].machine, builder_machine());
 }
 
@@ -768,7 +768,7 @@ fn a_live_run_resumed_then_given_feedback_names_every_workspace_oldest_first_and
         &rig,
         &run,
         &[
-            vec![format!("workspace-created {}", workspace_of(5, 1))],
+            vec![format!("workspace-created {}", workspace_of(5.into(), 1))],
             resumed(5),
             vec![
                 format!("feedback-machine 1 {}", other_mover()),
@@ -783,7 +783,7 @@ fn a_live_run_resumed_then_given_feedback_names_every_workspace_oldest_first_and
     assert_eq!(
         live[0].workspaces,
         vec![
-            workspace_of(5, 1),
+            workspace_of(5.into(), 1),
             round_workspace(5, 1),
             round_workspace(5, 2)
         ]
@@ -800,7 +800,7 @@ fn a_held_up_run_that_was_resumed_names_its_resume_workspace() {
         &rig,
         &run,
         &[
-            vec![format!("workspace-created {}", workspace_of(5, 1))],
+            vec![format!("workspace-created {}", workspace_of(5.into(), 1))],
             resumed(5),
         ]
         .concat(),
@@ -821,7 +821,7 @@ fn a_held_up_run_that_was_resumed_names_its_resume_workspace() {
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(
         held[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 1)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 1)]
     );
 }
 
@@ -834,7 +834,7 @@ fn a_finished_held_up_run_that_was_resumed_names_its_resume_workspace() {
         &rig,
         &run,
         &[
-            vec![format!("workspace-created {}", workspace_of(5, 1))],
+            vec![format!("workspace-created {}", workspace_of(5.into(), 1))],
             resumed(5),
         ]
         .concat(),
@@ -866,7 +866,7 @@ fn a_finished_held_up_run_that_was_resumed_names_its_resume_workspace() {
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(
         held[0].workspaces,
-        vec![workspace_of(5, 1), round_workspace(5, 1)]
+        vec![workspace_of(5.into(), 1), round_workspace(5, 1)]
     );
 }
 
@@ -900,7 +900,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
 
     fn resumed_in_place(rig: &Rig) -> RunId {
         let run = rig.run_in(5, 2, State::Building);
-        write(rig, &run, &[launched(workspace_of(5, 1), 1)]);
+        write(rig, &run, &[launched(workspace_of(5.into(), 1), 1)]);
         run
     }
 
@@ -950,7 +950,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
         let run = resumed_in_place(&rig);
         let live = live_of(&mut rig);
         assert_eq!(live.run, run);
-        assert_eq!(live.workspaces, vec![workspace_of(5, 1)]);
+        assert_eq!(live.workspaces, vec![workspace_of(5.into(), 1)]);
         assert_eq!(live.machine, builder_machine());
     }
 
@@ -962,7 +962,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
         stuck(&rig, &run);
         let held = only_held(&mut rig);
         assert_eq!(held.run, run);
-        assert_eq!(held.workspaces, vec![workspace_of(5, 1)]);
+        assert_eq!(held.workspaces, vec![workspace_of(5.into(), 1)]);
     }
 
     #[test]
@@ -985,7 +985,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
         );
         let held = only_held(&mut rig);
         assert_eq!(held.run, run);
-        assert_eq!(held.workspaces, vec![workspace_of(5, 1)]);
+        assert_eq!(held.workspaces, vec![workspace_of(5.into(), 1)]);
     }
 
     #[test]
@@ -998,7 +998,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
         let live = live_of(&mut rig);
         assert_eq!(
             live.workspaces,
-            vec![workspace_of(5, 1), round_workspace(5, 1)]
+            vec![workspace_of(5.into(), 1), round_workspace(5, 1)]
         );
         assert_eq!(live.machine, mover());
     }
@@ -1019,7 +1019,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
             ],
         );
         let live = live_of(&mut rig);
-        assert_eq!(live.workspaces, vec![workspace_of(5, 1), gate]);
+        assert_eq!(live.workspaces, vec![workspace_of(5.into(), 1), gate]);
     }
 
     #[test]
@@ -1032,11 +1032,11 @@ mod the_workspace_a_run_resumed_in_place_kept {
             &run,
             &[
                 format!("resume-machine 1 {}", mover()),
-                format!("resume-workspace 1 {}", workspace_of(5, 1)),
+                format!("resume-workspace 1 {}", workspace_of(5.into(), 1)),
             ],
         );
         let live = live_of(&mut rig);
-        assert_eq!(live.workspaces, vec![workspace_of(5, 1)]);
+        assert_eq!(live.workspaces, vec![workspace_of(5.into(), 1)]);
         assert_eq!(live.machine, mover());
     }
 
@@ -1045,7 +1045,7 @@ mod the_workspace_a_run_resumed_in_place_kept {
         let mut rig = Rig::new();
         rig.hub.issue(5, &["factory:building"]);
         let run = rig.run_in(5, 2, State::Building);
-        write(&rig, &run, &[launched(workspace_of(5, 1), 2)]);
+        write(&rig, &run, &[launched(workspace_of(5.into(), 1), 2)]);
         assert_eq!(live_of(&mut rig).workspaces, vec![]);
     }
 
@@ -1059,11 +1059,14 @@ mod the_workspace_a_run_resumed_in_place_kept {
             &run,
             &[
                 "workspace-requested fac/5-2".into(),
-                format!("workspace-created {}", workspace_of(5, 2)),
+                format!("workspace-created {}", workspace_of(5.into(), 2)),
             ],
         );
-        write(&rig, &run, &[launched(workspace_of(5, 2), 1)]);
-        assert_eq!(live_of(&mut rig).workspaces, vec![workspace_of(5, 2)]);
+        write(&rig, &run, &[launched(workspace_of(5.into(), 2), 1)]);
+        assert_eq!(
+            live_of(&mut rig).workspaces,
+            vec![workspace_of(5.into(), 2)]
+        );
     }
 }
 
@@ -1165,7 +1168,7 @@ fn a_run_on_an_issue_past_the_cut_is_held_up_while_its_issue_keeps_the_label() {
             run: run.clone(),
             kind: HeldUpKind::Stuck,
             reason: "the gate failed 3 times".into(),
-            workspaces: vec![workspace_of(300, 1)],
+            workspaces: vec![workspace_of(300.into(), 1)],
             pr_url: None,
             session: None,
             retryable: false,

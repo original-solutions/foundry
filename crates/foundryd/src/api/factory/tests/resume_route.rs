@@ -5,7 +5,9 @@ use crate::factory::github::{IssueLabels, OtherKind, Retried, TrackerError};
 use crate::factory::ledger::events::Outcome;
 use crate::factory::messages::BODY_LIMIT;
 use crate::factory::runs::{Stop, StuckCode, StuckStop};
-use foundry_proto::factory::{FactoryBody, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
+use foundry_proto::factory::{
+    FactoryBody, IssueKey, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState,
+};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RESUME_SINCE;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -468,7 +470,7 @@ mod an_issue_whose_pull_request_merged {
         fn merged_hold(
             &self,
             repo: &str,
-            issue: u64,
+            issue: IssueKey,
             prs: &BTreeSet<u64>,
             branches: &BTreeSet<String>,
             instructors: &[String],
@@ -481,7 +483,7 @@ mod an_issue_whose_pull_request_merged {
         fn retry_stuck(
             &self,
             repo: &str,
-            issue: u64,
+            issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
             IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
@@ -531,14 +533,18 @@ impl Refusing {
 impl IssueHost for Refusing {
     crate::factory::github::forward_tracker!(hub => ISSUES except issue_labels);
 
-    fn issue_labels(&self, _: &str, _: &[u64]) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+    fn issue_labels(
+        &self,
+        _: &str,
+        _: &[IssueKey],
+    ) -> Result<BTreeMap<IssueKey, IssueLabels>, TrackerError> {
         Err((self.error)())
     }
 
     fn retry_stuck(
         &self,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
         IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)

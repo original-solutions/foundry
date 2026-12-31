@@ -1,7 +1,7 @@
-import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
+import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, IssueKey, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
 import { cardKey, heldCard, itemCard, waitCard } from "../cards";
-import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, namesRun, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
+import { atBuildingStep, branchIssue, byIssue, gateWorkspace, inRepo, issueShown, issueUrl, namesRun, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import type { IssueRef, Provider, RunQueueState } from "../generated/wire";
@@ -57,7 +57,7 @@ export interface FlowCard {
   kind: "run" | "manual" | "alert" | "ready";
   column: Column;
   project?: string;
-  issue?: number;
+  issue?: IssueKey;
   issueUrl?: string;
   prUrl?: string;
   prReadFailed?: true;
@@ -228,6 +228,7 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
       const workspaces = joined.filter((w) => !shadowWorkspace(w.workspace.name));
       const relays = hosts.filter((h) => h.task.kind === "factory" && h.task.run === id).map((h) => relayTerminal(h, machines));
       const prUrl = run.item.pr_url ?? undefined;
+      const url = parts && issueUrl(parts);
       const live = run.held === undefined ? run.item : undefined;
       const unsaid = live !== undefined && gateUnsaid({ run: id, step: live.step, gating: live.gating, prUrl }) && workspaces.some((w) => gateWorkspace(w.workspace.name) !== undefined && w.machine.status !== "offline");
       return {
@@ -235,7 +236,8 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
         key: id,
         kind: "run",
         project: status.project,
-        ...(parts && { issue: parts.issue, issueUrl: issueUrl(parts) }),
+        ...(parts && { issue: parts.issue }),
+        ...(url && { issueUrl: url }),
         ...(prUrl && { prUrl }),
         title: run.held === undefined ? run.item.title : (run.item.title ?? ""),
         run,
@@ -265,7 +267,7 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
       .map((workspace): Draft => {
         const workspaces = [{ workspace, machine }];
         const shadow = shadowWorkspace(workspace.name);
-        const title = shadow ? `Shadow council ${shadow.shadow} · #${shadow.issue}` : workspace.name;
+        const title = shadow ? `Shadow council ${shadow.shadow} · ${issueShown(shadow.issue)}` : workspace.name;
         return { ...blank(), key: workspace.id, kind: "manual", project: workspace.projectId, ...prUrl(workspace.id), title, workspaces, terminals: terminalsOf(workspaces, [], versions), ...shadowsOf(workspaces, versions) };
       }),
   );
@@ -362,12 +364,12 @@ export function unlocks(next: FlowCard[], projects: Project[]): Map<string, numb
 }
 
 export function topBlocker(waiting: FlowCard[]): { blocker: string; count: number } | undefined {
-  const counts = new Map<string, { blocker: string; number: number; count: number }>();
+  const counts = new Map<string, { blocker: string; number: IssueKey; count: number }>();
   for (const card of waiting) {
-    const named = new Map((card.ready?.blocked_by ?? []).map((b) => [b.repo ? `${b.repo}#${b.number}` : `${card.project}#${b.number}`, { blocker: b.repo ? `${b.repo}#${b.number}` : `#${b.number}`, number: b.number }]));
+    const named = new Map((card.ready?.blocked_by ?? []).map((b) => [b.repo ? `${b.repo}#${b.number}` : `${card.project}#${b.number}`, { blocker: inRepo(b.repo, b.number), number: b.number }]));
     for (const [key, ref] of named) counts.set(key, { ...ref, count: (counts.get(key)?.count ?? 0) + 1 });
   }
-  const top = [...counts.values()].reduce<{ blocker: string; number: number; count: number } | undefined>((a, b) => (a === undefined || b.count > a.count || (b.count === a.count && b.number < a.number) ? b : a), undefined);
+  const top = [...counts.values()].reduce<{ blocker: string; number: IssueKey; count: number } | undefined>((a, b) => (a === undefined || b.count > a.count || (b.count === a.count && byIssue(b.number, a.number) < 0) ? b : a), undefined);
   return top && { blocker: top.blocker, count: top.count };
 }
 
@@ -467,7 +469,7 @@ function runOrder(projects: Project[], within: (a: FlowCard, b: FlowCard) => num
     if (project !== 0 && !Number.isNaN(project)) return project;
     const queue = within(a, b);
     if (queue !== 0) return queue;
-    if (x && y && x.issue !== y.issue) return x.issue - y.issue;
+    if (x && y && x.issue !== y.issue) return byIssue(x.issue, y.issue);
     if (x && y && x.attempt !== y.attempt) return x.attempt - y.attempt;
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   };
@@ -579,7 +581,7 @@ export function headers(board: FlowBoard, now: number, maxGates?: number): Recor
   };
 }
 
-export function issueOf(card: FlowCard, projects: Project[]): { issue: number; url?: string } | undefined {
+export function issueOf(card: FlowCard, projects: Project[]): { issue: IssueKey; url?: string } | undefined {
   if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
   if (card.kind !== "manual") return undefined;
   const found = branchIssue(card.workspaces[0]?.workspace.branch ?? "");

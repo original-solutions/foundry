@@ -14,7 +14,7 @@ fn snapshot(pulls: Vec<Pull>) -> Snapshot {
 fn waiting(number: u64) -> Pull {
     Pull {
         number,
-        issue: 100 + number,
+        issue: (100 + number).into(),
         head: format!("h{number}"),
         ready_ms: NOW - HOUR_MS,
         ..Pull::default()
@@ -142,7 +142,7 @@ mod order {
     #[test]
     fn the_lower_issue_goes_last_of_all_and_not_the_lower_pull_request() {
         let mut lower = waiting(2);
-        lower.issue = 3;
+        lower.issue = 3.into();
         assert_eq!(first(vec![waiting(1), lower], None), 2);
     }
 

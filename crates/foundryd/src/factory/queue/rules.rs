@@ -1,3 +1,4 @@
+use foundry_proto::factory::IssueKey;
 use std::cmp::Reverse;
 
 #[cfg(test)]
@@ -18,7 +19,7 @@ pub struct Snapshot {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pull {
     pub number: u64,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub head: String,
     pub blocks: u32,
     pub ready_ms: u64,

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, HeldAnswer,
-    HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, RunId,
+    HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, IssueKey, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -128,8 +128,8 @@ impl Drafter<'_> {
     pub fn sweep(
         &self,
         drafting: &[DirectorRecord],
-        labelled: &BTreeSet<u64>,
-        newest: &BTreeMap<u64, &RunId>,
+        labelled: &BTreeSet<IssueKey>,
+        newest: &BTreeMap<IssueKey, &RunId>,
     ) -> Result<(), LeaseLost> {
         for record in drafting {
             let issue = record.run.issue();

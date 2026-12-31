@@ -34,7 +34,7 @@ impl crate::factory::github::IssueHost for Honouring {
     fn activity_since(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         since: &str,
         _: &[String],
     ) -> Result<Activity, crate::factory::github::TrackerError> {

@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, HostKind, HostWorkspace, IdentityKey, MachineHeld, OnHost, Power, Provider,
-    ResumeFailure, RunId, SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, IdentityKey, IssueKey, MachineHeld, OnHost, Power,
+    Provider, ResumeFailure, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -533,7 +533,7 @@ pub struct DirectorStart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectorRequest {
-    pub issue: u64,
+    pub issue: IssueKey,
     pub title: String,
     pub issue_body: String,
     pub instructor_comments: Vec<DirectorComment>,

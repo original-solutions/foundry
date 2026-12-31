@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project } from "../api";
+import { issueShown } from "../factory";
 import type { MachineView } from "../fleet";
 import { typing } from "../shortcut";
 import { askWord } from "./asks";
@@ -99,7 +100,7 @@ function Rows({ behind, all, label, id, projects, onIssue }: { behind: Behind[];
           className="group/row flex cursor-pointer items-baseline gap-2 border-l border-(--flow-border) py-1 pr-1 pl-3 text-left leading-[normal] hover:border-(--flow-accent) max-md:py-2.5"
         >
           <span className="flex shrink-0 items-center gap-1.5">
-            <Named project={card.project} id={`#${card.issue}`} projects={projects} />
+            <Named project={card.project} id={card.issue === undefined ? "" : issueShown(card.issue)} projects={projects} />
           </span>
           {depth > 1 && <span className="sr-only">{`step ${depth}`}</span>}
           <span className="min-w-0 flex-1 text-xs leading-4 break-words text-(--flow-text) group-hover/row:underline max-md:text-sm max-md:leading-[19px]">

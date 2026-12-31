@@ -16,7 +16,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages;
 use crate::factory::placing::{self, Reach};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 
@@ -120,7 +120,7 @@ pub(super) fn asked_of(
 pub(super) fn hold(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
-    issue: u64,
+    issue: IssueKey,
 ) -> Result<Hold, RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
     let Some(run) = stopped_run(ctx, issue, next)? else {
@@ -157,7 +157,7 @@ pub(super) fn hold(
             .collect();
         return Ok(Hold::Waits(ClaimOutcome::Refused {
             reason: format!(
-                "issue #{issue} waits for an answer to the Director's question on {}",
+                "issue {issue:#} waits for an answer to the Director's question on {}",
                 ids.join(", ")
             ),
         }));
@@ -167,7 +167,7 @@ pub(super) fn hold(
     }
     if let Err(why) = waive(ctx, shared, &run, &asked)? {
         return Ok(Hold::Waits(ClaimOutcome::Skipped {
-            reason: format!("the Director's rulings on issue #{issue} are not posted: {why}"),
+            reason: format!("the Director's rulings on issue {issue:#} are not posted: {why}"),
         }));
     }
     let answered = serde_json::to_string(&Answered {
@@ -252,7 +252,7 @@ fn waive(
         Err(NoPoster::Later(error)) => return Err(error.into()),
     };
     let posted: Vec<IssueComment> = poster
-        .issue_comments(ctx.repo(), asked.pr)?
+        .pr_comments(ctx.repo(), asked.pr)?
         .into_iter()
         .filter(|comment| {
             comment
@@ -280,7 +280,7 @@ fn waive(
         })
         .collect();
     if owed.iter().any(|ruling| ruling.verdict == Verdict::Wrong) {
-        poster.post_comment(
+        poster.post_pr_comment(
             ctx.repo(),
             asked.pr,
             &arbiter::comment(run, asked.k, &asked.head, &owed),

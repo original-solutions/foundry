@@ -34,7 +34,7 @@ fn a_sessions_draft_writes_one_event_with_its_text_and_its_work() {
     assert_eq!(events[0].project, Some(project_id()));
     assert_eq!(
         (events[0].issue, events[0].run.clone()),
-        (Some(5), Some(run))
+        (Some(5.into()), Some(run))
     );
     assert_eq!(
         events[0].work,

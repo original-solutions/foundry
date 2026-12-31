@@ -6,7 +6,7 @@ use super::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{
     COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE,
@@ -42,7 +42,7 @@ use crate::workspaces::{ReviewSettle, ReviewSetup};
 pub(in crate::factory::runs) struct CouncilOf {
     pub run: String,
     pub review: u64,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub pr: u64,
     pub base: String,
     pub head: String,
@@ -1682,7 +1682,7 @@ impl Gate<'_, '_> {
                     .map(Some);
             }
         };
-        let comments = match tracker.issue_comments(self.ctx.repo(), self.pr) {
+        let comments = match tracker.pr_comments(self.ctx.repo(), self.pr) {
             Ok(comments) => comments,
             Err(e) => {
                 return self
@@ -2135,7 +2135,7 @@ impl RunContext<'_> {
 
     pub(in crate::factory::runs) fn instructor_comments(
         &self,
-        issue: u64,
+        issue: IssueKey,
     ) -> Result<InstructorComments, RunError> {
         Ok(self
             .tracker()?
@@ -2144,7 +2144,7 @@ impl RunContext<'_> {
 
     pub(in crate::factory::runs) fn issue_with_instructor_comments(
         &self,
-        issue: u64,
+        issue: IssueKey,
     ) -> Result<String, RunError> {
         let comments = self.instructor_comments(issue)?;
         let body = self.tracker()?.issue(self.repo(), issue)?.body;
@@ -2168,7 +2168,7 @@ impl RunContext<'_> {
 
     pub(in crate::factory::runs) fn council_record(
         &self,
-        issue: u64,
+        issue: IssueKey,
         pr: u64,
         kind: CouncilKind,
     ) -> Result<council::Record, RunError> {

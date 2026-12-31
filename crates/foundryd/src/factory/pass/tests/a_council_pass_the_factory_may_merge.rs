@@ -164,7 +164,7 @@ impl IssueHost for AllHolds {
     fn activity_since(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         _: &str,
         _: &[String],
     ) -> Result<read::Activity, TrackerError> {
@@ -193,7 +193,7 @@ impl CodeHost for AllHolds {
     fn instructor_wrote(
         &self,
         _: &str,
-        _: u64,
+        _: IssueKey,
         _: u64,
         _: &[String],
     ) -> Result<InstructorWords, TrackerError> {

@@ -337,7 +337,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
+use foundry_proto::factory::{IssueKey, Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
@@ -2708,7 +2708,7 @@ struct Gate<'a, 'c> {
     run: &'a RunId,
     shared: &'a SharedSettings,
     room: &'a dyn placing::GateRoom,
-    issue: u64,
+    issue: IssueKey,
     pr: u64,
     url: String,
     session: SessionId,

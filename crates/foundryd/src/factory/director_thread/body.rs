@@ -419,7 +419,9 @@ fn asked_for(act: &DirectorAct) -> String {
         DirectorAct::Resume { run, .. } => format!("resume {}", run_name(run)),
         DirectorAct::Answer { run, .. } => format!("answer {}", run_name(run)),
         DirectorAct::Stop { run } => format!("stop {}", run_name(run)),
-        DirectorAct::Label { repo, issue, label } => format!("label {repo}#{issue} {label}"),
+        DirectorAct::Label { repo, issue, label } => {
+            format!("label {} {label}", issue.in_repo(repo))
+        }
         DirectorAct::NotTaken { name, .. } => name.clone(),
         DirectorAct::Unknown => "an action this build does not know".to_owned(),
     }
@@ -486,7 +488,7 @@ fn change(event: &DirectorEvent, names: &HashMap<ProjectId, &str>) -> String {
         .run
         .as_ref()
         .map(run_name)
-        .or_else(|| event.issue.map(|issue| format!("#{issue}")));
+        .or_else(|| event.issue.map(|issue| issue.shown()));
     let place: Vec<String> = [project, run, Some(line(&event.at))]
         .into_iter()
         .flatten()
@@ -597,7 +599,7 @@ mod tests {
                 place: place(seq, 1),
                 at: format!("time-{seq}"),
                 project: Some(project_id(1)),
-                issue: Some(7),
+                issue: Some(7.into()),
                 run: Some(run(7)),
                 event: kind,
                 text: text.into(),
@@ -765,6 +767,30 @@ mod tests {
                 }
                 for name in ["retry", "resume", "answer", "stop", "label"] {
                     assert!(body.contains(&format!("{{\"do\": \"{name}\"")), "{name}");
+                }
+            }
+
+            #[test]
+            fn a_label_action_names_its_issue_by_its_key() {
+                for (issue, named) in [("12", "acme/app#12"), ("ISS-6", "acme/app ISS-6")] {
+                    let (mut reply, results) = acted(1, 2);
+                    let label = DirectorAct::Label {
+                        repo: "acme/app".into(),
+                        issue: issue.parse().unwrap(),
+                        label: "factory:ready".into(),
+                    };
+                    let FactoryBody::DirectorReply(asked) = &mut reply else {
+                        unreachable!()
+                    };
+                    asked.actions[0] = label;
+                    let thread = [said(1, "Unblock both."), reply];
+                    let message = message(9, ASKED);
+                    let body = files(&Turn {
+                        results: &results,
+                        ..turn(&message, &thread, &[], &[])
+                    })
+                    .body;
+                    at(&body, &format!("1. label {named} factory:ready: done"));
                 }
             }
 

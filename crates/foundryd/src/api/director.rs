@@ -9,9 +9,9 @@ use super::session_job::{
     remove_stale, write_new, write_result,
 };
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
+use crate::factory::gate;
 use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
-use crate::factory::text::digits;
 use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
@@ -80,12 +80,7 @@ pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<DirectorR
 }
 
 pub(crate) fn director_run(run: &str) -> bool {
-    let mut parts = run.split('-');
-    let mut next = || parts.next();
-    let issue: Option<u64> = next().and_then(digits);
-    let attempt: Option<u64> = next().and_then(digits);
-    let k: Option<u64> = next().and_then(|k| k.strip_prefix('d')).and_then(digits);
-    matches!((issue, attempt, k, next()), (Some(i), Some(a), Some(k), None) if i > 0 && a > 0 && k > 0)
+    gate::read_worker_run(run, 'd').is_some()
 }
 
 fn in_worktree(worktree: &Path, path: &Path) -> bool {
@@ -535,7 +530,7 @@ mod tests {
             effort: "high".into(),
             head: HEAD.into(),
             request: DirectorRequest {
-                issue: 9,
+                issue: 9.into(),
                 title: format!("feat: the widget turns {SECRET}"),
                 issue_body: format!("Make the widget turn. {SECRET}"),
                 instructor_comments: vec![DirectorComment {
@@ -1160,6 +1155,22 @@ mod tests {
             for bad in [
                 "9-1", "9-1-1", "9-1-a1", "9-1-d", "9-1-d0", "0-1-d1", "9-0-d1", "9-1-d1-x",
                 "x-1-d1",
+            ] {
+                assert!(!director_run(bad), "{bad}");
+            }
+        }
+
+        #[test]
+        fn a_director_run_name_may_be_of_a_prefixed_key() {
+            assert!(director_run("ISS-123-2-d1"));
+            for bad in [
+                "ISS-123-d1",
+                "iss-123-2-d1",
+                "ISS-0-2-d1",
+                "ISS-123-0-d1",
+                "ISS-123-2-d0",
+                "ISS-123-2-a1",
+                "1-123-2-d1",
             ] {
                 assert!(!director_run(bad), "{bad}");
             }

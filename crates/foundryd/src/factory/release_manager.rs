@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::text::{digits, sanitize, unverified_block};
+use foundry_proto::factory::IssueKey;
 use serde::{Deserialize, Serialize};
 
 pub const BODY_PATH: &str = ".factory/release-manager-body.md";
@@ -31,7 +32,7 @@ pub struct Candidate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<ChangedPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blocks: Vec<u64>,
+    pub blocks: Vec<IssueKey>,
     #[serde(default)]
     pub waited_minutes: u64,
 }
@@ -76,7 +77,7 @@ fn section(candidates: &[Candidate]) -> String {
 }
 
 fn described(candidate: &Candidate) -> String {
-    let blocks: Vec<String> = candidate.blocks.iter().map(|n| format!("#{n}")).collect();
+    let blocks: Vec<String> = candidate.blocks.iter().map(|issue| issue.shown()).collect();
     let paths: Vec<String> = candidate
         .paths
         .iter()
@@ -220,7 +221,7 @@ mod tests {
                     removed: 0,
                 },
             ],
-            blocks: vec![7, 9],
+            blocks: vec![7.into(), 9.into()],
             waited_minutes: 135,
         }
     }

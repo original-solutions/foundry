@@ -81,7 +81,7 @@ impl crate::factory::github::IssueHost for Reviewed {
     fn activity_since(
         &self,
         _repo: &str,
-        _issue: u64,
+        _issue: IssueKey,
         _since: &str,
         _instructors: &[String],
     ) -> Result<crate::factory::github::read::Activity, crate::factory::github::TrackerError> {

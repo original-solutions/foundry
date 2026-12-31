@@ -1262,7 +1262,7 @@ mod issues_labelled_priority_high {
         rig.hub.issue(3, &["factory:ready", PRIORITY_HIGH]);
         rig.fleet_settings(|f| f.max_runs = 0);
         rig.pass();
-        let queue: Vec<u64> = rig.status().ready.iter().map(|w| w.issue).collect();
+        let queue: Vec<IssueKey> = rig.status().ready.iter().map(|w| w.issue).collect();
         assert_eq!(queue, vec![3, 7, 5, 9]);
     }
 }
@@ -1388,7 +1388,7 @@ mod the_limit_said_out_loud {
         assert_eq!(
             ready
                 .iter()
-                .map(|w| (w.issue, w.reason.as_str()))
+                .map(|w| (w.issue.number(), w.reason.as_str()))
                 .collect::<Vec<_>>(),
             vec![(6, NO_SLOT), (7, NO_SLOT)]
         );
