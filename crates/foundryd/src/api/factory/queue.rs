@@ -596,8 +596,8 @@ async fn queue_add(
                 return Ok(LabelOff::Lost(lost));
             }
             hosts
-                .issues
-                .set_issue_label(repo, pr.into(), queue_records::OUT_LABEL, false)
+                .code
+                .set_pull_label(repo, pr, queue_records::OUT_LABEL, false)
                 .map_err(not_added)?;
             Ok(LabelOff::Done)
         },
@@ -679,8 +679,9 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
             if let Err(lost) = guard.check() {
                 return Ok(Err(lost));
             }
-            tracker
-                .set_issue_label(repo, pr.into(), queue_records::OUT_LABEL, true)
+            hosts
+                .code
+                .set_pull_label(repo, pr, queue_records::OUT_LABEL, true)
                 .map_err(not_taken_out)?;
             Ok(Ok(()))
         },

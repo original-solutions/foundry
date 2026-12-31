@@ -272,6 +272,7 @@ pub enum Op {
     Assign,
     Unassign,
     IssueComments,
+    PrComments,
     TypedComments,
     InstructorComments,
     CreateIssueComment,
@@ -375,6 +376,7 @@ impl Op {
             | Op::BranchTip
             | Op::FileAt
             | Op::IssueComments
+            | Op::PrComments
             | Op::TypedComments
             | Op::InstructorComments
             | Op::CouncilMarked
@@ -1161,10 +1163,7 @@ impl DirectorPoster for FakeDirector {
                 issue,
                 text: body,
             });
-            Ok(format!(
-                "{}#issuecomment-{id}",
-                crate::factory::issue_url(repo, issue).unwrap_or_else(|| issue.to_string())
-            ))
+            Ok(crate::factory::issue_comment_name(repo, issue, id))
         })
     }
 
@@ -1182,6 +1181,14 @@ impl DirectorPoster for FakeDirector {
                 .cloned()
                 .unwrap_or_default())
         })
+    }
+
+    fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError> {
+        self.post_comment(repo, pr.into(), text)
+    }
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.issue_comments(repo, pr.into())
     }
 
     fn move_label(
@@ -1846,6 +1853,21 @@ impl FakeGitHub {
     pub fn labels(&self, repo: &str, issue: impl Into<IssueKey>) -> Vec<String> {
         let issue = issue.into();
         self.known_issue(repo, issue).labels
+    }
+
+    pub fn pull_labels(&self, repo: &str, pr: u64) -> Vec<String> {
+        self.lock()
+            .repos
+            .get(&key(repo))
+            .and_then(|at| at.pull_labels.get(&pr).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn put_pull_labels(&self, repo: &str, pr: u64, labels: &[&str]) {
+        self.edit(repo, |at| {
+            let labels = labels.iter().map(|label| label.to_string()).collect();
+            at.pull_labels.insert(pr, labels);
+        });
     }
 
     pub fn put_repo_label(&self, repo: &str, name: &str) {
@@ -2793,6 +2815,15 @@ impl CodeHost for FakeGitHub {
                 .get(&(path.to_owned(), sha.to_owned()))
                 .cloned()
                 .ok_or_else(not_found)
+        })
+    }
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.read(Op::PrComments, pr.to_string(), repo, |at| {
+            if !at.issues.contains_key(&pr.into()) && !at.pulls.contains_key(&pr) {
+                return Err(not_found());
+            }
+            Ok(at.comments.get(&pr.into()).cloned().unwrap_or_default())
         })
     }
 
@@ -4285,7 +4316,7 @@ mod fake_github_typed_calls {
                 PullRequestText, PullRequestSummary, OpenPullRequestsOnHead, BranchMerged, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,
-                SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
+                SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments, PrComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, CouncilMarked,
                 CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
         )

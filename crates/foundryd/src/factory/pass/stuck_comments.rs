@@ -287,7 +287,12 @@ impl Pass<'_, '_> {
             id,
             login: comment.author,
         };
-        let message = Some(messages::asking_comment(&project.repo, id, &comment.body));
+        let message = Some(messages::asking_comment(
+            &project.repo,
+            issue,
+            id,
+            &comment.body,
+        ));
         let asking = Asking {
             ledger: self.ledger,
             project: project.id,

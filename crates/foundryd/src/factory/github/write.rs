@@ -524,6 +524,39 @@ impl<G: Gh> super::CouncilPoster for GhCouncil<G> {
     }
 }
 
+impl<G: Gh> GhDirector<G> {
+    fn comment_at(&self, repo: &str, number: u64, text: &str) -> Result<String, TrackerError> {
+        let body = super::DirectorPoster::as_posted(self, text)?;
+        let url = self.posted(repo, number, &body, ".html_url")?;
+        match url.trim() {
+            "" => Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                message: format!("gh answered no URL for the comment on {repo}#{number}"),
+            }),
+            url => Ok(self.hide(url)),
+        }
+    }
+
+    fn comments_at(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        let comments =
+            issue_comments(&self.gh, repo, number).map_err(|error| self.without_token(error))?;
+        comments
+            .into_iter()
+            .map(|comment| {
+                Ok(IssueComment {
+                    author: comment
+                        .author
+                        .map(|author| self.shown(&author))
+                        .transpose()?,
+                    body: self.shown(&comment.body)?,
+                    created_at: self.shown(&comment.created_at)?,
+                    ..comment
+                })
+            })
+            .collect()
+    }
+}
+
 impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     fn login(&self) -> &str {
         &self.login
@@ -539,15 +572,7 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         issue: IssueKey,
         text: &str,
     ) -> Result<String, TrackerError> {
-        let body = self.as_posted(text)?;
-        let url = self.posted(repo, gh_number(repo, issue)?, &body, ".html_url")?;
-        match url.trim() {
-            "" => Err(TrackerError::Other {
-                kind: OtherKind::Parse,
-                message: format!("gh answered no URL for the comment on {repo}#{issue}"),
-            }),
-            url => Ok(self.hide(url)),
-        }
+        self.comment_at(repo, gh_number(repo, issue)?, text)
     }
 
     fn issue_comments(
@@ -555,22 +580,15 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         repo: &str,
         issue: IssueKey,
     ) -> Result<Vec<IssueComment>, TrackerError> {
-        let comments = issue_comments(&self.gh, repo, gh_number(repo, issue)?)
-            .map_err(|error| self.without_token(error))?;
-        comments
-            .into_iter()
-            .map(|comment| {
-                Ok(IssueComment {
-                    author: comment
-                        .author
-                        .map(|author| self.shown(&author))
-                        .transpose()?,
-                    body: self.shown(&comment.body)?,
-                    created_at: self.shown(&comment.created_at)?,
-                    ..comment
-                })
-            })
-            .collect()
+        self.comments_at(repo, gh_number(repo, issue)?)
+    }
+
+    fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError> {
+        self.comment_at(repo, pr, text)
+    }
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.comments_at(repo, pr)
     }
 
     fn move_label(
@@ -4184,6 +4202,20 @@ mod director {
     }
 
     #[test]
+    fn an_issue_key_with_a_prefix_is_refused_before_any_call() {
+        let poster = director([]);
+        let issue = "ISS-123".parse().unwrap();
+        assert!(poster.post_comment(REPO, issue, "text").is_err());
+        assert!(poster.issue_comments(REPO, issue).is_err());
+        assert!(
+            poster
+                .move_label(REPO, issue, State::Building, State::Ready)
+                .is_err()
+        );
+        assert!(poster.gh.calls().is_empty());
+    }
+
+    #[test]
     fn a_post_is_one_call_with_the_text_as_given_and_answers_its_url() {
         let poster = director([Answer::ok(
             "https://github.com/rawphp/softfac/issues/6#issuecomment-41\n",
@@ -4208,6 +4240,21 @@ mod director {
             ])]
         );
         assert!(!calls[0].concat().contains(MARKER));
+    }
+
+    #[test]
+    fn a_pull_request_is_commented_on_and_read_by_its_number() {
+        let poster = director([Answer::ok("https://x/12#issuecomment-41"), Answer::ok("[]")]);
+        poster.post_pr_comment(REPO, 12, "The ruling.").unwrap();
+        assert_eq!(poster.pr_comments(REPO, 12).unwrap(), []);
+        let calls = poster.gh.calls();
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert!(
+                call.iter()
+                    .any(|arg| arg.contains("repos/rawphp/softfac/issues/12/comments"))
+            );
+        }
     }
 
     #[test]

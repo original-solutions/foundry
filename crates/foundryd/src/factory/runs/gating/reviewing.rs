@@ -1668,7 +1668,7 @@ impl Gate<'_, '_> {
                     .map(Some);
             }
         };
-        let comments = match tracker.issue_comments(self.ctx.repo(), self.pr.into()) {
+        let comments = match tracker.pr_comments(self.ctx.repo(), self.pr) {
             Ok(comments) => comments,
             Err(e) => {
                 return self

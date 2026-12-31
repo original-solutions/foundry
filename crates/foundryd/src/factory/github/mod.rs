@@ -137,6 +137,10 @@ pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
         issue: IssueKey,
     ) -> Result<Vec<IssueComment>, TrackerError>;
 
+    fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError>;
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError>;
+
     fn move_label(
         &self,
         repo: &str,
@@ -368,7 +372,7 @@ macro_rules! forward_tracker {
         $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     (@each $to:ident $skips:tt $($method:ident),+) => {
         $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
@@ -415,6 +419,7 @@ macro_rules! forward_tracker {
     (@unless $to:ident unassign [unassign $($rest:ident)*]) => {};
     (@unless $to:ident issue_comments [issue_comments $($rest:ident)*]) => {};
     (@unless $to:ident typed_comments [typed_comments $($rest:ident)*]) => {};
+    (@unless $to:ident pr_comments [pr_comments $($rest:ident)*]) => {};
     (@unless $to:ident instructor_comments [instructor_comments $($rest:ident)*]) => {};
     (@unless $to:ident create_issue_comment [create_issue_comment $($rest:ident)*]) => {};
     (@unless $to:ident create_pr_comment [create_pr_comment $($rest:ident)*]) => {};
@@ -647,6 +652,11 @@ macro_rules! forward_tracker {
     (@ $to:ident unassign) => {
         fn unassign(&self, repo: &str, issue: ::foundry_proto::factory::IssueKey, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
             $crate::factory::github::IssueHost::unassign(self.$to(), repo, issue, login)
+        }
+    };
+    (@ $to:ident pr_comments) => {
+        fn pr_comments(&self, repo: &str, pr: u64) -> ::std::result::Result<Vec<$crate::factory::github::IssueComment>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::CodeHost::pr_comments(self.$to(), repo, pr)
         }
     };
     (@ $to:ident typed_comments) => {
@@ -1125,6 +1135,8 @@ pub trait CodeHost: Send + Sync {
         issue: u64,
     ) -> Result<Vec<crate::factory::council::Comment>, TrackerError>;
 
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError>;
+
     /// Takes pull request `pr` out of draft. One already ready counts as done.
     fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
 
@@ -1563,6 +1575,10 @@ impl<T: Gh> CodeHost for T {
         read::typed_comments(self, repo, issue)
     }
 
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        write::issue_comments(self, repo, pr)
+    }
+
     fn create_pr_comment(
         &self,
         repo: &str,
@@ -1849,11 +1865,14 @@ mod forwards_all_but {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod an_issue_key_with_a_prefix {
+    use std::collections::BTreeSet;
     use std::sync::Mutex;
 
     use foundry_proto::factory::IssueKey;
 
-    use super::{Gh, IssueHost, State, TrackerError, gh_number};
+    use super::{
+        CodeHost, Commenting, FactoryIdentity, Gh, IssueHost, State, TrackerError, gh_number, write,
+    };
 
     #[derive(Default)]
     struct Counted(Mutex<Vec<Vec<String>>>);
@@ -1875,20 +1894,125 @@ mod an_issue_key_with_a_prefix {
         assert!(gh_number("acme/app", key("ISS-123")).is_err());
     }
 
+    struct Wrapped(Counted);
+
+    impl Wrapped {
+        fn hub(&self) -> &Counted {
+            &self.0
+        }
+    }
+
+    impl IssueHost for Wrapped {
+        super::forward_tracker!(hub => ISSUES);
+        super::forward_tracker!(hub => retry_stuck);
+    }
+
+    impl CodeHost for Wrapped {
+        super::forward_tracker!(hub => CODE);
+    }
+
+    impl Commenting for Counted {
+        fn hide(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    impl Commenting for Wrapped {
+        fn hide(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    fn refused_by_every_method(host: &impl Commenting, issue: IssueKey) {
+        const REPO: &str = "acme/app";
+        const SINCE: &str = "2026-07-01T00:00:00Z";
+        let people = ["tom".to_owned()];
+        let bots = ["factory-bot".to_owned()];
+        let own = FactoryIdentity {
+            logins: vec!["factory".to_owned()],
+            bots: bots.to_vec(),
+        };
+        let answers = [
+            ("issue", host.issue(REPO, issue).is_err()),
+            (
+                "issue_labels",
+                host.issue_labels(REPO, &[key("7"), issue]).is_err(),
+            ),
+            (
+                "approval",
+                host.approval(REPO, issue, &people, &bots).is_err(),
+            ),
+            (
+                "claimed_approval",
+                host.claimed_approval(REPO, issue, &own, &people).is_err(),
+            ),
+            (
+                "text_check",
+                host.text_check(REPO, issue, SINCE, &people, &bots).is_err(),
+            ),
+            (
+                "text_edited_since",
+                host.text_edited_since(REPO, issue, SINCE).is_err(),
+            ),
+            (
+                "merged_hold",
+                host.merged_hold(REPO, issue, &BTreeSet::new(), &BTreeSet::new(), &people)
+                    .is_err(),
+            ),
+            ("open_blockers", host.open_blockers(REPO, issue).is_err()),
+            (
+                "text_blockers",
+                host.text_blockers(REPO, issue, "## Depends on\n\n- #7\n")
+                    .is_err(),
+            ),
+            (
+                "activity_since",
+                host.activity_since(REPO, issue, SINCE, &people).is_err(),
+            ),
+            (
+                "set_state",
+                host.set_state(REPO, issue, State::Building).is_err(),
+            ),
+            (
+                "set_issue_label",
+                host.set_issue_label(REPO, issue, "priority:high", true)
+                    .is_err(),
+            ),
+            ("retry_stuck", host.retry_stuck(REPO, issue, SINCE).is_err()),
+            ("assign", host.assign(REPO, issue, "factory").is_err()),
+            ("unassign", host.unassign(REPO, issue, "factory").is_err()),
+            ("issue_comments", host.issue_comments(REPO, issue).is_err()),
+            (
+                "instructor_comments",
+                host.instructor_comments(REPO, issue, &people).is_err(),
+            ),
+            (
+                "create_issue_comment",
+                write::post_comment(host, REPO, issue, "text").is_err(),
+            ),
+            (
+                "open_pull_requests_closing",
+                host.open_pull_requests_closing(REPO, issue).is_err(),
+            ),
+            (
+                "instructor_wrote",
+                host.instructor_wrote(REPO, issue, 12, &people).is_err(),
+            ),
+        ];
+        let answered: Vec<&str> = answers
+            .iter()
+            .filter(|(_, refused)| !refused)
+            .map(|(method, _)| *method)
+            .collect();
+        assert_eq!(answered, Vec::<&str>::new());
+    }
+
     #[test]
     fn never_reaches_the_github_issue_of_its_number() {
-        let gh = Counted::default();
-        let issue = key("ISS-123");
-        assert!(gh.issue("acme/app", issue).is_err());
-        assert!(gh.issue_labels("acme/app", &[key("7"), issue]).is_err());
-        assert!(gh.issue_comments("acme/app", issue).is_err());
-        assert!(gh.open_blockers("acme/app", issue).is_err());
-        assert!(gh.set_state("acme/app", issue, State::Building).is_err());
-        assert!(
-            gh.set_issue_label("acme/app", issue, "priority:high", true)
-                .is_err()
-        );
-        assert!(gh.assign("acme/app", issue, "factory").is_err());
+        let wrapped = Wrapped(Counted::default());
+        refused_by_every_method(&wrapped.0, key("ISS-123"));
+        refused_by_every_method(&wrapped, key("ISS-123"));
+        let gh = &wrapped.0;
         assert_eq!(*gh.0.lock().unwrap(), Vec::<Vec<String>>::new());
 
         let _ = gh.issue("acme/app", key("123"));

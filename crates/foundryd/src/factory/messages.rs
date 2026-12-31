@@ -303,8 +303,8 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
     )
 }
 
-pub fn asking_comment(repo: &str, comment_id: u64, body: &str) -> String {
-    instruction_text(body, Some(&read_comment(repo, comment_id)))
+pub fn asking_comment(repo: &str, issue: IssueKey, comment_id: u64, body: &str) -> String {
+    instruction_text(body, read_issue_comment(repo, issue, comment_id).as_deref())
 }
 
 const RESUME_FAILED: &str = "Resume failed (";
@@ -957,6 +957,10 @@ fn read_comment(repo: &str, id: u64) -> String {
     format!("gh api repos/{repo}/issues/comments/{id} --jq .body")
 }
 
+fn read_issue_comment(repo: &str, issue: IssueKey, id: u64) -> Option<String> {
+    issue.plain().map(|_| read_comment(repo, id))
+}
+
 pub fn read_inline_comment(repo: &str, id: u64) -> String {
     format!("gh api repos/{repo}/pulls/comments/{id} --jq .body")
 }
@@ -1003,7 +1007,7 @@ pub fn comment_text(
         instruction_text(
             body,
             digits(comment_id)
-                .map(|id| read_comment(repo, id))
+                .and_then(|id| read_issue_comment(repo, issue, id))
                 .as_deref()
         )
     )
@@ -1044,10 +1048,7 @@ pub fn dropped_comment(
         CommentDropReason::Unverifiable => "the factory could not check who edited it",
         CommentDropReason::Refused => "Foundry refused it",
     };
-    let named = match super::issue_url(repo, issue) {
-        Some(page) => format!("{page}#issuecomment-{comment_id}"),
-        None => format!("{issue}#issuecomment-{comment_id}"),
-    };
+    let named = super::issue_comment_name(repo, issue, comment_id);
     format!(
         "The factory did not send an instructor's comment to the build session, because {why}.\n\nComment: {named}\n\nPost the instruction as a new comment and the factory will send it."
     )
@@ -1416,9 +1417,8 @@ pub fn feedback_command(
     let number = id.split_once(':').and_then(|(_, n)| digits::<u64>(n));
     match (kind, number) {
         (FeedbackKind::IssueBody, _) => read_issue_body(repo, issue),
-        (FeedbackKind::PrComment | FeedbackKind::IssueComment, Some(comment)) => {
-            Some(read_comment(repo, comment))
-        }
+        (FeedbackKind::PrComment, Some(comment)) => Some(read_comment(repo, comment)),
+        (FeedbackKind::IssueComment, Some(comment)) => read_issue_comment(repo, issue, comment),
         (FeedbackKind::Review { .. }, Some(review)) => Some(format!(
             "gh api repos/{repo}/pulls/{pr}/reviews/{review} --jq .body"
         )),
@@ -4847,7 +4847,7 @@ mod tests {
                 let command = format!(
                     "{CUT} Read the full text with: gh api repos/acme/w/issues/comments/42 --jq .body]"
                 );
-                assert!(asking_comment(REPO, 42, &long()).ends_with(&command));
+                assert!(asking_comment(REPO, IssueKey::from(7), 42, &long()).ends_with(&command));
                 assert!(comment_text(REPO, 7.into(), "42", "tom", &long()).ends_with(&command));
             }
 
@@ -4896,8 +4896,10 @@ mod tests {
                 for body in ["short", &long()] {
                     texts.push(comment_text(REPO, 7.into(), "42", "tom", body));
                     texts.push(body_edit_text(REPO, 7.into(), "tom", body));
-                    texts.push(asking_comment(REPO, 42, body));
-                    texts.extend(resume_first(Some(&asking_comment(REPO, 42, body))).body);
+                    texts.push(asking_comment(REPO, IssueKey::from(7), 42, body));
+                    texts.extend(
+                        resume_first(Some(&asking_comment(REPO, IssueKey::from(7), 42, body))).body,
+                    );
                     texts.push(director_paragraph(&stopped(), &sent, body));
                     texts.push(answered("https://github.com/acme/w/pull/12", body));
                 }
@@ -6363,5 +6365,62 @@ mod arbiter_ruled {
                 assert_eq!(builder_of(line), "", "{line}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod an_issue_key_with_a_prefix {
+    use super::*;
+
+    const REPO: &str = "acme/widgets";
+    const PATH: &str = "/srv/messages/m1.md";
+    const CUT: &str = "\n[The factory cut this text at 20000 characters.]";
+
+    fn issue() -> IssueKey {
+        "ISS-123".parse().unwrap()
+    }
+
+    fn long() -> String {
+        "x".repeat(INSTRUCTION_LIMIT + 1)
+    }
+
+    #[test]
+    fn is_named_in_the_launch_line_after_the_repo() {
+        assert_eq!(
+            launch(REPO, issue(), "rawphp", None, PATH).line,
+            format!("/factory-build acme/widgets ISS-123 {PATH}")
+        );
+    }
+
+    #[test]
+    fn gives_no_github_command_to_read_the_rest_of_a_cut_text() {
+        for text in [
+            body_edit_text(REPO, issue(), "tom", &long()),
+            comment_text(REPO, issue(), "42", "tom", &long()),
+        ] {
+            assert!(text.contains("acme/widgets ISS-123"), "{}", &text[..200]);
+            assert!(text.ends_with(CUT), "{}", &text[text.len() - 200..]);
+        }
+        assert!(asking_comment(REPO, issue(), 42, &long()).ends_with(CUT));
+    }
+
+    #[test]
+    fn gives_no_github_command_to_read_feedback_on_the_issue() {
+        let command = |kind| feedback_command(REPO, issue(), 7, &kind, "comment:42");
+        assert_eq!(command(FeedbackKind::IssueBody), None);
+        assert_eq!(command(FeedbackKind::IssueComment), None);
+        assert_eq!(
+            command(FeedbackKind::PrComment).as_deref(),
+            Some("gh api repos/acme/widgets/issues/comments/42 --jq .body")
+        );
+    }
+
+    #[test]
+    fn names_a_dropped_comment_with_no_link() {
+        assert_eq!(
+            dropped_comment(REPO, issue(), "99", CommentDropReason::Refused),
+            "The factory did not send an instructor's comment to the build session, because Foundry refused it.\n\nComment: comment 99 on ISS-123\n\nPost the instruction as a new comment and the factory will send it."
+        );
     }
 }

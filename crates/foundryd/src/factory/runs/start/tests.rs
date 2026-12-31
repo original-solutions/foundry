@@ -4148,10 +4148,10 @@ mod the_launch {
                 DIRECTOR
             }
 
-            fn post_comment(
+            fn post_pr_comment(
                 &self,
                 _: &str,
-                pr: IssueKey,
+                pr: u64,
                 body: &str,
             ) -> Result<String, TrackerError> {
                 assert_eq!(pr, 12);
@@ -4162,11 +4162,7 @@ mod the_launch {
                 Ok(String::new())
             }
 
-            fn issue_comments(
-                &self,
-                _: &str,
-                pr: IssueKey,
-            ) -> Result<Vec<IssueComment>, TrackerError> {
+            fn pr_comments(&self, _: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
                 assert_eq!(pr, 12);
                 Ok(self
                     .posted
@@ -4181,6 +4177,18 @@ mod the_launch {
                         created_at: LABELED_AT.into(),
                     })
                     .collect())
+            }
+
+            fn post_comment(&self, _: &str, _: IssueKey, _: &str) -> Result<String, TrackerError> {
+                panic!("an answer comments on no issue as the director")
+            }
+
+            fn issue_comments(
+                &self,
+                _: &str,
+                _: IssueKey,
+            ) -> Result<Vec<IssueComment>, TrackerError> {
+                panic!("an answer reads no issue's comments as the director")
             }
 
             fn move_label(
@@ -7070,6 +7078,19 @@ mod the_launch {
                     _: &str,
                     _: IssueKey,
                 ) -> Result<Vec<IssueComment>, TrackerError> {
+                    panic!("a readied answer reads no comment as the director")
+                }
+
+                fn post_pr_comment(
+                    &self,
+                    _: &str,
+                    _: u64,
+                    _: &str,
+                ) -> Result<String, TrackerError> {
+                    panic!("a readied answer posts no comment")
+                }
+
+                fn pr_comments(&self, _: &str, _: u64) -> Result<Vec<IssueComment>, TrackerError> {
                     panic!("a readied answer reads no comment as the director")
                 }
 

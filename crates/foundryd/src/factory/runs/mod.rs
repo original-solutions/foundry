@@ -1574,12 +1574,16 @@ fn post_once_on_pr(
 ) -> Result<(), RunError> {
     match intended {
         None => {
-            let above = newest_own_id(ctx, pr.into())?;
+            let above = own_pr_comments(ctx, pr)?
+                .iter()
+                .map(|own| own.id)
+                .max()
+                .unwrap_or(0);
             let step = Step::GateResultsCommenting { above: Some(above) };
             ctx.write_step(run, &step, cause)?;
         }
         Some(above) => {
-            if posted_above(ctx, pr.into(), body, above)? {
+            if any_above(&own_pr_comments(ctx, pr)?, &as_posted(ctx, body), above) {
                 return Ok(());
             }
         }
@@ -1675,9 +1679,20 @@ fn posted_above(
     above: u64,
 ) -> Result<bool, RunError> {
     let expected = as_posted(ctx, said);
-    Ok(own_comments(ctx, issue)?
+    Ok(any_above(&own_comments(ctx, issue)?, &expected, above))
+}
+
+fn any_above(comments: &[OwnComment], expected: &str, above: u64) -> bool {
+    comments
         .iter()
-        .any(|own| own.id > above && own.body == expected))
+        .any(|own| own.id > above && own.body == expected)
+}
+
+fn own_pr_comments(ctx: &RunContext<'_>, pr: u64) -> Result<Vec<OwnComment>, RunError> {
+    Ok(github::own_among(
+        &ctx.tracker()?.pr_comments(ctx.repo(), pr)?,
+        &ctx.project.identity(),
+    ))
 }
 
 /// Stops the run's session before it goes stuck: ends the factory sessions of its build

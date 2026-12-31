@@ -174,6 +174,17 @@ pub fn issue_url(repo: &str, issue: IssueKey) -> Option<String> {
     issue.plain().map(|number| github_issue_url(repo, number))
 }
 
+pub(crate) fn issue_comment_name(
+    repo: &str,
+    issue: IssueKey,
+    comment: impl std::fmt::Display,
+) -> String {
+    match issue_url(repo, issue) {
+        Some(page) => format!("{page}#issuecomment-{comment}"),
+        None => format!("comment {comment} on {issue}"),
+    }
+}
+
 pub(crate) fn github_issue_url(repo: &str, number: u64) -> String {
     format!("{GITHUB_WEB}{repo}/issues/{number}")
 }

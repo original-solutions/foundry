@@ -252,7 +252,7 @@ fn waive(
         Err(NoPoster::Later(error)) => return Err(error.into()),
     };
     let posted: Vec<IssueComment> = poster
-        .issue_comments(ctx.repo(), asked.pr.into())?
+        .pr_comments(ctx.repo(), asked.pr)?
         .into_iter()
         .filter(|comment| {
             comment
@@ -280,9 +280,9 @@ fn waive(
         })
         .collect();
     if owed.iter().any(|ruling| ruling.verdict == Verdict::Wrong) {
-        poster.post_comment(
+        poster.post_pr_comment(
             ctx.repo(),
-            asked.pr.into(),
+            asked.pr,
             &arbiter::comment(run, asked.k, &asked.head, &owed),
         )?;
     }

@@ -303,7 +303,7 @@ impl Desk {
         let (repo, asked) = (run.repo(), &held.asked);
         held.guard.check().map_err(|lost| lost.reason)?;
         let earlier: Vec<_> = poster
-            .issue_comments(repo, asked.pr.into())
+            .pr_comments(repo, asked.pr)
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|comment| {
@@ -335,9 +335,9 @@ impl Desk {
             .map_err(|error| error.to_string())?;
         held.guard.check().map_err(|lost| lost.reason)?;
         poster
-            .post_comment(
+            .post_pr_comment(
                 repo,
-                asked.pr.into(),
+                asked.pr,
                 &decision::answered_comment(run, &record.answers),
             )
             .map_err(|error| error.to_string())

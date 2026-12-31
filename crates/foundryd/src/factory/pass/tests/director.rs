@@ -32,6 +32,14 @@ impl DirectorPoster for Poster {
         Ok(vec![])
     }
 
+    fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError> {
+        self.post_comment(repo, pr.into(), text)
+    }
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.issue_comments(repo, pr.into())
+    }
+
     fn move_label(&self, _: &str, _: IssueKey, _: State, _: State) -> Result<(), TrackerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -3530,6 +3538,14 @@ mod sending {
                     created_at: LABELED_AT.into(),
                 })
                 .collect())
+        }
+
+        fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError> {
+            self.post_comment(repo, pr.into(), text)
+        }
+
+        fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+            self.issue_comments(repo, pr.into())
         }
 
         fn move_label(
