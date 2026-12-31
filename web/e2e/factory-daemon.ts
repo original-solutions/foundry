@@ -142,8 +142,7 @@ const play = (list) => new Promise((resolve) => {
   });
 });
 (async () => {
-  const head = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" });
-  const branch = head.status === 0 ? head.stdout.trim() : "";
+  const branch = (spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).stdout ?? "").trim();
   const tools = args.includes("--tools") ? args[args.indexOf("--tools") + 1] : null;
   let steps = [{ hook: { event: "SessionStart" } }, "wait_prompt"];
   for (let turn = 1; ; turn += 1) {

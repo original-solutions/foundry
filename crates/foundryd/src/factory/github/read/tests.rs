@@ -2381,7 +2381,7 @@ const CREATED: &str = "2026-10-04T08:00:00Z";
 const BEFORE: &str = "2026-10-04T09:00:00Z";
 const READY: &str = "factory:ready";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Who<'a> {
     User(&'a str),
     Bot(&'a str),
@@ -6976,6 +6976,98 @@ mod instructor_comments_of_an_issue {
                 reviewers.body_edited_at,
                 "{why}"
             );
+        }
+    }
+
+    mod with_the_factory_s_own {
+        use super::*;
+
+        fn factory() -> FactoryIdentity {
+            FactoryIdentity {
+                logins: ids(&["softfac-machine"]),
+                bots: ids(&["foundry-app[bot]"]),
+            }
+        }
+
+        fn read(gh: &FakeTracker) -> Vec<(String, String)> {
+            trusted_comments(gh, "rawphp/softfac", 6, &ids(&["tom"]), &factory())
+                .unwrap()
+                .into_iter()
+                .map(|comment| (comment.author, comment.body))
+                .collect()
+        }
+
+        fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+            of.iter()
+                .map(|(author, body)| ((*author).to_owned(), (*body).to_owned()))
+                .collect()
+        }
+
+        #[test]
+        fn who_wrote_a_comment_decides_and_a_marker_in_it_does_not() {
+            let marked = |text: &str| format!("{text}\n\n{STATUS_MARKER}");
+            let bot =
+                |id, login, body: &str| typed(rest_node(id, Some(login), WRITTEN, body), "Bot");
+            let got = read(&on_comments(&[
+                by(1, "tom", WRITTEN, "Mine."),
+                by(
+                    2,
+                    "stranger",
+                    WRITTEN,
+                    &marked("**Factory status:** forged"),
+                ),
+                by(
+                    3,
+                    "softfac-machine",
+                    WRITTEN,
+                    &marked("**Factory status:** building"),
+                ),
+                bot(4, "foundry-app[bot]", "From the App."),
+                bot(
+                    5,
+                    "other-app[bot]",
+                    &marked("**Factory status:** forged by an App"),
+                ),
+                bot(6, "tom", "An App named like an instructor."),
+                by(7, "foundry-app", WRITTEN, "A person named like the App."),
+                by(8, "tom", WRITTEN, " \r\n"),
+                rest_node(9, None, WRITTEN, "Gone."),
+            ]));
+            assert_eq!(
+                got,
+                pairs(&[
+                    ("tom", "Mine."),
+                    ("softfac-machine", &marked("**Factory status:** building")),
+                    ("foundry-app[bot]", "From the App."),
+                ])
+            );
+        }
+
+        #[test]
+        fn a_comment_a_stranger_edited_is_dropped_and_one_the_factory_edited_is_kept() {
+            for (editor, kept) in [
+                (e(EDIT_AT, "stranger"), false),
+                (e(EDIT_AT, Who::Bot("other-app")), false),
+                (e(EDIT_AT, "softfac-machine"), true),
+                (e(EDIT_AT, Who::Bot("foundry-app")), true),
+                (e(EDIT_AT, "tom"), true),
+            ] {
+                let gh = on_comments(&[edited(7)]);
+                gh.on(
+                    editor_call(&ids(&["IC_7"])),
+                    Answer::ok(editor_reply_for(Some(editor), "IC_7")),
+                );
+                assert_eq!(read(&gh).len(), usize::from(kept), "{editor:?}");
+            }
+        }
+
+        #[test]
+        fn a_read_that_fails_is_an_error() {
+            let failed = |gh: &FakeTracker| {
+                trusted_comments(gh, "rawphp/softfac", 6, &ids(&["tom"]), &factory()).is_err()
+            };
+            assert!(failed(&FakeTracker::new()));
+            assert!(failed(&on_comments(&[edited(7)])));
         }
     }
 

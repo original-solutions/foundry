@@ -2,7 +2,7 @@
 
 A user reads what the Director drafted, ruled and summed up, in order, writes to it and reads its replies, and saves the learnings it proposes, at `/director`.
 
-Source: web/src/DirectorPage.tsx, web/src/DirectorProposals.tsx, crates/foundryd/src/api/director_thread.rs, crates/foundryd/src/api/director_save.rs
+Source: web/src/DirectorPage.tsx, web/src/DirectorProposals.tsx, crates/foundryd/src/api/director_thread.rs, crates/foundryd/src/api/director_save.rs, crates/foundryd/src/factory/director_thread/sight.rs
 
 ## Sub-features
 
@@ -12,7 +12,7 @@ Source: web/src/DirectorPage.tsx, web/src/DirectorProposals.tsx, crates/foundryd
 - **Message limit**: a message is at most 8,000 characters (`DIRECTOR_MESSAGE_LIMIT`). Over that, `Send` is disabled and a status reads `A message is at most 8,000 characters. This one has 8,001.` with the count typed.
 - **Send**: button `Send`, or Ctrl+Enter or Cmd+Enter in the box, sends `POST /api/director/messages` with `{"text": "<message>"}`, which answers `{"id": "<id>"}`. `Send` is disabled while the box is blank or over the limit, and while a send is on its way. A send that lands clears the box. A refused one keeps the text and shows the reason in an alert, such as `The Director cannot be reached. Your message was not sent`.
 - **Waiting for a reply**: a message with no reply yet has a status that reads `Waiting for a reply`, `Waiting for a reply: <reason>` when something holds the reply back, or `The Director is replying`.
-- **Reply**: entry `The Director's reply` quotes the message it answers, then shows the answer. A failed one reads `The reply failed: <reason>` with button `Send again`, which sends the same text as a new message.
+- **Reply**: entry `The Director's reply` quotes the message it answers, then shows the answer. The Director answers from files Foundry writes for each message: every held-up run with its whole reason, the open `factory:*` issues, the live sessions and the merge queues. An issue whose text no instructor's approval covers is given as its number, its author and `not approved`. When the Director's session runs on a machine with an older Foundry, it is not given these files, and updating Foundry on that machine gives them. A failed one reads `The reply failed: <reason>` with button `Send again`, which sends the same text as a new message.
 - **Actions**: list `Actions` under the reply's answer, one line for each action: what it did, a link to the run's card or the issue on GitHub, and `Doing`, `Done`, `Refused: <reason>` or `Not known: <reason>`. Past 20 actions a line reads `The Director does the first 20 actions of a message. 5 actions are left.` with the count left. When one was refused or is not known, a second entry `What the Director's actions did` follows, and it takes no action.
 - **Events**: entries such as `Draft made`, `Draft sent`, `Ruling asked`, `Ruling saved` and `Conversation rebuilt: <reason>`, with the project, issue and run each is about.
 - **Work**: button `Show work` on an event or a reply that has a session behind it opens region `Work`, with what the session said and the tools it called, and turns into `Hide work`. Only one entry's work is open at a time.
@@ -28,7 +28,7 @@ Source: web/src/DirectorPage.tsx, web/src/DirectorProposals.tsx, crates/foundryd
 
 ## Driving it
 
-**Empty thread**, **Message box**, **Message limit**, **Send**, **Paused** and the plain `Waiting for a reply` have a browser drive. The other sub-features come from the code and its tests. A browser drive is owed for each: a refused send, `Waiting for a reply: <reason>`, `The Director is replying`, **Reply**, **Actions**, the line under **Message box**, **Events**, **Work**, **Proposals** and **Conversation link**. No reply came in the 8 seconds the drive waited, and a fresh launch has no draft, ruling or summary.
+**Empty thread**, **Message box**, **Message limit**, **Send**, **Paused** and the plain `Waiting for a reply` have a browser drive. The other sub-features come from the code and its tests. A browser drive is owed for each: a refused send, `Waiting for a reply: <reason>`, `The Director is replying`, **Reply**, **Actions**, the line under **Message box**, **Events**, **Work**, **Proposals** and **Conversation link**. `web/e2e/flow-director-daemon.spec.ts` covers **Reply** with a fake agent: a run stops stuck, a person asks why, and the reply shows on the page. No reply came in the 8 seconds the drive waited, and a fresh launch has no draft, ruling or summary.
 
 The page was driven in headless Chromium on the build of the branch for #2700, after doctor showed the served path was that checkout, with the Director settings at their defaults.
 

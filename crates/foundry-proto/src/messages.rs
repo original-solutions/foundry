@@ -132,7 +132,8 @@ pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
-pub const DIRECTOR_ACTS_SINCE: u16 = 87;
+pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
+pub const DIRECTOR_ACTS_SINCE: u16 = 88;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2390,6 +2391,17 @@ mod trackers {
 }
 
 #[cfg(test)]
+mod director_sight {
+    use super::*;
+
+    #[test]
+    fn what_the_director_sees_is_newer_than_the_councils_members() {
+        assert_eq!(DIRECTOR_SIGHT_SINCE, COUNCIL_MEMBERS_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_SIGHT_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod project_builder {
     use super::*;
     use crate::factory::{Follows, ProjectFactory};
@@ -2486,7 +2498,7 @@ mod director_acts {
 
     #[test]
     fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_ACTS_SINCE, COUNCIL_MEMBERS_SINCE + 1);
+        assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
     }
 }

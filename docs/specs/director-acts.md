@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Before this it could only reply with text.
 
-Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 2, acting on runs (#2783). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), and Cut 2, acting on runs (#2783). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## The brief
 
@@ -100,7 +100,7 @@ This replaces T6's "records only" for issues and sessions. Source code is still 
 - Every live session: project, machine, task, state and its last message. Not its terminal.
 - Each merge queue (DA14).
 
-These are files the session searches. The body names them and holds only counts and what is held up, so `Compact at` still holds. A file past its size limit says what was left out.
+These are files the session searches. The body names them and holds only counts and what is held up, so `Compact at` still holds. A file past its size limit says what was left out. A session on a machine older than `DIRECTOR_SIGHT_SINCE` gets none of these files, and the body says so.
 
 ## Whose words count
 

@@ -193,6 +193,7 @@ pub(super) enum Worker {
     ThreadSend(MachineId),
     ThreadRead(MachineId),
     ThreadEnd(MachineId),
+    ThreadLastMessages(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
@@ -228,6 +229,8 @@ pub(super) const RELEASE_MANAGER_ROUTES: [&str; 3] = [
     "/api/workspaces/{id}/factory/release-manager/state",
     "/api/workspaces/{id}/factory/release-manager/stop",
 ];
+
+pub(super) const LAST_MESSAGES_ROUTE: &str = "/api/machines/{id}/director-thread/last-messages";
 
 pub(super) const BASE_MERGE_ROUTE: &str = "/api/workspaces/{id}/factory/merge-base";
 
@@ -334,6 +337,9 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
             MachineId(id.parse().ok()?),
         ))),
+        ["machines", id, "director-thread", "last-messages"] => Some(Target::Worker(
+            Worker::ThreadLastMessages(MachineId(id.parse().ok()?)),
+        )),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
         ))),
@@ -772,7 +778,8 @@ pub(super) async fn worker_owner(
         Worker::ThreadStart(machine)
         | Worker::ThreadSend(machine)
         | Worker::ThreadRead(machine)
-        | Worker::ThreadEnd(machine) => Some((machine, false)),
+        | Worker::ThreadEnd(machine)
+        | Worker::ThreadLastMessages(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }
@@ -3364,6 +3371,25 @@ mod tests {
             ] {
                 assert!(!carries(&path), "{path}");
             }
+        }
+    }
+
+    mod director_sight {
+        use super::super::*;
+
+        #[tokio::test]
+        async fn the_last_messages_call_is_its_own_worker_and_the_machine_its_path_names_answers() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = crate::api::factory::review_session::api(dir.path());
+            let there = MachineId::random();
+            let path = LAST_MESSAGES_ROUTE.replace("{id}", &there.to_string());
+            assert!(carries(&path), "{path}");
+            assert!(!carries(&format!("{path}/more")));
+            assert!(!WORKER_ROUTES.contains(&LAST_MESSAGES_ROUTE));
+            assert_eq!(worker(&path), Some(Worker::ThreadLastMessages(there)));
+            let body = Bytes::from_static(b"{}");
+            let owner = worker_owner(&api, Worker::ThreadLastMessages(there), &body);
+            assert!(matches!(owner.await.unwrap(), Owner::There(machine) if machine == there));
         }
     }
 
