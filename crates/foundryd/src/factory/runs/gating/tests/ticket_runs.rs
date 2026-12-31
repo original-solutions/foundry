@@ -8,10 +8,12 @@ use crate::factory::github::read::CheckState;
 use crate::factory::messages::Message;
 use crate::factory::review;
 use crate::factory::runs::building::{self, BuildStep};
+use crate::factory::runs::ruling;
 use crate::factory::runs::start::{self, ClaimOutcome, StartStep};
 use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
 use crate::factory::worker::ReviewState;
 use crate::sessions::turns::TurnText;
+use foundry_proto::settings::DisputedFindingMode;
 
 const PR_BODY: &str = "ISS-123 https://tracker.example/acme/issue/ISS-123";
 
@@ -73,7 +75,8 @@ impl Played {
             Arc::new(|text: &str| text.to_owned()),
         )
         .with_poster(poster())
-        .with_council_poster(rig.fake.council_posting());
+        .with_council_poster(rig.fake.council_posting())
+        .with_arbiter_poster(poster());
         council::configure(&mut rig, review);
         rig.config.gate_in_ci = true;
         rig.config.required_checks = vec!["lint".into(), "test".into()];
@@ -115,16 +118,66 @@ impl Played {
     }
 
     fn builds(&mut self) {
+        self.says(format!("Built.\nFACTORY-DONE: {URL12}"));
         let Flow { rig, run, turn, .. } = &mut self.flow;
         show(rig, run, SessionState::Idle, 1, &[]);
-        rig.worker.on_turn(Ok(TurnText {
-            message: format!("Built.\nFACTORY-DONE: {URL12}"),
-            question: None,
-            api_error: None,
-        }));
         let built = building::advance(&rig.ctx(), run).unwrap();
         assert!(matches!(built, BuildStep::ReadyForGate { .. }), "{built:?}");
         view_at(rig, run, SessionState::Idle, None, None, *turn);
+    }
+
+    fn says(&self, message: String) {
+        self.flow.rig.worker.on_turn(Ok(TurnText {
+            message,
+            question: None,
+            api_error: None,
+        }));
+    }
+
+    fn review_gate_says(&mut self, status: &str, score: i64, text: &str) -> GateStep {
+        let flow = &mut self.flow;
+        flow.gate_passes();
+        flow.gate_is(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        let state = review::posted_state_block(&review::posted_round_state(status, score, HEAD));
+        flow.rig.fake.add_typed_comment(
+            REPO,
+            12,
+            (council::BOT, "Bot"),
+            flow.rig.ledger.now_ms(),
+            &format!(
+                "{}\nscore **{score}/5** · {status}\n\n{state}",
+                review::POSTED_MARKER
+            ),
+        );
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(receipt_on(text, HEAD)));
+        flow.go()
+    }
+
+    fn disputes(&mut self) -> GateStep {
+        self.says("F1 is wrong: the test covers it.\n\nFACTORY-STOP: stuck".into());
+        let Flow { rig, run, .. } = &mut self.flow;
+        view_at(rig, run, SessionState::Idle, None, None, 2);
+        let stopped = building::advance(&rig.ctx(), run).unwrap();
+        let BuildStep::Ruling(asked) = stopped else {
+            panic!("{stopped:?}");
+        };
+        rig.worker.on_create(Ok(workspace()));
+        ruling::advance(
+            &rig.ctx(),
+            run,
+            &shared(),
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+            &asked,
+        )
+        .unwrap()
     }
 
     fn first(&self) -> Message {
@@ -184,14 +237,7 @@ fn a_ticket_s_build_starts_on_its_key_with_its_text_in_the_brief() {
         first.line
     );
     let body = first.body.unwrap();
-    assert!(
-        body.ends_with(&format!(
-            "
-
-{SECTION}"
-        )),
-        "{body}"
-    );
+    assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
     played.reads_nothing_on_github();
 }
 
@@ -200,38 +246,17 @@ fn a_ticket_edited_half_way_is_built_gated_and_reviewed_by_review_gate_on_its_cl
     let mut played = Played::on(Review::ReviewGate);
     played.tickets.edited();
     played.builds();
-    let flow = &mut played.flow;
-    flow.gate_passes();
-    flow.gate_is(SessionState::Finished);
-    for _ in 0..4 {
-        flow.go();
-        if !flow.rig.worker.review_starts().is_empty() {
-            break;
-        }
-    }
-    let starts = flow.rig.worker.review_starts();
-    let [asked] = starts.as_slice() else {
-        panic!("{:?}", flow.steps());
-    };
-    claimed_text(&serde_json::to_string(&asked.review).unwrap());
-    let state = review::posted_state_block(&review::posted_round_state("done", 5, HEAD));
-    flow.rig.fake.add_typed_comment(
-        REPO,
-        12,
-        (council::BOT, "Bot"),
-        flow.rig.ledger.now_ms(),
-        &format!("{}\nscore **5/5** · done\n\n{state}", review::POSTED_MARKER),
-    );
-    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
-    flow.rig
-        .worker
-        .on_factory_file(Ok(receipt_on(&result(0, "done", 1, (0, 0)), HEAD)));
-    let step = flow.go();
+    let step = played.review_gate_says("done", 5, &result(0, "done", 1, (0, 0)));
     assert!(
         matches!(step, GateStep::Passed { .. }),
         "{step:?} {:?}",
-        flow.steps()
+        played.flow.steps()
     );
+    let starts = played.flow.rig.worker.review_starts();
+    let [asked] = starts.as_slice() else {
+        panic!("{:?}", played.flow.steps());
+    };
+    claimed_text(&serde_json::to_string(&asked.review).unwrap());
     claimed_text(&played.gate_brief());
     played.reads_nothing_on_github();
 }
@@ -253,5 +278,23 @@ fn a_ticket_edited_half_way_is_reviewed_by_the_council_on_its_claimed_text() {
     }
     assert_eq!(played.flow.starts().len(), 1);
     claimed_text(&played.gate_brief());
+    played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_ticket_edited_half_way_is_ruled_on_by_the_arbiter_on_its_claimed_text() {
+    let mut played = Played::on(Review::ReviewGate);
+    played.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
+    played.tickets.edited();
+    played.builds();
+    let step = played.review_gate_says("open", 3, &result(10, "open", 1, (1, 0)));
+    assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+    assert_eq!(played.disputes(), GateStep::Running);
+    let starts = played.flow.rig.worker.arbiter_starts();
+    let [asked] = starts.as_slice() else {
+        panic!("{:?}", played.flow.steps());
+    };
+    claimed_text(&asked.issue_body);
+    assert!(asked.issue_body.contains("Do it in Rust."));
     played.reads_nothing_on_github();
 }
