@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { gatewayKeys, land, readSpot } from "./landing";
+import { gatewayKeys, land, projectSpot, readProject, readProjectPart, readSpot, readStatusSpot } from "./landing";
 
 const scrollIntoView = Element.prototype.scrollIntoView;
 
@@ -32,6 +32,24 @@ describe("readSpot", () => {
     expect(readSpot("")).toBeUndefined();
     expect(readSpot("name")).toBeUndefined();
     expect(readSpot("github:")).toBeUndefined();
+  });
+});
+
+describe("a project's spot with a part", () => {
+  const queue = projectSpot("p2", "merge-queue");
+
+  it("selects the project whatever part it names", () => {
+    expect(queue).toBe("project:p2/merge-queue");
+    expect(readProject(`#${queue}`)).toEqual({ mark: projectSpot("p2"), kept: false });
+    expect(readProject("project:p2")).toEqual({ mark: "project:p2", kept: false });
+    expect(readStatusSpot(queue)).toEqual({ mark: "project:p2", kept: false });
+    expect(readProject("project:/merge-queue")).toBeUndefined();
+  });
+
+  it("reads the part only where one is named", () => {
+    expect(readProjectPart(`#${queue}`)).toEqual({ mark: queue, kept: false });
+    expect(readProjectPart(queue)).toEqual({ mark: queue, kept: false });
+    for (const hash of ["", "project:p2", "project:p2/", "project:/merge-queue", "github:a/b"]) expect(readProjectPart(hash)).toBeUndefined();
   });
 });
 

@@ -1533,6 +1533,104 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         );
     }
 
+    fn merge_codes(rig: &Rig, run: &RunId) -> Vec<i64> {
+        rig.events(run)
+            .iter()
+            .filter(|event| event.event == "gate_command" && event.data["command"] == MERGE_COMMAND)
+            .map(|event| event.data["exit_code"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_conflict_of_a_queued_attempt_is_recorded_gone_and_recorded_again_when_it_returns() {
+        let (mut rig, run, hub) = built();
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_codes(&rig, &run), [1]);
+
+        show(&mut rig, &run, SessionState::Idle, 1, &[]);
+        hub.set_mergeable("UNKNOWN");
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+        assert_eq!(merge_codes(&rig, &run), [1]);
+
+        hub.set_mergeable("MERGEABLE");
+        for _ in 0..2 {
+            assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+            assert_eq!(merge_codes(&rig, &run), [1, 0]);
+        }
+        let queued = |rig: &Rig| {
+            rig.steps(&run)
+                .iter()
+                .filter(|step| step.starts_with("gate-queued "))
+                .count()
+        };
+        assert_eq!(queued(&rig), 1);
+
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_codes(&rig, &run), [1, 0, 1]);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+    }
+
+    fn placed_after_a_conflict_that_is_gone() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.gate = vec!["cargo fmt".into(), "cargo test".into()];
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        show(&mut rig, &run, SessionState::Idle, 1, &[]);
+        hub.set_mergeable("MERGEABLE");
+        place(&mut rig, &run, 1, 1);
+        assert_eq!(merge_codes(&rig, &run), [1, 0]);
+        (rig, run, hub)
+    }
+
+    fn gate_lines(rig: &Rig, run: &RunId) -> Vec<(String, i64)> {
+        rig.events(run)
+            .iter()
+            .filter(|event| event.event == "gate_command" && event.data["command"] != MERGE_COMMAND)
+            .map(|event| {
+                (
+                    event.data["command"].as_str().unwrap().to_owned(),
+                    event.data["exit_code"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_gate_that_passes_after_a_conflict_is_gone_records_each_of_its_commands() {
+        let (mut rig, run, _hub) = placed_after_a_conflict_that_is_gone();
+        assert_eq!(
+            ends(&mut rig, &run, 1, 1, 0, "$ cargo fmt\n$ cargo test\n"),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(
+            gate_lines(&rig, &run),
+            [("cargo fmt".to_owned(), 0), ("cargo test".to_owned(), 0)]
+        );
+        let pass = read_progress(&rig.events(&run)).pass.unwrap();
+        let ran: Vec<String> = commands_ran(&pass)
+            .into_iter()
+            .map(|result| result.command)
+            .collect();
+        assert_eq!(ran, rig.config.gate);
+    }
+
+    #[test]
+    fn a_gate_that_fails_after_a_conflict_is_gone_records_the_command_that_failed() {
+        let (mut rig, run, _hub) = placed_after_a_conflict_that_is_gone();
+        assert_eq!(
+            ends(&mut rig, &run, 1, 1, 101, FAIL_TAIL),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(gate_lines(&rig, &run), [("cargo test".to_owned(), 101)]);
+    }
+
     #[test]
     fn a_mergeable_answer_runs_the_gates_own_checkout_and_merge() {
         let (rig, run, _hub) = built();
@@ -3072,5 +3170,23 @@ mod criteria_that_need_a_person {
     fn a_ruling_on_a_receipt_that_is_not_there_counts_nothing() {
         let steps = [requested(1, 1, HEAD), passed(1), ruled(2)];
         assert_eq!(count(3, &steps), None);
+    }
+}
+
+mod the_kinds_of_failure {
+    use super::*;
+    use crate::factory::runs::gating::failure::EVERY;
+
+    #[test]
+    fn every_kind_is_read_back_from_the_name_it_is_recorded_with() {
+        for kind in EVERY {
+            assert_eq!(Kind::of(kind.name()), Some(*kind));
+        }
+        assert_eq!(Kind::of("timeout"), None);
+        let names: Vec<_> = EVERY.iter().map(|kind| kind.name()).collect();
+        assert_eq!(
+            names,
+            ["command", "conflict", "checks", "review", "receipt"]
+        );
     }
 }

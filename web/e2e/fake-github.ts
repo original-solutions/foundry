@@ -47,6 +47,7 @@ export interface Answered {
 export type Git = (args: string[], cwd?: string) => Promise<string>;
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+const RULESET = { id: 1, name: "main", target: "branch", enforcement: "active", current_user_can_bypass: "never" };
 const said = (value: unknown): Answered => ({ out: JSON.stringify(value) });
 const notFound: Answered = { out: "", error: "gh: Not Found (HTTP 404)\nHTTP 404: Not Found (https://api.github.com/)" };
 const actor = (login: string) => ({ __typename: "User", login });
@@ -262,6 +263,18 @@ export class FakeGithub {
       const sha = await this.tip(repo, decodeURIComponent(branch[1]));
       return sha ? said({ object: { sha, type: "commit" } }) : notFound;
     }
+    if (/^rules\/branches\/[^/]+$/.test(where)) {
+      return said([
+        {
+          type: "required_status_checks",
+          ruleset_source_type: "Repository",
+          ruleset_source: repo,
+          ruleset_id: RULESET.id,
+          parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: "check" }] },
+        },
+      ]);
+    }
+    if (where === `rulesets/${RULESET.id}`) return said({ ...RULESET, source_type: "Repository", source: repo });
     const file = /^contents\/(.+)$/.exec(where);
     if (file) {
       const ref = new URLSearchParams(query).get("ref") ?? "main";
