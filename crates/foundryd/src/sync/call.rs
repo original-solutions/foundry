@@ -40,9 +40,9 @@ use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
-    DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
+    DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE,
+    ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
     RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "factory", "runs", _, "queue"]
         | ["", "api", "projects", _, "merge-queue", "try-again"] => QUEUE_RECORD_SINCE,
         ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
+        ["", "api", "machines", _, "director-thread", "last-messages"] => DIRECTOR_SIGHT_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
@@ -876,6 +877,16 @@ mod tests {
             }
             let other = format!("/api/machines/{machine}/usage");
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL);
+        }
+
+        #[test]
+        fn the_last_messages_of_sessions_need_the_directors_sight() {
+            let machine = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{machine}/director-thread/last-messages");
+            assert_eq!(
+                needs(&path, b"{}"),
+                foundry_proto::messages::DIRECTOR_SIGHT_SINCE
+            );
         }
 
         #[test]

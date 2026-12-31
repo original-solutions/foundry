@@ -360,7 +360,7 @@ macro_rules! forward_tracker {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
     };
     (@issues $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
         $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
@@ -411,6 +411,7 @@ macro_rules! forward_tracker {
     (@unless $to:ident issue_comments [issue_comments $($rest:ident)*]) => {};
     (@unless $to:ident typed_comments [typed_comments $($rest:ident)*]) => {};
     (@unless $to:ident instructor_comments [instructor_comments $($rest:ident)*]) => {};
+    (@unless $to:ident trusted_comments [trusted_comments $($rest:ident)*]) => {};
     (@unless $to:ident create_issue_comment [create_issue_comment $($rest:ident)*]) => {};
     (@unless $to:ident create_pr_comment [create_pr_comment $($rest:ident)*]) => {};
     (@unless $to:ident edit_issue_comment [edit_issue_comment $($rest:ident)*]) => {};
@@ -652,6 +653,11 @@ macro_rules! forward_tracker {
     (@ $to:ident instructor_comments) => {
         fn instructor_comments(&self, repo: &str, issue: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorComments, $crate::factory::github::TrackerError> {
             $crate::factory::github::IssueHost::instructor_comments(self.$to(), repo, issue, instructors)
+        }
+    };
+    (@ $to:ident trusted_comments) => {
+        fn trusted_comments(&self, repo: &str, issue: u64, instructors: &[String], factory: &$crate::factory::github::FactoryIdentity) -> ::std::result::Result<Vec<$crate::factory::github::InstructorComment>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::IssueHost::trusted_comments(self.$to(), repo, issue, instructors, factory)
         }
     };
     (@ $to:ident issue_comments) => {
@@ -980,6 +986,14 @@ pub trait IssueHost: Send + Sync {
         issue: u64,
         instructors: &[String],
     ) -> Result<InstructorComments, TrackerError>;
+
+    fn trusted_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        factory: &FactoryIdentity,
+    ) -> Result<Vec<InstructorComment>, TrackerError>;
 
     /// The names of every label the repo has.
     fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
@@ -1333,6 +1347,16 @@ impl<T: Gh> IssueHost for T {
         instructors: &[String],
     ) -> Result<InstructorComments, TrackerError> {
         read::instructor_comments(self, repo, issue, instructors)
+    }
+
+    fn trusted_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        factory: &FactoryIdentity,
+    ) -> Result<Vec<InstructorComment>, TrackerError> {
+        read::trusted_comments(self, repo, issue, instructors, factory)
     }
 
     fn create_issue_comment(

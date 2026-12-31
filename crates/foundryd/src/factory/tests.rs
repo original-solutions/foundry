@@ -1023,6 +1023,7 @@ mod the_issues_the_director_is_told {
     use crate::factory::director_thread::DirectorThread;
     use crate::factory::director_thread::conversation::{Conversation, Issues};
     use crate::factory::director_thread::sessions::{FakeThreads, ThreadCall};
+    use crate::factory::director_thread::sight::GitHubReads;
 
     const REPO: &str = "rawphp/softfac";
 
@@ -1066,7 +1067,19 @@ mod the_issues_the_director_is_told {
             .unwrap();
         let sessions = FakeThreads::default();
         let online = Arc::new(|| BTreeSet::from([me()]));
-        Conversation::new(store.clone(), me(), shown(), wall, issues, online).tick(&sessions);
+        Conversation::new(
+            store.clone(),
+            me(),
+            shown(),
+            wall,
+            issues,
+            online,
+            GitHubReads {
+                github: Arc::new(|_, _| Ok(None)),
+                clock: crate::clock::system(),
+            },
+        )
+        .tick(&sessions);
         sessions
             .calls()
             .into_iter()
