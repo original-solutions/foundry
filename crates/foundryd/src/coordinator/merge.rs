@@ -7,9 +7,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, COUNCIL_MEMBERS_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
-    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
-    TRACKERS_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE,
+    RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
@@ -109,8 +109,21 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     next
 }
 
-fn own(factory: &ProjectFactory) -> (&str, &str, Follows) {
-    (&factory.model, &factory.effort, factory.follows)
+fn own(factory: &ProjectFactory) -> (&str, &str, &str, Follows) {
+    (
+        &factory.model,
+        &factory.effort,
+        &factory.builder,
+        factory.follows,
+    )
+}
+
+pub(super) fn take_builder(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
+    theirs.builder.clone_from(&ours.builder);
+    if !ours.builder.is_empty() && !theirs.on {
+        theirs.on = ours.on;
+        theirs.follows.on = ours.follows.on;
+    }
 }
 
 fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactory {
@@ -118,6 +131,7 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
     let kept = ProjectFactory {
         model: newer.model.clone(),
         effort: newer.effort.clone(),
+        builder: newer.builder.clone(),
         follows: Follows {
             login: unchanged.login || (newer.follows.login && theirs.login),
             on: unchanged.on || (newer.follows.on && theirs.on),
@@ -566,6 +580,21 @@ pub(super) fn with_copy_among(
                 theirs.model.clone_from(&ours.model);
                 theirs.effort.clone_from(&ours.effort);
             },
+        ));
+    }
+    if speak < BUILDER_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.builder.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            BUILDER_SINCE,
+            none_held,
+            false,
+            take_builder,
         ));
     }
     if speak < PROJECT_DEFAULTS_SINCE {
@@ -1358,14 +1387,25 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let mut held = match (key, held, &lost) {
             (
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
-                Some(Value::Setting(SettingValue::ProjectFactory(kept))),
+                Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
                 Some(Value::Setting(SettingValue::ProjectFactory(other))),
             ) => {
                 let (kept_at, other_at) = match a_holds {
                     true => (a.own_stamps.get(project), b.own_stamps.get(project)),
                     false => (b.own_stamps.get(project), a.own_stamps.get(project)),
                 };
-                let kept = match (other_at.cmp(&kept_at), defaults) {
+                let order = other_at.cmp(&kept_at);
+                let dropped = kept.builder.is_empty()
+                    && !other.builder.is_empty()
+                    && match order {
+                        Ordering::Greater => stamp == lost_stamp,
+                        Ordering::Equal => kept_at.is_some(),
+                        Ordering::Less => false,
+                    };
+                if dropped {
+                    take_builder(&mut kept, other);
+                }
+                let kept = match (order, defaults) {
                     (Ordering::Greater, _) => with_own_of(other, kept),
                     (Ordering::Equal, Some(chosen)) => with_lost_flags(kept, other, chosen),
                     _ => kept,

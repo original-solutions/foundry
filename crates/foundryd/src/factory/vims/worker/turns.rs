@@ -18,7 +18,7 @@ use foundry_proto::state::SessionState;
 
 use super::ends::{Came, Rounds, attempt_of, key_at, no_vims_id};
 use super::*;
-use crate::factory::messages::{host_token_sentence, token_sentence};
+use crate::factory::messages::{self, host_token_sentence, token_sentence};
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::lessons;
@@ -574,6 +574,12 @@ pub(super) enum Ready {
     Wait,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Sent<'a> {
+    pub dir: &'a str,
+    pub builder: &'a str,
+}
+
 impl VimsWorker<'_> {
     pub(super) fn for_vims(&self, body: String) -> String {
         let login = &self.scope.login;
@@ -932,14 +938,16 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let entry = match self.carry_skills(vims, run, entry, &dir, &ready, true)? {
-            Skills::Carried(entry) => *entry,
-            Skills::Waiting => return Ok(()),
-            Skills::Failed(why) => {
-                self.state.see_turn(workspace, n, TurnSeen::Refused(why));
-                return Ok(());
-            }
-        };
+        let builder = messages::builder_of(&launch.line);
+        let entry =
+            match self.carry_skills(vims, run, entry, Sent { dir: &dir, builder }, &ready, true)? {
+                Skills::Carried(entry) => *entry,
+                Skills::Waiting => return Ok(()),
+                Skills::Failed(why) => {
+                    self.state.see_turn(workspace, n, TurnSeen::Refused(why));
+                    return Ok(());
+                }
+            };
         let entry = &entry;
         let step = Step::Turn(n);
         let key = key_of(run, entry, &step);
@@ -1003,7 +1011,7 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
-        dir: &str,
+        Sent { dir, builder }: Sent<'_>,
         ready: &Cell<Option<Ready>>,
         first: bool,
     ) -> Result<Skills, WorkerError> {
@@ -1015,18 +1023,18 @@ impl VimsWorker<'_> {
         let key = key(run, entry.role, &step, attempt);
         match look_by_key(vims, &self.state, workspace, &key) {
             Ok(Looked::Taken { id, .. }) => {
-                return self.skills_polled(vims, run, entry, attempt, &id);
+                return self.skills_polled(vims, run, entry, builder, attempt, &id);
             }
             Ok(Looked::Refused(refusal)) => {
-                return self.skills_refused(run, entry, attempt, &refusal);
+                return self.skills_refused(run, entry, builder, attempt, &refusal);
             }
             Ok(Looked::Never) if self.state.was_unanswered(workspace, &key) => {
-                return self.skills_spent(run, entry, attempt, "Vims never took its call");
+                return self.skills_spent(run, entry, builder, attempt, "Vims never took its call");
             }
             Ok(Looked::Never) => {}
             Err(error) => {
                 let why = format!("its call could not be looked up: {}", said(&error));
-                return self.skills_spent(run, entry, attempt, &why);
+                return self.skills_spent(run, entry, builder, attempt, &why);
             }
         }
         if first
@@ -1038,7 +1046,7 @@ impl VimsWorker<'_> {
             match self.latest_delivery(vims, run, entry) {
                 Err(why) => {
                     let why = format!("its call could not be looked up: {why}");
-                    return self.skills_spent(run, entry, attempt, &why);
+                    return self.skills_spent(run, entry, builder, attempt, &why);
                 }
                 Ok(Some((found, id))) => {
                     let counted = found.max(attempt);
@@ -1049,25 +1057,26 @@ impl VimsWorker<'_> {
                     } else {
                         entry.clone()
                     };
-                    return self.skills_polled(vims, run, &entry, counted, &id);
+                    return self.skills_polled(vims, run, &entry, builder, counted, &id);
                 }
                 Ok(None) => {}
             }
             return Ok(self.hub_not_reached(
                 run,
                 entry,
+                builder,
                 "the run was placed by another machine, whose skills hub this machine cannot send",
             ));
         }
         let Some(hub) = &self.skills else {
-            return Ok(self.hub_not_reached(run, entry, "this machine has no skills hub"));
+            return Ok(self.hub_not_reached(run, entry, builder, "this machine has no skills hub"));
         };
         let listing = skills::hub::list(hub)
             .ok_or(skills::HubRefusal::NoFactoryBuild)
-            .and_then(|listing| skills::hub_has_factory_build(&listing).map(|()| listing));
+            .and_then(|listing| skills::hub_has_builder(&listing, builder).map(|()| listing));
         let listing = match listing {
             Ok(listing) => listing,
-            Err(refusal) => return Ok(self.skills_stuck(run, entry, refusal.says())),
+            Err(refusal) => return Ok(self.skills_stuck(run, entry, refusal.says(builder))),
         };
         match self.ready(vims, entry, ready) {
             Ready::Run => {}
@@ -1087,17 +1096,17 @@ impl VimsWorker<'_> {
             Ok(settings) => settings,
             Err(error) => {
                 let why = format!("the settings could not be read: {error}");
-                return Ok(self.hub_not_reached(run, entry, &why));
+                return Ok(self.hub_not_reached(run, entry, builder, &why));
             }
         };
         let shown = format!("{dir}/skills");
-        let tar = match crate::lessons::vims_tar(&listing, &settings, &shown) {
+        let tar = match crate::lessons::vims_tar(&listing, builder, &settings, &shown) {
             Ok(tar) => tar,
             Err(refusal) => {
                 for line in refusal.left_out() {
                     tracing::warn!("factory: for session {session} of {run}: {line}");
                 }
-                return Ok(self.skills_stuck(run, entry, refusal.says()));
+                return Ok(self.skills_stuck(run, entry, refusal.says(builder)));
             }
         };
         for line in &tar.left_out {
@@ -1107,10 +1116,10 @@ impl VimsWorker<'_> {
         match vims.exec(vims_id, &exec, &key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, &key, &operation.id);
-                self.skills_polled(vims, run, entry, attempt, &operation.id)
+                self.skills_polled(vims, run, entry, builder, attempt, &operation.id)
             }
             Err(VimsError::Refused { refusal, .. }) => {
-                self.skills_refused(run, entry, attempt, &refusal)
+                self.skills_refused(run, entry, builder, attempt, &refusal)
             }
             Err(error) => {
                 tracing::warn!(
@@ -1136,6 +1145,7 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
+        builder: &str,
         attempt: u32,
         operation: &str,
     ) -> Result<Skills, WorkerError> {
@@ -1143,7 +1153,7 @@ impl VimsWorker<'_> {
             Ok(shown) => shown,
             Err(error) => {
                 let why = format!("its operation could not be read: {}", said(&error));
-                return self.skills_spent(run, entry, attempt, &why);
+                return self.skills_spent(run, entry, builder, attempt, &why);
             }
         };
         match shown.state {
@@ -1154,7 +1164,7 @@ impl VimsWorker<'_> {
                     Some(code) => format!("its script exited with code {code}"),
                     None => "its command ended with no exit code".to_owned(),
                 };
-                Ok(self.hub_not_reached(run, entry, &why))
+                Ok(self.hub_not_reached(run, entry, builder, &why))
             }
         }
     }
@@ -1163,6 +1173,7 @@ impl VimsWorker<'_> {
         &self,
         run: &RunId,
         entry: &VimsWorkspace,
+        builder: &str,
         attempt: u32,
         refusal: &Refusal,
     ) -> Result<Skills, WorkerError> {
@@ -1171,7 +1182,7 @@ impl VimsWorker<'_> {
                 self.again(run, entry, &Step::Skills)?;
                 Ok(Skills::Waiting)
             }
-            Retry::Fail(why) => Ok(self.hub_not_reached(run, entry, &why)),
+            Retry::Fail(why) => Ok(self.hub_not_reached(run, entry, builder, &why)),
         }
     }
 
@@ -1179,6 +1190,7 @@ impl VimsWorker<'_> {
         &self,
         run: &RunId,
         entry: &VimsWorkspace,
+        builder: &str,
         attempt: u32,
         why: &str,
     ) -> Result<Skills, WorkerError> {
@@ -1191,11 +1203,21 @@ impl VimsWorker<'_> {
             return Ok(Skills::Waiting);
         }
         let why = format!("{why}, and its {PRECONDITION_ATTEMPTS} attempts are used up");
-        Ok(self.hub_not_reached(run, entry, &why))
+        Ok(self.hub_not_reached(run, entry, builder, &why))
     }
 
-    fn hub_not_reached(&self, run: &RunId, entry: &VimsWorkspace, why: &str) -> Skills {
-        self.skills_stuck(run, entry, skills::deliver::hub_not_reached_because(why))
+    fn hub_not_reached(
+        &self,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        builder: &str,
+        why: &str,
+    ) -> Skills {
+        self.skills_stuck(
+            run,
+            entry,
+            skills::deliver::hub_not_reached_because(builder, why),
+        )
     }
 
     fn skills_stuck(&self, run: &RunId, entry: &VimsWorkspace, why: String) -> Skills {

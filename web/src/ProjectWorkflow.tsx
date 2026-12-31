@@ -303,7 +303,7 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
       <div className="flex flex-col max-md:gap-3.5 md:overflow-hidden md:rounded-xl md:border md:border-(--set-border) md:bg-(--set-card)">
         <div className={phoneCard}>
           <Stage name="Intake" icon={InboxIcon} part="first" words={{ value: "Approval, triage", help: "A person asked for the work, and it can be built." }} />
-          <Stage name="Build" icon={HammerIcon} words={{ value: "factory-build", help: "The skill that opens the pull request." }} />
+          <Stage name="Build" icon={HammerIcon} words={{ value: own?.builder || "factory-build", help: "The skill that opens the pull request." }} to={{ category: "projects", hash: projectSpot(project.id, "build-workflow"), name: "Change build workflow", text: "Change" }} />
           {known && <Stage name="Gate" icon={FlaskConicalIcon} words={gateWords(gate)} to={config} />}
         </div>
         {known ? (

@@ -730,6 +730,7 @@ mod while_the_queue_is_on {
             logins: false,
             model: true,
             effort: true,
+            builder: true,
             follows: Follows::ALL,
             council_gate: true,
         };

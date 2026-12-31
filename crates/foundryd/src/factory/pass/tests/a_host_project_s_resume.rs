@@ -294,3 +294,82 @@ fn a_claim_moved_off_a_fleet_machine_long_gone_is_still_placed_on_the_fleet() {
 fn a_claim_moved_off_a_fleet_machine_long_gone_does_not_wait_on_a_silent_or_full_host() {
     a_claim_moved_off_a_fleet_machine_long_gone(false, Some("no room on the host"));
 }
+
+mod project_builder {
+    use foundry_proto::factory::HubSkill;
+    use foundry_proto::messages::BUILDER_SINCE;
+
+    use super::*;
+
+    const SKILL: &str = "acme-build";
+
+    fn hubs(rig: &mut Rig, coordinator: &str, builder: &str) {
+        let holding = |skill: &str| MachineHeld {
+            hub: Some(vec![HubSkill {
+                name: skill.into(),
+                description: String::new(),
+                alias: None,
+            }]),
+            ..builder_held()
+        };
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .speaks(builder_machine(), BUILDER_SINCE)
+            .sample(sample(builder_machine(), 0))
+            .held(me(), holding(coordinator))
+            .held(builder_machine(), holding(builder))
+            .build();
+    }
+
+    fn claimed_with_the_skill(rig: &mut Rig, run: &RunId) {
+        let step = Event::StepChanged {
+            step: format!("builder {SKILL}"),
+        };
+        rig.ledger
+            .write(run, &step, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+        rig.project_settings(|project| project.builder = "other-build".into());
+    }
+
+    #[test]
+    fn a_resume_waits_at_the_host_while_the_coordinator_lacks_its_run_s_skill() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        claimed_with_the_skill(&mut rig, &run);
+        hubs(&mut rig, "other-build", SKILL);
+        let before = rig.ledger.read(&run).unwrap().len();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            said_of(&report, &run),
+            "the resume waits for host vims: the machine that starts its Vims builds has no acme-build skill"
+        );
+        assert_eq!(rig.ledger.read(&run).unwrap().len(), before);
+        assert!(create_targets(&rig).is_empty());
+
+        hubs(&mut rig, SKILL, "other-build");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(create_targets(&rig), [Target::Host(HostKind::Vims)]);
+    }
+
+    #[test]
+    fn a_resume_on_the_fleet_waits_for_the_skill_its_run_was_claimed_with() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        claimed_with_the_skill(&mut rig, &run);
+        hubs(&mut rig, "other-build", "other-build");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("the resume waits for a machine"), "{said}");
+        assert!(said.contains("no acme-build skill"), "{said}");
+        assert!(create_targets(&rig).is_empty());
+
+        hubs(&mut rig, "other-build", SKILL);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(create_targets(&rig), [Target::Machine(builder_machine())]);
+    }
+}

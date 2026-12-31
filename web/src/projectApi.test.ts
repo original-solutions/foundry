@@ -397,6 +397,31 @@ describe("one login comparison, trimmed and in any case, as the daemon's", () =>
   });
 });
 
+describe("saveProjectFactory and the project's build workflow", () => {
+  const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
+
+  it("sends the builder only when given, empty meaning factory-build", async () => {
+    const calls = mockFetch(answer({ builder: "quick-build" }), answer(), answer({ builder: "quick-build" }));
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, builder: "quick-build" });
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, builder: "" });
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false });
+    expect(calls.map((c) => (c.body as { builder?: string }).builder)).toEqual(["quick-build", "", undefined]);
+  });
+
+  it("keeps the builder sent, or the one held, when the answer is unreadable", async () => {
+    const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });
+    mockFetch(unreadable(), unreadable());
+    const sent = await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, builder: "quick-build" });
+    expect(sent.builder ?? "").toBe("quick-build");
+    const held = await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { builder: "quick-build" });
+    expect(held.builder ?? "").toBe("quick-build");
+  });
+
+  it("maps a refusal naming the builder to that field", () => {
+    expect(factoryRefusalField("builder")).toBe("builder");
+  });
+});
+
 describe("saveProjectFactory and the project's model and effort", () => {
   const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
   const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });

@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
-use foundry_proto::settings::CouncilLens;
+use foundry_proto::settings::{CouncilLens, skill_name_ok};
 use uuid::Uuid;
 
 use crate::factory::council::{Risk, Win};
@@ -1076,6 +1076,9 @@ pub enum Step {
     DirectorAccepted {
         run: RunId,
     },
+    Builder {
+        skill: String,
+    },
     ResumeByComment,
     DirectorAsked {
         asked: String,
@@ -1402,6 +1405,9 @@ fn parse_gate(text: &str) -> Option<Step> {
             .ok()
             .filter(|run| run.attempt() > 0 && run.to_string() == rest)
             .map(|run| Step::DirectorAccepted { run }),
+        ("builder", Some(rest)) => skill_name_ok(rest).then(|| Step::Builder {
+            skill: rest.to_owned(),
+        }),
         ("send-refused", Some(rest)) => Some(Step::SendRefused {
             key: rest.to_owned(),
         }),
@@ -2819,6 +2825,7 @@ impl fmt::Display for Step {
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
             Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
+            Step::Builder { skill } => write!(f, "builder {skill}"),
             Step::ResumeByComment => f.write_str("resume-by-comment"),
             Step::DirectorAsked { asked } => write!(f, "director-asked {asked}"),
             Step::DirectorAnswered { answered } => write!(f, "director-answered {answered}"),
@@ -3216,6 +3223,7 @@ mod tests {
                 Step::WorkspaceCreated { .. } => "WorkspaceCreated",
                 Step::Approved { .. } => "Approved",
                 Step::DirectorAccepted { .. } => "DirectorAccepted",
+                Step::Builder { .. } => "Builder",
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
                 Step::ResumeByComment => "ResumeByComment",
@@ -3288,7 +3296,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 140);
+            assert_eq!(distinct.len(), 141);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3575,6 +3583,9 @@ mod tests {
                 },
                 Step::DirectorAccepted {
                     run: "rawphp__softfac__8__1".parse().unwrap(),
+                },
+                Step::Builder {
+                    skill: "acme-build".into(),
                 },
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
@@ -4006,7 +4017,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 140);
+            assert_eq!(named.len(), 141);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -6605,6 +6616,7 @@ pub(crate) mod launch_forms {
         "ApprovalWithdrawn",
         "ApprovalRechecked",
         "ResumeByComment",
+        "Builder",
         "StuckCommenting",
         "StuckStop",
         "StuckDetail",
@@ -6612,6 +6624,8 @@ pub(crate) mod launch_forms {
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        ("Builder", "builder acme-build"),
+        ("Builder", "builder b2"),
         ("LaunchSending", "launch-sending"),
         (
             "LaunchSendingResumed",
@@ -6698,6 +6712,13 @@ pub(crate) mod launch_forms {
     ];
 
     pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("Builder", "builder"),
+        ("Builder", "builder "),
+        ("Builder", "builder  acme-build"),
+        ("Builder", "builder Acme"),
+        ("Builder", "builder ../x"),
+        ("Builder", "builder acme build"),
+        ("Builder", "builderx acme"),
         ("LaunchSending", "launch-sending "),
         ("LaunchSending", "launch-sending x"),
         ("LaunchSending", "launch-sendingx"),
@@ -6790,9 +6811,9 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_four_names_and_every_name_has_an_accepted_form()
+    fn every_form_is_tagged_with_one_of_the_twenty_five_names_and_every_name_has_an_accepted_form()
     {
-        assert_eq!(NAMES.len(), 24);
+        assert_eq!(NAMES.len(), 25);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

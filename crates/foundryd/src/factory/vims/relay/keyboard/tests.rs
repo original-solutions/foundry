@@ -151,6 +151,7 @@ fn plan(session: SessionId, task: SessionTask) -> Plan {
         SessionTask::Factory { .. } => Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         },
     };
     Plan {

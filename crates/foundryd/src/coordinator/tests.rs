@@ -3866,6 +3866,8 @@ mod allowed_machines;
 
 mod project_model;
 
+mod project_builder;
+
 mod tracker;
 
 mod project_council_gate;

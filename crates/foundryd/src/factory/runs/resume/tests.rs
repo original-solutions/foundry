@@ -1388,6 +1388,25 @@ mod interrupted_a_thread_that_is_gone {
         }
     }
 
+    mod project_builder {
+        use super::*;
+
+        #[test]
+        fn a_relaunch_starts_with_the_skill_its_run_was_claimed_with() {
+            let (mut rig, run) = interrupted();
+            rig.step(&run, "builder acme-build");
+            rig.view = gone();
+            rig.fake.set_tip(REPO, BRANCH, SHA);
+            resume_to_the_end(&mut rig, &run);
+            assert_eq!(
+                first_message(&rig),
+                messages::built_by(resumed_message(&run, BRANCH), "acme-build")
+            );
+            assert!(first_message(&rig).line.starts_with("/acme-build "));
+            assert_eq!(rig.worker.started_builders(), ["acme-build"]);
+        }
+    }
+
     #[test]
     fn after_a_t3_outage_is_relaunched_from_its_branch_and_not_stuck() {
         let (mut rig, run) = interrupted();
