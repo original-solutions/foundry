@@ -1,52 +1,5 @@
 use super::*;
 
-mod package_file {
-    use super::*;
-
-    #[test]
-    fn a_package_reads_its_file_and_network_and_secrets_may_be_left_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("plugin.json");
-        std::fs::write(
-            &file,
-            r#"{"name":"semgrep","version":"1.4.0","contract":1,"stage":"review",
-                "run":["./check","--fast"],"minutes":10,"network":true,"secrets":["TOKEN"]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Package::read(dir.path()).unwrap(),
-            Package {
-                name: "semgrep".into(),
-                version: "1.4.0".into(),
-                contract: 1,
-                stage: "review".into(),
-                run: vec!["./check".into(), "--fast".into()],
-                minutes: 10,
-                network: true,
-                secrets: vec!["TOKEN".into()],
-            }
-        );
-        std::fs::write(
-            &file,
-            r#"{"name":"a","version":"1","contract":1,"stage":"review","run":["./c"],"minutes":1}"#,
-        )
-        .unwrap();
-        let read = Package::read(dir.path()).unwrap();
-        assert!(!read.network);
-        assert!(read.secrets.is_empty());
-    }
-
-    #[test]
-    fn a_package_with_no_file_or_a_broken_one_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let error = Package::read(dir.path()).unwrap_err();
-        assert!(error.contains("plugin.json"), "{error}");
-        std::fs::write(dir.path().join("plugin.json"), "{").unwrap();
-        let error = Package::read(dir.path()).unwrap_err();
-        assert!(error.contains("plugin.json"), "{error}");
-    }
-}
-
 mod answers {
     use serde_json::{Value, json};
 

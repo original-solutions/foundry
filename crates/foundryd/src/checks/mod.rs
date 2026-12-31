@@ -14,22 +14,25 @@ use crate::secrets::Hider;
 
 pub mod answer;
 mod cage;
+pub mod command;
+mod folder;
+pub mod kept;
 pub mod package;
 mod proxy;
 mod relay;
 pub mod start;
 #[cfg(test)]
 mod tests;
+pub(crate) mod watch;
+
+pub use folder::digest;
+pub use package::CONTRACT;
 
 use answer::Finding;
 use cage::Cage;
-use package::Package;
+use package::{MINUTES_MAX, Package, STAGE};
 use proxy::{Proxy, Reach};
 
-pub const CONTRACT: u32 = 1;
-
-const STAGE: &str = "review";
-const MINUTES_AT_MOST: u32 = 30;
 const ANSWER_AT_MOST: usize = 1 << 20;
 const KEPT_AT_MOST: usize = 64 * 1024;
 
@@ -209,7 +212,7 @@ impl Runner {
             },
             Path::new("/"),
         ));
-        let minutes = check.package.minutes.clamp(1, MINUTES_AT_MOST);
+        let minutes = check.package.minutes.clamp(1, MINUTES_MAX);
         let ran = run_bounded(
             &mut command,
             Duration::from_secs(60) * minutes,
