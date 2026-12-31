@@ -37,7 +37,7 @@ The council was three seats, one per lens, and the number was written into the s
 - `crates/foundryd/src/factory/council/merge_rule.rs`: `NO_LENS`
 - `crates/foundryd/src/factory/council/comments.rs`: `TEXT_IS_CUT`, `ONLY_IDS`
 - `crates/foundryd/src/factory/file_read.rs`: `COUNCIL_RESULT_CAP`
-- `crates/foundryd/src/api/factory.rs`: `carried_whole`, `result_too_large`
+- `crates/foundryd/src/api/factory/worker.rs`: `carried_whole`, `result_too_large`
 - `crates/foundryd/src/coordinator/edit_rules.rs`: `SeatList`
 - `crates/foundryd/src/api/council_settings.rs`
 - `web/src/SettingsCouncil.tsx`

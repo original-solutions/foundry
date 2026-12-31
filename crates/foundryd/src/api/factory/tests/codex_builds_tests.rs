@@ -136,13 +136,13 @@ impl Machine {
     }
 
     async fn started(&self, provider: &str) -> (StatusCode, String) {
-        said(crate::api::factory::start(&self.api, self.id, &body(provider)).await).await
+        said(crate::api::factory::worker::start(&self.api, self.id, &body(provider)).await).await
     }
 
     async fn resumed(&self, provider: &str) -> (StatusCode, String) {
         let stored = serde_json::from_value(serde_json::json!(provider)).unwrap();
         let id = self.interrupted(stored);
-        said(crate::api::factory::resume(&self.api, id, &body(provider)).await).await
+        said(crate::api::factory::worker::resume(&self.api, id, &body(provider)).await).await
     }
 
     fn sessions(&self) -> usize {
@@ -232,7 +232,8 @@ async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_requ
         let machine = Machine::new().await;
         let session = machine.interrupted(Provider::Codex);
         let (status, said) =
-            self::said(crate::api::factory::resume(&machine.api, session, &sent).await).await;
+            self::said(crate::api::factory::worker::resume(&machine.api, session, &sent).await)
+                .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
         assert!(said.contains(NO_KEY), "{said}");
         assert_eq!(machine.sessions(), 0);
@@ -324,7 +325,7 @@ mod the_coordinators_own_request {
         let sent = Bytes::from(fleet::start_body(&start, &first).to_string());
 
         let (status, said) =
-            said(crate::api::factory::start(&machine.api, machine.id, &sent).await).await;
+            said(crate::api::factory::worker::start(&machine.api, machine.id, &sent).await).await;
 
         assert_eq!(status, StatusCode::CREATED, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();

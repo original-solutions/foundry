@@ -1,9 +1,12 @@
+use std::sync::Mutex;
+
 use axum::http::StatusCode;
 use futures::future::BoxFuture;
 
 use super::*;
 use crate::sessions::{self, Sessions};
-use crate::sync::Conn;
+use crate::store::Store;
+use crate::sync::{Conn, Peers};
 use crate::terminals::Terminals;
 use crate::workspaces::Workspaces;
 

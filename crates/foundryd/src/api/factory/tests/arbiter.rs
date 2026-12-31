@@ -1,7 +1,11 @@
+use std::sync::Mutex;
+
 use axum::http::StatusCode;
 
 use super::*;
 use crate::api::arbiter::RESULT_PATH;
+use crate::store::Store;
+use crate::sync::Peers;
 
 const TOKEN: &str = "ghs_arbiterRouteToken0123456789abcdefXYZ";
 pub(super) const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
