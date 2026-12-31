@@ -396,7 +396,7 @@ impl Clock for Fast {
 #[test]
 fn a_check_that_does_not_end_is_stopped_at_its_minutes_and_thirty_at_most() {
     for (minutes, limit) in [(1, 1), (7, 7), (30, 30), (99, 30), (0, 1)] {
-        let mut fixture = check("echo $$ > pid\nexec sleep 300");
+        let mut fixture = check("echo $$ > pid\necho said >&2\nexec sleep 300");
         fixture.package.minutes = minutes;
         fixture.package.network = true;
         let clock = Arc::new(Fast {
@@ -404,10 +404,9 @@ fn a_check_that_does_not_end_is_stopped_at_its_minutes_and_thirty_at_most() {
             reads: AtomicU64::new(0),
         });
         fixture.clock = clock.clone();
-        assert_eq!(
-            fixture.run().verdict,
-            Verdict::CouldNotRun(Reason::TimedOut)
-        );
+        let outcome = fixture.run();
+        assert_eq!(outcome.verdict, Verdict::CouldNotRun(Reason::TimedOut));
+        assert_eq!(outcome.output, "");
         let ran = clock.reads.load(Ordering::SeqCst);
         assert!((100..=102).contains(&ran), "{minutes}: {ran}");
         assert_eq!(fixture.left(), 0);

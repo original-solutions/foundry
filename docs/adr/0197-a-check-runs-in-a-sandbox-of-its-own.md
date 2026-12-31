@@ -18,6 +18,7 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - A package for another contract version or another stage is refused before anything starts.
 - Each output stream is read up to 1 MiB. A secret's exact value is hidden before anything is kept, logged or returned. In a stream that was cut at the limit, the start of a value at its end is hidden too, wrapped or coloured as the hider reads it. Hiding takes nothing off the end of a stream that ended by itself, whatever the other did.
 - What the check printed is kept for a person as one text: its standard error, then, when the check gave no valid answer, its standard output. Only the first 64 KiB of that text is kept, after secrets are hidden. So a long standard error can leave out the standard output, and a missing end does not mean that the check never printed it.
+- A check reported as out of time keeps none of its output, and a sandbox that did not start keeps its standard error only. So an empty text on a time-out does not mean that the check printed nothing.
 
 ## Consequences
 
