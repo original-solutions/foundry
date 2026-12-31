@@ -2497,8 +2497,9 @@ mod director_acts {
     use super::*;
 
     #[test]
-    fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
+    fn the_directors_comments_are_the_newest_thing_this_build_speaks() {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
-        assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
+        assert_eq!(DIRECTOR_COMMENTS_SINCE, DIRECTOR_ACTS_SINCE + 1);
+        assert_eq!(PROTOCOL, DIRECTOR_COMMENTS_SINCE);
     }
 }
