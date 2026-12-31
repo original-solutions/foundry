@@ -19,6 +19,7 @@
 
 mod build;
 mod codex;
+mod director_message;
 mod failover;
 mod github;
 mod project_builder;
