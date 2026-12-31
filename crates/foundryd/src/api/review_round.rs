@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
+use super::session_job::{end_or_warn, start_unless_stopped};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -17,9 +18,7 @@ use crate::plain_file::{Plain, WHOLE, plain_file, read_plain};
 use crate::secrets::redact;
 use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
-use crate::sessions::{
-    Granted, RoundKeys, SessionError, Sessions, off_the_runtime, refusal_sentence,
-};
+use crate::sessions::{Granted, RoundKeys, Sessions, off_the_runtime, refusal_sentence};
 use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{
     REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_STATE_READ,
@@ -207,28 +206,6 @@ impl LiveHost {
     }
 }
 
-enum Failed {
-    Workspace(WorkspaceError),
-    Session(SessionError),
-    Stopped,
-}
-
-impl From<WorkspaceError> for Failed {
-    fn from(error: WorkspaceError) -> Self {
-        Failed::Workspace(error)
-    }
-}
-
-impl Failed {
-    fn said(&self) -> String {
-        match self {
-            Failed::Workspace(error) => redact(&error.to_string()),
-            Failed::Session(error) => redact(&error.to_string()),
-            Failed::Stopped => "the round was stopped".to_owned(),
-        }
-    }
-}
-
 impl RoundHost for LiveHost {
     fn prepare(
         &self,
@@ -283,25 +260,20 @@ impl RoundHost for LiveHost {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    if stopped.load(Ordering::SeqCst) {
-                        return Err(Failed::Stopped);
-                    }
-                    let session = sessions
+            start_unless_stopped(
+                workspaces,
+                sessions,
+                workspace,
+                stopped,
+                "a stopped round's review session did not end",
+                move |sessions, worktree| async move {
+                    sessions
                         .start_review_session(workspace, &worktree, start, first)
                         .await
-                        .map_err(Failed::Session)?;
-                    if stopped.load(Ordering::SeqCst) {
-                        if let Err(error) = sessions.end_factory(workspace).await {
-                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "a stopped round's review session did not end");
-                        }
-                        return Err(Failed::Stopped);
-                    }
-                    Ok(session)
-                })
-                .await
-                .map_err(|failed: Failed| failed.said())
+                },
+            )
+            .await
+            .map_err(|failed| failed.said("the round was stopped"))
         })
     }
 
@@ -317,9 +289,7 @@ impl RoundHost for LiveHost {
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            if let Err(error) = sessions.end_factory(workspace).await {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a review session did not end");
-            }
+            end_or_warn(&sessions, workspace, "a review session did not end").await;
         })
     }
 

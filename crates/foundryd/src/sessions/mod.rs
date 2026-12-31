@@ -1472,7 +1472,7 @@ impl Inner {
     ) -> Result<(crate::antigravity::AgyEnv, Option<String>), SessionError> {
         let agy = self.config.agy.clone();
         let missing = blocking(move || {
-            crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
+            crate::process::lacks_program(&agy, std::env::var_os("PATH").as_deref())
         })
         .await?;
         if missing {
@@ -1675,7 +1675,7 @@ impl Inner {
     async fn ready_grok(&self, id: SessionId, machine: &str) -> Result<(), SessionError> {
         let command = self.config.grok.clone();
         let missing = blocking(move || {
-            crate::accounts::lacks_program(&command, std::env::var_os("PATH").as_deref())
+            crate::process::lacks_program(&command, std::env::var_os("PATH").as_deref())
         })
         .await?;
         if missing {

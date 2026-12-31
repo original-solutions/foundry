@@ -200,4 +200,5 @@
 - [198. The Director is given what it can search, and only words that count](0198-the-director-is-given-what-it-can-search-and-only-words-that-count.md)
 - [199. The Director acts by pressing the card's own buttons](0199-the-director-acts-by-pressing-the-cards-own-buttons.md)
 - [200. A script is started by one function that owns its whole life](0200-a-script-is-started-by-one-function-that-owns-its-whole-life.md)
-- [201. The factory follows the council's gate](0201-the-factory-follows-the-council-s-gate.md)
+- [201. A sign-in's terminal is held in its own module, and four more rules have one owner](0201-a-sign-ins-terminal-is-held-in-its-own-module.md)
+- [202. The factory follows the council's gate](0202-the-factory-follows-the-council-s-gate.md)

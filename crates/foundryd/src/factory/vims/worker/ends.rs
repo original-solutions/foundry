@@ -24,6 +24,7 @@
 
 use super::turns::{newest, probe_turn};
 use super::*;
+use crate::factory::vims::keys::attempt_held;
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::Probe;
 
@@ -103,7 +104,7 @@ impl Rounds {
 
 /// The attempt the record holds for `step`, 1 when it holds none.
 pub(super) fn attempt_of(entry: &VimsWorkspace, step: &Step) -> u32 {
-    entry.attempts.get(&step.to_string()).copied().unwrap_or(1)
+    attempt_held(&entry.attempts, step)
 }
 
 /// The key of `step` of the workspace of `entry` at the attempt the record holds.
@@ -435,7 +436,7 @@ impl VimsWorker<'_> {
             // Sent three times and still not resting: nothing more is sent. Later rests only
             // look at the workspace with `vims show`, and the gate waits until Vims shows it at
             // rest (P2c "Claiming": a gate is made only once the pause is seen to finish).
-            if entry.attempts.get(&step.to_string()).copied().unwrap_or(1) >= PAUSE_TRIES {
+            if attempt_of(&entry, &step) >= PAUSE_TRIES {
                 if let Some(key) = key_at(&run, &entry, &step) {
                     self.state.mark_shown(workspace, &key);
                 }

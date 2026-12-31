@@ -11,6 +11,7 @@ use crate::factory::github::RefCheck;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::lifecycle::depends_on;
 use crate::factory::lifecycle::state::State;
+use crate::factory::runs::faults::Faults;
 use crate::factory::runs::gating;
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::{RunContext, RunError};
@@ -21,7 +22,7 @@ pub struct Queues {
     pub(super) passed: BTreeMap<String, Vec<RefCheck>>,
     pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,
     pub(super) shown: BTreeMap<RunId, RunQueue>,
-    pub(super) faults: BTreeMap<String, String>,
+    pub(super) faults: Faults,
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) closed: Option<u64>,
     pub(super) judged_under: Option<u64>,

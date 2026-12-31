@@ -17,6 +17,7 @@ use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{QueueHeldKind, QueueJoinedBy, QueueSentBack, Step};
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
+use crate::factory::runs::faults::Faults;
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
 
 #[cfg(test)]
@@ -674,24 +675,19 @@ impl Driver<'_, '_> {
     }
 
     fn settled(&self, about: &str, done: Result<(), RunError>) -> Result<(), RunError> {
-        let error = match done {
-            Ok(()) => {
-                self.ctx.reads().queue.faults.remove(about);
-                return Ok(());
-            }
-            Err(error @ RunError::LeaseLost(_)) => return Err(error),
-            Err(error) => self.ctx.hide(&error.to_string()),
-        };
-        let mut reads = self.ctx.reads();
-        if reads.queue.faults.get(about) != Some(&error) {
-            tracing::warn!(
-                project = %self.ctx.project.id,
-                queue = about,
-                "factory: the merge queue waits for a later pass: {error}"
-            );
-            reads.queue.faults.insert(about.to_owned(), error);
-        }
-        Ok(())
+        Faults::settle(
+            self.ctx,
+            |reads| &mut reads.queue.faults,
+            about,
+            done,
+            |error| {
+                tracing::warn!(
+                    project = %self.ctx.project.id,
+                    queue = about,
+                    "factory: the merge queue waits for a later pass: {error}"
+                );
+            },
+        )
     }
 }
 
