@@ -276,25 +276,16 @@ pub fn issue_runs(
     repo: &str,
     issue: u64,
 ) -> Result<Vec<RunInfo>, StoreError> {
-    let pending = {
-        let st = lock(store);
-        not_finished(&st, of_issue(st.runs_of(repo)?, issue), repo)?
-    };
+    let pending = lock(store).runs_of_issue(repo, issue)?;
     Ok(unfinished(pending, |id| unless_finished(&lock(store), id)).runs)
-}
-
-/// The runs among `ids` of `issue`.
-fn of_issue(ids: Vec<RunId>, issue: u64) -> Vec<RunId> {
-    ids.into_iter().filter(|id| id.issue() == issue).collect()
 }
 
 /// The attempt number for a new run of `issue` in `repo`: one past the highest attempt the
 /// ledger holds, never above the largest, or 1 when there is none.
 pub fn next_attempt(store: &Store, repo: &str, issue: u64) -> Result<u32, StoreError> {
     let highest = store
-        .runs_of(repo)?
+        .runs_of_issue(repo, issue)?
         .into_iter()
-        .filter(|id| id.issue() == issue)
         .map(|id| id.attempt())
         .max();
     Ok(highest.map_or(1, |attempt| attempt.saturating_add(1)))
@@ -1658,7 +1649,7 @@ mod tests {
             issue_runs(&store, "rawphp/softfac", 1).unwrap(),
             Vec::<RunInfo>::new()
         );
-        assert_eq!(read() - before, 2);
+        assert_eq!(read() - before, 1);
     }
 
     #[test]
@@ -1792,6 +1783,63 @@ mod tests {
             );
             let facts = Facts::of(&[opened, moved("drafting", "pr-open")]);
             assert_eq!(facts.state, None);
+        }
+    }
+
+    mod one_issue {
+        use std::sync::{Arc, Mutex};
+
+        use super::super::{issue_runs, next_attempt};
+        use super::{T0, info, open_store, rid, run_at};
+        use crate::factory::ledger::read::issue_events;
+        use crate::factory::lifecycle::State;
+        use crate::store::Store;
+
+        const REPO: &str = "rawphp/softfac";
+        const EVENTS_OF_A_RUN: usize = 3;
+
+        fn two_attempts_among_fifty_other_issues() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
+            let (dir, store) = open_store();
+            let others = (100..150).map(|issue| rid(issue, REPO, 1));
+            for id in [rid(8, REPO, 1), rid(8, REPO, 2)].into_iter().chain(others) {
+                run_at(&store, &id, T0, Some(State::Building), false, true);
+            }
+            (dir, store)
+        }
+
+        fn rows_read<T>(read: impl FnOnce() -> T) -> (T, usize) {
+            let before = Store::run_rows_read();
+            let answer = read();
+            (answer, Store::run_rows_read() - before)
+        }
+
+        #[test]
+        fn next_attempt_reads_only_the_runs_of_the_issue() {
+            let (_dir, store) = two_attempts_among_fifty_other_issues();
+            let store = store.lock().unwrap();
+            let (attempt, rows) = rows_read(|| next_attempt(&store, REPO, 8).unwrap());
+            assert_eq!((attempt, rows), (3, 2));
+        }
+
+        #[test]
+        fn issue_events_reads_only_the_runs_of_the_issue() {
+            let (_dir, store) = two_attempts_among_fifty_other_issues();
+            let store = store.lock().unwrap();
+            let (events, rows) = rows_read(|| issue_events(&store, REPO, 8).unwrap());
+            let runs: Vec<_> = events.into_iter().map(|event| event.run).collect();
+            let [first, second] =
+                [1, 2].map(|attempt| vec![rid(8, REPO, attempt); EVENTS_OF_A_RUN]);
+            assert_eq!(runs, [first, second].concat());
+            assert_eq!(rows, 2 + 2 * EVENTS_OF_A_RUN);
+        }
+
+        #[test]
+        fn issue_runs_reads_only_the_runs_of_the_issue() {
+            let (_dir, store) = two_attempts_among_fifty_other_issues();
+            let (runs, rows) = rows_read(|| issue_runs(&store, REPO, 8).unwrap());
+            let expected = [1, 2].map(|n| info(rid(8, REPO, n), Some(State::Building), true));
+            assert_eq!(runs, expected);
+            assert_eq!(rows, 2 + 2 * EVENTS_OF_A_RUN);
         }
     }
 }

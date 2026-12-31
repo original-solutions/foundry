@@ -16,7 +16,6 @@ Grok's installer differs from the other three in two ways. It puts the program i
 - The names that the daemon keeps from Grok, such as another provider's key, are kept from the installer too, because the whole command runs inside the same `env -u`.
 - `INSTALL_GROK_SINCE` is a constant of its own. A machine can be at `INSTALL_CLI_SINCE` and have no row for Grok.
 - The installer also links `agent` in `~/.local/bin`, and `gork` for a build that has it, and adds `~/.grok/bin` to the user's shell profile. It writes to the user's own `~/.grok`, not to the account's folder: its download, its shell completions, and `installer = "internal"` under `[cli]` in `~/.grok/config.toml`, which it creates when there is none and whose other settings it keeps. Its fish completions go in `~/.config/fish/completions`. Foundry does not undo any of this. The `agent` link replaces another program's link of that name there, unless the Cursor CLI's own switch record claims it.
-- `Seams` can open Grok for a test while `GROK_OPEN` is `false`, so a test can start a whole daemon and sign in to Grok on it. A real start always takes `GROK_OPEN`.
 
 ## Code
 
@@ -24,5 +23,4 @@ Grok's installer differs from the other three in two ways. It puts the program i
 - `crates/foundryd/src/cli_install.rs`: `INSTALLERS`, `INSTALL_FIRST`, `SIGN_IN_VARS`
 - `crates/foundryd/src/accounts.rs`: `start_grok`, `GrokEnd`, `hold`
 - `crates/foundryd/src/api/accounts.rs`: `sign_in_bare`
-- `crates/foundryd/src/daemon.rs`: `Seams`
 - `web/src/accounts.ts`: `installsGrok`

@@ -315,7 +315,7 @@ use super::{
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
-use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, cause_reason, causes, names};
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{
@@ -334,8 +334,6 @@ pub const MACHINE_UNREACHABLE: &str = "the session's machine has been unreachabl
 
 pub const CUT_OFF: &str = "the worker had not heard from the coordinator for 10 minutes, so it \
      ended the session";
-
-const SESSION_CUT_OFF: &str = "session-cut-off";
 
 pub const SESSION_ON_VIMS_ENDED: &str = "the session on Vims ended without a result";
 
@@ -2086,10 +2084,7 @@ fn resumes_this_round(events: &[RunEvent]) -> u64 {
 }
 
 fn interrupted_by_a_cut_off(event: &RunEvent) -> bool {
-    event
-        .cause
-        .as_ref()
-        .is_some_and(|cause| cause["reason"] == SESSION_CUT_OFF)
+    cause_reason(event) == Some(causes::SESSION_CUT_OFF)
 }
 
 fn was_cut_off(ctx: &RunContext<'_>, seen: &Seen, ended: &Ended) -> Result<bool, RunError> {
@@ -2190,7 +2185,7 @@ fn decide(
         &Cause::new(
             CauseStep::Advance,
             match cut_off {
-                true => SESSION_CUT_OFF,
+                true => causes::SESSION_CUT_OFF,
                 false => "session-interrupted",
             },
         ),

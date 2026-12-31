@@ -2468,6 +2468,60 @@ fn runs_of_folds_the_repo_as_a_run_id_does() {
     assert!(store.runs_of("not a repo").unwrap().is_empty());
 }
 
+mod runs_of_issue {
+    use super::*;
+
+    #[test]
+    fn runs_of_issue_gives_each_run_of_that_issue_alone_once_in_attempt_order() {
+        let (_dir, mut store) = open();
+        let (owner, other) = (MachineId::random(), MachineId::random());
+        let attempts = [1, 2, 10].map(|attempt| run_id("rawphp/softfac", 8, attempt));
+        let inside_the_key_range = run_id("rawphp/softfac__8", 1, 1);
+        let elsewhere = [
+            run_id("rawphp/softfac", 80, 1),
+            run_id("rawphp/softfac", 7, 1),
+            run_id("rawphp/softfac", 88, 1),
+            run_id("rawphp/softfac-extra", 8, 1),
+            inside_the_key_range.clone(),
+        ];
+        let written = attempts
+            .iter()
+            .flat_map(|run| [(owner, run), (other, run)])
+            .chain(elsewhere.iter().map(|run| (owner, run)));
+        for (version, (from, run)) in (1..).zip(written) {
+            store
+                .apply_factory(&run_event(from, version, run, 1, 1), from)
+                .unwrap();
+        }
+
+        assert_eq!(store.runs_of_issue("rawphp/softfac", 8).unwrap(), attempts);
+        assert_eq!(store.runs_of_issue("RawPHP/SoftFac", 8).unwrap(), attempts);
+        assert_eq!(store.runs_of_issue("not a repo", 8).unwrap(), []);
+        assert_eq!(
+            store.runs_of_issue("rawphp/softfac__8", 1).unwrap(),
+            [inside_the_key_range]
+        );
+    }
+
+    #[test]
+    fn runs_of_issue_keeps_out_the_same_issue_of_a_repo_whose_name_ends_in_that_issue() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let plain = run_id("rawphp/softfac", 8, 1);
+        let lookalike = run_id("rawphp/softfac__8", 8, 1);
+        for (version, run) in (1..).zip([&plain, &lookalike]) {
+            store
+                .apply_factory(&run_event(owner, version, run, 1, 1), owner)
+                .unwrap();
+        }
+        assert_eq!(store.runs_of_issue("rawphp/softfac", 8).unwrap(), [plain]);
+        assert_eq!(
+            store.runs_of_issue("rawphp/softfac__8", 8).unwrap(),
+            [lookalike]
+        );
+    }
+}
+
 #[test]
 fn statuses_gives_every_writers_status_of_the_project_by_machine() {
     let (_dir, mut store) = open();

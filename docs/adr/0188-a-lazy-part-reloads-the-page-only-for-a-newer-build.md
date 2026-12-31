@@ -1,4 +1,4 @@
-# 187. A lazy part reloads the page only for a newer build
+# 188. A lazy part reloads the page only for a newer build
 
 Status: accepted, 2026-12-31
 

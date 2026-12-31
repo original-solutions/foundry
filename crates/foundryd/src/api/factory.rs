@@ -140,8 +140,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    AgentModel, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind, HostOptions,
+    HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::factory::{Follows, GivenAnswer, ProjectDefaults, ResumeAsker};
@@ -246,7 +246,7 @@ async fn serve(State(api): State<Api>, uri: Uri, body: Bytes) -> Response {
 async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
     let answered = match worker {
         Worker::Create => create(api, &body).await,
-        Worker::Start(id) => start(api, id, &body, CODEX_OPEN.builds).await,
+        Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
         Worker::Review(id) => review(api, id, &body).await,
@@ -265,7 +265,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::CouncilStop(id) => council_stop(api, id).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
-        Worker::Resume(id) => resume(api, id, &body, CODEX_OPEN.builds).await,
+        Worker::Resume(id) => resume(api, id, &body).await,
         Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
         Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
@@ -621,21 +621,16 @@ impl Start {
     }
 }
 
-fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
+fn read_start(body: &Bytes) -> Result<Start, ApiError> {
     let start: Start = read(body)?;
-    can_run(start.provider, codex_open)?;
+    can_run(start.provider)?;
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
     Ok(start)
 }
 
-async fn resume(
-    api: &Api,
-    id: SessionId,
-    body: &Bytes,
-    codex_open: bool,
-) -> Result<Response, ApiError> {
-    let start = read_start(body, codex_open)?;
+async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
+    let start = read_start(body)?;
     let comment = start.comment;
     let (first, run, factory) = start.taken_up()?;
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
@@ -652,7 +647,7 @@ async fn resume(
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
-                            can_run(resume.provider, codex_open)?;
+                            can_run(resume.provider)?;
                             agent_ready(&starting, resume.provider).await?;
                             starting
                                 .start_factory_resumed(&worktree, &resume, factory, first, comment)
@@ -725,13 +720,8 @@ async fn agent_ready(
     sessions.codex_factory_ready().await.map_err(start_refused)
 }
 
-async fn start(
-    api: &Api,
-    id: WorkspaceId,
-    body: &Bytes,
-    codex_open: bool,
-) -> Result<Response, ApiError> {
-    let start = read_start(body, codex_open)?;
+async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let start = read_start(body)?;
     let project = start.project;
     let (first, factory) = start.begun()?;
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
@@ -1152,7 +1142,7 @@ fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> 
     if let Some(why) = open.shut(seat.provider) {
         return Err(unprocessable(why.to_owned()));
     }
-    can_start(seat.provider, open.codex, open.antigravity, open.grok)?;
+    can_start(seat.provider)?;
     one_word("a model", &seat.model)?;
     if seat.provider == Provider::Antigravity && seat.effort.is_empty() {
         return Ok(());
@@ -3372,7 +3362,6 @@ pub(super) fn codex_sent(
     stored: Option<&AgentModel>,
     needs: &str,
     field: &str,
-    codex_open: bool,
 ) -> Result<Option<AgentModel>, ApiError> {
     let sent = match sent {
         None => return Ok(stored.cloned()),
@@ -3398,7 +3387,6 @@ pub(super) fn codex_sent(
     if !is_effort(&codex.effort) {
         return Err(unprocessable_field(known_efforts(), field));
     }
-    can_run(Provider::Codex, codex_open)?;
     Ok(Some(codex))
 }
 
@@ -3439,7 +3427,6 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
         held.codex.as_ref(),
         CODEX_FOR_BUILDS,
         "codex",
-        CODEX_OPEN.builds,
     )?;
     sent.insert("codex".to_owned(), to_json(&codex)?);
     fields.insert("project_defaults".to_owned(), Value::Null);
@@ -4366,7 +4353,7 @@ mod tests {
         async fn a_resume_naming_no_run_is_400() {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
-            let answer = resume(&api, SessionId::random(), &body(None), false).await;
+            let answer = resume(&api, SessionId::random(), &body(None)).await;
             assert_eq!(status(answer), StatusCode::BAD_REQUEST);
         }
 
@@ -4375,7 +4362,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
             let run = Some("acme__widgets__2056__2");
-            let answer = resume(&api, SessionId::random(), &body(run), false).await;
+            let answer = resume(&api, SessionId::random(), &body(run)).await;
             assert_eq!(status(answer), StatusCode::NOT_FOUND);
         }
     }
@@ -5953,7 +5940,7 @@ mod arbiter {
         }
 
         #[tokio::test]
-        async fn a_factory_start_or_resume_on_codex_while_builds_are_shut_is_refused() {
+        async fn a_factory_start_or_resume_on_an_unknown_provider_is_refused() {
             let dir = tempfile::tempdir().unwrap();
             let (api, _held, id) = held(dir.path());
             let body = |provider: &str| {
@@ -5970,26 +5957,23 @@ mod arbiter {
                     .to_string(),
                 )
             };
-            let (codex, gemini) = (body("codex"), body("gemini"));
-            for (sent, open, sentence) in [
-                (&codex, false, "This build cannot run Codex yet."),
-                (&gemini, true, "no provider this build knows is named"),
+            let gemini = body("gemini");
+            for refused in [
+                super::super::start(&api, id, &gemini).await,
+                super::super::resume(&api, SessionId::random(), &gemini).await,
             ] {
-                for refused in [
-                    super::super::start(&api, id, sent, open).await,
-                    super::super::resume(&api, SessionId::random(), sent, open).await,
-                ] {
-                    let refused = refused.unwrap_or_else(IntoResponse::into_response);
-                    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-                    let said = axum::body::to_bytes(refused.into_body(), usize::MAX)
-                        .await
-                        .unwrap();
-                    let said = String::from_utf8_lossy(&said);
-                    assert!(said.contains(sentence), "{said}");
-                }
+                let refused = refused.unwrap_or_else(IntoResponse::into_response);
+                assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                let said = axum::body::to_bytes(refused.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let said = String::from_utf8_lossy(&said);
+                assert!(
+                    said.contains("no provider this build knows is named"),
+                    "{said}"
+                );
             }
-            assert!(read_start(&body("codex"), false).is_err());
-            assert!(read_start(&body("codex"), true).is_ok());
+            assert!(read_start(&body("codex")).is_ok());
         }
 
         #[tokio::test]
@@ -9884,18 +9868,16 @@ mod view_tests {
     }
 
     #[test]
-    fn a_codex_choice_for_builds_needs_a_model_and_an_effort_and_is_taken_once_builds_are_open() {
+    fn a_codex_choice_for_builds_needs_a_model_and_an_effort() {
         use foundry_proto::factory::AgentModel;
-        let read = |sent: Value, open: bool| {
-            codex_sent(Some(&sent), None, CODEX_FOR_BUILDS, "codex", open)
-        };
+        let read = |sent: Value| codex_sent(Some(&sent), None, CODEX_FOR_BUILDS, "codex");
         for sent in [
             json!({}),
             json!({ "model": "gpt-5.5" }),
             json!({ "effort": "high" }),
             json!({ "model": "", "effort": "high" }),
         ] {
-            match read(sent.clone(), true) {
+            match read(sent.clone()) {
                 Err(ApiError::Refused { message, field, .. }) => {
                     assert_eq!(message, "Choose a Codex model and an effort for builds.");
                     assert_eq!(field.as_deref(), Some("codex"));
@@ -9904,9 +9886,8 @@ mod view_tests {
             }
         }
         let whole = json!({ "model": "gpt-5.5", "effort": "high" });
-        assert!(read(whole.clone(), false).is_err());
         assert_eq!(
-            read(whole, true).ok().unwrap(),
+            read(whole).ok().unwrap(),
             Some(AgentModel {
                 model: "gpt-5.5".into(),
                 effort: "high".into(),
@@ -9916,12 +9897,12 @@ mod view_tests {
             json!({ "model": "-m", "effort": "high" }),
             json!({ "model": "gpt-5.5", "effort": "ultra" }),
         ] {
-            assert!(read(sent.clone(), true).is_err(), "{sent}");
+            assert!(read(sent.clone()).is_err(), "{sent}");
         }
     }
 
     #[test]
-    fn a_save_that_sends_the_stored_codex_back_unchanged_is_taken_while_builds_are_closed() {
+    fn a_save_that_sends_the_stored_codex_back_unchanged_is_taken() {
         use foundry_proto::factory::AgentModel;
         let held = AgentModel {
             model: "gpt-5.5".into(),
@@ -9929,7 +9910,7 @@ mod view_tests {
         };
         let sent = serde_json::to_value(&held).unwrap();
         assert_eq!(
-            codex_sent(Some(&sent), Some(&held), CODEX_FOR_BUILDS, "codex", false)
+            codex_sent(Some(&sent), Some(&held), CODEX_FOR_BUILDS, "codex")
                 .ok()
                 .unwrap(),
             Some(held)
@@ -17773,7 +17754,7 @@ mod council_review_routes {
     }
 
     #[test]
-    fn a_seat_on_codex_is_taken_once_seats_are_open() {
+    fn a_seat_on_codex_is_taken() {
         let seat: crate::factory::worker::CouncilSeatStart =
             serde_json::from_value(serde_json::json!({
                 "lens": "intent",
@@ -17782,13 +17763,7 @@ mod council_review_routes {
                 "provider": "codex",
             }))
             .unwrap();
-        let seats = |codex| SeatsOpen {
-            codex,
-            grok: false,
-            antigravity: false,
-        };
-        assert!(check_seat(&seat, seats(false)).is_err());
-        assert!(check_seat(&seat, seats(true)).is_ok());
+        assert!(check_seat(&seat, SeatsOpen { antigravity: false }).is_ok());
     }
 
     mod council_seat_agents {
@@ -17797,16 +17772,8 @@ mod council_review_routes {
         use super::super::{ApiError, SeatsOpen, check_seat};
         use crate::factory::worker::CouncilSeatStart;
 
-        const SHUT: SeatsOpen = SeatsOpen {
-            codex: false,
-            grok: false,
-            antigravity: false,
-        };
-        const OPEN: SeatsOpen = SeatsOpen {
-            codex: true,
-            grok: true,
-            antigravity: true,
-        };
+        const SHUT: SeatsOpen = SeatsOpen { antigravity: false };
+        const OPEN: SeatsOpen = SeatsOpen { antigravity: true };
 
         fn refusal(provider: Provider, effort: &str, open: SeatsOpen) -> Option<String> {
             let seat = CouncilSeatStart {
@@ -17823,33 +17790,15 @@ mod council_review_routes {
         }
 
         #[test]
-        fn a_seat_starts_when_the_flag_its_setting_is_read_with_is_open() {
-            for (provider, only, why) in [
-                (
-                    Provider::Codex,
-                    SeatsOpen {
-                        codex: true,
-                        ..SHUT
-                    },
-                    "This build cannot run Codex yet.",
-                ),
-                (
-                    Provider::Grok,
-                    SeatsOpen { grok: true, ..SHUT },
-                    "This build cannot run Grok seats yet.",
-                ),
-                (
-                    Provider::Antigravity,
-                    SeatsOpen {
-                        antigravity: true,
-                        ..SHUT
-                    },
-                    "This build cannot run Antigravity seats yet.",
-                ),
-            ] {
-                assert_eq!(refusal(provider, "high", only), None, "{provider:?}");
-                assert_eq!(refusal(provider, "high", SHUT).as_deref(), Some(why));
+        fn only_an_antigravity_seat_waits_for_its_flag() {
+            for provider in [Provider::Codex, Provider::Grok] {
+                assert_eq!(refusal(provider, "high", SHUT), None, "{provider:?}");
             }
+            assert_eq!(refusal(Provider::Antigravity, "high", OPEN), None);
+            assert_eq!(
+                refusal(Provider::Antigravity, "high", SHUT).as_deref(),
+                Some("This build cannot run Antigravity seats yet.")
+            );
             assert_eq!(refusal(Provider::Claude, "high", SHUT), None);
             assert!(refusal(Provider::Unknown, "high", OPEN).is_some());
         }
@@ -17887,14 +17836,8 @@ mod council_review_routes {
     mod grok_seat {
         use super::*;
 
-        const OPEN: SeatsOpen = SeatsOpen {
-            codex: false,
-            grok: true,
-            antigravity: false,
-        };
-
         #[test]
-        fn an_open_grok_seat_still_needs_a_model_of_one_word() {
+        fn a_grok_seat_needs_a_model_of_one_word() {
             let seat = |model: &str| -> CouncilSeatStart {
                 serde_json::from_value(serde_json::json!({
                     "lens": "intent",
@@ -17904,8 +17847,8 @@ mod council_review_routes {
                 }))
                 .unwrap()
             };
-            assert!(check_seat(&seat("grok-build"), OPEN).is_ok());
-            assert!(check_seat(&seat("two words"), OPEN).is_err());
+            assert!(check_seat(&seat("grok-build"), SeatsOpen::BUILT).is_ok());
+            assert!(check_seat(&seat("two words"), SeatsOpen::BUILT).is_err());
         }
 
         #[tokio::test]
@@ -17938,11 +17881,7 @@ mod council_review_routes {
         }
 
         fn refusal(seat: &CouncilSeatStart, open: bool) -> Option<String> {
-            let open = SeatsOpen {
-                codex: true,
-                grok: false,
-                antigravity: open,
-            };
+            let open = SeatsOpen { antigravity: open };
             match check_seat(seat, open) {
                 Ok(()) => None,
                 Err(ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, said)) => Some(said),

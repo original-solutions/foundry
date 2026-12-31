@@ -30,7 +30,7 @@ use crate::factory::github::{
 };
 use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::events::{Event, causes, names};
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -48,7 +48,6 @@ use crate::store::factory::StoredDirector;
 use crate::store::{Store, StoreError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
 pub const REVIEW_KIND: &str = "review";
 
 pub const UNAPPROVED: &str = "This run has no recorded approval.";
@@ -246,7 +245,7 @@ pub fn left_for_person(stopped: &Stopped<'_>) -> Option<String> {
     if seen.approved_at.is_none() {
         return Some(UNAPPROVED.into());
     }
-    if seen.questions_cause.as_deref() == Some(NO_CRITERIA_CAUSE) {
+    if seen.questions_cause.as_deref() == Some(causes::NO_ACCEPTANCE_CRITERIA) {
         return Some(NO_CRITERIA.into());
     }
     if seen.sent_back_kind.as_deref() == Some(REVIEW_KIND) {

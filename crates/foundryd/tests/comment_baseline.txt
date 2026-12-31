@@ -48,10 +48,10 @@ crates/foundryd/src/factory/github/gh.rs 280
 crates/foundryd/src/factory/github/mod.rs 118
 crates/foundryd/src/factory/github/read.rs 625
 crates/foundryd/src/factory/github/write.rs 142
-crates/foundryd/src/factory/held.rs 47
+crates/foundryd/src/factory/held.rs 46
 crates/foundryd/src/factory/ledger/events.rs 96
 crates/foundryd/src/factory/ledger/export.rs 43
-crates/foundryd/src/factory/ledger/list.rs 109
+crates/foundryd/src/factory/ledger/list.rs 108
 crates/foundryd/src/factory/ledger/mod.rs 198
 crates/foundryd/src/factory/ledger/read.rs 41
 crates/foundryd/src/factory/lifecycle/approval.rs 26
@@ -67,7 +67,7 @@ crates/foundryd/src/factory/runs/building.rs 581
 crates/foundryd/src/factory/runs/feedback.rs 712
 crates/foundryd/src/factory/runs/gating.rs 580
 crates/foundryd/src/factory/runs/mod.rs 504
-crates/foundryd/src/factory/runs/progress.rs 417
+crates/foundryd/src/factory/runs/progress.rs 415
 crates/foundryd/src/factory/runs/resume.rs 529
 crates/foundryd/src/factory/runs/start.rs 227
 crates/foundryd/src/factory/runs/stop.rs 316

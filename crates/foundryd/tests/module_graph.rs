@@ -4206,3 +4206,27 @@ mod rules_still_copied_after_174 {
         );
     }
 }
+
+mod cause_words {
+    use super::*;
+
+    #[test]
+    fn a_word_read_back_from_a_cause_is_spelled_only_where_the_events_are() {
+        for word in [
+            "gate-waits-to-hear",
+            "gate-hears-again",
+            "session-at-work",
+            "gate-queue-left",
+            "session-cut-off",
+            "no-acceptance-criteria",
+            "issue-closed",
+            "out of view",
+        ] {
+            assert_eq!(
+                files_with_string(word),
+                set(&["factory/ledger/events.rs"]),
+                "{word}: name it through ledger::events::causes"
+            );
+        }
+    }
+}

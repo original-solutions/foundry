@@ -1,4 +1,5 @@
 use super::*;
+use crate::factory::runs::directing;
 
 mod gate_session {
     use super::*;
@@ -37,6 +38,30 @@ mod gate_session {
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.events(&run).last().unwrap().event, "finished");
         assert_eq!(go(&rig, &run), GateStep::NotReady);
+    }
+
+    #[test]
+    fn a_stop_with_no_acceptance_criteria_is_one_the_director_leaves_to_a_person() {
+        let (rig, run, _) = on("Do the thing.");
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+        let events = rig.events(&run);
+        let posted = events
+            .iter()
+            .find(|event| event.event == "questions_posted")
+            .unwrap();
+        assert_eq!(
+            posted.cause.as_ref().unwrap()["reason"],
+            "no-acceptance-criteria"
+        );
+        let mut seen = rig.ctx().seen(&run).unwrap();
+        seen.approved_at = Some("2026-10-04T10:00:00Z".into());
+        let left = directing::left_for_person(&directing::Stopped {
+            seen: &seen,
+            held: None,
+            answered: 0,
+            answers_per_issue: 1,
+        });
+        assert_eq!(left.as_deref(), Some(directing::NO_CRITERIA));
     }
 
     fn ended_and_archived_once(rig: &Rig) {

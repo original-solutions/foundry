@@ -1300,10 +1300,25 @@ impl Store {
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
-        let Some((repo, mut from, to)) = run_key_range(repo) else {
+        let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        let repo = repo.as_str();
+        self.runs_in(from, &to, |run| run.repo() == repo)
+    }
+
+    pub fn runs_of_issue(&self, repo: &str, issue: u64) -> Result<Vec<RunId>, StoreError> {
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
+            return Ok(Vec::new());
+        };
+        self.runs_in(from, &to, |run| run.repo() == repo && run.issue() == issue)
+    }
+
+    fn runs_in(
+        &self,
+        mut from: String,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<RunId>, StoreError> {
         let mut query = self.db.read(WRITER_PROBE)?;
         let mut runs = BTreeSet::new();
         while let Some(id) =
@@ -1311,7 +1326,7 @@ impl Store {
         {
             counted::add(1);
             let run = run_of_key(&id)?;
-            if run.repo() == repo {
+            if keep(&run) {
                 runs.insert(run);
             }
             from = format!("{}0", run_part(&id));

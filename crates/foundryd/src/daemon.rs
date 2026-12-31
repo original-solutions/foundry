@@ -54,7 +54,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::{CODEX_OPEN, GROK_OPEN, KeysMode, Provider};
+use foundry_proto::factory::{KeysMode, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -139,7 +139,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start(INSTALLERS, LATEST, GROK_OPEN) {
+    match start(INSTALLERS, LATEST) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -149,7 +149,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), DaemonError> {
+fn start(installers: Installers, latest: Latest) -> Result<(), DaemonError> {
     search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
@@ -178,7 +178,7 @@ fn start(installers: Installers, latest: Latest, grok_open: bool) -> Result<(), 
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port, installers, latest, grok_open));
+    let result = runtime.block_on(serve(home.clone(), port, installers, latest));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
@@ -353,7 +353,6 @@ pub(crate) struct Seams {
     pub grok: Option<Vec<String>>,
     pub installers: Option<Installers>,
     pub latest: Option<Latest>,
-    pub grok_open: Option<bool>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -417,7 +416,6 @@ async fn serve(
     port: u16,
     installers: Installers,
     latest: Latest,
-    grok_open: bool,
 ) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
@@ -434,7 +432,6 @@ async fn serve(
     let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     config.seams.installers = Some(installers);
     config.seams.latest = Some(latest);
-    config.seams.grok_open = Some(grok_open);
     let Node {
         me,
         store,
@@ -926,10 +923,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             })
         }))),
     });
-    let sign_in_routes =
-        api::accounts::sign_in_bare(sign_ins, seams.grok_open.unwrap_or(GROK_OPEN))
-            .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
-            .merge(api::github_sign_in::bare(github_sign_ins));
+    let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
+        .merge(api::accounts::key_bare(provider_keys))
+        .merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -967,22 +963,27 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         (
             "the logins and skill this machine holds",
             Box::pin(crate::factory::held::run(
-                store.clone(),
-                me,
-                secrets.clone(),
-                gateway_url,
-                session_keys,
-                gateway_reader.clone(),
-                sandbox,
-                sessions.link_check(),
-                sessions.build_sources(),
-                claude,
-                codex,
-                agy_watch,
-                grok,
-                cli_updates,
-                home.clone(),
-                freshness.clone(),
+                crate::factory::held::HeldConfig {
+                    store: store.clone(),
+                    me,
+                    secrets: secrets.clone(),
+                    install: gateway_url,
+                    keys: session_keys,
+                    reader: gateway_reader.clone(),
+                    hub: crate::skills::hub::path(std::env::var_os("HOME")),
+                    review: crate::factory::held::review_check(std::env::var_os("HOME")),
+                    sandbox,
+                    links: Some(sessions.link_check()),
+                    claude,
+                    codex,
+                    agy: agy_watch,
+                    grok,
+                    updates: cli_updates,
+                    data: Some(home.clone()),
+                    builds: Some(sessions.build_sources()),
+                    clock: clock::system(),
+                    freshness: Some(freshness.clone()),
+                },
             )),
         ),
         (
@@ -2452,7 +2453,7 @@ chmod 755 "$bin/grok"
                 unsafe { std::env::set_var(name, value) };
             }
             let latest = Latest::stand_in("http://127.0.0.1:9");
-            start(Installers::stand_in(Path::new(&script)), latest, true).unwrap();
+            start(Installers::stand_in(Path::new(&script)), latest).unwrap();
         }
 
         struct Service {
@@ -2476,7 +2477,10 @@ chmod 755 "$bin/grok"
             fn on(root: &Path, port: u16) -> Self {
                 let child = Command::new(root.join("bin/foundryd"))
                     .args([CHILD, "--exact", "--nocapture", "--test-threads=1"])
-                    .env("PATH", "/usr/bin:/bin")
+                    .env(
+                        "PATH",
+                        format!("{}:/usr/bin:/bin", root.join("tools").display()),
+                    )
                     .env("HOME", root.join("home"))
                     .env("SHELL", "/bin/sh")
                     .env(KEPT[0].1, root.join("data"))
@@ -2587,6 +2591,51 @@ chmod 755 "$bin/grok"
             let held = state["held"].get(machine)?;
             let agents = held["agents"].as_array().cloned().unwrap_or_default();
             Some(agents.iter().any(|agent| agent["provider"] == provider))
+        }
+
+        #[test]
+        fn reports_the_skills_and_the_review_gate_under_its_own_home() {
+            let root = machine_with_a_bare_home("exit 1\n");
+            let at = |name: &str| root.path().join(name);
+            for folder in [
+                "tools",
+                "home/.claude/skills",
+                "checkout/review_gate",
+                "checkout/skills/review-gate",
+            ] {
+                std::fs::create_dir_all(at(folder)).unwrap();
+            }
+            std::fs::write(at("checkout/review_gate/__main__.py"), "").unwrap();
+            std::fs::write(
+                at("checkout/skills/review-gate/SKILL.md"),
+                "---\nname: review-gate\ndescription: Reviews a branch.\n---\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                at("checkout/skills/review-gate"),
+                at("home/.claude/skills/review-gate"),
+            )
+            .unwrap();
+            std::fs::write(
+                at("tools/python3"),
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'Python 3.11.4' || echo --poster\n",
+            )
+            .unwrap();
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(at("tools/python3"), runs).unwrap();
+
+            let service = Service::started(root.path());
+            let me = service.call("GET", "/api/machines", None).unwrap();
+            let machine = me["me"].as_str().unwrap().to_owned();
+            let held = wait_for("the machine to report that it can review", || {
+                let held = service.state()["held"].get(&machine).cloned()?;
+                (held["review"] == true).then_some(held)
+            });
+            assert_eq!(
+                held["hub"],
+                json!([{"name": "review-gate", "description": "Reviews a branch."}]),
+                "{held}"
+            );
         }
 
         #[test]
