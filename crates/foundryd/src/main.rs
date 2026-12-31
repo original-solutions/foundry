@@ -200,6 +200,16 @@ enum PluginCommand {
         #[arg(value_parser = ["on", "off"], help = "`on` or `off`")]
         choice: String,
     },
+    #[command(
+        about = "Print the last 20 starts of a script on this machine",
+        long_about = "Print the last 20 starts of a script on this machine, the newest last. Each \
+            is shown with what started it, what the script answered and the last 64 KiB of its \
+            log. A script is started only on the machine that coordinates."
+    )]
+    Log {
+        #[arg(help = "Its name")]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -460,6 +470,7 @@ fn main() -> ExitCode {
             PluginCommand::SafeMode { choice } => {
                 scripts::safe_mode::safe_mode_command(choice == "on")
             }
+            PluginCommand::Log { name } => scripts::command::log_command(&name),
         },
         Command::Keys {
             command: KeysCommand::Show,

@@ -6,6 +6,8 @@ use foundry_proto::script::{SCRIPT_KIND, ScriptManifest};
 use serde_json::Value;
 
 use super::manifest;
+use super::starts::{self, Outcome, Start};
+use super::trial::{indented, plain};
 use crate::checks::kept::{self, CHECKS, Packaged, SCRIPTS, Shelf};
 use crate::checks::package::{Package, manifest_in};
 use crate::secrets::{self, Secrets, plugin_prefix, plugin_secret};
@@ -33,6 +35,10 @@ pub fn remove_command(name: &str, yes: bool) -> ExitCode {
     ran("plugin remove", |home, secrets, input, out| {
         remove(home, secrets, name, yes, input, out)
     })
+}
+
+pub fn log_command(name: &str) -> ExitCode {
+    ran("plugin log", |home, _, _, out| log(home, name, out))
 }
 
 fn ran(
@@ -158,6 +164,47 @@ fn unset<P: Packaged>(package: &P, secrets: &dyn Secrets) -> String {
         .filter(|(_, stored)| !held.contains(stored))
         .map(|(secret, stored)| format!("set {secret} with `foundryd secret set {stored}`\n"))
         .collect()
+}
+
+fn log(home: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> {
+    let mut starts = Vec::new();
+    if secrets::is_plugin_name(name) {
+        starts = starts::last(home, name)
+            .map_err(|error| format!("the starts of {name} cannot be read: {error}"))?;
+    }
+    if starts.is_empty() {
+        return Err("no script of that name was started on this machine".to_owned());
+    }
+    let said: Vec<String> = starts.iter().rev().map(told).collect();
+    say(out, &said.join("\n"))
+}
+
+fn told(start: &Start) -> String {
+    let at = i64::try_from(start.at.0)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map_or_else(String::new, |at| format!("{at:.0}"));
+    let (how, log) = match &start.ended {
+        None => ("still running".to_owned(), String::new()),
+        Some(ended) => {
+            let took = ended.at.0.saturating_sub(start.at.0);
+            let after = format!("after {}.{} s", took / 1000, took % 1000 / 100);
+            let how = match &ended.outcome {
+                Outcome::Answered(answer) => format!("answered {after}: {answer}"),
+                Outcome::Failed(why) => format!("failed {after}: {why}"),
+                Outcome::Stopped => format!("stopped by Foundry {after}"),
+            };
+            (how, indented(&plain(&ended.log), 2))
+        }
+    };
+    format!(
+        "{at}  {} of {}  version {} ({})\n{}\n{log}",
+        start.event,
+        start.run,
+        plain(&start.version),
+        start.digest,
+        plain(&how),
+    )
 }
 
 fn shown<P: Packaged>(package: &P, digest: &str, asked: &Asked) -> String {

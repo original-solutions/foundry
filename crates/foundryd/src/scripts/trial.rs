@@ -359,14 +359,14 @@ fn section(place: &str, body: &str) -> String {
     format!("\n{place}:\n{}\n", body.trim_end_matches('\n'))
 }
 
-fn indented(text: &str, by: usize) -> String {
+pub(super) fn indented(text: &str, by: usize) -> String {
     text.lines().fold(String::new(), |mut lines, line| {
         let _ = writeln!(lines, "{:by$}{line}", "");
         lines
     })
 }
 
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     text.chars().fold(String::new(), |mut plain, one| {
         if one.is_control() && !matches!(one, '\n' | '\t') {
             plain.extend(one.escape_unicode());
