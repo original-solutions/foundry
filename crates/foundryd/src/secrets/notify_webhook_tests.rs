@@ -97,7 +97,8 @@ fn both_unknown_name_texts_name_it() {
          gateway-url, notify-webhook, vims and github:<login>, where a login is "
             .to_owned()
             + LOGIN_RULE
-            + ", and github-app:<owner>, where the owner is a login too"
+            + ", and github-app:<owner>, where the owner is a login too, \
+               and plugin:<name>:<SECRET>, for a secret a check names"
     );
     assert_eq!(
         StoreError::UnknownName.to_string(),
@@ -105,5 +106,6 @@ fn both_unknown_name_texts_name_it() {
          gateway-url, notify-webhook, vims and github:<login>, where a login is "
             .to_owned()
             + LOGIN_RULE
+            + ", and plugin:<name>:<SECRET>, for a secret a check names"
     );
 }

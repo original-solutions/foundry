@@ -223,6 +223,16 @@ fn storable(name: &str) -> bool {
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
 
+pub const PLUGIN_PREFIX: &str = "plugin:";
+
+pub fn plugin_prefix(plugin: &str) -> String {
+    format!("{PLUGIN_PREFIX}{plugin}:")
+}
+
+pub fn plugin_secret(plugin: &str, secret: &str) -> String {
+    plugin_prefix(plugin) + secret
+}
+
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
 
@@ -4859,6 +4869,10 @@ mod login_underscore_tests;
 #[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
 mod notify_webhook;
+
+#[cfg(test)]
+#[path = "secrets/plugin_secrets_tests.rs"]
+mod plugin_secrets;
 
 #[cfg(test)]
 #[path = "secrets/provider_keys_tests.rs"]
