@@ -397,6 +397,10 @@ mod hiding {
             ("said K9v-\u{1b}[31mTq27", "said ***"),
             ("said K9v-\u{1b}[31m", "said ***"),
             ("said K9v-\u{1b}[3", "said ***"),
+            ("said K9v-\u{9b}3", "said ***"),
+            ("said K9v-\u{1b}]8;;x", "said ***"),
+            ("said K9v-\u{1b}]8;;x\u{1b}", "said ***"),
+            ("said K9v-\u{9d}8;;x", "said ***"),
             ("said K9v-Tq28", "said K9v-Tq28"),
             ("said \u{1b}[31mred", "said \u{1b}[31mred"),
         ] {
