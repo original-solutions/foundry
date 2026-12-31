@@ -46,13 +46,13 @@ const after = (...numbers: number[]): { blocked_by: IssueRef[] } => ({ blocked_b
 
 const claimable = (count: number, from = 1) => Array.from({ length: count }, (_, at) => entry(from + at));
 
-type Opts = { phone?: boolean; open?: boolean; onOpen?: () => void; selected?: string; starts?: ComponentProps<typeof UpNext>["starts"]; onPick?: (card: FlowCard) => void; wrap?: (ui: ReactNode) => ReactNode };
+type Opts = { projects?: Project[]; phone?: boolean; open?: boolean; onOpen?: () => void; selected?: string; starts?: ComponentProps<typeof UpNext>["starts"]; onPick?: (card: FlowCard) => void; wrap?: (ui: ReactNode) => ReactNode };
 
 function ui(cards: FlowCard[], opts: Opts = {}) {
   const queue = (
     <UpNext
       cards={cards}
-      projects={projects}
+      projects={opts.projects ?? projects}
       machines={[studio]}
       phone={opts.phone ?? false}
       open={opts.open ?? false}
@@ -770,6 +770,21 @@ describe("the names of what an entry unlocks", () => {
     expect(within(article("p1#1")).getByText("unlocks 1")).toBeDefined();
     expect(names("p1#4")).toBeNull();
     expect(within(article("p1#4")).queryByText(/^unlocks/)).toBeNull();
+  });
+
+  it("neither lists nor counts another project's issue", () => {
+    const both = [...projects, { id: "p2", name: "other", repo: "https://github.com/o/other" }];
+    const crossing: FlowCard = {
+      ...entry(7, { blocked_by: [{ repo: "o/r", number: 1 }] }),
+      key: "p2#7",
+      project: "p2",
+      issueUrl: "https://github.com/o/other/issues/7",
+    };
+    on();
+    show([entry(1), entry(4), entry(5, after(4)), crossing], { projects: both });
+    expect(names("p1#1")).toBeNull();
+    expect(within(article("p1#1")).queryByText(/^unlocks/)).toBeNull();
+    expect(lines("p1#4")).toEqual(["#5issue 5"]);
   });
 
   it("shows five lines, then the rest in place", () => {

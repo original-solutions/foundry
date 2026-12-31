@@ -352,7 +352,7 @@ export function UpNext({
       if (!now.delete(card.key)) now.add(card.key);
       return now;
     });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), unlocked: naming ? (card) => unlockedBy(card, cards, projects) : undefined, starts, choices, picked, onCheck };
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), unlocked: naming ? (card) => unlockedBy(card, cards, projects).filter((one) => one.card.project === card.project) : undefined, starts, choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   const onBulk = (bulk: Bulk) => {
     if (picked === undefined) return;
