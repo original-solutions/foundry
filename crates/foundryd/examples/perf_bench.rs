@@ -353,6 +353,8 @@ fn build_heavy_fleet(
                     tracker: None,
                     model: String::new(),
                     effort: String::new(),
+                    builder: String::new(),
+                    plain: false,
                 },
             );
         }
@@ -1360,6 +1362,8 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             tracker: None,
             model: String::new(),
             effort: String::new(),
+            builder: String::new(),
+            plain: false,
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

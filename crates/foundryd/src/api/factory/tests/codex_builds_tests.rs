@@ -313,6 +313,7 @@ mod the_coordinators_own_request {
             .unwrap();
         with_a_codex(&mut machine);
         let start = FactoryStart {
+            builder: String::new(),
             project: ProjectId(uuid::Uuid::from_u128(5)),
             login: "octocat".into(),
             model: "gpt-5.5".into(),

@@ -2084,6 +2084,8 @@ mod the_project_defaults;
 
 mod the_merge_queue_setting;
 
+mod the_project_builder;
+
 mod the_tracker_setting;
 
 mod the_director_login;
@@ -3405,6 +3407,7 @@ mod keyboard {
                     kind: Kind::Factory {
                         effort: "high".into(),
                         extra: Vec::new(),
+                        builder: String::new(),
                     },
                     hooks: "{}".into(),
                 }),

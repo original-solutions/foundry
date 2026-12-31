@@ -11,7 +11,7 @@ use foundry_proto::factory::{
     ProjectHost, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::MERGE_QUEUE_SINCE;
+use foundry_proto::messages::{BUILDER_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort};
 use foundry_proto::tracker::{Tickets, TrackerConnection};
 use serde::de::Error as _;
@@ -250,6 +250,9 @@ pub(crate) struct ProjectEdit {
     effort: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
+    builder: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     follows: Option<FollowsEdit>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
@@ -305,6 +308,7 @@ impl ProjectEdit {
                 .is_some_and(|login| !login.trim().is_empty()),
             model: self.model.is_none(),
             effort: self.effort.is_none(),
+            builder: self.builder.is_none(),
             follows: Follows {
                 login: sent.login.is_none(),
                 on: sent.on.is_none(),
@@ -357,7 +361,7 @@ pub(super) async fn merge_queue(
     };
     let gate = MergeQueueGate {
         open: true,
-        waits_for: queue_waits_for(&view).await?,
+        waits_for: waits_for(&view, MERGE_QUEUE_SINCE).await?,
         refused: why_not.as_deref().map(entry::refused),
     };
     view.answer(to_json(&gate)?).await
@@ -369,11 +373,9 @@ enum QueueRuns {
     Unread,
 }
 
-async fn queue_waits_for(view: &View) -> Result<Vec<String>, ApiError> {
+async fn waits_for(view: &View, since: u16) -> Result<Vec<String>, ApiError> {
     let me = view.peers.me();
-    let behind = on_store(&view.store, move |store| {
-        store.names_behind(me, MERGE_QUEUE_SINCE)
-    });
+    let behind = on_store(&view.store, move |store| store.names_behind(me, since));
     Ok(behind.await?)
 }
 
@@ -566,6 +568,7 @@ pub(super) async fn project_factory(
         machines: edit.machines.into_iter().flatten().collect(),
         model: edit.model.unwrap_or_default(),
         effort: edit.effort.unwrap_or_default(),
+        builder: edit.builder.unwrap_or_default(),
         follows,
         tracker: edit.tracker,
         ..ProjectFactory::default()
@@ -593,7 +596,7 @@ pub(super) async fn project_factory(
     factory.tracker = held.tracker_with(&factory, &fields);
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
-        if let Some(why) = entry::waits_for(&queue_waits_for(&view).await?) {
+        if let Some(why) = entry::waits_for(&waits_for(&view, MERGE_QUEUE_SINCE).await?) {
             return Err(refused(why));
         }
         let path = format!("/api/projects/{project}/factory");
@@ -609,6 +612,12 @@ pub(super) async fn project_factory(
             QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
             QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
         }
+    }
+    if !factory.builder.is_empty()
+        && factory.builder != held.builder
+        && let Some(why) = entry::waits_for(&waits_for(&view, BUILDER_SINCE).await?)
+    {
+        return Err(unprocessable_field(why, rules::field::BUILDER));
     }
     let (director, logins) = (&factory.director, &factory.logins);
     let director_changed = *director != held.director;

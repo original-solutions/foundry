@@ -86,6 +86,7 @@ pub struct FactoryStart {
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
     pub provider: Provider,
+    pub builder: String,
 }
 
 #[derive(Clone, Debug)]
@@ -421,6 +422,7 @@ pub(super) struct FactoryLaunch {
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
+    pub builder: String,
 }
 
 struct GateKind {
@@ -451,6 +453,7 @@ impl GateKind {
 
     fn launch(self, effort: String, generation: u64, first_body: Option<String>) -> FactoryLaunch {
         FactoryLaunch {
+            builder: String::new(),
             provider: self.provider,
             id: SessionId::random(),
             mark: self.mark,
@@ -703,6 +706,7 @@ pub(super) struct BuildFiles {
     pub listed: Option<hub::Listed>,
     pub sources: BuildSources,
     pub suite_elsewhere: bool,
+    pub builder: String,
     pub skills_folder: PathBuf,
     pub command: Vec<String>,
 }
@@ -710,6 +714,7 @@ pub(super) struct BuildFiles {
 pub(super) struct BuildPlace {
     pub own: SeatPlace,
     pub listed: BuildListed,
+    pub builder: String,
 }
 
 impl BuildPlace {
@@ -722,7 +727,8 @@ impl BuildPlace {
             return Ok(None);
         };
         let line = self.own.with_body(line);
-        let prompt = codex::build_prompt(&line, self.listed.stage.as_deref(), worktree)?;
+        let prompt =
+            codex::build_prompt(&line, &self.builder, self.listed.stage.as_deref(), worktree)?;
         self.own.first_line(&prompt).map(Some)
     }
 }
@@ -766,7 +772,11 @@ impl BuildFiles {
             walk: Some(&self.sources.walk),
         })?;
         claude::write_reach(folder, &listed.reach)?;
-        Ok(BuildPlace { own, listed })
+        Ok(BuildPlace {
+            own,
+            listed,
+            builder: self.builder,
+        })
     }
 }
 
@@ -1701,12 +1711,16 @@ async fn local_launch(
     let hub_home = inner.hub_home();
     let id = SessionId::random();
     let (dir, provider) = (inner.dir.clone(), start.provider);
+    let builder = start.builder.clone();
     let starting = inner.clone();
     may_start(inner, worktree, Some(provider)).await?;
     let (env, hub) = blocking(move || {
         let hub = crate::skills::hub::find(hub_home)
-            .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
+            .filter(|hub| hub.listing.has(crate::skills::hub::required(&builder)));
         let Some(hub) = hub else {
+            if !builder.is_empty() {
+                return Err(SessionError::Refused(crate::skills::hub::no_builder(&builder)));
+            }
             return Err(SessionError::Refused(format!(
                 "this machine's skills hub has no {}; to install it, run this as the user foundryd runs as: {}",
                 crate::skills::hub::FACTORY_BUILD,
@@ -1730,6 +1744,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
+        builder: start.builder,
         provider: start.provider,
         id,
         mark: Mark::of(start.project, MarkKind::Build),
@@ -2017,6 +2032,7 @@ impl Sessions {
             let mut env = git_auth::helpers_off_env();
             env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
             let launch = FactoryLaunch {
+                builder: String::new(),
                 provider: Provider::Claude,
                 id: SessionId::random(),
                 mark: Mark {

@@ -532,3 +532,56 @@ mod factory_file {
         assert!(!is_commit_id(&"a".repeat(41)));
     }
 }
+
+mod project_builder {
+    use super::*;
+
+    fn body(builder: Option<&str>) -> Bytes {
+        let mut body = serde_json::json!({
+            "project": uuid::Uuid::from_u128(5).to_string(),
+            "login": "bot",
+            "model": "opus",
+            "effort": "high",
+            "message": {"line": "/acme-build o/r#5"},
+            "run": "o__r__5__1",
+        });
+        if let Some(builder) = builder {
+            body["builder"] = builder.into();
+        }
+        Bytes::from(body.to_string())
+    }
+
+    fn sent(builder: Option<&str>) -> Start {
+        let Ok(start) = read_start(&body(builder)) else {
+            panic!("the start is read");
+        };
+        start
+    }
+
+    #[test]
+    fn a_started_and_a_resumed_session_know_the_skill_they_build_with() {
+        for (said, held) in [(Some("acme-build"), "acme-build"), (None, "")] {
+            let Ok((_, Begin::Login(begun))) = sent(said).begun() else {
+                panic!("the start begins a session under a login");
+            };
+            let Ok((_, _, taken_up)) = sent(said).taken_up() else {
+                panic!("the resume is taken up");
+            };
+            assert_eq!([begun.builder, taken_up.builder], [held, held]);
+        }
+    }
+
+    #[test]
+    fn a_name_no_skill_has_is_refused() {
+        for name in ["../up", "acme build", "Acme", "a/b"] {
+            let Err(error) = read_start(&body(Some(name))) else {
+                panic!("{name} is read");
+            };
+            assert_eq!(
+                error.unlogged().1.status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+        }
+    }
+}
