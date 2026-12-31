@@ -18,6 +18,7 @@ use crate::factory::runs::{RunReads, shadow};
 use crate::factory::worker::{
     CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
 };
+use foundry_proto::factory::{AccountRecord, IdentityKey, Provider};
 use foundry_proto::messages::COUNCIL_REVIEW_SINCE;
 
 const HEADING: &str = "Shadow council: decides nothing";
@@ -48,6 +49,7 @@ struct Side {
     flow: Flow,
     live: Vec<Live>,
     gone: Option<Duration>,
+    accounts: Vec<AccountRecord>,
 }
 
 impl Side {
@@ -60,6 +62,7 @@ impl Side {
             flow,
             live: Vec::new(),
             gone: None,
+            accounts: Vec::new(),
         };
         side.asks();
         side
@@ -96,6 +99,9 @@ impl Side {
             record.body.base = live.head.clone();
             record.body.branch = String::new();
             view = view.workspace(record);
+        }
+        for account in &self.accounts {
+            view = view.account(account.clone());
         }
         self.flow.rig.view = view.build();
     }
@@ -222,6 +228,35 @@ impl Side {
             steps[0].starts_with(&format!("council-shadow 2 {HEAD} incomplete ")),
             "{steps:?}"
         );
+    }
+
+    fn kept_in_full(&self) -> String {
+        self.flow
+            .steps()
+            .into_iter()
+            .filter_map(|step| match Step::parse(&step) {
+                Step::CouncilShadowWhy { why, .. } => Some(why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn seat_names_an_account(&mut self) -> AccountRecord {
+        let account = AccountRecord {
+            provider: Provider::Claude,
+            identity: IdentityKey::new("key", "person@example.com"),
+            email: "person@example.com".into(),
+            ..super::council::start::openai_key()
+        };
+        self.flow.settings.council = self.flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::Intent,
+            foundry_proto::settings::CouncilSeat {
+                account: Some(account.identity.clone()),
+                ..foundry_proto::settings::CouncilSeat::default()
+            },
+        );
+        self.accounts = vec![account.clone()];
+        account
     }
 
     fn finishes_run(&self, merged: bool) {
@@ -864,18 +899,59 @@ mod placed {
         assert!(side.created().is_empty());
     }
 
+    const NOT_READY: &str = "no machine has every account and agent the council's seats need";
+    const NO_LONGER_READY: &str =
+        "its machine no longer has every account and agent the council's seats need";
+
     #[test]
-    fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once() {
+    fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once_and_names_no_account() {
         let mut side = Side::asked();
-        side.flow.settings.council = side.flow.settings.council.clone().with(
-            foundry_proto::settings::CouncilLens::Intent,
-            foundry_proto::settings::CouncilSeat {
-                account: Some(foundry_proto::factory::IdentityKey::new("key", "gone")),
-                ..foundry_proto::settings::CouncilSeat::default()
-            },
-        );
+        side.seat_names_an_account();
+        side.accounts.clear();
         side.drives();
-        side.incomplete("no machine can run the council's seats: gone is not signed in");
+        side.incomplete(NOT_READY);
+        assert!(side.created().is_empty());
+        let full = side.kept_in_full();
+        assert!(
+            full.contains("person@example.com is not signed in"),
+            "{full}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_whose_seat_signs_out_before_its_start_is_sent_could_not_run() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert!(side.comments().is_empty());
+        side.shows_up(shadow_ws(2));
+        side.accounts.clear();
+        side.drives();
+        side.incomplete(NO_LONGER_READY);
+        assert!(side.flow.starts().is_empty());
+        let full = side.kept_in_full();
+        assert!(
+            full.contains("cannot run the council's seats: person@example.com is not signed in"),
+            "{full}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_whose_worker_names_an_account_says_so_only_in_the_ledger() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.starts();
+        let why = "Person@example.com is not signed in on builder";
+        side.reads(CouncilReviewRead::CouldNotRun {
+            kind: CouncilNoRun::StartFailed,
+            reason: why.into(),
+            turn: None,
+        });
+        side.incomplete("an account a seat runs on could not be used");
+        let full = side.kept_in_full();
+        assert!(full.contains(why), "{full}");
     }
 
     const NOT_SHOWN: &str = "its workspace is not in the fleet";
@@ -2754,6 +2830,7 @@ mod the_council_gate {
             flow,
             live: Vec::new(),
             gone: None,
+            accounts: Vec::new(),
         };
         side.drives();
         assert!(side.created().is_empty());

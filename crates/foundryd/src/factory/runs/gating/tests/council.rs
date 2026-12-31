@@ -947,7 +947,7 @@ mod paused {
     }
 }
 
-mod start {
+pub(super) mod start {
     use foundry_proto::factory::{
         AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, IdentityKey, Plan, Provider,
     };
@@ -1092,7 +1092,7 @@ mod start {
         }
     }
 
-    pub(super) fn openai_key() -> AccountRecord {
+    pub(in crate::factory::runs::gating::tests) fn openai_key() -> AccountRecord {
         let id = AccountId::random();
         AccountRecord {
             id,

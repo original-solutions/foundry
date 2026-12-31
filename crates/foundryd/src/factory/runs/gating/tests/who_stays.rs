@@ -4,7 +4,7 @@ use super::*;
 use crate::factory::config::Review;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::gating::{gate_pass, with_its_reviewer};
-use crate::factory::worker::{FileRead, ReviewRead, ReviewState};
+use crate::factory::worker::{CouncilReviewRead, FileRead, ReviewRead, ReviewState};
 use foundry_proto::factory::CouncilSettleRecord;
 use foundry_proto::settings::CouncilGate;
 
@@ -322,4 +322,58 @@ fn removing_every_member_ends_no_running_council() {
     flow.rig.worker.on_council_state(Ok(passed()));
     assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
     assert_eq!(flow.starts().len(), 1);
+}
+
+mod a_review_that_backs_off {
+    use super::*;
+
+    fn waits_for(flow: &mut Flow, prefix: &str, before: usize) {
+        for _ in 0..4 {
+            if flow.count(prefix) > before {
+                return;
+            }
+            flow.go();
+        }
+        assert!(flow.count(prefix) > before, "{:#?}", flow.steps());
+    }
+
+    #[test]
+    fn a_council_that_could_not_run_is_asked_again_after_the_gate_is_turned_down() {
+        for gate in TO_THE_COUNCIL {
+            let mut flow = starts_at(CouncilGate::Decides);
+            let step = flow.reviewed(CouncilReviewRead::Lost);
+            assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            turned(&mut flow, gate);
+            assert_eq!(flow.rig.config.review, Review::Council, "{gate:?}");
+            waits_for(&mut flow, "council-requested ", 1);
+            flow.until("council-started ", 1);
+            flow.rig.worker.on_council_state(Ok(passed()));
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            assert_eq!(flow.count("review-session-requested "), 0, "{gate:?}");
+        }
+    }
+
+    #[test]
+    fn a_review_gate_that_could_not_run_is_asked_again_after_the_council_decides() {
+        for gate in TO_THE_COUNCIL {
+            let mut flow = starts_at(gate);
+            flow.gate_passes();
+            flow.until("review-session-started ", 0);
+            flow.gate_is(SessionState::Finished);
+            flow.rig
+                .worker
+                .on_review_read(Ok(ReviewRead::from(ReviewState::Lost)));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                head: flow.head.clone(),
+                ..FileRead::default()
+            }));
+            waits_for(&mut flow, "review-could-not-run ", 0);
+            turned(&mut flow, CouncilGate::Decides);
+            assert_ne!(flow.rig.config.review, Review::Council, "{gate:?}");
+            waits_for(&mut flow, "review-session-requested ", 1);
+            flow.until("review-session-started ", 1);
+            assert_eq!(ends_review_gate(&mut flow, 0), GateStep::Passed { pr: 12 });
+            assert_eq!(flow.count("council-requested "), 0, "{gate:?}");
+        }
+    }
 }
