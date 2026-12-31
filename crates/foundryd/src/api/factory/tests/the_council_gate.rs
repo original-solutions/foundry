@@ -47,12 +47,12 @@ async fn a_projects_gate_is_off_or_follows_the_default_and_a_save_that_leaves_it
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_projects_gate_cannot_be_turned_on_yet() {
+async fn a_projects_gate_takes_neither_decides_yet_nor_advises_while_the_council_cannot_answer() {
     let served = alone(Some(CouncilGate::Off)).await;
     for (word, words) in [
         (
             "advises",
-            "The council's gate cannot be turned on in this version yet.",
+            "The council cannot answer questions: it needs at least two members on different models.",
         ),
         (
             "decides",

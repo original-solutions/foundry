@@ -99,7 +99,7 @@ impl Fleet {
     }
 
     fn answers(&self, members: &[CouncilSeat]) -> bool {
-        can_answer(members, &self.settings, &self.view())
+        cannot_answer(members, &self.settings, &self.view()).is_none()
     }
 }
 
@@ -645,5 +645,46 @@ mod readiness {
             ready_on(&wanted(&[claude("opus")]), &fleet.settings, &view.build()),
             BTreeSet::from([busy, paused, offline])
         );
+    }
+}
+
+mod advising {
+    use super::*;
+    use crate::factory::council::ready::cannot_advise;
+
+    #[test]
+    fn it_names_the_council_first_then_the_seats_and_nothing_once_both_are_ready() {
+        let mut fleet = Fleet::new();
+        let machine = fleet.machine("studio", behind_a_gateway(vec![can(Provider::Grok)]));
+        let mut council = foundry_proto::settings::CouncilSettings::default();
+        let missing =
+            |fleet: &Fleet, council: &_| cannot_advise(council, &fleet.settings, &fleet.view());
+        assert_eq!(
+            missing(&fleet, &council).as_deref(),
+            Some(
+                "The council cannot answer questions: it needs at least two members on different models."
+            )
+        );
+        council.members = vec![claude("opus"), claude("sonnet")];
+        assert_eq!(missing(&fleet, &council), None);
+        let named = fleet.account(
+            machine,
+            Provider::Grok,
+            "two@x.com",
+            AccountStatus::SignedOut,
+        );
+        council = council.with(
+            foundry_proto::settings::CouncilLens::Intent,
+            CouncilSeat {
+                account: Some(named),
+                ..on(Provider::Grok, "grok-4.5")
+            },
+        );
+        assert_eq!(
+            missing(&fleet, &council).as_deref(),
+            Some("No machine can run the council's seats: two@x.com is not signed in.")
+        );
+        fleet.accounts[0].status = AccountStatus::AtLimit;
+        assert_eq!(missing(&fleet, &council), None);
     }
 }
