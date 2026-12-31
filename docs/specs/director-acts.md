@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Before this it could only reply with text.
 
-Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), and Cut 2, acting on runs (#2783). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), Cut 2, acting on runs (#2783), and Cut 5, the merge queue (#2794). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## The brief
 
@@ -118,7 +118,7 @@ DA15 for the sessions that exist today is a fix of its own and does not wait for
 
 ## Protocol
 
-`DIRECTOR_ACTS_SINCE` gates the action record and the calls that carry an action to another machine. An older coordinator keeps today's prompt and takes no action. A machine too old for a call gives a refused action that names it.
+`DIRECTOR_ACTS_SINCE` gates the action record and the calls that carry an action to another machine. An older coordinator keeps today's prompt and takes no action. A machine too old for a call gives a refused action that names it. `QUEUE_NOTE_SINCE` gates `queue_note`: a note towards an older coordinator is refused with that machine's name, and a request that carries a note starts only on a machine that speaks it.
 
 ## Risks
 
