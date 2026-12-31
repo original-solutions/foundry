@@ -32,10 +32,21 @@ export async function pauseMachine({ id, paused }: { id: string; paused: boolean
   if (status !== 204) throw refused(status, json);
 }
 
-export type LimitsAction = { fields: { max_sessions: number | null; max_load_per_core: number | null; min_free_disk_gb: number | null } } | "clear";
+export type LimitNumbers = Record<LimitKey, number | null>;
+
+export type LimitsAction = { fields: LimitNumbers } | "clear";
+
+const asNumber = (text: string) => (text.trim() === "" ? null : Number(text));
+
+export const limitNumbers = (t: Record<LimitKey, string>): LimitNumbers => ({ max_sessions: asNumber(t.max_sessions), max_load_per_core: asNumber(t.max_load_per_core), min_free_disk_gb: asNumber(t.min_free_disk_gb) });
 
 export async function sendLimits({ id, action }: { id: string; action: LimitsAction }): Promise<void> {
   const { status, json } = action === "clear" ? await post(`/api/machines/${id}/limits/clear`) : await post(`/api/machines/${id}/limits`, action.fields);
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function sendFleetLimits(fields: LimitNumbers): Promise<void> {
+  const { status, json } = await post("/api/machines/limits", fields);
   if (status !== 204) throw refused(status, json);
 }
 

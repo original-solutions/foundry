@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE,
-    MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE,
+    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+    MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE,
 };
 
 fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -34,10 +34,11 @@ fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
         SettingKey::Away => ("away", Some(Family::Away)),
         SettingKey::ProjectQueue(_) => ("project_queue", Some(Family::Queue)),
         SettingKey::Dismissed(_) => ("dismissed", Some(Family::Dismissed)),
+        SettingKey::FleetLimits => ("fleet_limits", Some(Family::FleetLimits)),
     }
 }
 
-const VARIANTS: usize = 25;
+const VARIANTS: usize = 26;
 
 fn account_values(held: &ProviderAccounts) -> usize {
     usize::from(!held.order.is_empty())
@@ -100,6 +101,10 @@ fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId
             &settings.queue_seen,
         ),
         Family::Dismissed => (settings.dismissed.len(), &settings.dismissed_seen),
+        Family::FleetLimits => (
+            usize::from(settings.fleet_limits.is_some()),
+            &settings.fleet_limits_seen,
+        ),
     };
     (values, (**seen).clone())
 }
@@ -109,6 +114,7 @@ fn every_key_and_family() -> SharedSettings {
     super::account_setting::hold_codex(&mut settings);
     super::project_queue::hold_queue(&mut settings);
     super::dismissed::hold_dismissed(&mut settings);
+    super::fleet_limits::hold(&mut settings);
     let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
     let project = settings.projects[0].id;
     let plain = [
@@ -218,6 +224,7 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             Family::Codex,
             Family::Queue,
             Family::Dismissed,
+            Family::FleetLimits,
         ]
     );
     assert_eq!(
@@ -237,6 +244,7 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             AGENT_PROVIDERS_SINCE,
             QUEUE_RECORD_SINCE,
             DISMISSED_SINCE,
+            FLEET_LIMITS_SINCE,
         ]
     );
     assert_eq!(
@@ -255,7 +263,8 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             "away",
             "Codex account",
             "merge queue",
-            "dismissed card"
+            "dismissed card",
+            "fleet limit"
         ]
     );
     for family in Family::ALL {
