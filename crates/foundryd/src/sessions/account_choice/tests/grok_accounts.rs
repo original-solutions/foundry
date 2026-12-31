@@ -83,6 +83,7 @@ impl Rig {
         let on = SessionAccount {
             identity: record.identity.clone(),
             directory: record.directory.clone(),
+            past_gateway: false,
         };
         let by = by();
         let ended = self.login.turn_ended(Provider::Grok, &on, end, &by);

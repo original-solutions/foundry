@@ -577,6 +577,20 @@ mod named_by_a_council_seat {
             seen.contains(&format!("CLAUDE_CONFIG_DIR={}", named.directory)),
             "{seen}"
         );
+        let kept = f
+            .store
+            .lock()
+            .unwrap()
+            .since(f.me, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|record| match record {
+                AnyRecord::Session(record) if record.body.id == id => record.body.account,
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        assert!(kept.past_gateway);
     }
 
     #[tokio::test]

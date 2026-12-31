@@ -323,6 +323,7 @@ async fn a_resume_at_the_default_location_names_the_command_that_signs_it_in() {
     let on = SessionAccount {
         identity: identity("a@example.com"),
         directory: rig.default_location().display().to_string(),
+        past_gateway: false,
     };
     let another = signed_in("b@example.com");
     for (answer, expected) in [
@@ -1265,6 +1266,7 @@ mod codex_checks {
             let account = SessionAccount {
                 identity: record.identity.clone(),
                 directory: record.directory.clone(),
+                past_gateway: false,
             };
             let resumed = self.rig.login.resume_codex(&account).await;
             resumed.map(|bound| bound.account.directory).map_err(reason)
@@ -1556,6 +1558,7 @@ mod accounts_by_key {
         SessionAccount {
             identity: record.identity.clone(),
             directory: record.directory.clone(),
+            past_gateway: false,
         }
     }
 

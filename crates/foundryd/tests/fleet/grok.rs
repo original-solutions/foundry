@@ -122,6 +122,7 @@ fn runs_on(account: &AccountRecord) -> SessionAccount {
     SessionAccount {
         identity: account.identity.clone(),
         directory: account.directory.clone(),
+        past_gateway: false,
     }
 }
 

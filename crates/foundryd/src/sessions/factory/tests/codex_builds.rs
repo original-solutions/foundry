@@ -174,6 +174,7 @@ impl Build {
         SessionAccount {
             identity: self.account.identity.clone(),
             directory: self.account.directory.clone(),
+            past_gateway: false,
         }
     }
 

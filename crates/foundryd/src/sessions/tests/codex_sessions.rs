@@ -65,6 +65,7 @@ impl Codex {
         SessionAccount {
             identity,
             directory: self.home.path().to_string_lossy().into_owned(),
+            past_gateway: false,
         }
     }
 
@@ -73,6 +74,7 @@ impl Codex {
         let SessionAccount {
             identity,
             directory,
+            ..
         } = self.account(key);
         let record = AccountRecord {
             kind: match key {

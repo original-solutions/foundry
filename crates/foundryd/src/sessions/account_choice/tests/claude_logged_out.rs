@@ -158,6 +158,30 @@ async fn a_check_that_began_earlier_never_overwrites_a_later_ones_answer() {
     assert_eq!(login.logged_out(), None);
 }
 
+#[tokio::test]
+async fn a_login_that_names_no_account_is_kept_until_it_names_one_or_is_out() {
+    let fake = Fake::new(LOGGED_IN);
+    let login = fake.login(None);
+    assert!(!login.signed_in_unnamed());
+
+    login.round().await;
+    assert!(login.signed_in_unnamed());
+
+    fake.answer(
+        r#"{"loggedIn": true, "email": "a@a.dev", "orgId": "org", "subscriptionType": "max"}"#,
+    );
+    login.round().await;
+    assert!(!login.signed_in_unnamed());
+
+    fake.answer(LOGGED_IN);
+    login.round().await;
+    assert!(login.signed_in_unnamed());
+
+    fake.answer(LOGGED_OUT);
+    login.round().await;
+    assert!(!login.signed_in_unnamed());
+}
+
 mod stored_gateway_url {
     use super::*;
     use crate::secrets::{Edit, GATEWAY_URL, MemorySecrets, SecretsError};
@@ -182,6 +206,21 @@ mod stored_gateway_url {
         fn last_gateway_url(&self) -> Option<Option<String>> {
             self.0.map(|last| last.map(str::to_owned))
         }
+    }
+
+    #[tokio::test]
+    async fn a_stored_url_forgets_a_login_that_names_no_account() {
+        let fake = Fake::new(LOGGED_IN);
+        let login = fake.login(None);
+        let secrets = Arc::new(MemorySecrets::default());
+        login.set_secrets(secrets.clone());
+
+        login.round().await;
+        assert!(login.signed_in_unnamed());
+
+        secrets.set(GATEWAY_URL, STORED).unwrap();
+        login.round().await;
+        assert!(!login.signed_in_unnamed());
     }
 
     #[tokio::test]

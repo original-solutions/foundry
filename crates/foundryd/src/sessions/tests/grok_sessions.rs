@@ -628,6 +628,7 @@ async fn a_resume_never_moves_to_another_account_or_another_folder() {
                 directory: folder.map_or(record.directory.clone(), |name| {
                     format!("{}-{name}", record.directory)
                 }),
+                past_gateway: false,
             }),
             ..grok.ended_on(&record)
         };

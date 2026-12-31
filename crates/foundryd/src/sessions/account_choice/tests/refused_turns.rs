@@ -44,6 +44,7 @@ fn after(record: &AccountRecord, end: TurnEnd) -> Option<AccountStatus> {
     let on = SessionAccount {
         identity: record.identity.clone(),
         directory: record.directory.clone(),
+        past_gateway: false,
     };
     let after = after_turn(record, &on, end, &by())?;
     assert_eq!(

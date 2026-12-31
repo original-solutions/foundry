@@ -6060,6 +6060,7 @@ mod factory_resume {
             account: Some(SessionAccount {
                 identity: key.identity.clone(),
                 directory: key.directory.clone(),
+                past_gateway: false,
             }),
             ..resume_of(WorkspaceId::random(), SessionId::random())
         };

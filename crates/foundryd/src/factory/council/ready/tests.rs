@@ -1,6 +1,6 @@
 use foundry_proto::factory::{
     AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel, ClaudeCode,
-    GatewayKeys, GatewayUrlSource, IdentityKey, MachineHeld, Plan, Provider,
+    GatewayKeys, GatewayUrlSource, IdentityKey, KeysMode, MachineHeld, Plan, Provider, SessionKeys,
 };
 use foundry_proto::ids::AccountId;
 use foundry_proto::record::{MachineSample, Record};
@@ -474,6 +474,67 @@ mod readiness {
                 "{keys:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_gateway_that_issues_keys_counts_with_no_stored_key() {
+        for (url, mode, counts) in [
+            (GatewayUrlSource::Install, KeysMode::Issued, true),
+            (GatewayUrlSource::Stored, KeysMode::IssuedOrStatic, true),
+            (GatewayUrlSource::Stored, KeysMode::Static, false),
+            (GatewayUrlSource::None, KeysMode::Issued, false),
+        ] {
+            let mut fleet = Fleet::new();
+            fleet.machine(
+                "mac",
+                MachineHeld {
+                    gateway: gateway(url, false, false),
+                    session_keys: Some(SessionKeys {
+                        mode,
+                        epoch: None,
+                        refused: None,
+                    }),
+                    ..runs(Vec::new())
+                },
+            );
+            assert_eq!(
+                fleet.ready(&[claude("opus")]).len() == 1,
+                counts,
+                "{url:?} {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_login_that_names_no_account_counts_where_a_start_would_take_it() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine(
+            "mac",
+            MachineHeld {
+                claude_unnamed: true,
+                ..runs(Vec::new())
+            },
+        );
+        assert_eq!(fleet.ready(&[claude("opus")]), [mac]);
+        fleet.of_kind(
+            mac,
+            Provider::Claude,
+            AccountKind::ApiKey,
+            "key",
+            AccountStatus::AtLimit,
+        );
+        assert_eq!(fleet.ready(&[claude("opus")]), [mac]);
+        assert_eq!(
+            at_limit_on(
+                &wanted(&[claude("opus")]),
+                &fleet.settings,
+                &fleet.view(),
+                mac
+            ),
+            Vec::<String>::new()
+        );
+        fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
     }
 
     #[test]

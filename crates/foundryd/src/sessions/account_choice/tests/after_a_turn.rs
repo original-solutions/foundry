@@ -35,6 +35,7 @@ fn on(record: &AccountRecord) -> SessionAccount {
     SessionAccount {
         identity: record.identity.clone(),
         directory: record.directory.clone(),
+        past_gateway: false,
     }
 }
 
