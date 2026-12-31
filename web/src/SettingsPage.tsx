@@ -5,16 +5,16 @@ import { readFactory, todoCount } from "./factoryReadout";
 import { useLanding } from "./landing";
 import { ProjectWorkflow } from "./ProjectWorkflow";
 import { SettingsAccounts } from "./SettingsAccounts";
-import { SettingsAppearance } from "./SettingsAppearance";
+import { SettingsAway } from "./SettingsAway";
+import { SettingsBrowser } from "./SettingsBrowser";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
 import { integrationOf } from "./integrations";
 import { SettingsIntegrations } from "./SettingsIntegrations";
-import { SettingsKeyboard } from "./SettingsKeyboard";
+import { SettingsLabs } from "./SettingsLabs";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
-import { SettingsNotifications } from "./SettingsNotifications";
 import { SettingsPlugins } from "./SettingsPlugins";
 import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
@@ -27,9 +27,10 @@ import { useThemeChoice } from "./theme";
 
 const nowhere = () => undefined;
 
-export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
+export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : project !== undefined ? "projects" : categoryOf(named);
+  const watching = category === "browser" && named === "watching";
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
@@ -47,15 +48,14 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     accounts: state.accounts,
     accountSettings: state.settings.accounts,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
-    away: state.settings.away,
     theme,
     factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
   });
-  const props: PageProps = { state, machines, here, notify, onSchedule };
+  const props: PageProps = { state, machines, here, notify, onSchedule, onKeys };
   const where = { category, machine, deeper: machine !== undefined || (category === "plugins" && integration !== undefined) };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);
+  useLanding(content, "browser", category === "browser" && !watching ? spotOn("browser") : nowhere);
   useEffect(() => {
     nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const open = nav.current?.querySelectorAll('[aria-current="page"]');
@@ -79,7 +79,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
           <SettingsAccounts {...props} />
         ) : (
           <div className={`${category === "factory" || category === "projects" || category === "machines" ? "" : "max-w-[1208px]"} px-10 py-7 font-flow max-md:px-4 max-md:py-5`}>
-            <PageFor category={category} machine={machine} integration={integration} project={project} props={props} />
+            <PageFor category={category} machine={machine} integration={integration} project={project} watching={watching} props={props} />
           </div>
         )}
       </div>
@@ -87,7 +87,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
   );
 }
 
-function PageFor({ category, machine, integration, project, props }: { category: Category; machine: string | undefined; integration: string | undefined; project: string | undefined; props: PageProps }) {
+function PageFor({ category, machine, integration, project, watching, props }: { category: Category; machine: string | undefined; integration: string | undefined; project: string | undefined; watching: boolean; props: PageProps }) {
   switch (category) {
     case "factory":
       return <SettingsFactory {...props} />;
@@ -109,11 +109,9 @@ function PageFor({ category, machine, integration, project, props }: { category:
       return integration !== undefined ? <SettingsIntegrations {...props} integration={integration} /> : <SettingsPlugins {...props} />;
     case "vims":
       return <SettingsIntegrations {...props} integration={category} />;
-    case "notifications":
-      return <SettingsNotifications {...props} />;
-    case "appearance":
-      return <SettingsAppearance {...props} />;
-    case "keyboard":
-      return <SettingsKeyboard {...props} />;
+    case "browser":
+      return watching ? <SettingsAway {...props} holds={(id) => props.state.held[id]?.notify_webhook} /> : <SettingsBrowser {...props} />;
+    case "labs":
+      return <SettingsLabs {...props} />;
   }
 }

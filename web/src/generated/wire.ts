@@ -136,6 +136,8 @@ export type HeldResumeState = "starting" | "failed" | "unknown";
 
 export type HeldRetry = { reason: string, checks?: Array<string>, commit?: string, };
 
+export type HeldScript = { digest: string, manifest: ScriptManifest, secrets?: Array<CheckSecret>, };
+
 export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, resume?: HeldResume, decision?: RunDecision, };
 
 export type HeldUpKind = "stuck" | "needs_info";
@@ -178,7 +180,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, scripts?: Array<HeldScript>, };
 
 export type MachineId = string;
 
@@ -281,6 +283,14 @@ export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, effort?: string, limit_minutes?: number, on_limit?: OnLimit, limit_stamp?: Stamp, };
 
 export type ScheduleId = string;
+
+export type ScriptAction = { id: string, label: string, confirm?: string, };
+
+export type ScriptLink = { label: string, url: string, };
+
+export type ScriptManifest = { kind: string, contract: number, name: string, version: string, about?: string, run: Array<string>, minutes: number, events?: Array<string>, actions?: Array<ScriptAction>, link?: ScriptLink, settings?: Array<ScriptSetting>, secrets?: Array<string>, };
+
+export type ScriptSetting = { id: string, label: string, help?: string, section?: string, per_project?: boolean, } & ({ "type": "switch", default: boolean, } | { "type": "choice", options: Array<string>, default: string, } | { "type": "number", min: number, max: number, unit?: string, default: number, } | { "type": "text", default: string, } | { "type": "unknown" });
 
 export type SeatAgent = { provider: Provider, model: string, effort?: string, };
 

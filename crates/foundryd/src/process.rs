@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
@@ -49,15 +50,36 @@ pub(crate) fn program_file(command: &[String], search: Option<&OsStr>) -> Option
     std::fs::canonicalize(candidate).ok()
 }
 
+pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
+    let there = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => found.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    };
+    match (command.first(), search) {
+        (Some(program), _) if program.contains('/') => !there(Path::new(program)),
+        (Some(program), Some(search)) => !std::env::split_paths(search)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| there(&dir.join(program))),
+        (None, _) | (_, None) => false,
+    }
+}
+
 fn executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+fn signal_group(child: &Child, signal: Option<Signal>) -> nix::Result<()> {
+    let group = i32::try_from(child.id()).map_err(|_| Errno::ESRCH)?;
+    killpg(Pid::from_raw(group), signal)
+}
+
+pub(crate) fn group_is_gone(child: &Child) -> bool {
+    signal_group(child, None).is_err()
+}
+
 pub fn kill_group(child: &mut Child) {
-    if let Ok(pid) = i32::try_from(child.id()) {
-        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
-    }
+    let _ = signal_group(child, Some(Signal::SIGKILL));
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -1068,5 +1090,49 @@ mod tests {
             assert_eq!(OUTPUT_AT_MOST, 128 << 20);
             assert!(OUTPUT_AT_MOST as u64 > crate::factory::file_read::TEXTS_CAP);
         }
+    }
+}
+
+#[cfg(test)]
+mod a_program_on_the_search_path {
+    use super::*;
+
+    #[test]
+    fn a_program_is_looked_for_in_every_folder_of_the_search_path() {
+        let root = tempfile::tempdir().unwrap();
+        let [empty, folder, dangling, holds] =
+            ["empty", "folder", "dangling", "holds"].map(|name| root.path().join(name));
+        for dir in [&empty, &folder, &dangling, &holds] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::create_dir(folder.join("codex")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("gone"), dangling.join("codex")).unwrap();
+        std::fs::write(holds.join("codex"), "").unwrap();
+        let lacks = |dirs: &[&Path]| {
+            let search = std::env::join_paths(dirs).unwrap();
+            lacks_program(&["codex".to_owned()], Some(&search))
+        };
+
+        assert!(lacks(&[&empty, &folder, &dangling]));
+        assert!(!lacks(&[&empty, &folder, &dangling, &holds]));
+        assert!(!lacks_program(&["codex".to_owned()], None));
+        assert!(!lacks_program(&[], Some(holds.as_os_str())));
+    }
+
+    #[test]
+    fn a_program_in_a_folder_the_daemon_may_not_read_is_not_called_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let shut = root.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(shut.join("codex"), "").unwrap();
+        let mode = |bits| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+
+        mode(0o000);
+        let lacks = lacks_program(&["codex".to_owned()], Some(shut.as_os_str()));
+        mode(0o700);
+
+        assert!(!lacks);
     }
 }

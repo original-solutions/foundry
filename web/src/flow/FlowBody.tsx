@@ -23,6 +23,7 @@ export function FlowBody({
   opens,
   counts,
   blockedList,
+  labs,
 }: {
   board: FlowBoard;
   phone: boolean;
@@ -41,6 +42,7 @@ export function FlowBody({
   opens: { whole: boolean; reading: boolean; remembering: boolean; full: boolean; room: boolean };
   counts: Record<Column, number>;
   blockedList: ReactNode;
+  labs: ReactNode;
 }) {
   const blocked = upNextGroups(board.columns.next).waiting;
   const row = useRef<HTMLButtonElement>(null);
@@ -71,6 +73,7 @@ export function FlowBody({
               <div className="grid grid-cols-1 gap-2">
                 {column(id, drawn(id))}
                 {id === "next" && blocked.length > 0 && <BlockedRow ref={row} count={blocked.length} onOpen={() => onBlocked(true)} />}
+                {id === "next" && labs}
               </div>
             )}
           />

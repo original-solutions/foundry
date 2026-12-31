@@ -20,6 +20,14 @@ pub(crate) fn close_to_others(folder: &Path) -> io::Result<()> {
     std::fs::set_permissions(folder, Permissions::from_mode(OWNER_ONLY))
 }
 
+pub(crate) fn make_own(folder: &Path) -> io::Result<()> {
+    if let Some(parent) = folder.parent() {
+        make(parent)?;
+    }
+    make_new(folder)?;
+    close_to_others(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +73,18 @@ mod tests {
         std::fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
         close_to_others(&folder).unwrap();
         assert_eq!(mode(&folder), 0o700);
+    }
+
+    #[test]
+    fn make_own_makes_the_folders_above_and_refuses_one_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("above/own");
+        make_own(&folder).unwrap();
+        assert_eq!(mode(&dir.path().join("above")), 0o700);
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(
+            make_own(&folder).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
     }
 }

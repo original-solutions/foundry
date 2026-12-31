@@ -186,6 +186,26 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
 
 const UNREACHED: &[(&str, &str, &str)] = &[
     (
+        "github_sign_in",
+        "accounts",
+        "a GitHub sign-in is no AI account: both hold a terminal through sign_in_terminal, so neither names the other",
+    ),
+    (
+        "accounts",
+        "github_sign_in",
+        "a GitHub sign-in is no AI account: both hold a terminal through sign_in_terminal, so neither names the other",
+    ),
+    (
+        "sign_in_terminal",
+        "accounts",
+        "sign_in_terminal holds a sign-in of any kind, so it never names one that uses it",
+    ),
+    (
+        "factory",
+        "accounts",
+        "whether a program is missing is asked of process, so the factory never names the accounts of this machine",
+    ),
+    (
         "service",
         "sessions",
         "the service passes Claude Code's config directory variable through by claude_auth's name for it, so the service never names sessions",
@@ -4217,6 +4237,92 @@ mod rules_still_copied_after_174 {
             counted(|tokens| count(tokens, &["HostRunBody", "::", "Vims"])),
             pinned(&[("factory/vims/worker.rs", 1)]),
             "ask HostRun::vims; the Vims worker builds the record"
+        );
+    }
+}
+
+mod rules_still_copied_after_185 {
+    use super::*;
+
+    #[test]
+    fn whether_a_sign_in_can_still_be_cancelled_is_decided_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["entry", ".", "cancelled"])),
+            pinned(&[("sign_in_terminal.rs", 3)]),
+            "ask SignInsHeld: a cancel and the keeping of a login are decided under one lock"
+        );
+    }
+
+    #[test]
+    fn a_session_job_starts_and_ends_its_session_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["sessions", ".", "end_factory", "("])),
+            pinned(&[("api/factory/worker.rs", 5), ("api/session_job.rs", 1)]),
+            "ask session_job::start_unless_stopped or end_or_warn; worker.rs answers a route that ends one"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["enum", "Failed"])),
+            pinned(&[("api/session_job.rs", 1)]),
+            "use session_job::Failed, which says why a job's files or session failed"
+        );
+    }
+
+    #[test]
+    fn a_pass_says_a_fault_once_until_it_changes_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["faults", ":", "BTreeMap"])),
+            pinned(&[]),
+            "keep them in runs::faults::Faults"
+        );
+        assert_eq!(
+            counted(
+                |tokens| count(tokens, &["reads", ".", "queue", ".", "faults", "."])
+                    + count(tokens, &["reads", ".", "shadows", ".", "faults", "."])
+            ),
+            pinned(&[]),
+            "ask Faults::settle"
+        );
+    }
+
+    #[test]
+    fn what_vims_printed_is_cut_and_hidden_in_one_place() {
+        assert_eq!(
+            files_that_name("FAILURE_CHARS"),
+            set(&["factory/vims/relay/mod.rs"]),
+            "ask relay::failure_text"
+        );
+    }
+
+    #[test]
+    fn the_attempt_a_vims_step_is_at_is_read_in_one_place() {
+        let shape = [
+            "to_string",
+            "(",
+            ")",
+            ")",
+            ".",
+            "copied",
+            "(",
+            ")",
+            ".",
+            "unwrap_or",
+            "(",
+            "1",
+            ")",
+        ];
+        assert_eq!(
+            counted(|tokens| count(tokens, &shape)),
+            pinned(&[("factory/vims/keys.rs", 1)]),
+            "ask keys::attempt_held"
+        );
+    }
+
+    #[test]
+    fn a_projects_repo_and_the_logins_its_fetch_carries_are_read_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["carried_logins", "("])),
+            pinned(&[("workspaces/mod.rs", 2)]),
+            "ask Inner::source_of"
         );
     }
 }

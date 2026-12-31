@@ -37,6 +37,7 @@ pub mod building;
 mod calls;
 pub mod directing;
 mod director_says;
+pub(in crate::factory) mod faults;
 pub mod feedback;
 pub mod gating;
 pub mod merging;

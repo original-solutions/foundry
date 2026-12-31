@@ -11,7 +11,7 @@ No session Foundry starts in a terminal credits the agent in commits or pull req
 - Click **Settings** in the top bar, on every page, or in the bottom bar on a phone.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
-- In the jump palette, type what you want to change, such as `look for issues`, `max sessions` or `desktop`. A setting whose name matches is listed under **Settings** with its page and its value now. One found only by its page, its help text or its value is listed under **More settings**, after the terminals. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment. The Theme entry opens Appearance.
+- In the jump palette, type what you want to change, such as `look for issues`, `max sessions` or `desktop`. A setting whose name matches is listed under **Settings** with its page and its value now. One found only by its page, its help text or its value is listed under **More settings**, after the terminals. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment. The Theme entry opens **This browser** at **Theme**.
 
 Some links open one category or page directly. While a release or an agent CLI update waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
 
@@ -24,13 +24,13 @@ The list on the left is grouped by what you come to do:
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
 - **Integrations**: **Plugins** and **Vims**.
-- **Personal**: **Notifications**, **Appearance** and **Keyboard**.
+- **Personal**: **This browser** and **Labs**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
 
-A change under the first three applies to every machine. A change under **Personal** stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
+A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Plugins** and **Keyboard** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Labs** always reads `Experimental features`. **Plugins** has no line of its own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -48,7 +48,7 @@ If you try to leave the page, or close the tab, with changes not saved, Foundry 
 
 Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching** in **Notifications**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
 This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
@@ -416,7 +416,7 @@ Each row says what the machine holds, `set`, `not set` or `unknown`, and its but
   - `unknown`: the machine has no gateway, runs an older Foundry, or has not reported what it keeps yet.
 - **Gateway key** and **Gateway management key** are each `set` or `not set`, with `not used` added while the machine's `FOUNDRY_GATEWAY_KEYS` is `issued`, even when the line above says `refused`. Click **Set**, or **Replace** for one already set, type the new key and click **Save**. **Clear**, beside **Save** on a key that is set, asks first: while the machine has a gateway URL, clearing the gateway key means new sessions there do not start until a new key is stored, unless its `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static` and the gateway issues their keys. Sessions that start after a new gateway key use it, unless the gateway issues theirs, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
 - **Vims token**, `set` or `not set`, stored the same way as a key. It is what lets the machine reach Vims.
-- **Notification webhook**, `set` or `not set`, the address Foundry posts to when nobody is watching, an http or https URL. [Notifications](#notifications) says what it sends. Click **Set**, or **Replace** for one already set, paste it and click **Save**. The page says `Stored. Only the acting coordinator posts.` The address is shown nowhere afterwards. `foundryd secret set notify-webhook` on the machine does the same. While Foundry does not know whether the machine holds one, the row reads `unknown`. You can still set it on the machine serving the page. On another machine the row takes no address then, and says why: the machine needs a newer Foundry, has not reported what it keeps yet, or did not report whether it holds a webhook. The last means it could not read the names of its secrets, and an update does not change that. The row clears when a later check reads them.
+- **Notification webhook**, `set` or `not set`, the address Foundry posts to when nobody is watching, an http or https URL. [When nobody is watching](#when-nobody-is-watching) says what it sends. Click **Set**, or **Replace** for one already set, paste it and click **Save**. The page says `Stored. Only the acting coordinator posts.` The address is shown nowhere afterwards. `foundryd secret set notify-webhook` on the machine does the same. While Foundry does not know whether the machine holds one, the row reads `unknown`. You can still set it on the machine serving the page. On another machine the row takes no address then, and says why: the machine needs a newer Foundry, has not reported what it keeps yet, or did not report whether it holds a webhook. The last means it could not read the names of its secrets, and an update does not change that. The row clears when a later check reads them.
 
 The machine serving the page can always be changed here. Another machine can be changed only while it is online. Otherwise a banner says `build-box is offline. Its tokens and keys can be changed when it is back. What it keeps shows as last reported.`, and the section shows its last values with no controls. A machine whose Foundry is too old for the fleet to link to reads as offline here too. On a machine that is online, a setting its Foundry is too old to take says `Changing this from here needs a newer Foundry on build-box.`, and adds `Install the update above.` when one is waiting.
 
@@ -542,21 +542,33 @@ Click a row to change that plugin's settings. Each also has an entry of its own 
 
 These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
-## Notifications
+## This browser
 
-How you hear about a session that finishes its turn or needs you while you are not looking at it: **Cards in the page**, **Desktop alerts** and **Catch-up when you come back**. **Browser permission**, under desktop alerts, says what your browser allows. The tab's title and icon, and what a screen reader hears, are always on. [Notifications](board.md#notifications) says what each one does.
+What you choose here is kept in this browser only. Other browsers and other people keep their own. Every choice takes effect the moment you make it.
 
-**When nobody is watching**, below them, is for every machine and browser. It sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
+### Notifications
+
+How you hear about a session that finishes its turn or needs you while you are not looking at it: **Cards in the page**, **Desktop alerts** and **Catch-up when you come back**. Each shows `On` or `Off` beside its switch. Under **Desktop alerts**, the page says when your browser does not allow them, such as `Browser permission not asked yet`. The tab's title and icon, and what a screen reader hears, are always on. [Notifications](board.md#notifications) says what each one does.
+
+### Theme
+
+Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the choices says which way the device is now. On a phone the three are plain buttons in one row. On a wider window each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
+
+### Keyboard
+
+The keys that work anywhere in Foundry. You cannot change them here. **All shortcuts →** opens the list of every key, grouped by where it works, as `?` does from anywhere outside a field or the terminal. [Keyboard](sessions.md#keyboard) has the list.
+
+## When nobody is watching
+
+**When nobody is watching →**, at the top of **This browser**, opens this page. It is for every machine and browser, not only this one. Once it has been saved, the line beside that button shows the digest's time and the webhook, such as `digest 07:30 · webhook on 2 of 3`. **This browser →** goes back. The page sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
 
 - **Morning digest at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
 - **Send to the webhook**. What is posted as it happens: **Session waiting for you**, **Session stuck** and **Session failed**, which are for scheduled sessions only, then **Run stuck**, **Run needs info** and **Scheduled session over its limit**. All six are ticked until you choose.
 
-Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line under **Notifications** on the left ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
+Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line beside **When nobody is watching →** on **This browser** ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
 
-## Appearance
+## Labs
 
-Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the cards says which way the device is now. Each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 1 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
-## Keyboard
-
-Every key Foundry answers, by where it works. You cannot change them here. `?` shows the same list in a sheet from anywhere outside a field or the terminal. [Keyboard](sessions.md#keyboard) has the list.
+**What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.

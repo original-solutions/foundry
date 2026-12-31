@@ -13,6 +13,22 @@ use crate::{plain_file, private_folder};
 
 const FILE_MODE: u32 = 0o7777;
 const FOLDER_MODE: u32 = 0o777;
+const WRITE: u32 = 0o222;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Modes {
+    AsTheyAre,
+    ReadOnly,
+}
+
+impl Modes {
+    fn of(self, mode: u32) -> u32 {
+        match self {
+            Self::AsTheyAre => mode,
+            Self::ReadOnly => mode & !WRITE,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
@@ -35,10 +51,14 @@ impl Entry {
 }
 
 pub fn digest(folder: &Path) -> Result<String, String> {
-    digest_of(folder, &entries(folder)?)
+    digest_with(folder, Modes::AsTheyAre)
 }
 
-pub(super) fn digest_of(folder: &Path, entries: &[Entry]) -> Result<String, String> {
+pub(super) fn digest_with(folder: &Path, modes: Modes) -> Result<String, String> {
+    digest_of(folder, &entries(folder)?, modes)
+}
+
+pub(super) fn digest_of(folder: &Path, entries: &[Entry], modes: Modes) -> Result<String, String> {
     let mut hash = Context::new(&SHA256);
     for entry in entries {
         let path = entry.path.as_os_str().as_bytes();
@@ -46,7 +66,11 @@ pub(super) fn digest_of(folder: &Path, entries: &[Entry]) -> Result<String, Stri
             Kind::Folder => {
                 hash.update(b"d");
                 part(&mut hash, path);
-                hash.update(&(mode_of(folder, entry)? & FOLDER_MODE).to_be_bytes());
+                hash.update(
+                    &modes
+                        .of(mode_of(folder, entry)? & FOLDER_MODE)
+                        .to_be_bytes(),
+                );
             }
             Kind::Link(to) => {
                 hash.update(b"l");
@@ -63,7 +87,7 @@ pub(super) fn digest_of(folder: &Path, entries: &[Entry]) -> Result<String, Stri
                 .map_err(|error| unread(&entry.path, &error))?;
                 hash.update(b"f");
                 part(&mut hash, path);
-                hash.update(&mode.to_be_bytes());
+                hash.update(&modes.of(mode).to_be_bytes());
                 hash.update(contents.finish().as_ref());
             }
         }
@@ -71,7 +95,7 @@ pub(super) fn digest_of(folder: &Path, entries: &[Entry]) -> Result<String, Stri
     Ok(hex::encode(hash.finish().as_ref()))
 }
 
-pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn copy(from: &Path, to: &Path, modes: Modes) -> Result<(), String> {
     let entries = entries(from)?;
     let unwritten =
         |entry: &Entry, error: io::Error| format!("{:?} cannot be copied: {error}", entry.path);
@@ -80,7 +104,7 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
         let target = to.join(&entry.path);
         match &entry.kind {
             Kind::Folder => {
-                let mode = mode_of(from, entry)? & FOLDER_MODE;
+                let mode = modes.of(mode_of(from, entry)? & FOLDER_MODE);
                 private_folder::make_new(&target).map_err(|error| unwritten(entry, error))?;
                 folders.push((entry, target, mode));
             }
@@ -88,7 +112,8 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
                 .map_err(|error| unwritten(entry, error))?,
             Kind::File => {
                 let (mut source, mode) = open(from, entry)?;
-                write(&mut source, &target, mode).map_err(|error| unwritten(entry, error))?;
+                write(&mut source, &target, modes.of(mode))
+                    .map_err(|error| unwritten(entry, error))?;
             }
         }
     }
@@ -111,7 +136,7 @@ fn write(source: &mut File, target: &Path, mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
-fn close(folder: &Path, mode: u32) -> io::Result<()> {
+pub(super) fn close(folder: &Path, mode: u32) -> io::Result<()> {
     let opened = File::open(folder)?;
     opened.set_permissions(Permissions::from_mode(mode))?;
     opened.sync_all()
@@ -263,7 +288,7 @@ mod tests {
         chmod(two.path(), 0o755);
         assert_eq!(digest(one.path()), digest(two.path()));
         let copied = tempfile::tempdir().unwrap();
-        copy(one.path(), copied.path()).unwrap();
+        copy(one.path(), copied.path(), Modes::AsTheyAre).unwrap();
         assert_eq!(digest(one.path()), digest(copied.path()));
     }
 
@@ -367,7 +392,7 @@ mod tests {
         let from = made();
         chmod(&from.path().join("lib/deep"), 0o555);
         let to = tempfile::tempdir().unwrap();
-        copy(from.path(), to.path()).unwrap();
+        copy(from.path(), to.path(), Modes::AsTheyAre).unwrap();
         for path in ["check", "lib", "lib/a", "lib/b", "lib/deep", "lib/deep/c"] {
             let mode = |root: &Path| {
                 fs::metadata(root.join(path)).unwrap().permissions().mode() & FILE_MODE

@@ -23,6 +23,7 @@ use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use crate::clock::Clock;
 use crate::factory::ledger::Hide;
 use crate::factory::ledger::events::names;
+use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::Asker;
 use crate::lock::lock;
@@ -37,6 +38,13 @@ use schedule::READ_EVERY;
 
 const POLL: Duration = Duration::from_millis(100);
 pub(crate) use super::admission::UNSIZED_VCPU;
+
+const FAILURE_CHARS: usize = 2000;
+
+fn failure_text(hide: &Hide, output: &str) -> String {
+    let hidden = for_comment(&hide(&sanitize(output.trim(), true)));
+    tail(&hidden, FAILURE_CHARS).to_owned()
+}
 
 pub type Client = Box<dyn Fn() -> Option<Arc<dyn Vims>> + Send + Sync>;
 

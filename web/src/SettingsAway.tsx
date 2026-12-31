@@ -4,13 +4,13 @@ import { refusedField } from "./api";
 import { saveAway } from "./awayApi";
 import { rankedMachines, type MachineView } from "./fleet";
 import type { AwayKind, AwaySettings } from "./generated/wire";
-import { button, inlineField } from "./Modal";
+import { button, inlineField, linkButton } from "./Modal";
 import { diff, type Field } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { browserZone } from "./scheduleApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { Locked } from "./SettingsFactory";
-import { Row, Section, type PageProps } from "./SettingsRow";
+import { Page, Row, type PageProps } from "./SettingsRow";
 
 type Values = Pick<AwaySettings, "digest_at" | "zone"> & Record<AwayKind, boolean>;
 type Key = keyof Values;
@@ -52,10 +52,18 @@ export function SettingsAway({ state, machines, here, holds }: PageProps & { hol
   const [answered, setAnswered] = useState<{ seq: number; settings: AwaySettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : state.settings.away;
   return (
-    <Section title="When nobody is watching" sub="For every machine and browser." className="mt-8">
+    <Page
+      title="When nobody is watching"
+      intro="These choices apply to every machine and browser."
+      action={
+        <Link to="/settings/$category" params={{ category: "browser" }} className={linkButton}>
+          This browser →
+        </Link>
+      }
+    >
       <Form saved={saved ?? neverSaved()} off={state.synced && !saved} access={access} onSaved={(settings) => setAnswered({ seq, settings })} />
       <Machines machines={rankedMachines(machines)} holds={holds} />
-    </Section>
+    </Page>
   );
 }
 
