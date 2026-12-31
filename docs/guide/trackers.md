@@ -210,7 +210,7 @@ The answer is the comment's id.
 
 ### `PUT /issues/{key}/comments/{id}`
 
-The body is the same as for a new comment, with the new text. Only a comment made with this contract can be edited.
+The body is the same as for a new comment, with the new text. Only a comment made with this contract can be edited. Refuse an edit of a person's comment with `403` and leave its text as it is, or a token could write words that instruct.
 
 ## The seven promises
 
@@ -219,7 +219,7 @@ The body is the same as for a new comment, with the new text. Only a comment mad
 3. **A claim is one step.** The tracker takes it only when the Ready id, the revision and the assigned person are all still as sent, nothing the ticket waits for is open, the ticket is open itself, and no one has claimed it. Otherwise it answers `409` and changes nothing. Of two claims at once, one is taken.
 4. **A claim uses up its Ready.** It also gives the ticket's next attempt number, keeps the title and the body as they were claimed for as long as it stands, and under `everyone` assigns the connected person when nobody was. All of it happens or none does.
 5. **A write names its claim and the assigned person** that Foundry last read. The tracker refuses it once that claim has ended, and answers `409` when the ticket has changed hands. Only a release needs no assigned person.
-6. **`instructs` is true** only for a comment that a signed-in person wrote who could press Ready on that ticket when they wrote it. A comment made with a token never has it.
+6. **`instructs` is true** only for a comment that a signed-in person wrote who could press Ready on that ticket when they wrote it. A comment made with a token never has it, and a token cannot edit a person's comment.
 7. **A call can be repeated.** The same idempotency key gives the same answer and does the work once. The answer to a repeated claim says what was done, not that the claim still stands: the ticket says that.
 
 Two more things follow from them:

@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::acts::{Act, Hands, plain};
 use super::client::{Address, CallError, Client, Kind, Token, WriteKey};
 use super::contract::{
-    Claim, ClaimAsk, Connection, Person, Release, Report as Progress, RunState, Take, Text, Ticket,
-    Words,
+    Claim, ClaimAsk, Comment, Connection, Person, Release, Report as Progress, RunState, Take,
+    Text, Ticket, Words,
 };
 use super::report::Report;
 
@@ -65,6 +65,7 @@ struct Suite<'a> {
     connections: [Client; 2],
     presses: BTreeSet<String>,
     posted: Option<String>,
+    persons: Option<Comment>,
     report: Report,
     told: bool,
 }
@@ -79,6 +80,7 @@ pub fn check(plan: &Plan, pace: Pace, stop: &AtomicBool, hands: &mut dyn Hands) 
         connections: [client(), client()],
         presses: BTreeSet::new(),
         posted: None,
+        persons: None,
         report: Report::default(),
         told: false,
     };
@@ -103,6 +105,7 @@ impl Suite<'_> {
         self.claim_took_all(&held)?;
         self.press_while_claimed()?;
         self.token_comments(&held)?;
+        self.token_edits_a_persons_comment(&held)?;
         self.claim_keeps_its_text(&held)?;
         self.ticket_changes_hands(&held, &me, &other)?;
         self.release_while_going(&held)?;
@@ -369,17 +372,11 @@ impl Suite<'_> {
         let first = &plan.first;
         let before = self.read(first)?;
         let known: BTreeSet<&str> = before.comments.iter().map(|c| c.id.as_str()).collect();
-        let new = |ticket: &Ticket| {
-            ticket
-                .comments
-                .iter()
-                .find(|comment| !known.contains(comment.id.as_str()))
-                .map(|comment| comment.instructs)
-        };
         let act = Act::PressThenComment {
             ticket: first.clone(),
         };
-        let after = self.person(&act, first, |ticket| new(ticket).is_some())?;
+        let after = self.person(&act, first, |ticket| new_comment(ticket, &known).is_some())?;
+        let written = new_comment(&after, &known);
         self.report.saw(
             2,
             after.ready_id() == before.ready_id(),
@@ -388,11 +385,38 @@ impl Suite<'_> {
         );
         self.report.saw(
             6,
-            new(&after) == Some(true),
+            written.is_some_and(|comment| comment.instructs),
             "a person's comment instructs",
             "the comment of a person who may press Ready does not instruct",
         );
+        self.persons = written.cloned();
         self.presses.extend(after.ready.map(|ready| ready.id));
+        Ok(())
+    }
+
+    fn token_edits_a_persons_comment(&mut self, held: &Held) -> Step {
+        let Some(person) = self.persons.clone() else {
+            return Ok(());
+        };
+        let plan = self.plan;
+        let first = &plan.first;
+        let assignee = self.assignee(first)?;
+        let words = words(held, assignee.as_deref(), "An edit that must be refused.");
+        let key = WriteKey::new();
+        let result = self.answer(|suite| {
+            suite.connections[held.by].edit_comment(first, &person.id, &words, &key)
+        })?;
+        let ticket = self.read(first)?;
+        let same = ticket
+            .comments
+            .iter()
+            .any(|comment| comment.id == person.id && comment.body == person.body);
+        self.report.saw(
+            6,
+            result.is_err() && same,
+            "this token could not edit a person's comment",
+            "this token could edit a person's comment",
+        );
         Ok(())
     }
 
@@ -978,4 +1002,11 @@ fn outcome<T>(result: &Result<T, Kind>, taken: &str) -> String {
 
 fn all_new(old: &Ticket, now: &Ticket) -> bool {
     old.revision != now.revision && old.title != now.title && old.body != now.body
+}
+
+fn new_comment<'t>(ticket: &'t Ticket, known: &BTreeSet<&str>) -> Option<&'t Comment> {
+    ticket
+        .comments
+        .iter()
+        .find(|comment| !known.contains(comment.id.as_str()))
 }

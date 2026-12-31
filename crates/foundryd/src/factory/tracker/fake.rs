@@ -154,6 +154,7 @@ struct Issue {
     closed: bool,
     waits_for: Vec<String>,
     comments: Vec<Comment>,
+    posted: BTreeSet<String>,
     states: Vec<RunState>,
 }
 
@@ -174,6 +175,7 @@ impl Issue {
             closed: false,
             waits_for: Vec::new(),
             comments: Vec::new(),
+            posted: BTreeSet::new(),
             states: Vec::new(),
         }
     }
@@ -654,7 +656,9 @@ impl Inner {
                 let id = self.make("comment");
                 let by = self.person(SAM);
                 let instructs = self.fault == Some(Fault::TokenCommentInstructs);
-                self.found(key)?.comments.push(Comment {
+                let issue = self.found(key)?;
+                issue.posted.insert(id.clone());
+                issue.comments.push(Comment {
                     id: id.clone(),
                     by,
                     instructs,
@@ -665,11 +669,16 @@ impl Inner {
             ("PUT", ["issues", key, "comments", id]) => {
                 let words: Words = call.body()?;
                 self.may_write(key, &words.claim, words.assignee.as_deref(), connection)?;
-                let comments = &mut self.found(key)?.comments;
-                let comment = comments
+                let any = self.fault == Some(Fault::TokenEditsPersonsComment);
+                let issue = self.found(key)?;
+                let comment = issue
+                    .comments
                     .iter_mut()
                     .find(|comment| comment.id == *id)
                     .ok_or(StatusCode::NOT_FOUND)?;
+                if !any && !issue.posted.contains(*id) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
                 comment.body = words.body;
                 Ok(Answer::status(StatusCode::NO_CONTENT))
             }
