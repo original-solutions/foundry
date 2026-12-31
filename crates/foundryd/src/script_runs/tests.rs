@@ -900,6 +900,32 @@ mod what_the_machine_keeps {
         rig.hang(false);
         rig.settle(START + 12);
     }
+
+    #[test]
+    fn no_way_to_fail_adds_a_line_to_the_runs_ledger() {
+        let mut rig = Rig::new(&[PULL]);
+        rig.line(1, 7, START, PULL);
+        let ledger = |rig: &Rig| lock(&rig.store).run_events(&run(7)).unwrap();
+        let before = ledger(&rig);
+        let ways: [fn() -> Failure; 5] = [
+            || Failure::NoAnswer(1),
+            || Failure::Exited(Some(1)),
+            || Failure::TooLong,
+            || Failure::KeeperEnded,
+            || Failure::NotStarted,
+        ];
+        let mut now = START + 10;
+        for (tried, way) in ways.into_iter().enumerate() {
+            rig.says(move |_| Err(way()));
+            rig.settle(now);
+            assert_eq!(rig.started().len(), tried + 1);
+            assert_eq!(ledger(&rig), before);
+            now += 8 * MINUTE;
+        }
+        rig.settle(now);
+        assert_eq!(rig.drops(7).len(), 1);
+        assert_eq!(ledger(&rig), before);
+    }
 }
 
 mod safe_mode {

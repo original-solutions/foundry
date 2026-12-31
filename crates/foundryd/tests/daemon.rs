@@ -3785,6 +3785,17 @@ os.kill(daemon, signal.SIGKILL)
 time.sleep(63.2847)
 ";
 
+    const CRASHES: &str = "
+import sys
+sys.exit('no good')
+";
+
+    const FLOODS: &str = "
+import sys
+while True:
+    sys.stdout.write('x' * 65536)
+";
+
     struct Rig {
         fixture: Fixture,
         project: ProjectId,
@@ -4069,5 +4080,60 @@ time.sleep(63.2847)
         assert_eq!(rig.starts().len(), 5);
         assert_eq!(rig.fixture.stop(), Some(0));
         assert_eq!(rig.starts().len(), 5);
+    }
+
+    fn ledger(rig: &Rig) -> Vec<(String, serde_json::Value)> {
+        rig.store()
+            .run_events(&run())
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.event, event.data))
+            .collect()
+    }
+
+    fn ends(code: &str) -> (Vec<(String, serde_json::Value)>, serde_json::Value) {
+        let mut rig = Rig::turned_on_for_a_pull_request(code);
+        rig.fixture.start();
+        wait_for("the first try to end", || {
+            let store = rig.store();
+            let kept = store.script_runs(&run()).unwrap().into_iter().next()?;
+            kept.record.entry?.running.is_none().then_some(())
+        });
+        assert_eq!(rig.tries(), [1]);
+        let (status, shown) = rig.fixture.call("GET", "/api/scripts", None);
+        assert_eq!(status, 200, "{shown}");
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(rig.fixture.stop(), Some(0));
+        (ledger(&rig), shown["scripts"][0]["starts"][0].clone())
+    }
+
+    #[test]
+    fn a_script_that_hangs_crashes_or_floods_leaves_the_runs_ledger_as_with_no_script() {
+        let mut none = Rig::new(HANGS_WITH_A_CHILD);
+        none.fixture.start();
+        none.me = machine(&none.fixture);
+        assert_eq!(none.fixture.stop(), Some(0));
+        none.opens_a_pull_request();
+        none.fixture.start();
+        machine(&none.fixture);
+        assert_eq!(none.fixture.stop(), Some(0));
+        assert!(none.starts().is_empty());
+        let plain = ledger(&none);
+        assert_eq!(plain.len(), 1, "{plain:?}");
+
+        for (code, reason) in [(CRASHES, "no good"), (FLOODS, "64 KiB")] {
+            let (kept, start) = ends(code);
+            assert_eq!(kept, plain);
+            assert!(start.to_string().contains(reason), "{start}");
+        }
+
+        let mut hangs = Rig::turned_on_for_a_pull_request(HANGS_WITH_A_CHILD);
+        hangs.fixture.start();
+        hangs.start_number(1);
+        let (status, shown) = hangs.fixture.call("GET", "/api/scripts", None);
+        assert_eq!(status, 200, "{shown}");
+        assert_eq!(ledger(&hangs), plain);
+        assert_eq!(hangs.fixture.stop(), Some(0));
+        assert_eq!(ledger(&hangs), plain);
     }
 }
