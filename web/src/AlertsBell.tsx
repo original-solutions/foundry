@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { alertsFor, favicon, pulse, rippleFrames, tabTitle, type Alert, type Seen } from "./alerts";
 import type { MachineView } from "./fleet";
 import { loadNotify, route, saveNotify, type Notify } from "./notify";
-import { SwitchTrack } from "./Switch";
 
 export type DesktopStatus = "unsupported" | "blocked" | "ask" | "allowed";
 
@@ -118,25 +117,3 @@ export const blockedHint: Partial<Record<DesktopStatus, string>> = {
   blocked: "Blocked for this site: allow notifications in the browser's site settings.",
   unsupported: "This browser has no desktop alerts for a page.",
 };
-
-export function Choice({ label, checked, disabled, onChange, children }: { label: string; checked: boolean; disabled: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-label={label}
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className="group flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-neutral-800/70 focus-visible:outline-2 focus-visible:outline-(--set-accent) disabled:hover:bg-transparent"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium group-disabled:text-neutral-500">{label}</span>
-        <span className="mt-0.5 block text-xs leading-4 text-neutral-400">{children}</span>
-      </span>
-      <span className="mt-0.5 shrink-0">
-        <SwitchTrack checked={checked} disabled={disabled} />
-      </span>
-    </button>
-  );
-}

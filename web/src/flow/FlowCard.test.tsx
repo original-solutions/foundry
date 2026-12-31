@@ -70,6 +70,7 @@ function show(card: Placed, opts: { typical?: number; machines?: MachineView[]; 
 
 const noShell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

@@ -3,18 +3,53 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
+use foundry_proto::factory::CheckSecret;
 use nix::fcntl::{Flock, FlockArg};
 
-use super::folder;
+use super::folder::{self, Modes};
 use super::package::Package;
 use crate::private_folder;
 use crate::removal::gone;
 use crate::secrets::is_plugin_name;
 
-const FOLDER: &str = "plugins";
 const LOCK: &str = ".lock";
 const PASSING: &str = ".passing-";
 const DIGEST_LENGTH: usize = 64;
+const READ_ONLY_FOLDER: u32 = 0o500;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shelf {
+    pub(crate) folder: &'static str,
+    pub(crate) noun: &'static str,
+    modes: Modes,
+}
+
+pub const CHECKS: Shelf = Shelf {
+    folder: "plugins",
+    noun: "check",
+    modes: Modes::AsTheyAre,
+};
+
+pub const SCRIPTS: Shelf = Shelf {
+    folder: "scripts",
+    noun: "script",
+    modes: Modes::ReadOnly,
+};
+
+const SHELVES: [Shelf; 2] = [CHECKS, SCRIPTS];
+const STAGING: &str = CHECKS.folder;
+
+pub trait Packaged: Clone + PartialEq {
+    const SHELF: Shelf;
+    type Held;
+
+    fn read(folder: &Path) -> Result<Self, String>;
+    fn name(&self) -> &str;
+    fn version(&self) -> &str;
+    fn run(&self) -> &[String];
+    fn secrets(&self) -> &[String];
+    fn held(self, digest: String, secrets: Vec<CheckSecret>) -> Self::Held;
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {
@@ -27,6 +62,12 @@ pub struct Copy {
 pub struct Kept {
     pub copies: Vec<Copy>,
     pub unread: Vec<Unread>,
+}
+
+impl Kept {
+    pub fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.unread.is_empty()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,24 +84,32 @@ pub enum Added {
 
 impl Copy {
     pub fn verified(&self) -> Result<Package, String> {
+        self.read()
+    }
+
+    pub fn read<P: Packaged>(&self) -> Result<P, String> {
         self.verified_as(&folder::digest(&self.folder)?)
     }
 
-    pub(super) fn verified_as(&self, digest: &str) -> Result<Package, String> {
+    pub(super) fn verified_as<P: Packaged>(&self, digest: &str) -> Result<P, String> {
         if digest != self.digest {
             return Err("it changed since it was added".to_owned());
         }
-        let package = Package::read(&self.folder)?;
-        if package.name != self.name {
-            return Err(format!("its plugin.json names {}", package.name));
+        let package = P::read(&self.folder)?;
+        if package.name() != self.name {
+            return Err(format!("its plugin.json names {}", package.name()));
         }
         Ok(package)
     }
 }
 
 pub fn kept(home: &Path) -> io::Result<Kept> {
+    kept_on(home, &CHECKS)
+}
+
+pub fn kept_on(home: &Path, shelf: &Shelf) -> io::Result<Kept> {
     let mut kept = Kept::default();
-    for (name, folder) in inside(&home.join(FOLDER), is_plugin_name)? {
+    for (name, folder) in inside(&home.join(shelf.folder), is_plugin_name)? {
         match inside(&folder, is_digest) {
             Ok(digests) => kept
                 .copies
@@ -81,27 +130,49 @@ pub fn kept(home: &Path) -> io::Result<Kept> {
     Ok(kept)
 }
 
-pub fn add(
+pub fn digest_as<P: Packaged>(source: &Path) -> Result<String, String> {
+    folder::digest_with(source, P::SHELF.modes)
+}
+
+pub fn name_is_free<P: Packaged>(home: &Path, name: &str) -> Result<(), String> {
+    for other in SHELVES.iter().filter(|shelf| **shelf != P::SHELF) {
+        let kept = kept_on(home, other)
+            .map_err(|error| format!("the kept {}s cannot be read: {error}", other.noun))?;
+        if kept.copies.iter().any(|copy| copy.name == name)
+            || kept.unread.iter().any(|unread| unread.name == name)
+        {
+            return Err(format!(
+                "a {} named {name} is already kept on this machine, and a script and a check \
+                 cannot have the same name",
+                other.noun
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn add<P: Packaged>(
     home: &Path,
     source: &Path,
-    shown: &Package,
+    shown: &P,
     shown_digest: &str,
 ) -> Result<Added, String> {
     let _held = lock(home).map_err(|error| unwritten(&error))?;
-    let copy = copy_at(home, &shown.name, shown_digest);
-    if copy.verified().is_ok() {
+    name_is_free::<P>(home, shown.name())?;
+    let copy = copy_at(home, &P::SHELF, shown.name(), shown_digest);
+    if copy.read::<P>().is_ok() {
         return Ok(Added::Already);
     }
     let passing = Passing::new(home).map_err(|error| unwritten(&error))?;
-    folder::copy(source, &passing.0)?;
+    folder::copy(source, &passing.0, P::SHELF.modes)?;
     let taken = Copy {
         folder: passing.0.clone(),
         ..copy.clone()
     };
-    if taken.verified().as_ref() != Ok(shown) {
+    if taken.read().as_ref() != Ok(shown) {
         return Err("the folder changed while it was being added".to_owned());
     }
-    place(home, &passing, &copy).map_err(|error| unwritten(&error))?;
+    place(home, &P::SHELF, &passing, &copy).map_err(|error| unwritten(&error))?;
     Ok(Added::New)
 }
 
@@ -111,30 +182,37 @@ pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     }
     let unremoved = |error: io::Error| format!("it cannot be removed: {error}");
     let _held = lock(home).map_err(unremoved)?;
-    let named = home.join(FOLDER).join(name);
-    if std::fs::symlink_metadata(&named).is_ok_and(|found| found.is_dir()) {
-        private_folder::close_to_others(&named).map_err(unremoved)?;
-    }
-    let aside = set_aside(home, &named).map_err(unremoved)?.into_path();
-    delete(&aside).map_err(|error| {
-        format!(
-            "it is no longer kept, but its files in {} cannot be deleted: {error}",
-            aside.display()
-        )
+    SHELVES.iter().try_for_each(|shelf| {
+        let aside = set_aside(home, &home.join(shelf.folder).join(name))
+            .map_err(unremoved)?
+            .into_path();
+        delete(&aside).map_err(|error| {
+            format!(
+                "it is no longer kept, but its files in {} cannot be deleted: {error}",
+                aside.display()
+            )
+        })
     })
 }
 
-fn place(home: &Path, passing: &Passing, copy: &Copy) -> io::Result<()> {
+fn place(home: &Path, shelf: &Shelf, passing: &Passing, copy: &Copy) -> io::Result<()> {
     let _replaced = set_aside(home, &copy.folder)?;
-    let named = home.join(FOLDER).join(&copy.name);
+    let shelf_folder = home.join(shelf.folder);
+    let named = shelf_folder.join(&copy.name);
     private_folder::make(&named)?;
     std::fs::rename(&passing.0, &copy.folder)?;
+    if shelf.modes == Modes::ReadOnly {
+        folder::close(&copy.folder, READ_ONLY_FOLDER)?;
+    }
     File::open(&named)?.sync_all()?;
-    File::open(home.join(FOLDER))?.sync_all()
+    File::open(shelf_folder)?.sync_all()
 }
 
 fn set_aside(home: &Path, folder: &Path) -> io::Result<Passing> {
     let aside = Passing::new(home)?;
+    if std::fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) {
+        private_folder::close_to_others(folder)?;
+    }
     gone(std::fs::rename(folder, aside.0.join("old")))?;
     Ok(aside)
 }
@@ -143,11 +221,11 @@ fn unwritten(error: &io::Error) -> String {
     format!("the copy cannot be written: {error}")
 }
 
-fn copy_at(home: &Path, name: &str, digest: &str) -> Copy {
+fn copy_at(home: &Path, shelf: &Shelf, name: &str, digest: &str) -> Copy {
     Copy {
         name: name.to_owned(),
         digest: digest.to_owned(),
-        folder: home.join(FOLDER).join(name).join(digest),
+        folder: home.join(shelf.folder).join(name).join(digest),
     }
 }
 
@@ -177,7 +255,7 @@ fn inside(folder: &Path, named: fn(&str) -> bool) -> io::Result<Vec<(String, Pat
 }
 
 fn lock(home: &Path) -> io::Result<Flock<File>> {
-    let folder = home.join(FOLDER);
+    let folder = home.join(STAGING);
     private_folder::make(&folder)?;
     let file = OpenOptions::new()
         .write(true)
@@ -227,7 +305,7 @@ impl Passing {
     fn new(home: &Path) -> io::Result<Self> {
         working::step();
         let folder = home
-            .join(FOLDER)
+            .join(STAGING)
             .join(format!("{PASSING}{}", uuid::Uuid::new_v4()));
         private_folder::make_new(&folder)?;
         Ok(Self(folder))
@@ -247,14 +325,14 @@ impl Drop for Passing {
 fn delete_or_warn(folder: &Path) {
     if let Err(error) = delete(folder) {
         eprintln!(
-            "warning: {}, left by a check that was replaced, removed or not kept, cannot be \
+            "warning: {}, left by a plugin that was replaced, removed or not kept, cannot be \
              deleted: {error}",
             folder.display()
         );
     }
 }
 
-fn delete(folder: &Path) -> io::Result<()> {
+pub(crate) fn delete(folder: &Path) -> io::Result<()> {
     working::step();
     if !folder.try_exists()? {
         return Ok(());
@@ -305,7 +383,7 @@ pub(crate) mod tests {
         let digest = folder::digest(source.path()).unwrap();
         let shown = Package::read(source.path()).unwrap();
         add(home, source.path(), &shown, &digest).unwrap();
-        copy_at(home, name, &digest)
+        copy_at(home, &CHECKS, name, &digest)
     }
 
     fn names_under(folder: &Path) -> Vec<String> {
@@ -479,7 +557,7 @@ pub(crate) mod tests {
             home.path().join("plugins/other"),
         )
         .unwrap();
-        let moved = copy_at(home.path(), "other", &copy.digest);
+        let moved = copy_at(home.path(), &CHECKS, "other", &copy.digest);
         assert!(moved.verified().unwrap_err().contains("names acme"));
     }
 

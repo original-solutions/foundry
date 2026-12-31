@@ -24,6 +24,13 @@ interface Options {
   changes?: { workspace: string; open: () => void };
 }
 
+interface SettingsPageEntry {
+  name: string;
+  label: string;
+  also?: string;
+  open: () => void;
+}
+
 export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }: Options): Command[] {
   const navigate = useNavigate();
   const theme = useTheme();
@@ -166,15 +173,23 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     },
     ...filters,
   ];
-  const pages: Command[] = categories.map(({ category, label }) => ({
-    key: `settings-${category}`,
+  const settingsPages = categories.flatMap(({ category, label }): SettingsPageEntry[] => {
+    const page = { name: category, label, open: () => void navigate(categoryLink(category)) };
+    if (category !== "browser") return [page];
+    return [
+      { ...page, also: "notifications appearance theme keyboard shortcuts" },
+      { name: "watching", label: "When nobody is watching", also: "digest webhook notifications", open: () => void navigate({ to: "/settings/$category", params: { category: "watching" } }) },
+    ];
+  });
+  const pages: Command[] = settingsPages.map(({ name, label, also, open }) => ({
+    key: `settings-${name}`,
     title: `Settings: ${label}`,
     group: "Do",
     about: `Open the ${label} page of Settings.`,
-    also: "preferences options configure",
+    also: `preferences options configure ${also ?? ""}`.trim(),
     family: "Settings:",
     icon: <SettingsIcon className="size-3.5" />,
-    run: () => void navigate(categoryLink(category)),
+    run: open,
   }));
   return [...views, ...actions, ...pages];
 }

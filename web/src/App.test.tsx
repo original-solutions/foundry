@@ -1522,8 +1522,7 @@ describe("App", () => {
       expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
       expect(within(nav).getByRole("link", { name: /^Projects/ }).textContent).toContain("1 project · factory on 0");
-      expect(within(nav).getByRole("link", { name: /^Appearance/ }).textContent).toContain("system");
-      expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).toContain("cards · catch-up");
+      expect(within(nav).getByRole("link", { name: /^This browser/ }).textContent).toContain("notifications · system · keys");
       expect(within(nav).getByRole("link", { name: /^Machines/ }).textContent).toContain("1 machine");
 
       document.body.innerHTML = "";
@@ -1538,11 +1537,11 @@ describe("App", () => {
         scrolled.push(this);
       };
       try {
-        await open("/settings/keyboard", live);
+        await open("/settings/browser", live);
         const nav = await screen.findByRole("navigation", { name: "Settings" });
-        const keyboard = within(nav).getByRole("link", { name: /^Keyboard/ });
-        expect(keyboard.getAttribute("aria-current")).toBe("page");
-        await waitFor(() => expect(scrolled).toContain(keyboard));
+        const last = within(nav).getByRole("link", { name: /^This browser/ });
+        expect(last.getAttribute("aria-current")).toBe("page");
+        await waitFor(() => expect(scrolled).toContain(last));
       } finally {
         delete (Element.prototype as Partial<Element>).scrollIntoView;
       }
@@ -1612,10 +1611,18 @@ describe("App", () => {
       };
       await pick("settings", /^Settings/);
       await waitFor(() => expect(pathname(r)).toBe("/settings"));
-      await pick("settings appearance", /^Settings: Appearance/);
-      await waitFor(() => expect(pathname(r)).toBe("/settings/appearance"));
-      await pick("settings keyboard", /^Settings: Keyboard/);
-      await waitFor(() => expect(pathname(r)).toBe("/settings/keyboard"));
+      await pick("settings appearance", /^Settings: This browser/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
+      await pick("settings when nobody is watching", /^Settings: When nobody is watching/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
+      await pick("settings keyboard", /^Settings: This browser/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
+      await pick("settings digest", /^Settings: When nobody is watching/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
+      await pick("settings theme", /^Settings: This browser/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
+      await pick("settings webhook", /^Settings: When nobody is watching/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
     });
 
     it("offers the Settings view in the palette's strip, saying when you are on it", async () => {
@@ -1706,24 +1713,64 @@ describe("App", () => {
       await waitFor(() => expect(within(nav).getByRole("link", { name: /^Factory/ }).querySelector("[title]")?.getAttribute("title")).toBe(line));
     });
 
-    it("counts desktop alerts in the Notifications summary only when the browser allows them", async () => {
-      localStorage.setItem("foundry.notify", JSON.stringify({ cards: true, desktop: true, away: true }));
+    it("counts desktop alerts in the This browser summary only when the browser allows them", async () => {
+      localStorage.setItem("foundry.notify", JSON.stringify({ cards: false, desktop: true, away: false }));
       daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
-      expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).toContain("cards · catch-up");
-      expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).not.toContain("desktop");
+      expect(within(nav).getByRole("link", { name: /^This browser/ }).textContent).toContain("notifications off · system · keys");
     });
 
-    it("shows the notification choices at /settings/notifications, from Settings' own list", async () => {
+    it("shows the notification choices at /settings/browser, from Settings' own list", async () => {
       daemonActions(factoryIs(fleetFactory));
       const r = await open("/settings", live);
-      fireEvent.click(await within(await screen.findByRole("navigation", { name: "Settings" })).findByRole("link", { name: /^Notifications/ }));
-      await waitFor(() => expect(pathname(r)).toBe("/settings/notifications"));
+      fireEvent.click(await within(await screen.findByRole("navigation", { name: "Settings" })).findByRole("link", { name: /^This browser/ }));
+      await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
       expect(await screen.findByRole("switch", { name: "Desktop alerts" })).toBeDefined();
       fireEvent.click(screen.getByRole("switch", { name: "Cards in the page" }));
       expect(JSON.parse(localStorage.getItem("foundry.notify")!).cards).toBe(false);
-      expect(within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: /^Notifications/ }).textContent).toContain("catch-up");
+      fireEvent.click(screen.getByRole("switch", { name: "Catch-up when you come back" }));
+      expect(within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: /^This browser/ }).textContent).toContain("notifications off · system · keys");
+    });
+
+    it.each([
+      ["/settings/notifications", "notifications", "Notifications"],
+      ["/settings/appearance", "theme", "Theme"],
+      ["/settings/keyboard", "keyboard", "Keyboard"],
+      ["/settings/notifications#desktop", "desktop", "Notifications"],
+      ["/settings/notifications#away", "away", "Notifications"],
+      ["/settings/notifications#gone", "notifications", "Notifications"],
+    ])("opens a bookmark to %s on This browser, at #%s", async (old, spot, title) => {
+      daemonActions(factoryIs(fleetFactory));
+      const r = await open(old, live);
+      expect(await screen.findByRole("region", { name: "This browser" })).toBeDefined();
+      expect([pathname(r), r.state.location.hash]).toEqual(["/settings/browser", spot]);
+      expect(screen.queryByRole("heading", { name: "Factory" })).toBeNull();
+      const landed = document.querySelector(`[data-land="${spot}"]`)!;
+      expect(screen.getByRole("region", { name: title }).contains(landed)).toBe(true);
+      await waitFor(() => expect(landed.contains(document.activeElement)).toBe(true));
+    });
+
+    it("opens the sheet on ? and Settings on ⌘, with a notification switch focused", async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      daemonActions(factoryIs(fleetFactory));
+      const r = await open("/settings/browser", live);
+      const cards = await screen.findByRole("switch", { name: "Cards in the page" });
+      cards.focus();
+      fireEvent.keyDown(cards, { key: "?" });
+      const sheet = await screen.findByRole("dialog", { name: "Keyboard" });
+      fireEvent.keyDown(sheet, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Keyboard" })).toBeNull());
+      fireEvent.keyDown(cards, { key: ",", metaKey: true });
+      await waitFor(() => expect(pathname(r)).toBe("/settings"));
+      vi.restoreAllMocks();
+    });
+
+    it("opens the sheet of every key from All shortcuts, as ? does", async () => {
+      daemonActions(factoryIs(fleetFactory));
+      await open("/settings/browser", live);
+      fireEvent.click(await screen.findByRole("button", { name: "All shortcuts →" }));
+      expect(await screen.findByRole("dialog", { name: "Keyboard" })).toBeDefined();
     });
 
     describe("director", () => {
