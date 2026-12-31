@@ -323,10 +323,93 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!(@all $to []);
+    };
+    ($to:ident => ALL except $($skip:ident),+ $(,)?) => {
+        $crate::factory::github::forward_tracker!(@all $to [$($skip)+]);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
+    };
+    (@all $to:ident $skips:tt) => {
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+    };
+    (@each $to:ident $skips:tt $($method:ident),+) => {
+        $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
+    };
+    (@unless $to:ident label_writes [label_writes $($rest:ident)*]) => {};
+    (@unless $to:ident snapshot [snapshot $($rest:ident)*]) => {};
+    (@unless $to:ident list_issues [list_issues $($rest:ident)*]) => {};
+    (@unless $to:ident issue [issue $($rest:ident)*]) => {};
+    (@unless $to:ident issue_labels [issue_labels $($rest:ident)*]) => {};
+    (@unless $to:ident approval [approval $($rest:ident)*]) => {};
+    (@unless $to:ident claimed_approval [claimed_approval $($rest:ident)*]) => {};
+    (@unless $to:ident text_check [text_check $($rest:ident)*]) => {};
+    (@unless $to:ident text_edited_since [text_edited_since $($rest:ident)*]) => {};
+    (@unless $to:ident merged_hold [merged_hold $($rest:ident)*]) => {};
+    (@unless $to:ident open_blockers [open_blockers $($rest:ident)*]) => {};
+    (@unless $to:ident text_blockers [text_blockers $($rest:ident)*]) => {};
+    (@unless $to:ident activity_since [activity_since $($rest:ident)*]) => {};
+    (@unless $to:ident pr_feedback [pr_feedback $($rest:ident)*]) => {};
+    (@unless $to:ident pull_request [pull_request $($rest:ident)*]) => {};
+    (@unless $to:ident pull_request_text [pull_request_text $($rest:ident)*]) => {};
+    (@unless $to:ident pull_request_summary [pull_request_summary $($rest:ident)*]) => {};
+    (@unless $to:ident open_pull_requests_on_head [open_pull_requests_on_head $($rest:ident)*]) => {};
+    (@unless $to:ident branch_merged [branch_merged $($rest:ident)*]) => {};
+    (@unless $to:ident open_pull_requests_closing [open_pull_requests_closing $($rest:ident)*]) => {};
+    (@unless $to:ident checks [checks $($rest:ident)*]) => {};
+    (@unless $to:ident pull_request_files [pull_request_files $($rest:ident)*]) => {};
+    (@unless $to:ident pull_request_change [pull_request_change $($rest:ident)*]) => {};
+    (@unless $to:ident actions_checks [actions_checks $($rest:ident)*]) => {};
+    (@unless $to:ident branch_rules [branch_rules $($rest:ident)*]) => {};
+    (@unless $to:ident ruleset [ruleset $($rest:ident)*]) => {};
+    (@unless $to:ident pull_to_merge [pull_to_merge $($rest:ident)*]) => {};
+    (@unless $to:ident pull_head [pull_head $($rest:ident)*]) => {};
+    (@unless $to:ident workflow_run [workflow_run $($rest:ident)*]) => {};
+    (@unless $to:ident review_state [review_state $($rest:ident)*]) => {};
+    (@unless $to:ident instructor_wrote [instructor_wrote $($rest:ident)*]) => {};
+    (@unless $to:ident squash_message [squash_message $($rest:ident)*]) => {};
+    (@unless $to:ident squash_merge [squash_merge $($rest:ident)*]) => {};
+    (@unless $to:ident default_branch [default_branch $($rest:ident)*]) => {};
+    (@unless $to:ident branch_tip [branch_tip $($rest:ident)*]) => {};
+    (@unless $to:ident file_at [file_at $($rest:ident)*]) => {};
+    (@unless $to:ident set_state [set_state $($rest:ident)*]) => {};
+    (@unless $to:ident set_issue_label [set_issue_label $($rest:ident)*]) => {};
+    (@unless $to:ident assign [assign $($rest:ident)*]) => {};
+    (@unless $to:ident unassign [unassign $($rest:ident)*]) => {};
+    (@unless $to:ident issue_comments [issue_comments $($rest:ident)*]) => {};
+    (@unless $to:ident typed_comments [typed_comments $($rest:ident)*]) => {};
+    (@unless $to:ident instructor_comments [instructor_comments $($rest:ident)*]) => {};
+    (@unless $to:ident create_issue_comment [create_issue_comment $($rest:ident)*]) => {};
+    (@unless $to:ident create_pr_comment [create_pr_comment $($rest:ident)*]) => {};
+    (@unless $to:ident edit_issue_comment [edit_issue_comment $($rest:ident)*]) => {};
+    (@unless $to:ident label_names [label_names $($rest:ident)*]) => {};
+    (@unless $to:ident create_label [create_label $($rest:ident)*]) => {};
+    (@unless $to:ident ensure_labels [ensure_labels $($rest:ident)*]) => {};
+    (@unless $to:ident mark_pr_ready [mark_pr_ready $($rest:ident)*]) => {};
+    (@unless $to:ident mark_pr_draft [mark_pr_draft $($rest:ident)*]) => {};
+    (@unless $to:ident merge_pull_request [merge_pull_request $($rest:ident)*]) => {};
+    (@unless $to:ident put_file [put_file $($rest:ident)*]) => {};
+    (@unless $to:ident open_pull_request [open_pull_request $($rest:ident)*]) => {};
+    (@unless $to:ident create_queue_ref [create_queue_ref $($rest:ident)*]) => {};
+    (@unless $to:ident delete_queue_ref [delete_queue_ref $($rest:ident)*]) => {};
+    (@unless $to:ident merge_into_queue_ref [merge_into_queue_ref $($rest:ident)*]) => {};
+    (@unless $to:ident commit_tree [commit_tree $($rest:ident)*]) => {};
+    (@unless $to:ident set_pull_label [set_pull_label $($rest:ident)*]) => {};
+    (@unless $to:ident commit_shape [commit_shape $($rest:ident)*]) => {};
+    (@unless $to:ident tree_links [tree_links $($rest:ident)*]) => {};
+    (@unless $to:ident compare_commits [compare_commits $($rest:ident)*]) => {};
+    (@unless $to:ident has_pull_label [has_pull_label $($rest:ident)*]) => {};
+    (@unless $to:ident queue_refs [queue_refs $($rest:ident)*]) => {};
+    (@unless $to:ident ref_checks [ref_checks $($rest:ident)*]) => {};
+    (@unless $to:ident cancel_pull_runs [cancel_pull_runs $($rest:ident)*]) => {};
+    (@unless $to:ident rerun_cancelled_pull_runs [rerun_cancelled_pull_runs $($rest:ident)*]) => {};
+    (@unless $to:ident cancel_queue_runs [cancel_queue_runs $($rest:ident)*]) => {};
+    (@unless $to:ident $method:ident [$first:ident $($rest:ident)*]) => {
+        $crate::factory::github::forward_tracker!(@unless $to $method [$($rest)*]);
+    };
+    (@unless $to:ident $method:ident []) => {
+        $crate::factory::github::forward_tracker!(@ $to $method);
     };
     (@ $to:ident label_writes) => {
         fn label_writes(&self, repo: &str) -> u64 {
@@ -1673,5 +1756,69 @@ pub trait Commenting: Tracker {
         identity: &FactoryIdentity,
     ) -> Result<Option<OwnComment>, TrackerError> {
         write::newest_own(self, repo, issue, identity)
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod forwards_all_but {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, FakeTracker, Tracker, TrackerError};
+
+    struct OwnBranch {
+        hub: FakeGitHub,
+        gh: FakeTracker,
+    }
+
+    impl OwnBranch {
+        fn hub(&self) -> &FakeGitHub {
+            &self.hub
+        }
+
+        fn gh(&self) -> &FakeTracker {
+            &self.gh
+        }
+    }
+
+    impl Tracker for OwnBranch {
+        super::forward_tracker!(hub => ALL except default_branch, branch_tip);
+        super::forward_tracker!(gh => retry_stuck);
+
+        fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
+            Ok("the wrapper's branch".into())
+        }
+
+        fn branch_tip(&self, _: &str, _: &str) -> Result<String, TrackerError> {
+            Ok("the wrapper's tip".into())
+        }
+    }
+
+    #[test]
+    fn a_wrapper_answers_the_methods_it_names_and_forwards_the_rest() {
+        let fake = FakeGitHub::new("factory", Arc::new(|text: &str| text.to_owned()));
+        fake.set_tip("o/r", "main", "the fake's tip");
+        fake.put_file("o/r", "README.md", "sha", "the fake's file");
+        fake.put_repo_label("o/r", "the fake's label");
+        let wrapper = OwnBranch {
+            hub: fake,
+            gh: FakeTracker::new(),
+        };
+
+        assert_eq!(
+            wrapper.default_branch("o/r").unwrap(),
+            "the wrapper's branch"
+        );
+        assert_eq!(
+            wrapper.branch_tip("o/r", "main").unwrap(),
+            "the wrapper's tip"
+        );
+        assert_eq!(
+            wrapper.file_at("o/r", "README.md", "sha").unwrap(),
+            "the fake's file"
+        );
+        let labels = wrapper.label_names("o/r").unwrap();
+        assert!(labels.contains(&"the fake's label".to_owned()));
+        assert_eq!(labels, wrapper.hub().label_names("o/r").unwrap());
     }
 }

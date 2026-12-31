@@ -811,9 +811,7 @@ pub(super) fn start_refused(e: SessionError) -> ApiError {
 
 async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     owned_here(api, id).await?;
-    api.rounds.stop(id);
-    api.arbiters.stop(id);
-    api.councils.stop(id);
+    api.stop_jobs(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -5351,6 +5349,17 @@ mod arbiter {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub(super) async fn archive(api: &Api, id: WorkspaceId, force: bool) -> StatusCode {
+        crate::api::actions::archive_workspace(
+            axum::extract::State(api.clone()),
+            axum::extract::Path(id.to_string()),
+            Bytes::from(serde_json::json!({ "force": force }).to_string()),
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+        .status()
+    }
+
     pub(super) fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args(args)
@@ -5573,6 +5582,18 @@ mod arbiter {
         let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_ruling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = held(dir.path());
+        answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+        assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
         assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
     }
 
@@ -6006,7 +6027,7 @@ mod director {
 
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, held, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, git, held, owned};
     use super::*;
     use crate::api::director::{Director, Directors, Files};
     use crate::api::session_job::{SessionHost, Unprepared};
@@ -6160,6 +6181,92 @@ mod director {
 
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_director() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_factory_sessions_stops_the_director_before_it_ends_any_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        let sessions = api.sessions.clone();
+        let held = sessions.hold_factory_ends();
+        let end = tokio::spawn({
+            let api = api.clone();
+            async move { answer(&api, Worker::End(id), Bytes::new()).await }
+        });
+        for _ in 0..2000 {
+            if !api.directors.has(id, "9-1-d1", HEAD) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let at_work = api.directors.has(id, "9-1-d1", HEAD);
+        let ended = end.is_finished();
+        drop(held);
+        let (status, said) = end.await.unwrap();
+
+        assert!(!at_work, "the sessions were ended before the director");
+        assert!(!ended, "the end did not wait for the sessions");
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert_eq!(api.sessions.factory_ends(id), 1);
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_director() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_refused_archive_leaves_the_director_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        git(&source, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let clone = crate::workspaces::clone_path(dir.path(), ProjectId(uuid::Uuid::from_u128(5)));
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        git(
+            &source,
+            &["clone", "-q", "--bare", ".", clone.to_str().unwrap()],
+        );
+        git(
+            &clone,
+            &["worktree", "add", "-q", worktree.to_str().unwrap(), "main"],
+        );
+        std::fs::write(worktree.join("unsaved.rs"), "fn a() {}\n").unwrap();
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+
+        assert_eq!(archive(&api, id, false).await, StatusCode::CONFLICT);
+
         assert!(api.directors.has(id, "9-1-d1", HEAD));
     }
 
@@ -11626,7 +11733,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => ALL except merged_hold);
 
                 fn merged_hold(
                     &self,
@@ -11686,7 +11793,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except issue_labels);
 
             fn issue_labels(
                 &self,
@@ -12462,7 +12569,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except merge_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -12960,7 +13067,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+                crate::factory::github::forward_tracker!(hub => ALL except default_branch, merge_pull_request);
 
                 fn retry_stuck(
                     &self,
@@ -15315,7 +15422,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+            crate::factory::github::forward_tracker!(hub => ALL except set_issue_label, create_label, merge_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -17617,7 +17724,7 @@ mod council_review_routes {
 
     use super::super::council_review::Councils;
     use super::super::council_review::test_hosts::{Parked, Unfound};
-    use super::arbiter::{HEAD, a_repo_in, answer, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, owned};
     use super::*;
 
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -17725,6 +17832,18 @@ mod council_review_routes {
 
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert_eq!(api.sessions.factory_ends(id), ended);
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_council_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = parked(dir.path());
+        answer(&api, Worker::Council(id), council(|_| {})).await;
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
     }
 
     #[tokio::test]
@@ -18287,7 +18406,7 @@ mod release_manager {
 
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, owned};
+    use super::arbiter::{HEAD, a_repo_in, answer, archive, owned};
     use super::*;
     use crate::api::release_manager::{Files, ReleaseManager, ReleaseManagers};
     use crate::api::session_job::{SessionHost, Unprepared};
@@ -18383,6 +18502,33 @@ mod release_manager {
         }
         assert!(api.release_managers.has(id, HEAD));
         assert_eq!(waits.prepared.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_release_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+        assert!(api.release_managers.has(id, HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.release_managers.has(id, HEAD));
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_release_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+        assert!(api.release_managers.has(id, HEAD));
+
+        assert_eq!(archive(&api, id, true).await, StatusCode::NO_CONTENT);
+
+        assert!(!api.release_managers.has(id, HEAD));
     }
 
     #[tokio::test]

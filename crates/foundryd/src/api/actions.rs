@@ -637,7 +637,7 @@ pub(super) async fn archive_workspace(
     api.workspaces
         .archive_unless_running(id, archive.force, move || sessions.all_factory_sessions())
         .await?;
-    api.rounds.stop(id);
+    api.stop_jobs(id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

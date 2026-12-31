@@ -8,7 +8,7 @@ use crate::plain_file::plain_file;
 const RECEIPT_CAP: usize = 256 * 1024;
 pub(crate) const COUNCIL_RESULT_CAP: usize = 4 * 1024 * 1024;
 const TEXT_CAP: u64 = 16 * 1024 * 1024;
-const TEXTS_CAP: u64 = 64 * 1024 * 1024;
+pub(crate) const TEXTS_CAP: u64 = 64 * 1024 * 1024;
 const NAMED_CAP: usize = 500;
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 const READ_LIMIT: Duration = Duration::from_secs(60);

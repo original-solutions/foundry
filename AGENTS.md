@@ -2,7 +2,7 @@
 
 ## Where to read
 
-Find the row for the area your issue changes. Read its spec, and its area rules when the row names them. Read a plan only when your issue names one of that plan's tasks.
+Find the row for the area your issue changes. Read its spec, and its area rules when the row names them. Read a plan only when your issue names one of that plan's tasks. When no row fits, look for your file or its folder in the Code column of `docs/specs/README.md`, which lists every spec.
 
 `docs/code-map.md` says where each crate, `foundryd` module and web area lives, and the order to build a feature that crosses the wire.
 
