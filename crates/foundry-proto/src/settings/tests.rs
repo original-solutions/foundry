@@ -488,6 +488,9 @@ pub(crate) fn settings() -> SharedSettings {
         dismissed_seen: Box::default(),
         fleet_limits: None,
         fleet_limits_seen: Box::default(),
+        scripts: BTreeMap::new(),
+        scripts_stopped: false,
+        script_seen: Box::default(),
     }
 }
 
@@ -3075,7 +3078,7 @@ pub(crate) mod machine_pause {
     #[test]
     fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
         assert_eq!(Family::ALL[8], Family::Pause);
-        assert_eq!(Family::ALL.len(), 15);
+        assert_eq!(Family::ALL.len(), 16);
         assert_eq!(Family::Pause.name(), "machine pause");
         assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
         assert!(Family::Learning.since() < Family::Pause.since());
@@ -3263,6 +3266,154 @@ pub(crate) mod fleet_limits {
         assert!(json.get("fleet_limits_seen").is_none());
         let back: SharedSettings = serde_json::from_value(json).unwrap();
         assert_eq!(back.fleet_limits, None);
+    }
+}
+
+pub(crate) mod scripts {
+    use super::*;
+    use crate::messages::SCRIPTS_SINCE;
+    use crate::script::{FleetScript, ScriptChange, ScriptCopy, ScriptProject};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn copy() -> ScriptCopy {
+        serde_json::from_value(json!({
+            "digest": "d1",
+            "manifest": {
+                "kind": "script", "contract": 1, "name": "ticket", "version": "1.0.0",
+                "run": ["./run.sh"], "events": ["pull_request_opened"],
+                "settings": [
+                    { "id": "loud", "label": "Loud", "type": "switch", "default": false }
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn listed(project: ProjectId) -> FleetScript {
+        let ScriptCopy { digest, manifest } = copy();
+        FleetScript {
+            digest,
+            manifest,
+            on: true,
+            added: 5,
+            values: [("loud".to_owned(), json!(true))].into(),
+            project_values: [(project, [("loud".to_owned(), json!(false))].into())].into(),
+            projects: [(
+                project,
+                ScriptProject {
+                    id: Uuid::from_u128(7),
+                    since: [("pull_request_opened".to_owned(), 9)].into(),
+                },
+            )]
+            .into(),
+        }
+    }
+
+    pub(super) fn hold(settings: &mut SharedSettings) {
+        let by = settings.machines[0].id;
+        let script = listed(settings.projects[0].id);
+        settings.scripts = [("ticket".to_owned(), script.clone())].into();
+        settings.scripts_stopped = true;
+        for (key, kept) in [
+            (
+                SettingKey::Script("ticket".to_owned()),
+                SettingValue::Script(script),
+            ),
+            (SettingKey::ScriptsStopped, SettingValue::ScriptsStopped),
+        ] {
+            for stamped in [
+                StampKey::Setting(key.clone()),
+                StampKey::Overwritten(key.clone()),
+            ] {
+                settings.stamps.insert(stamped, Stamp { seq: 94, by });
+            }
+            settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(kept),
+                    lost: None,
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+        }
+        *settings.script_seen = [(by, 94)].into();
+    }
+
+    #[test]
+    fn the_keys_and_the_edits_read_back_and_name_the_constant() {
+        let script = SettingKey::Script("ticket".to_owned());
+        assert_eq!(script.to_string(), "script:ticket");
+        assert!("script:".parse::<SettingKey>().is_err());
+        let project = ProjectId::random();
+        let id = Uuid::from_u128(3);
+        for change in [
+            ScriptChange::TurnOn {
+                id,
+                at: 4,
+                copy: copy(),
+                projects: Some(vec![project]),
+            },
+            ScriptChange::TurnOff,
+            ScriptChange::AddProject { project, id, at: 4 },
+            ScriptChange::RemoveProject { project },
+            ScriptChange::SetValues {
+                project: None,
+                values: [("loud".to_owned(), json!(true))].into(),
+            },
+            ScriptChange::UseVersion {
+                id,
+                at: 4,
+                copy: copy(),
+            },
+        ] {
+            let edit = Edit::ChangeScript {
+                name: "ticket".to_owned(),
+                change,
+            };
+            assert_eq!(edit.key(), StampKey::Setting(script.clone()));
+            assert_eq!(edit.value(), EditValue::AdjustsHeld);
+            assert_round_trip(&edit);
+        }
+        let remove = Edit::RemoveScript {
+            name: "ticket".to_owned(),
+        };
+        assert_eq!(remove.key(), StampKey::Setting(script.clone()));
+        assert_eq!(remove.value(), EditValue::Removes);
+        for (stopped, value) in [
+            (true, EditValue::Sets(SettingValue::ScriptsStopped)),
+            (false, EditValue::Removes),
+        ] {
+            let edit = Edit::SetScriptsStopped { stopped };
+            assert_eq!(edit.key(), StampKey::Setting(SettingKey::ScriptsStopped));
+            assert_eq!(edit.value(), value);
+            assert_round_trip(&edit);
+        }
+        for key in [script, SettingKey::ScriptsStopped] {
+            assert_eq!(key.to_string().parse(), Ok(key.clone()));
+            assert_eq!(key.since(), SCRIPTS_SINCE);
+            assert!(key.is_script());
+        }
+    }
+
+    #[test]
+    fn a_copy_written_before_the_change_still_parses_with_no_script() {
+        let json = serde_json::to_value(settings()).unwrap();
+        for field in ["scripts", "scripts_stopped", "script_seen"] {
+            assert!(json.get(field).is_none(), "{field}");
+        }
+        let back: SharedSettings = serde_json::from_value(json).unwrap();
+        assert!(back.scripts.is_empty() && !back.scripts_stopped);
+    }
+
+    #[test]
+    fn a_machine_below_scripts_since_is_sent_no_script() {
+        let mut held = settings();
+        hold(&mut held);
+        let sent = held.for_protocol(SCRIPTS_SINCE - 1);
+        assert!(sent.scripts.is_empty() && !sent.scripts_stopped);
+        assert!(!sent.stamps.keys().any(|key| key.setting().is_script()));
+        assert_eq!(held.for_protocol(SCRIPTS_SINCE).scripts, held.scripts);
     }
 }
 
