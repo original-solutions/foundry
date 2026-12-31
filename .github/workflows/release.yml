@@ -290,12 +290,17 @@ jobs:
       # it before all eight files are there. With Immutable Releases enabled, publishing locks the
       # tag and all eight assets permanently. A run that fails part way can leave that draft: delete
       # it and run again.
+      #
+      # The notes start at the last published release. Left to choose, GitHub starts them at v0.52.0,
+      # and they pass the 125000 characters a release body may hold.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+            --generate-notes --notes-start-tag "$previous"
           {
             echo "## Release $TAG SHA-256 checksums"
             echo '```'
