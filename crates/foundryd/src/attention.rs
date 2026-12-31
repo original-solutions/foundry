@@ -113,7 +113,7 @@ use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
 
-impl Source for crate::sessions::claude::Login {
+impl Source for crate::sessions::account_choice::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
             .filter(|out| {
@@ -3581,7 +3581,7 @@ mod tests {
         use foundry_proto::ids::AccountId;
 
         use super::*;
-        use crate::sessions::claude::Login;
+        use crate::sessions::account_choice::Login;
 
         const NOT_LOGGED_IN: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, is not logged in";
         const UNCHECKED: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, could not be checked; see the daemon log";

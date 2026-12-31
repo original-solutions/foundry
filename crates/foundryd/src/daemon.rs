@@ -710,7 +710,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         {
             let store = store.clone();
             move || match crate::lock::lock(&store).settings() {
-                Ok(settings) => crate::sessions::claude::machine_name(&settings, me),
+                Ok(settings) => crate::sessions::account_choice::machine_name(&settings, me),
                 Err(_) => "this machine".to_owned(),
             }
         },
@@ -1154,7 +1154,7 @@ fn attention(
     peers: &Peers,
     coordinator: Arc<crate::coordinator::Coordinator>,
     gateway: Arc<gateway::Reader>,
-    login: Arc<sessions::claude::Login>,
+    login: Arc<sessions::account_choice::Login>,
     placements: &Arc<placement::Queue>,
     clock: Arc<dyn Clock>,
     freshness: Arc<Freshness>,
@@ -1556,7 +1556,10 @@ mod tests {
             &peers,
             coordinator,
             gateway,
-            Arc::new(crate::sessions::claude::Login::new(Vec::new(), None)),
+            Arc::new(crate::sessions::account_choice::Login::new(
+                Vec::new(),
+                None,
+            )),
             &placements,
             clock.clone(),
             freshness,
