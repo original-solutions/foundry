@@ -317,6 +317,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::Approved { .. }
         | Step::ApprovalRechecked
         | Step::DirectorAccepted { .. }
+        | Step::Builder { .. }
         | Step::DirectorAsked { .. }
         | Step::DirectorAnswered { .. }
         | Step::WorkspaceRequested { .. }

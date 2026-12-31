@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::CouncilLens;
+use foundry_proto::settings::{CouncilLens, skill_name_ok};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -272,6 +272,8 @@ struct Start {
     comment: Option<u64>,
     #[serde(default)]
     suite_elsewhere: bool,
+    #[serde(default)]
+    builder: String,
 }
 
 impl Start {
@@ -279,6 +281,7 @@ impl Start {
         let first = self.message.checked()?;
         let begin = match self.login {
             Some(login) => Begin::Login(FactoryStart {
+                builder: self.builder,
                 project: self.project,
                 login,
                 model: self.model,
@@ -305,6 +308,7 @@ impl Start {
             ));
         };
         let factory = FactoryStart {
+            builder: self.builder,
             project: self.project,
             login,
             model: self.model,
@@ -322,6 +326,12 @@ fn read_start(body: &Bytes) -> Result<Start, ApiError> {
     can_run(start.provider)?;
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
+    if !start.builder.is_empty() && !skill_name_ok(&start.builder) {
+        return Err(ApiError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "a build workflow is the name of a skill".to_owned(),
+        ));
+    }
     Ok(start)
 }
 

@@ -423,6 +423,9 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     if start.suite_elsewhere {
         body["suite_elsewhere"] = true.into();
     }
+    if !start.builder.is_empty() {
+        body["builder"] = start.builder.as_str().into();
+    }
     if !start.provider.is_claude() {
         body["provider"] = start.provider.as_str().into();
     }
@@ -1701,6 +1704,7 @@ mod tests {
                 worker.reach.carrier = Arc::new(TooOld);
                 let resume = |comment| {
                     let start = FactoryStart {
+                        builder: String::new(),
                         project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(0x16)),
                         login: "octocat".into(),
                         model: "opus".into(),
@@ -1881,6 +1885,7 @@ mod tests {
         let start = start_request(
             WorkspaceId(id),
             &FactoryStart {
+                builder: String::new(),
                 project: foundry_proto::ids::ProjectId(id),
                 login: "bot".into(),
                 model: "opus".into(),
@@ -1943,6 +1948,7 @@ mod tests {
             start_request(
                 WorkspaceId(id),
                 &FactoryStart {
+                    builder: String::new(),
                     project: foundry_proto::ids::ProjectId(id),
                     login: "bot".into(),
                     model: "opus".into(),
@@ -1977,6 +1983,7 @@ mod tests {
         fn bodies(suite_elsewhere: bool) -> [Request; 2] {
             let id = uuid::Uuid::from_u128(0x56);
             let start = FactoryStart {
+                builder: String::new(),
                 project: foundry_proto::ids::ProjectId(id),
                 login: "bot".into(),
                 model: "opus".into(),
@@ -2012,6 +2019,43 @@ mod tests {
     }
 
     mod codex_builds;
+
+    mod project_builder {
+        use super::*;
+
+        fn bodies(builder: &str) -> [serde_json::Value; 2] {
+            let id = uuid::Uuid::from_u128(0x56);
+            let start = FactoryStart {
+                builder: builder.into(),
+                project: foundry_proto::ids::ProjectId(id),
+                login: "bot".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+                run: None,
+                suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
+            };
+            let first = Message {
+                line: "/acme-build o/r#5".into(),
+                body: None,
+            };
+            [
+                start_request(WorkspaceId(id), &start, &first),
+                resume_request(SessionId(id), &start, &first, None),
+            ]
+            .map(|request| request.body.unwrap())
+        }
+
+        #[test]
+        fn a_start_and_a_resume_name_the_skill_only_when_the_project_has_one() {
+            for body in bodies("acme-build") {
+                assert_eq!(body["builder"], "acme-build");
+            }
+            for body in bodies("") {
+                assert!(body.get("builder").is_none(), "{body}");
+            }
+        }
+    }
 
     mod gate_session {
         use super::*;
@@ -3719,6 +3763,7 @@ mod tests {
 
         fn start() -> FactoryStart {
             FactoryStart {
+                builder: String::new(),
                 project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(9)),
                 login: "bot".into(),
                 model: "opus".into(),

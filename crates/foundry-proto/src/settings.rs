@@ -1165,6 +1165,21 @@ impl SharedSettings {
         copy
     }
 
+    pub fn plain(&self) -> SharedSettings {
+        let mut copy = self.clone();
+        let entries = copy.overwritten.values_mut();
+        let overwritten = entries
+            .flat_map(|entry| [&mut entry.kept, &mut entry.lost])
+            .filter_map(|value| match value {
+                Some(SettingValue::ProjectFactory(factory)) => Some(factory),
+                _ => None,
+            });
+        for factory in copy.project_factory.values_mut().chain(overwritten) {
+            factory.plain = true;
+        }
+        copy
+    }
+
     pub fn limits_in_effect(&self) -> BTreeMap<MachineId, Limits> {
         let Some(fleet) = &self.fleet_limits else {
             return self.limits.clone();
@@ -1795,6 +1810,8 @@ pub struct KeptFactory {
     pub model: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub effort: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builder: bool,
     #[serde(default, skip_serializing_if = "Follows::is_none")]
     pub follows: Follows,
 }

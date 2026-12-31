@@ -13,6 +13,18 @@ const HUB: &str = ".claude/skills";
 pub const STAGE: &str = "hub-stage";
 pub const FACTORY_BUILD: &str = "factory-build";
 
+pub fn required(builder: &str) -> &str {
+    if builder.is_empty() {
+        FACTORY_BUILD
+    } else {
+        builder
+    }
+}
+
+pub fn no_builder(builder: &str) -> String {
+    format!("this machine's skills hub has no {builder}, which this project's Build workflow names")
+}
+
 macro_rules! factory_build_install {
     () => {
         concat!(

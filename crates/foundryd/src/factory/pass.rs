@@ -1187,6 +1187,12 @@ fn run_settings(world: &World<'_>) -> RunSettings {
                     .get(&project)
                     .is_some_and(|host| host.paused),
                 director: world.director.to_owned(),
+                builder: world
+                    .shared
+                    .project_factory
+                    .get(&project)
+                    .map(|own| own.builder.clone())
+                    .unwrap_or_default(),
                 ..Default::default()
             },
             None => foundry_proto::factory::ProjectFactory {
@@ -1269,11 +1275,18 @@ fn vims_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Opt
         Some(format!("host {kind} does not answer"))
     } else if let Some(why) = state.and_then(|state| state.refused.clone()) {
         Some(why)
+    } else if let Some(why) = vims_builder_out(world, kind) {
+        Some(why)
     } else {
         state
             .and_then(|state| state.waits.as_ref())
             .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
     }
+}
+
+fn vims_builder_out(world: &World<'_>, kind: HostKind) -> Option<String> {
+    let factory = world.shared.project_factory.get(&world.project.id)?;
+    placing::host_start_out(world.view, world.me, kind, &factory.builder)
 }
 
 fn vims_settings_out(world: &World<'_>, kind: HostKind) -> Option<String> {
@@ -2192,6 +2205,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 "the resume waits for host {kind}: it does not answer"
                             ));
                         }
+                        if let Some(why) =
+                            placing::host_start_out(world.view, world.me, kind, &k.seen.builder)
+                        {
+                            return Ok(format!("the resume waits for host {kind}: {why}"));
+                        }
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
                     }
@@ -2201,7 +2219,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         world.project.id,
                     )
                     .heard_in(world.project.id)
-                    .run_on(world.shared, start::agent_of(&k.seen));
+                    .run_on(world.shared, start::agent_of(&k.seen))
+                    .built_by(&k.seen.builder);
                     let avoid: &[MachineId] = match &placing {
                         resume::Placing::MovedClaim { avoid } => avoid,
                         resume::Placing::Resume { .. } => &[],
@@ -2692,7 +2711,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         world.project.id,
                     )
                     .heard_in(world.project.id)
-                    .run_on(world.shared, on),
+                    .run_on(world.shared, on)
+                    .built_by(&self.settings.project.builder),
                     reserved,
                     kept,
                     &[],

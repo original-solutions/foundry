@@ -313,6 +313,7 @@ impl Fx {
 
     fn start_for(&self, project: ProjectId) -> FactoryStart {
         FactoryStart {
+            builder: String::new(),
             project,
             login: LOGIN.into(),
             model: MODEL.into(),
@@ -5889,6 +5890,8 @@ mod settled_sessions {
     }
 }
 
+mod project_builder;
+
 mod skills_hub;
 
 mod sandboxed;
@@ -6767,6 +6770,7 @@ mod the_starts_provider {
             .with_secrets(secrets);
         for provider in [Provider::Codex, Provider::Claude] {
             let start = FactoryStart {
+                builder: String::new(),
                 project: ProjectId::random(),
                 login: LOGIN.into(),
                 model: MODEL.into(),

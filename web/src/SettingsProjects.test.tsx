@@ -9,7 +9,7 @@ import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { BUILDER_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
@@ -2530,12 +2530,115 @@ describe("SettingsProjects setting access", () => {
       expect(posts(calls)).toEqual([]);
     });
 
+    it("disables a project's build workflow with the reason while the coordinator is older, and keeps its Priority open", async () => {
+      await behind(BUILDER_SINCE - 1, "foundry");
+      expect(control("foundry", "Build workflow")!.disabled).toBe(true);
+      expect(within(settingRow("foundry", "Build workflow")).getByText(`A project's build workflow can be edited once the acting coordinator speaks protocol ${BUILDER_SINCE}`)).toBeDefined();
+      expect(control("foundry", "Priority")!.disabled).toBe(false);
+    });
+
     it("disables a project's own model and effort with the reason while the coordinator is older, and keeps its Priority open", async () => {
       await behind(PROJECT_MODEL_SINCE - 1, "foundry");
       expect(within(settingRow("foundry", "Model")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
       expect(within(settingRow("foundry", "Effort")).getByRole<HTMLButtonElement>("button", { name: /^Override / }).disabled).toBe(true);
       expect(within(block("foundry")).getByText(modelReason)).toBeDefined();
       expect(control("foundry", "Priority")!.disabled).toBe(false);
+    });
+  });
+
+  describe("a project's build workflow", () => {
+    const hub = (...names: string[]) => names.map((name) => ({ name, description: "" }));
+    const builders = () => {
+      const pick = control("foundry", "Build workflow")!;
+      return Array.from(pick.options).map((o) => [o.value, o.label]);
+    };
+    const three = [machine("m0", "keeper"), machine("m1", "other"), machine("m2", "third")];
+    const skills = { m0: held(LOGINS, { hub: hub("factory-build", "quick-build") }), m1: held(LOGINS, { hub: hub("factory-build", "slow-build") }), m2: held(LOGINS, { skill: false }) };
+    const lacking = () => screen.queryByTestId("builder-lacking")?.textContent;
+
+    it("offers factory-build first, then every other skill the machines hold", async () => {
+      await show({ factory: both, machines: three, held: skills }, "foundry");
+      expect(control("foundry", "Build workflow")!.value).toBe("");
+      expect(builders()).toEqual([
+        ["", "factory-build"],
+        ["quick-build", "quick-build"],
+        ["slow-build", "slow-build"],
+      ]);
+    });
+
+    it("offers only what the project's allowed machines hold, and keeps the saved one that none does", async () => {
+      await show({ factory: { ...both, p2: { ...both.p2, machines: ["m0"], builder: "gone-build" } }, machines: three, held: skills }, "foundry");
+      expect(builders().map(([value]) => value)).toEqual(["", "gone-build", "quick-build"]);
+      expect(control("foundry", "Build workflow")!.value).toBe("gone-build");
+      expect(lacking()).toBe("Not on keeper. A build goes only to a machine that has it.");
+    });
+
+    it("names the machines that lack the chosen skill, and none that has not said what it holds", async () => {
+      await show({ factory: both, machines: [...three, machine("m3", "silent")], held: skills }, "foundry");
+      expect(lacking()).toBe("Not on third. A build goes only to a machine that has it.");
+      choose("foundry", "Build workflow", "quick-build");
+      expect(lacking()).toBe("Not on other, third. A build goes only to a machine that has it.");
+      expect(within(screen.getByTestId("builder-lacking")).getByRole("link", { name: "other" }).getAttribute("href")).toBe("/settings/machines/m1");
+    });
+
+    it("says nothing about machines when each has it", async () => {
+      await show({ factory: both, machines: [three[0]], held: skills }, "foundry");
+      choose("foundry", "Build workflow", "quick-build");
+      expect(lacking()).toBeUndefined();
+    });
+
+    it("names the machines without factory-build, which a gate still needs, once another skill is chosen", async () => {
+      const gateless = () => screen.queryByTestId("builder-gate")?.textContent;
+      const noFactoryBuild = { ...skills, m1: held(LOGINS, { skill: false, hub: hub("quick-build") }) };
+      await show({ factory: { ...both, p2: { ...both.p2, machines: ["m0", "m1"] } }, machines: three, held: noFactoryBuild }, "foundry");
+      expect(gateless()).toBeUndefined();
+      choose("foundry", "Build workflow", "quick-build");
+      expect(lacking()).toBeUndefined();
+      expect(gateless()).toBe("No factory-build on other. A gate that runs its checks on a machine still needs it.");
+      expect(within(screen.getByTestId("builder-gate")).getByRole("link", { name: "other" }).getAttribute("href")).toBe("/settings/machines/m1");
+    });
+
+    it("says nothing about gates when each machine has factory-build", async () => {
+      await show({ factory: both, machines: [three[0]], held: skills }, "foundry");
+      choose("foundry", "Build workflow", "quick-build");
+      expect(screen.queryByTestId("builder-gate")).toBeNull();
+    });
+
+    it("is reviewed and sent alone, and an empty one puts factory-build back", async () => {
+      const own = { ...both, p2: { ...both.p2, builder: "quick-build" } };
+      const { calls } = fakeDaemon({}, json(200, { factory: both.p2 }));
+      await show({ factory: own, machines: three, held: skills }, "foundry");
+      choose("foundry", "Build workflow", "");
+      expect(bar()!.textContent).toContain("Save 1 change");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], builder: "" });
+    });
+
+    it("is not sent when another setting is saved", async () => {
+      const own = { ...both, p2: { ...both.p2, builder: "quick-build" } };
+      const { calls } = fakeDaemon({}, json(200, { factory: own.p2 }));
+      await show({ factory: own, machines: three, held: skills }, "foundry");
+      choose("foundry", "Priority", "high");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("builder");
+    });
+
+    it("shows the daemon's refusal in its own row", async () => {
+      fakeDaemon({}, json(422, { error: "Waits for old-mac to update.", field: "builder" }));
+      await show({ factory: both, machines: three, held: skills }, "foundry");
+      choose("foundry", "Build workflow", "quick-build");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+      expect(await within(settingRow("foundry", "Build workflow")).findByText(/Waits for old-mac to update\./)).toBeDefined();
+    });
+
+    it("is not counted as an override, as it has no value for all projects", async () => {
+      await show({ factory: both, machines: three, held: skills }, "foundry");
+      const line = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
+      const before = line();
+      choose("foundry", "Build workflow", "quick-build");
+      expect(line()).toBe(before);
     });
   });
 

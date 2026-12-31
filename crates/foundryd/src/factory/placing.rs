@@ -25,14 +25,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountStatus, AgentCan, AgentHeld, FactorySettings, MachineHeld, ProjectFactory, Provider,
-    RunId,
+    AccountStatus, AgentCan, AgentHeld, FactorySettings, HostKind, MachineHeld, ProjectFactory,
+    Provider, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
-    REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
+    ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE,
+    REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -145,6 +145,7 @@ pub struct For<'a> {
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
+    builder: &'a str,
     floor: Floor,
 }
 
@@ -159,6 +160,7 @@ impl<'a> For<'a> {
             grok_seats: None,
             antigravity_seats: None,
             codex_build: None,
+            builder: "",
             floor: Floor::Any,
         }
     }
@@ -199,6 +201,10 @@ impl<'a> For<'a> {
             codex_build: (provider == Provider::Codex).then_some(settings),
             ..self
         }
+    }
+
+    pub fn built_by(self, builder: &'a str) -> Self {
+        For { builder, ..self }
     }
 
     pub fn heard_in(self, project: ProjectId) -> Self {
@@ -480,13 +486,15 @@ pub struct Kept {
     pub name: String,
     pub machines: BTreeSet<MachineId>,
     pub only_where_heard: bool,
+    pub builder: String,
 }
 
 impl Kept {
-    fn wants(&self, machine: MachineId, held: &MachineHeld) -> bool {
+    fn wants(&self, machine: MachineId, held: &MachineHeld, speaks: Option<u16>) -> bool {
         held.logins.contains(&self.login)
             && (self.machines.is_empty() || self.machines.contains(&machine))
             && !(self.only_where_heard && has_not_heard(Some(held), self.project))
+            && cannot_build_with(held, speaks, &self.builder).is_none()
     }
 }
 
@@ -844,7 +852,7 @@ fn pick(
             None
         };
         let names = if online && why.is_none() {
-            kept_for(machine, view.held(target), kept)
+            kept_for(machine, view.held(target), view.protocol(target), kept)
         } else {
             Vec::new()
         };
@@ -1026,17 +1034,54 @@ fn narrowest(
     passing.iter().copied().find(|m| width(*m) == least)
 }
 
-fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
+fn kept_for(
+    machine: MachineId,
+    held: Option<&MachineHeld>,
+    speaks: Option<u16>,
+    kept: &[Kept],
+) -> Vec<String> {
     let Some(held) = held else {
         return Vec::new();
     };
     let mut names: Vec<String> = Vec::new();
     for keep in kept {
-        if keep.wants(machine, held) && !names.contains(&keep.name) {
+        if keep.wants(machine, held, speaks) && !names.contains(&keep.name) {
             names.push(keep.name.clone());
         }
     }
     names
+}
+
+pub(crate) fn no_skill(held: &MachineHeld, builder: &str) -> Option<String> {
+    let holds = held.hub.iter().flatten().any(|skill| skill.name == builder);
+    (!holds).then(|| format!("no {builder} skill"))
+}
+
+const NO_FACTORY_BUILD: &str = "no factory-build skill; see docs/install.md";
+
+fn cannot_build_with(held: &MachineHeld, speaks: Option<u16>, builder: &str) -> Option<String> {
+    if builder.is_empty() {
+        return (!held.skill).then(|| NO_FACTORY_BUILD.to_owned());
+    }
+    below(speaks, BUILDER_SINCE, "BUILDER_SINCE").or_else(|| no_skill(held, builder))
+}
+
+pub(in crate::factory) fn host_start_out(
+    view: &dyn FleetView,
+    me: MachineId,
+    kind: HostKind,
+    builder: &str,
+) -> Option<String> {
+    if builder.is_empty() {
+        return None;
+    }
+    let held = view.held(Target::Machine(me)).cloned().unwrap_or_default();
+    no_skill(&held, builder).map(|why| {
+        format!(
+            "the machine that starts its {} builds has {why}",
+            kind.display_name()
+        )
+    })
 }
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
@@ -1066,9 +1111,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }
     match need {
-        Need::Run | Need::Gate if !held.skill => {
-            why.push("no factory-build skill; see docs/install.md".to_owned())
-        }
+        Need::Run => why.extend(cannot_build_with(held, speaks, who.builder)),
+        Need::Gate if !held.skill => why.push(NO_FACTORY_BUILD.to_owned()),
         Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
@@ -1091,7 +1135,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
-        Need::Run | Need::Gate | Need::Thread { .. } => {}
+        Need::Gate | Need::Thread { .. } => {}
     }
     if who.floor == Floor::Settles && matches!(need, Need::Gate | Need::GateSession | Need::Council)
     {
@@ -2148,6 +2192,7 @@ mod tests {
             name: name.to_owned(),
             machines: BTreeSet::new(),
             only_where_heard: false,
+            builder: String::new(),
         }
     }
 
@@ -3882,6 +3927,7 @@ mod tests {
 
     mod antigravity_seats;
     mod codex_builds;
+    mod project_builder;
 
     mod grok_seat {
         use foundry_proto::factory::{
