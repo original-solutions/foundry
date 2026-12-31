@@ -9,6 +9,7 @@ use crate::factory::release_manager::{Candidate, ChangedPath, Placed};
 use crate::factory::runs::release_managing::{Answer, Asking, Noting};
 use crate::factory::runs::testing::HeldFor;
 use crate::factory::worker::LeaseLost;
+use crate::store::Op as StoreOp;
 use crate::test_log::Logged;
 
 const HOURS_4: u64 = 4 * 60 * MINUTE;
@@ -1002,6 +1003,29 @@ mod queue_note {
     }
 
     #[test]
+    fn the_log_says_which_order_stands_when_no_order_was_given() {
+        for (due, stands) in [(false, "the order it has"), (true, "its rule order")] {
+            let queue = in_order(&[13, 14, 15, 16]);
+            if due {
+                joins_and_waits(&queue, 17);
+            }
+            told(&queue, 1, NOTE);
+            queue.pass();
+            queue.manager.notes(Some("No."), Err("it gave no order"));
+            let logged = Logged::default();
+            let _guard = logged.capture();
+            queue.pass();
+            let text = logged.text();
+            let said: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("gave no order"))
+                .collect();
+            assert_eq!(said.len(), 1, "{text}");
+            assert!(said[0].contains(&format!("keeps {stands}: ")), "{text}");
+        }
+    }
+
+    #[test]
     fn a_due_question_after_a_notes_own_that_has_no_order_leaves_the_rule_order() {
         let queue = in_order(&[13, 14, 15, 16]);
         told(&queue, 1, NOTE);
@@ -1080,6 +1104,29 @@ mod queue_note {
             notes(&queue)[1..],
             [Some(NOTE.to_owned()), Some("#15 first.".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_note_the_store_will_not_mark_as_sent_starts_no_session_and_goes_once_later() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        let ledger = queue.rig.ledger.clone();
+        *queue.manager.before_it_is_sent.borrow_mut() = Some(Box::new(move || {
+            ledger.lock().fail(StoreOp::ApplyFactory, 1)
+        }));
+        queue.pass();
+        assert_eq!(queue.rig.ledger.lock().failing(StoreOp::ApplyFactory), 0);
+        assert!(!queue.manager.running.get());
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        queue.later(2 * MINUTE);
+        queue.pass();
+        assert!(queue.manager.running.get());
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        queue.manager.notes(Some("Yes."), Ok(&[16, 13, 14, 15]));
+        queue.passes(3);
+        assert_eq!(state(&queue), answered("Yes."));
+        let told = Some(NOTE.to_owned());
+        assert_eq!(notes(&queue), [None, told.clone(), told]);
     }
 
     #[test]

@@ -60,9 +60,14 @@ impl Driver<'_, '_> {
         let answer = self.manager.follow()?;
         self.end_the_note(&answer)?;
         if let Answer::NoAnswer(why) | Answer::Noted { gave: Err(why), .. } = &answer {
+            let stands = if self.ctx.reads().queue.orders.for_a_note {
+                "the order it has"
+            } else {
+                "its rule order"
+            };
             tracing::warn!(
                 project = %self.ctx.project.id,
-                "factory: the Release Manager gave no order, so the queue keeps its rule order: {}",
+                "factory: the Release Manager gave no order, so the queue keeps {stands}: {}",
                 self.ctx.hide(why)
             );
         }
