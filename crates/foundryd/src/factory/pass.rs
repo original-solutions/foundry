@@ -1095,10 +1095,14 @@ fn failed(
     memo.failures = memo.failures.saturating_add(1);
     memo.failed = Some(error.clone());
     report.generation = Some(generation);
-    let mut results = memo.last.clone().unwrap_or_else(|| PassResults {
-        runs_unlisted: true,
-        ..PassResults::new(world.project.id)
-    });
+    let mut results = memo
+        .last
+        .clone()
+        .filter(|last| last.generation == generation)
+        .unwrap_or_else(|| PassResults {
+            runs_unlisted: true,
+            ..PassResults::new(world.project.id)
+        });
     results.pass = pass;
     results.generation = generation;
     if let Some((_, Ok(config))) = &memo.config {

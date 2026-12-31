@@ -338,6 +338,57 @@ mod a_status_that_lists_no_runs_yet {
         rig.pass();
         assert!(!rig.status().runs_unlisted);
     }
+
+    fn hold(rig: &mut Rig, generation: u64) {
+        rig.lease = LeaseState::Held { generation };
+        rig.guard = Box::new(AlwaysHeld(generation));
+    }
+
+    #[test]
+    fn says_so_again_and_drops_the_old_list_once_the_lease_was_lost_and_regained() {
+        for (failing, seen_lost) in [
+            ("git/ref/heads/main", true),
+            ("factory:ready", true),
+            ("factory:ready", false),
+        ] {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.fleet_settings(|f| f.max_runs = 0);
+            rig.pass();
+            assert_eq!(rig.status().ready.len(), 1);
+            if seen_lost {
+                rig.lease = LeaseState::HeldBy {
+                    machine: builder_machine(),
+                    generation: 2,
+                };
+                rig.guard = Box::new(Lost);
+                rig.pass();
+                assert!(!rig.status().holds);
+            }
+            hold(&mut rig, 3);
+            let failed = passes(&mut rig, failing);
+            assert!(failed.holds);
+            assert!(failed.runs_unlisted, "{failing} {seen_lost}");
+            assert!(failed.ready.is_empty(), "{failing} {seen_lost}");
+            rig.pass();
+            assert!(!rig.status().runs_unlisted);
+        }
+    }
+
+    #[test]
+    fn keeps_the_list_when_a_lapsed_hold_goes_on_at_the_same_generation() {
+        let mut rig = Rig::new();
+        rig.hub.ready(5);
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.pass();
+        rig.guard = Box::new(Lost);
+        rig.pass();
+        assert!(!rig.status().holds);
+        hold(&mut rig, 1);
+        let failed = passes(&mut rig, "factory:ready");
+        assert!(!failed.runs_unlisted);
+        assert_eq!(failed.ready.len(), 1);
+    }
 }
 
 #[test]
