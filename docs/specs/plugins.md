@@ -494,7 +494,7 @@ This spec adds one thing that one does not have: checks from outside, which only
 
 ## Settings
 
-- **The menu** is grouped by what a person comes to do. Nothing is indented under Plugins: Director and Council are entries under Intelligence, and Vims is one beside Plugins. Review Gates shows once one of its pages is built.
+- **The menu** is grouped by what a person comes to do. No entry is indented under Plugins: Director and Council are entries under Intelligence, and Vims is one beside Plugins. Review Gates shows once one of its pages is built.
 
   | Group | Entries, in order |
   |---|---|

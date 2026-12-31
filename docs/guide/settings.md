@@ -331,7 +331,7 @@ The section shows only while an update waits.
 
 ### Other hosts
 
-**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its page under [Integrations](#integrations).
+**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its own page, such as [Vims](#vims).
 
 ### A machine's page
 

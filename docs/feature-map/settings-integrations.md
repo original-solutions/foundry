@@ -23,7 +23,7 @@ Source: web/src/SettingsPlugins.tsx, web/src/SettingsIntegrations.tsx, web/src/i
 
 ## How to get to it (user POV)
 
-- URL `/settings/plugins` for the Plugins page, which `/settings/integrations` opens too, and `/settings/integrations/vims` for Vims.
+- URL `/settings/plugins` for the Plugins page, which `/settings/integrations` opens too, and `/settings/integrations/vims` for Vims, which `/settings/vims` opens too.
 - Link `Settings` in the top bar (role `banner`), then `Plugins` or `Vims` under `Integrations` in the settings list, or row `Vims` on the Plugins page. On a narrow screen the categories are a row above the page with no group names; use link `Vims` in it, or button `All settings` at the row's end, then link `Vims` in dialog `All settings` (it reads the Vims summary and closes on the pick).
 - Button `Jump to`, then type `plugins`: option `Settings: Plugins`.
 - Button `Jump to`, then type `vcpu`: option `vCPU limit` under section `Settings`, reading `Vims` and the limit, opens `/settings/integrations/vims#vcpu_limit` with that field focused. `Login` and `Relay` open `#login` and `#relay` the same way.
@@ -37,7 +37,7 @@ Preconditions:
 The steps were driven in headless Chromium on the build of the branch for #2800, after doctor showed the served path was that checkout.
 
 - **Plugins page.** In navigation `Settings`, click link `Plugins`. The URL is `/settings/plugins`. Row `Director` reads `For the fleet`, `All projects`, `Running`. Row `Council` reads `For each project`, `No projects`, `Ready`, `3 voting members`. Row `Vims` reads `For each project`, `No projects`, `Off`, `0 of 8 vCPU in use`.
-- **Old address.** Open `/settings/integrations`. Heading `Plugins` shows, and `Plugins` is the entry marked open.
+- **Other addresses.** Open `/settings/integrations`. Heading `Plugins` shows, and `Plugins` is the entry marked open. Open `/settings/vims`. Heading `Vims` shows, and `Vims` is the entry marked open.
 - **Rows.** Click `Director`, `Council` and `Vims` on the Plugins page in turn, going back between them. They open `/settings/director`, `/settings/council` and `/settings/integrations/vims`, and the entry of the same name is marked open.
 - **Phone.** At 390 wide, `/settings/plugins` has no column heads and each row has one line: `All projects · running`, `No projects · 3 voting members` and `No projects · 0 of 8 vCPU in use`. Button `All settings` opens a dialog with the groups `Operations`, `Intelligence`, `Integrations` and `Personal`. Click `Vims` in it: the dialog closes on Vims's page.
 - **Nav entry.** In navigation `Settings`, the entry after `Plugins` is the link `Vims 8 vCPU`. Click it. The URL is `/settings/integrations/vims`.
