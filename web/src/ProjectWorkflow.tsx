@@ -51,8 +51,8 @@ const STUCK_WORDS: Record<StuckRetryMode, string> = {
 const RULING_WORDS: Record<DisputedFindingMode, string> = { rule: "Rules on a finding a run disputes.", off: "" };
 
 function directorDoes({ needs_info, stuck_retry, disputed_finding }: DirectorSettings): string {
-  if (needs_info === "draft" && stuck_retry === "draft") return "Drafts an answer when a run stops.";
-  return [QUESTION_WORDS[needs_info], STUCK_WORDS[stuck_retry]].filter(Boolean).join(" ") || RULING_WORDS[disputed_finding ?? "off"];
+  const stops = needs_info === "draft" && stuck_retry === "draft" ? ["Drafts an answer when a run stops."] : [QUESTION_WORDS[needs_info], STUCK_WORDS[stuck_retry]];
+  return [...stops, RULING_WORDS[disputed_finding ?? "off"]].filter(Boolean).join(" ");
 }
 
 function recovery(director: DirectorSettings | undefined): { words: Words; hash: string } {
