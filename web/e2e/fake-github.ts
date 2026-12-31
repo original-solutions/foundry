@@ -325,6 +325,10 @@ export class FakeGithub {
       const heads = [...query.matchAll(/(b\d+): pullRequests\(/g)].map(([, alias]) => [alias, { totalCount: 0, nodes: [] }]);
       return said({ data: { repository: { issue: unedited, ...Object.fromEntries([...asked, ...heads]) } } });
     }
+    for (const page of ["reviewThreads", "latestOpinionatedReviews"]) {
+      const none = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+      if (query.includes(`${page}(first: 100, after: $after)`)) return said({ data: { repository: { pullRequest: { [page]: none } } } });
+    }
     if (query.includes("pullRequest(number:")) {
       const nodes = this.commentsOn(repo, number).map(({ id, login, body, created }) => ({
         fullDatabaseId: String(id),
