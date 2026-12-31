@@ -3565,6 +3565,8 @@ mod comment_and_close_for_the_director;
 
 mod state_label_for_the_director;
 
+mod the_director_comments_and_closes;
+
 mod the_director_presses;
 
 mod login_underscore {
