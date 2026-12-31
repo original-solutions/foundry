@@ -414,7 +414,9 @@ pub(super) struct BuildPlaces<'a> {
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
     if !cfg!(target_os = "linux") {
-        return closed_beside_the_granted(files).map_err(SessionError::Refused);
+        return no_neighbour_is_open(&files)
+            .and_then(|()| closed_beside_the_granted(files))
+            .map_err(SessionError::Refused);
     }
     match places.walk {
         Some(walk) => walk
@@ -425,9 +427,12 @@ pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionErro
     .map_err(SessionError::Refused)
 }
 
-pub fn closed_beside_the_granted(
-    mut files: BTreeMap<String, &'static str>,
-) -> Result<BTreeMap<String, &'static str>, String> {
+struct Ways {
+    kept: BTreeMap<PathBuf, BTreeSet<String>>,
+    split: Vec<PathBuf>,
+}
+
+fn ways_to_the_granted(files: &Files) -> Ways {
     let of = |denied: bool| {
         let named = files
             .iter()
@@ -455,6 +460,13 @@ pub fn closed_beside_the_granted(
             split.push(shut);
         }
     }
+    Ways { kept, split }
+}
+
+pub fn closed_beside_the_granted(
+    mut files: BTreeMap<String, &'static str>,
+) -> Result<BTreeMap<String, &'static str>, String> {
+    let Ways { kept, split } = ways_to_the_granted(&files);
     for shut in split {
         if shut.to_string_lossy().contains(PATTERN_LETTERS) {
             return Err(cannot_close_beside(&shut.to_string_lossy()));
@@ -462,16 +474,56 @@ pub fn closed_beside_the_granted(
         files.remove(shut.to_string_lossy().as_ref());
     }
     for (folder, names) in kept {
-        for pattern in beside(&names)? {
-            let pattern = folder.join(pattern).to_string_lossy().into_owned();
-            files.insert(format!("{pattern}/**"), "deny");
-            files.insert(pattern, "deny");
+        for name in beside(&names)? {
+            files.insert(folder.join(name).to_string_lossy().into_owned(), "deny");
         }
     }
     Ok(files)
 }
 
-fn no_neighbour_is_open(_files: &Files) -> Result<(), String> {
+const UUID_LETTERS: usize = 36;
+const LETTERS_SPELLED: usize = 8;
+
+fn spelled_start(name: &str) -> Option<&str> {
+    let id = name.get(..UUID_LETTERS)?;
+    uuid::Uuid::try_parse(id).ok()?;
+    id.get(..LETTERS_SPELLED)
+}
+
+fn no_neighbour_is_open(files: &Files) -> Result<(), String> {
+    for (folder, names) in ways_to_the_granted(files).kept {
+        let starts: BTreeSet<&str> = names
+            .iter()
+            .filter_map(|name| spelled_start(name))
+            .collect();
+        if starts.is_empty() {
+            continue;
+        }
+        let unlisted = |error: std::io::Error| {
+            format!(
+                "{} cannot be listed, so what a Codex build could read there is not known: {error}",
+                folder.display()
+            )
+        };
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unlisted(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unlisted)?.file_name();
+            let entry = entry.to_string_lossy();
+            let shares_a_start = starts.iter().any(|start| entry.starts_with(start));
+            let is_kept_or_closed = names.iter().any(|name| entry.starts_with(name.as_str()));
+            if shares_a_start && !is_kept_or_closed {
+                return Err(format!(
+                    "{} holds an entry whose name starts with the same {LETTERS_SPELLED} letters \
+                     as a folder of this Codex build, and the build's profile would leave it open.",
+                    folder.display()
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -485,23 +537,50 @@ fn cannot_close_beside(name: &str) -> String {
 }
 
 fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
-    let mut follow: BTreeMap<&str, BTreeSet<char>> = BTreeMap::new();
+    let mut starts: BTreeSet<&str> = BTreeSet::new();
+    let mut spelled: BTreeSet<&str> = BTreeSet::new();
     for name in names {
         let held = |letter: char| letter == ' ' || letter.is_ascii_graphic();
         if name.contains(PATTERN_LETTERS) || !name.chars().all(held) {
             return Err(cannot_close_beside(name));
         }
-        for (at, letter) in name.char_indices() {
-            follow.entry(&name[..at]).or_default().insert(letter);
-        }
-        follow.entry(name).or_default();
+        let unspelled = spelled_start(name).map_or(0..0, |start| {
+            spelled.insert(start);
+            let added_to = names
+                .iter()
+                .filter(|other| *other != name && name.starts_with(other.as_str()))
+                .filter(|other| spelled_start(other).is_some())
+                .map(String::len)
+                .min();
+            start.len()..added_to.unwrap_or(name.len())
+        });
+        let ends = (0..name.len()).filter(|at| !unspelled.contains(at));
+        starts.extend(ends.map(|at| &name[..at]));
+        starts.insert(name);
     }
-    let mut patterns = Vec::new();
-    for (start, mut letters) in follow {
-        let granted = names.contains(start);
-        if !granted && !["", ".", ".."].contains(&start) {
-            patterns.push(start.to_owned());
+    let of_uuids_alone = |start: &str| {
+        let mut started = names.iter().filter(|name| name.starts_with(start));
+        start.len() <= LETTERS_SPELLED && started.all(|name| spelled_start(name).is_some())
+    };
+    let mut plain: Vec<String> = Vec::new();
+    let mut patterns: Vec<String> = Vec::new();
+    for start in starts.union(&spelled) {
+        if names.contains(*start) || ["", ".", ".."].contains(start) {
+            continue;
         }
+        let closed = if of_uuids_alone(start) {
+            &mut plain
+        } else {
+            &mut patterns
+        };
+        closed.push((*start).to_owned());
+    }
+    for start in starts {
+        let granted = names.contains(start);
+        let mut letters: BTreeSet<char> = names
+            .iter()
+            .filter_map(|name| name.strip_prefix(start)?.chars().next())
+            .collect();
         if letters.is_empty() {
             patterns.push(format!("{start}?*"));
             continue;
@@ -513,7 +592,10 @@ fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
         let letters: String = letters.into_iter().collect();
         patterns.push(format!("{start}[!{letters}{dash}]*"));
     }
-    Ok(patterns)
+    let within = patterns.iter().map(|pattern| format!("{pattern}/**"));
+    plain.extend(within);
+    plain.extend(patterns);
+    Ok(plain)
 }
 
 fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
@@ -677,6 +759,10 @@ pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String>
     )
 }
 
+const CHECK_PROJECT: &str = "7d1f60b8-25ce-4e93-b4a7-90c3f8126ad5";
+const CHECK_WORKTREE: &str = "e84b2c97-f06d-4a15-8b3e-5d72a1c960f4";
+const CHECK_SESSION_END: &str = "3a9e-4c70-96d8-1fb5e2740c8a";
+
 struct CheckPlaces {
     clone: PathBuf,
     own: PathBuf,
@@ -686,12 +772,16 @@ struct CheckPlaces {
 
 impl CheckPlaces {
     fn under(place: &Path) -> Self {
-        let clone = place.join("clone.git");
+        let clone = place.join(format!("clones/{CHECK_PROJECT}.git"));
+        let session = format!("{:08x}-{CHECK_SESSION_END}", std::process::id());
         Self {
-            own: clone.join("worktrees/tree"),
+            own: clone.join("worktrees").join(CHECK_WORKTREE),
             clone,
-            worktree: place.join("worktree"),
-            folder: place.join(format!("messages/{}", std::process::id())),
+            worktree: place
+                .join("worktrees")
+                .join(CHECK_PROJECT)
+                .join(CHECK_WORKTREE),
+            folder: place.join("messages").join(session),
         }
     }
 }
@@ -1934,7 +2024,6 @@ pub(crate) mod tests {
                     &["5e36a729-1197-4cbf-8ace-8bb5c52ce44f"],
                     &[
                         "5e36a729-1197-4cbf-8ace-8bb5c52ce44f.given",
-                        "5e36a729-1197-4cbf-8ace-8bb5c52ce440",
                         "5E36A729-1197-4CBF-8ACE-8BB5C52CE44F",
                         "5e36a729",
                         "0d13a729-1197-4cbf-8ace-8bb5c52ce44f",
@@ -1943,6 +2032,7 @@ pub(crate) mod tests {
                 let files = beside(&["5e36a729-1197-4cbf-8ace-8bb5c52ce44f"]);
                 for open in [
                     "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce440",
                     "5e36a72901197-4cbf-8ace-8bb5c52ce44f",
                 ] {
                     assert!(!shut(&files, open), "{open} is closed");
@@ -1966,9 +2056,9 @@ pub(crate) mod tests {
                         |at: usize| format!("{FOUNDRY}/{}[!{}]*", &UUID[..at], &UUID[at..=at]);
                     let wanted: BTreeSet<String> = (0..8)
                         .map(class)
-                        .chain((1..=8).map(|at| format!("{FOUNDRY}/{}", &UUID[..at])))
                         .chain([format!("{FOUNDRY}/{name}?*")])
                         .flat_map(|pattern| [format!("{pattern}/**"), pattern])
+                        .chain((1..=8).map(|at| format!("{FOUNDRY}/{}", &UUID[..at])))
                         .collect();
                     let denied = files.iter().filter(|(_, access)| **access == "deny");
                     assert_eq!(
