@@ -4,7 +4,7 @@ use std::thread::JoinHandle;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -30,9 +30,15 @@ pub const SECOND: &str = "ISS-2";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     TokenPressesReady,
+    TokenPutsReady,
+    TokenPatchesReady,
     ReadyIdRepeats,
     ReadyNamesAnotherRevision,
     EditKeepsReady,
+    TitleEditKeepsReady,
+    BodyEditKeepsReady,
+    TitleEditKeepsRevision,
+    BodyEditKeepsRevision,
     ReassignKeepsReady,
     ReadyWhileClaimed,
     ClaimIgnoresReadyId,
@@ -46,27 +52,42 @@ pub enum Fault {
     AttemptRepeats,
     ClaimTitleFollowsEdits,
     ClaimBodyFollowsEdits,
+    ClaimTitleEmpty,
+    ClaimBodyEmpty,
+    NextClaimHasOldText,
     EveryoneAssignsNobody,
     ReleaseKeepsAssignment,
     WriteAfterRelease,
     WriteAfterHandover,
     WriteFromAnotherConnection,
+    ReleaseFromAnotherConnection,
+    ReassignEndsClaim,
+    StateRefused,
     DoneLeavesOpen,
     TokenCommentInstructs,
+    AnyPersonInstructs,
     TokenEditsPersonsComment,
     PersonCommentDoesNotInstruct,
     RepeatDoneAgain,
     RepeatAnsweredButDoneAgain,
     RepeatRefusedAfterRelease,
+    RepeatClaimsAgain,
     ClaimedListEmpty,
+    ClaimedListOfEveryone,
 }
 
 impl Fault {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 45] = [
         Self::TokenPressesReady,
+        Self::TokenPutsReady,
+        Self::TokenPatchesReady,
         Self::ReadyIdRepeats,
         Self::ReadyNamesAnotherRevision,
         Self::EditKeepsReady,
+        Self::TitleEditKeepsReady,
+        Self::BodyEditKeepsReady,
+        Self::TitleEditKeepsRevision,
+        Self::BodyEditKeepsRevision,
         Self::ReassignKeepsReady,
         Self::ReadyWhileClaimed,
         Self::ClaimIgnoresReadyId,
@@ -80,25 +101,44 @@ impl Fault {
         Self::AttemptRepeats,
         Self::ClaimTitleFollowsEdits,
         Self::ClaimBodyFollowsEdits,
+        Self::ClaimTitleEmpty,
+        Self::ClaimBodyEmpty,
+        Self::NextClaimHasOldText,
         Self::EveryoneAssignsNobody,
         Self::ReleaseKeepsAssignment,
         Self::WriteAfterRelease,
         Self::WriteAfterHandover,
         Self::WriteFromAnotherConnection,
+        Self::ReleaseFromAnotherConnection,
+        Self::ReassignEndsClaim,
+        Self::StateRefused,
         Self::DoneLeavesOpen,
         Self::TokenCommentInstructs,
+        Self::AnyPersonInstructs,
         Self::TokenEditsPersonsComment,
         Self::PersonCommentDoesNotInstruct,
         Self::RepeatDoneAgain,
         Self::RepeatAnsweredButDoneAgain,
         Self::RepeatRefusedAfterRelease,
+        Self::RepeatClaimsAgain,
         Self::ClaimedListEmpty,
+        Self::ClaimedListOfEveryone,
     ];
 
     pub fn promise(self) -> usize {
         match self {
-            Self::TokenPressesReady | Self::ReadyIdRepeats | Self::ReadyNamesAnotherRevision => 1,
-            Self::EditKeepsReady | Self::ReassignKeepsReady | Self::ReadyWhileClaimed => 2,
+            Self::TokenPressesReady
+            | Self::TokenPutsReady
+            | Self::TokenPatchesReady
+            | Self::ReadyIdRepeats
+            | Self::ReadyNamesAnotherRevision => 1,
+            Self::EditKeepsReady
+            | Self::TitleEditKeepsReady
+            | Self::BodyEditKeepsReady
+            | Self::TitleEditKeepsRevision
+            | Self::BodyEditKeepsRevision
+            | Self::ReassignKeepsReady
+            | Self::ReadyWhileClaimed => 2,
             Self::ClaimIgnoresReadyId
             | Self::ClaimIgnoresRevision
             | Self::ClaimIgnoresAssignee
@@ -110,19 +150,28 @@ impl Fault {
             | Self::AttemptRepeats
             | Self::ClaimTitleFollowsEdits
             | Self::ClaimBodyFollowsEdits
+            | Self::ClaimTitleEmpty
+            | Self::ClaimBodyEmpty
+            | Self::NextClaimHasOldText
             | Self::EveryoneAssignsNobody
             | Self::ReleaseKeepsAssignment => 4,
             Self::WriteAfterRelease
             | Self::WriteAfterHandover
             | Self::WriteFromAnotherConnection
+            | Self::ReleaseFromAnotherConnection
+            | Self::ReassignEndsClaim
+            | Self::StateRefused
             | Self::DoneLeavesOpen => 5,
             Self::TokenCommentInstructs
+            | Self::AnyPersonInstructs
             | Self::TokenEditsPersonsComment
             | Self::PersonCommentDoesNotInstruct => 6,
             Self::RepeatDoneAgain
             | Self::RepeatAnsweredButDoneAgain
             | Self::RepeatRefusedAfterRelease
-            | Self::ClaimedListEmpty => 7,
+            | Self::RepeatClaimsAgain
+            | Self::ClaimedListEmpty
+            | Self::ClaimedListOfEveryone => 7,
         }
     }
 }
@@ -149,6 +198,7 @@ struct Issue {
     ready: Option<Ready>,
     spent_ready: Option<String>,
     claim: Option<Claim>,
+    last_text: Option<(Text, Text)>,
     building: bool,
     attempts: u32,
     closed: bool,
@@ -170,6 +220,7 @@ impl Issue {
             ready: None,
             spent_ready: None,
             claim: None,
+            last_text: None,
             building: false,
             attempts: 0,
             closed: false,
@@ -203,6 +254,7 @@ struct Member {
 struct Answer {
     status: StatusCode,
     body: Vec<u8>,
+    wait: Option<u64>,
 }
 
 impl Answer {
@@ -210,6 +262,7 @@ impl Answer {
         Self {
             status: StatusCode::OK,
             body: serde_json::to_vec(body).unwrap_or_default(),
+            wait: None,
         }
     }
 
@@ -217,6 +270,7 @@ impl Answer {
         Self {
             status,
             body: Vec::new(),
+            wait: None,
         }
     }
 }
@@ -229,6 +283,11 @@ struct Inner {
     answers: HashMap<(Uuid, String), Answer>,
     calls: Vec<String>,
     outage: usize,
+    limit: Option<(usize, u64)>,
+    press_refusal: Option<StatusCode>,
+    loses_answers: bool,
+    hides_holder: bool,
+    hangs: bool,
     made: u64,
 }
 
@@ -293,10 +352,24 @@ impl Board {
         let mut inner = self.lock();
         let fault = inner.fault;
         let issue = inner.issue(key)?;
+        let changed = (issue.title != title, issue.body != body);
         title.clone_into(&mut issue.title);
         body.clone_into(&mut issue.body);
-        issue.revision += 1;
-        if fault != Some(Fault::EditKeepsReady) {
+        let keeps_revision = match fault {
+            Some(Fault::TitleEditKeepsRevision) => changed == (true, false),
+            Some(Fault::BodyEditKeepsRevision) => changed == (false, true),
+            _ => false,
+        };
+        let keeps_ready = match fault {
+            Some(Fault::EditKeepsReady) => true,
+            Some(Fault::TitleEditKeepsReady) => changed == (true, false),
+            Some(Fault::BodyEditKeepsReady) => changed == (false, true),
+            _ => false,
+        };
+        if !keeps_revision {
+            issue.revision += 1;
+        }
+        if !keeps_ready {
             issue.ready = None;
         }
         if let Some(claim) = &mut issue.claim {
@@ -319,14 +392,22 @@ impl Board {
             if fault != Some(Fault::ReassignKeepsReady) {
                 issue.ready = None;
             }
+            if fault == Some(Fault::ReassignEndsClaim) {
+                issue.claim = None;
+                issue.building = false;
+            }
         }
         Ok(())
     }
 
     pub fn comment(&self, person: &str, key: &str, body: &str) -> Result<(), Refusal> {
         let mut inner = self.lock();
-        let instructs = inner.may_press(person, key)?
-            && inner.fault != Some(Fault::PersonCommentDoesNotInstruct);
+        let may_press = inner.may_press(person, key)?;
+        let instructs = match inner.fault {
+            Some(Fault::AnyPersonInstructs) => true,
+            Some(Fault::PersonCommentDoesNotInstruct) => false,
+            _ => may_press,
+        };
         let id = inner.make("comment");
         let by = inner.person(person);
         inner.issue(key)?.comments.push(Comment {
@@ -380,6 +461,31 @@ impl Board {
         self.lock().outage = calls;
     }
 
+    pub fn limit_next(&self, calls: usize, seconds: u64) {
+        self.lock().limit = Some((calls, seconds));
+    }
+
+    pub fn refuse_a_press_with(&self, status: StatusCode) {
+        self.lock().press_refusal = Some(status);
+    }
+
+    pub fn lose_answers(&self) {
+        self.lock().loses_answers = true;
+    }
+
+    pub fn hide_who_holds_a_claim(&self) {
+        self.lock().hides_holder = true;
+    }
+
+    pub fn hang(&self) {
+        self.lock().hangs = true;
+    }
+
+    pub fn add(&self, key: &str) {
+        let issue = Issue::new(key, "Another ticket", "- [ ] It works as well.");
+        self.lock().issues.push(issue);
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         lock(&self.inner)
     }
@@ -416,6 +522,11 @@ impl Inner {
             answers: HashMap::new(),
             calls: Vec::new(),
             outage: 0,
+            limit: None,
+            press_refusal: None,
+            loses_answers: false,
+            hides_holder: false,
+            hangs: false,
             made: 0,
         }
     }
@@ -502,7 +613,14 @@ impl Inner {
             revision: issue.revision(),
             assignee: issue.assignee.as_deref().map(|id| self.person(id)),
             ready: issue.ready.clone(),
-            claim: issue.claim.clone(),
+            claim: issue.claim.clone().map(|claim| Claim {
+                connection: if self.hides_holder {
+                    Uuid::nil()
+                } else {
+                    claim.connection
+                },
+                ..claim
+            }),
             closed: issue.closed,
             blocked_by,
             comments: issue.comments.clone(),
@@ -514,6 +632,15 @@ impl Inner {
         if self.outage > 0 {
             self.outage -= 1;
             return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if let Some((calls, seconds)) = self.limit.take() {
+            if calls > 1 {
+                self.limit = Some((calls - 1, seconds));
+            }
+            return Answer {
+                wait: Some(seconds),
+                ..Answer::status(StatusCode::TOO_MANY_REQUESTS)
+            };
         }
         if call.token.as_deref() != Some(TOKEN) {
             return Answer::status(StatusCode::UNAUTHORIZED);
@@ -535,11 +662,28 @@ impl Inner {
             if self.fault == Some(Fault::RepeatAnsweredButDoneAgain) {
                 let _ = self.write(call, connection);
             }
+            if self.fault == Some(Fault::RepeatClaimsAgain) {
+                self.claim_again(call, &answer);
+            }
             return answer;
         }
         let answer = self.write(call, connection).unwrap_or_else(Answer::status);
         self.answers.insert(kept, answer.clone());
+        let kind = call.parts.get(2).map(String::as_str);
+        if self.loses_answers && matches!(kind, Some("claim" | "comments")) {
+            return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
+        }
         answer
+    }
+
+    fn claim_again(&mut self, call: &Call, answer: &Answer) {
+        let [_, key, what] = call.parts.as_slice() else {
+            return;
+        };
+        let claim = serde_json::from_slice(&answer.body).ok();
+        if let ("claim", Some(claim), Ok(issue)) = (what.as_str(), claim, self.issue(key)) {
+            issue.claim = issue.claim.take().or(Some(claim));
+        }
     }
 
     fn repeated(&mut self, call: &Call, kept: &(Uuid, String)) -> Option<Answer> {
@@ -587,10 +731,10 @@ impl Inner {
                     .iter()
                     .filter(|issue| {
                         if call.asks("claimed", "true") {
-                            let own = issue
-                                .claim
-                                .as_ref()
-                                .is_some_and(|claim| claim.connection == connection);
+                            let own = issue.claim.as_ref().is_some_and(|claim| {
+                                claim.connection == connection
+                                    || self.fault == Some(Fault::ClaimedListOfEveryone)
+                            });
                             own && self.fault != Some(Fault::ClaimedListEmpty)
                         } else {
                             call.asks("ready", "true")
@@ -632,7 +776,16 @@ impl Inner {
             ("POST", ["issues", key, "claim"]) => self.claim(key, &call.body()?, connection),
             ("POST", ["issues", key, "release"]) => {
                 let release: Release = call.body()?;
-                self.held(key, &release.claim, connection)?;
+                let holder = self
+                    .found(key)?
+                    .claim
+                    .as_ref()
+                    .map(|claim| claim.connection);
+                let by = match self.fault {
+                    Some(Fault::ReleaseFromAnotherConnection) => holder.unwrap_or(connection),
+                    _ => connection,
+                };
+                self.held(key, &release.claim, by)?;
                 let keeps = self.fault == Some(Fault::ReleaseKeepsAssignment);
                 self.found(key)?.end_claim(keeps);
                 Ok(Answer::status(StatusCode::NO_CONTENT))
@@ -640,6 +793,9 @@ impl Inner {
             ("POST", ["issues", key, "state"]) => {
                 let report: Report = call.body()?;
                 self.may_write(key, &report.claim, report.assignee.as_deref(), connection)?;
+                if self.fault == Some(Fault::StateRefused) && report.state == RunState::NeedsInfo {
+                    return Err(StatusCode::UNPROCESSABLE_ENTITY);
+                }
                 let closes = self.fault != Some(Fault::DoneLeavesOpen);
                 let issue = self.found(key)?;
                 match report.state {
@@ -682,13 +838,22 @@ impl Inner {
                 comment.body = words.body;
                 Ok(Answer::status(StatusCode::NO_CONTENT))
             }
-            ("POST", ["issues", key, "ready"]) if self.fault == Some(Fault::TokenPressesReady) => {
-                self.press(SAM, key)
-                    .map(|ready| Answer::json(&ready))
-                    .map_err(|_| StatusCode::CONFLICT)
+            ("POST", ["issues", key, "ready"]) => {
+                self.press_by_token(Fault::TokenPressesReady, key)
             }
+            ("PUT", ["issues", key]) => self.press_by_token(Fault::TokenPutsReady, key),
+            ("PATCH", ["issues", key]) => self.press_by_token(Fault::TokenPatchesReady, key),
             _ => Err(StatusCode::NOT_FOUND),
         }
+    }
+
+    fn press_by_token(&mut self, fault: Fault, key: &str) -> Result<Answer, StatusCode> {
+        if self.fault != Some(fault) {
+            return Err(self.press_refusal.unwrap_or(StatusCode::NOT_FOUND));
+        }
+        self.press(SAM, key)
+            .map(|ready| Answer::json(&ready))
+            .map_err(|_| StatusCode::CONFLICT)
     }
 
     fn found(&mut self, key: &str) -> Result<&mut Issue, StatusCode> {
@@ -736,12 +901,20 @@ impl Inner {
             Some(Fault::AttemptRepeats) => 1,
             _ => issue.attempts + 1,
         };
+        let now = (Text::new(&issue.title), Text::new(&issue.body));
+        let last = issue.last_text.replace(now.clone());
+        let (title, body) = match fault {
+            Some(Fault::ClaimTitleEmpty) => (Text::new(""), now.1),
+            Some(Fault::ClaimBodyEmpty) => (now.0, Text::new("")),
+            Some(Fault::NextClaimHasOldText) => last.unwrap_or(now),
+            _ => now,
+        };
         let claim = Claim {
             id,
             connection,
             attempt: issue.attempts,
-            title: Text::new(&issue.title),
-            body: Text::new(&issue.body),
+            title,
+            body,
         };
         issue.claim = Some(claim.clone());
         issue.building = false;
@@ -858,8 +1031,12 @@ async fn answer(
     bytes: Bytes,
 ) -> Response {
     let call = Call::new(method, &uri, &headers, bytes);
+    let hangs = lock(&inner).hangs;
+    if hangs {
+        std::future::pending::<()>().await;
+    }
     let answer = lock(&inner).call(&call);
-    (
+    let mut response = (
         answer.status,
         [
             (CONTRACT_HEADER, CONTRACT.to_string()),
@@ -867,5 +1044,10 @@ async fn answer(
         ],
         answer.body,
     )
-        .into_response()
+        .into_response();
+    if let Some(seconds) = answer.wait {
+        let headers = response.headers_mut();
+        headers.insert("retry-after", HeaderValue::from(seconds));
+    }
+    response
 }

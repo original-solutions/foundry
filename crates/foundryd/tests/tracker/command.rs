@@ -56,7 +56,16 @@ fn every_act() -> Vec<Act> {
             Act::Edit {
                 ticket: ticket.clone(),
             },
+            Act::EditTitle {
+                ticket: ticket.clone(),
+            },
+            Act::EditBody {
+                ticket: ticket.clone(),
+            },
             Act::PressThenComment {
+                ticket: ticket.clone(),
+            },
+            Act::CommentAsAnother {
                 ticket: ticket.clone(),
             },
             Act::Release {

@@ -1,17 +1,24 @@
 use std::fmt;
 
+use crate::factory::text::reason_line;
+
 use super::contract::Person;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
     Press { ticket: String },
     Edit { ticket: String },
+    EditTitle { ticket: String },
+    EditBody { ticket: String },
     Assign { ticket: String, to: Option<Person> },
     PressThenComment { ticket: String },
+    CommentAsAnother { ticket: String },
     Release { ticket: String },
     WaitFor { ticket: String, blocker: String },
     Close { ticket: String },
 }
+
+pub const NOBODY: &str = "nobody";
 
 pub trait Hands {
     fn ask(&mut self, act: &Act);
@@ -30,6 +37,14 @@ impl fmt::Display for Act {
                 "Change both the title and the body of {}, and save it.",
                 plain(ticket)
             ),
+            Self::EditTitle { ticket } => write!(
+                f,
+                "Change only the title of {}, and save it.",
+                plain(ticket)
+            ),
+            Self::EditBody { ticket } => {
+                write!(f, "Change only the body of {}, and save it.", plain(ticket))
+            }
             Self::Assign {
                 ticket,
                 to: Some(person),
@@ -48,6 +63,12 @@ impl fmt::Display for Act {
                 "Try to press Ready on {ticket}, which is claimed, so it should not let you. \
                  Then write any comment on {ticket}, as a person who may press Ready on it.",
                 ticket = plain(ticket)
+            ),
+            Self::CommentAsAnother { ticket } => write!(
+                f,
+                "Write any comment on {}, as a person who may not press Ready on it. If everybody \
+                 may press it, write the one word {NOBODY} as the comment.",
+                plain(ticket)
             ),
             Self::Release { ticket } => write!(
                 f,
@@ -68,12 +89,5 @@ impl fmt::Display for Act {
 
 pub fn plain(text: &str) -> String {
     const LONGEST: usize = 120;
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    text.chars()
-        .map(|c| if hidden(c) { '?' } else { c })
-        .take(LONGEST)
-        .collect()
+    reason_line(text, LONGEST)
 }

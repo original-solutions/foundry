@@ -1,10 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use foundryd::factory::tracker::acts::{Act, Hands};
+use axum::http::StatusCode;
+use foundryd::factory::tracker::acts::{Act, Hands, NOBODY};
 use foundryd::factory::tracker::check::{Pace, Plan, check};
 use foundryd::factory::tracker::client::{Address, Token};
-use foundryd::factory::tracker::contract::{Connection, Take};
+use foundryd::factory::tracker::contract::{Connection, Person as Someone, Take};
 use foundryd::factory::tracker::fake::{Board, FIRST, Fault, SAM, SCOPE, SECOND, TOKEN};
 use foundryd::factory::tracker::report::Report;
 
@@ -267,12 +268,20 @@ type Arrange = fn(&Board, &mut Plan);
 
 #[test]
 fn only_the_named_tickets_are_touched_and_a_wrong_one_changes_nothing() {
-    let cases: [(&str, Arrange); 5] = [
+    let cases: [(&str, Arrange); 7] = [
         ("no scope with that id", |_, plan| {
             plan.scope = "other".to_owned()
         }),
         ("must not be the same", |_, plan| {
             plan.second = FIRST.to_owned()
+        }),
+        ("PROD-7 is not a ticket of that scope", |board, plan| {
+            board.add("PROD-7");
+            plan.first = "PROD-7".to_owned();
+        }),
+        ("PROD-7 is not a ticket of that scope", |board, plan| {
+            board.add("PROD-7");
+            plan.second = "PROD-7".to_owned();
         }),
         ("ISS-2 is closed", |board, _| board.close(SECOND).unwrap()),
         ("ISS-1 waits for another", |board, _| {
@@ -323,5 +332,118 @@ fn only_the_named_tickets_are_touched_and_a_wrong_one_changes_nothing() {
             ),
             "{why}"
         );
+    }
+}
+
+mod review_findings {
+    use super::*;
+
+    #[test]
+    fn a_press_that_is_refused_with_any_refusal_is_not_a_press() {
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::NOT_IMPLEMENTED] {
+            let board = Board::start().unwrap();
+            board.refuse_a_press_with(status);
+
+            let report = whole(&board);
+
+            assert!(report.passed(), "{status}: {:#?}", report.lines());
+            let presses = ["POST /issues/ISS-1/ready", "PUT /issues/ISS-1"];
+            for press in presses.into_iter().chain(["PATCH /issues/ISS-1"]) {
+                assert!(board.calls().iter().any(|call| call == press), "{press}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_whose_answer_is_lost_is_repeated_and_done_once() {
+        let board = Board::start().unwrap();
+        board.lose_answers();
+
+        let report = whole(&board);
+
+        assert!(report.passed(), "{:#?}", report.lines());
+        let comments = board.ticket(FIRST).unwrap().comments;
+        let ours = comments
+            .iter()
+            .filter(|comment| comment.body.as_str().contains("foundryd tracker check"));
+        assert_eq!(ours.count(), 1);
+        nothing_is_left(&board, "lost answers");
+    }
+
+    #[test]
+    fn a_claim_that_is_shown_with_another_connection_is_released() {
+        let board = Board::start().unwrap();
+        board.hide_who_holds_a_claim();
+
+        let report = whole(&board);
+
+        assert!(!report.passed());
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "a claim of an unknown connection");
+    }
+
+    #[test]
+    fn a_claim_of_another_connection_is_left_and_said() {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let stranger = client(&board);
+
+        let (report, _) = run(&board, &plan(&board), &stop, |act, board| {
+            if matches!(act, Act::EditTitle { .. }) {
+                let ask = crate::ask(&board.ticket(FIRST).unwrap());
+                stranger.claim(FIRST, &ask, &Default::default()).unwrap();
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+
+        let left = report.left().join("\n");
+        let why = "claimed by a connection that is not this check's";
+        assert!(left.contains(FIRST) && left.contains(why), "{left}");
+        let claim = board.ticket(FIRST).unwrap().claim.unwrap();
+        assert_eq!(claim.connection, stranger.connection());
+    }
+
+    #[test]
+    fn where_everybody_may_press_ready_the_report_says_what_was_not_checked() {
+        let board = Board::start().unwrap();
+
+        let (report, _) = run(
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |act, board| {
+                let Act::CommentAsAnother { ticket } = act else {
+                    return true;
+                };
+                board.comment(SAM, ticket, NOBODY).unwrap();
+                false
+            },
+        );
+
+        assert!(report.passed(), "{:#?}", report.lines());
+        let lines = report.lines();
+        let unchecked = lines
+            .iter()
+            .filter(|line| line.starts_with("Not checked: "));
+        assert_eq!(unchecked.count(), 1, "{lines:#?}");
+        let whole = whole(&Board::start().unwrap()).lines().join("\n");
+        assert!(!whole.contains("Not checked: "), "{whole}");
+    }
+
+    #[test]
+    fn a_name_from_the_tracker_cannot_drive_the_terminal() {
+        let act = Act::Assign {
+            ticket: FIRST.to_owned(),
+            to: Some(Someone {
+                id: format!("id\u{feff}\u{202e}{}", "x".repeat(200)),
+                name: "Sam\u{1b}[2J\nPASS\u{7}".to_owned(),
+            }),
+        };
+
+        let shown = act.to_string();
+
+        let tail = "x".repeat(116);
+        assert_eq!(shown, format!("Assign ISS-1 to Sam [2J PASS (id  {tail})."));
     }
 }
