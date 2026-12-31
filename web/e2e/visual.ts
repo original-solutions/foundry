@@ -1,5 +1,7 @@
 /// <reference lib="dom" />
-import type { Page } from "@playwright/test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
 export const THRESHOLD = 0.1;
 
@@ -179,4 +181,125 @@ export async function textLines(page: Page): Promise<string[]> {
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter((line) => line !== "");
   });
+}
+
+export const REFERENCE = "http://reference.test";
+
+export type Api = Record<string, unknown>;
+
+export type Snapshot = { settings: Record<string, unknown> } & Record<string, unknown>;
+
+export interface Guard {
+  check: () => void;
+}
+
+export function appUrl(): string {
+  const url = process.env.FOUNDRY_E2E_URL;
+  if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
+  return url;
+}
+
+function referenceHtml(file: string): string {
+  const html = readFileSync(file, "utf8");
+  const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
+  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`${path.basename(file)} still names Google Fonts after stripping its links`);
+  return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
+}
+
+export class Answer {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+  ) {}
+}
+
+export interface Served {
+  pages: Record<string, string>;
+  answer: (key: string) => Answer | undefined;
+  events: unknown[];
+  terminal?: { path: string; machine?: string; play: (ws: WebSocketRoute) => void };
+}
+
+export function fromApi(api: Api): Served["answer"] {
+  return (key) => {
+    if (!(key in api)) return undefined;
+    const body = api[key];
+    return body instanceof Answer ? body : new Answer(200, body);
+  };
+}
+
+export function themedPages(references: string, boards: readonly string[]): Served["pages"] {
+  return Object.fromEntries(boards.flatMap((board) => ["dark", "light"].map((theme) => [`/${board}-${theme}.html`, path.join(references, `${board}-${theme}.html`)])));
+}
+
+function referenceAnswer(pages: Served["pages"], pathname: string): { body: string | Buffer; contentType: string } | undefined {
+  if (pathname in pages) return { body: referenceHtml(pages[pathname]), contentType: "text/html; charset=utf-8" };
+  const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
+  if (face) return { body: readFileSync(path.resolve(import.meta.dirname, "../src/fonts", face[2])), contentType: "font/woff2" };
+  return undefined;
+}
+
+export async function own(page: Page, { pages, answer, events, terminal }: Served): Promise<Guard> {
+  const app = new URL(appUrl());
+  const unanswered: string[] = [];
+  await page.route(
+    () => true,
+    async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === app.origin && !url.pathname.startsWith("/api/")) return route.continue();
+      const answered = url.origin === app.origin && url.search === "" ? answer(`${request.method()} ${url.pathname}`) : undefined;
+      if (answered) return route.fulfill({ status: answered.status, json: answered.body });
+      const reference = url.origin === REFERENCE ? referenceAnswer(pages, url.pathname) : undefined;
+      if (reference) return route.fulfill({ status: 200, ...reference });
+      unanswered.push(url.href);
+      return route.abort("blockedbyclient");
+    },
+  );
+  await page.routeWebSocket(
+    () => true,
+    (ws) => {
+      const url = new URL(ws.url());
+      if (url.host === app.host && url.pathname === "/api/events") {
+        ws.onMessage(() => {});
+        for (const event of events) ws.send(JSON.stringify(event));
+        return;
+      }
+      if (terminal && url.host === app.host && url.pathname === terminal.path && (terminal.machine === undefined || url.searchParams.get("machine") === terminal.machine)) return terminal.play(ws);
+      unanswered.push(url.href);
+      void ws.close({ code: 1008, reason: "not in the fixture" });
+    },
+  );
+  return {
+    check: () => {
+      if (unanswered.length > 0) throw new Error(unanswered.map((url) => `unanswered request: ${url}`).join("\n"));
+    },
+  };
+}
+
+export async function settle(page: Page, guard: Guard) {
+  guard.check();
+  expect(await missingFonts(page), "fonts that are not loaded").toEqual([]);
+  await page.mouse.move(0, 0);
+  guard.check();
+}
+
+export function snapshotOf(renders: string, name: string, reference: Buffer): string {
+  const info = test.info();
+  expect(info.config.updateSnapshots, "the update-snapshots mode, which may not overwrite a reference").toBe("none");
+  const file = info.snapshotPath(name, { kind: "screenshot" });
+  expect(path.dirname(file), "the snapshot directory").toBe(renders);
+  mkdirSync(renders, { recursive: true });
+  writeFileSync(file, reference);
+  return name;
+}
+
+export async function writeRenders(page: Page, renders: string, stem: string, app: Buffer, reference: Buffer) {
+  mkdirSync(renders, { recursive: true });
+  writeFileSync(path.join(renders, `${stem}-app.png`), app);
+  writeFileSync(path.join(renders, `${stem}-reference.png`), reference);
+  if (size(app) !== size(reference)) return;
+  const { count, png } = await diff(page, app, reference);
+  writeFileSync(path.join(renders, `${stem}-diff.png`), png);
+  writeFileSync(path.join(renders, `${stem}-diff.txt`), `${count}\n`);
 }
