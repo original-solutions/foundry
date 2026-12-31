@@ -4784,6 +4784,93 @@ mod tests {
             assert!(second.iter().all(|file| !file.text.contains("SECRET")));
         }
 
+        const NO_ACCOUNT: &str = "this machine has no GitHub account for the project";
+
+        #[test]
+        fn a_missing_github_account_is_looked_for_again_after_thirty_seconds() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            let account = rig.github.lock().unwrap().take();
+            rig.answered(1, 10);
+            let first = rig.starts().remove(0).1;
+            assert_eq!(lines(&first, ISSUES)[0]["not_read"], NO_ACCOUNT);
+            *rig.github.lock().unwrap() = account;
+
+            clock.advance(Duration::from_secs(29));
+            let soon = again(&mut rig, 2);
+            assert_eq!(given(&soon, ISSUES)[0]["not_read"], NO_ACCOUNT);
+            clock.advance(Duration::from_secs(1));
+            let later = again(&mut rig, 3);
+
+            assert_eq!(given(&later, ISSUES)[0]["body"], "A body");
+        }
+
+        #[test]
+        fn instructors_that_were_not_read_are_read_again_after_thirty_seconds() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            hub.fail(Call::DefaultBranch, 1);
+            rig.answered(1, 10);
+            let not_read = |line: &Value| {
+                let why = line["not_read"].as_str().unwrap_or_default();
+                why.starts_with("the project's instructors were not read")
+            };
+            let first = rig.starts().remove(0).1;
+            assert!(not_read(&lines(&first, ISSUES)[0]));
+
+            clock.advance(Duration::from_secs(29));
+            let soon = again(&mut rig, 2);
+            assert!(not_read(&given(&soon, ISSUES)[0]));
+            clock.advance(Duration::from_secs(1));
+            let later = again(&mut rig, 3);
+
+            assert_eq!(given(&later, ISSUES)[0]["body"], "A body");
+        }
+
+        fn line_of(files: &[ThreadFile], issue: u64) -> Value {
+            let name = format!("{REPO}#{issue}");
+            let mut all = given(files, ISSUES).into_iter();
+            all.find(|line| line["issue"] == name.as_str()).unwrap()
+        }
+
+        #[test]
+        fn a_replaced_token_is_used_for_the_next_read_and_a_removed_one_for_none() {
+            let (mut rig, old) = rig_with(shown());
+            clocked(&mut rig);
+            approved(&old, &[(7, "Seven", "Body 7")], &rig);
+            rig.answered(1, 10);
+            let (other, new) = rig_with(shown());
+            let replaced = other.github.lock().unwrap().take();
+            *rig.github.lock().unwrap() = replaced;
+            let calls = old.calls().len();
+            approved(
+                &new,
+                &[(7, "Seven", "Body 7"), (8, "Eight", "Body 8")],
+                &rig,
+            );
+
+            let second = again(&mut rig, 2);
+
+            assert_eq!(line_of(&second, 8)["body"], "Body 8");
+            assert_eq!(old.calls().len(), calls);
+
+            *rig.github.lock().unwrap() = None;
+            let calls = new.calls().len();
+            let all = [
+                (7, "Seven", "Body 7"),
+                (8, "Eight", "Body 8"),
+                (9, "Nine", "Body 9"),
+            ];
+            approved(&new, &all, &rig);
+            let third = again(&mut rig, 3);
+
+            assert_eq!(line_of(&third, 9)["not_read"], NO_ACCOUNT);
+            assert_eq!(line_of(&third, 8)["body"], "Body 8");
+            assert_eq!(new.calls().len(), calls);
+        }
+
         #[test]
         fn issues_already_read_are_given_while_every_reader_is_held() {
             let (mut rig, hub) = rig_with(shown());

@@ -42,7 +42,7 @@ const KEEP_FAILED: Duration = Duration::from_secs(30);
 pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
 pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
 type Key = (String, u64);
-type Reading = (Arc<dyn Commenting>, FactoryIdentity, Vec<String>);
+type Reading = (FactoryIdentity, Vec<String>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -709,7 +709,7 @@ impl Reader {
                     one.watched.repo.clone(),
                     reader.account(&settings, &one.watched),
                 ),
-                Job::Issue(reading) => Found::Issue(at, reader.issue(&reading, one)),
+                Job::Issue(reading) => Found::Issue(at, reader.issue(&settings, &reading, one)),
             };
             drop(busy);
             let _ = tells.send(found);
@@ -753,15 +753,19 @@ impl Reader {
     }
 
     fn reading(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
-        let (tracker, identity) = (self.github)(watched, settings)
-            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
+        let (tracker, identity) = self.found(settings, watched)?;
         let instructors = config::instructors(&*tracker, &watched.repo)
             .unwrap_or_else(|error| Err(error.to_string()))
             .map_err(|why| format!("the project's instructors were not read: {why}"))?;
-        Ok((tracker, identity, instructors))
+        Ok((identity, instructors))
     }
 
-    fn kept(&self, (_, identity, instructors): &Reading, one: &Wanted) -> Option<Seen> {
+    fn found(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
+        (self.github)(watched, settings)
+            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())
+    }
+
+    fn kept(&self, (identity, instructors): &Reading, one: &Wanted) -> Option<Seen> {
         let now = self.clock.now();
         lock(&self.issues)
             .get(&one.key())
@@ -775,11 +779,20 @@ impl Reader {
             .map(|kept| kept.seen.clone())
     }
 
-    fn issue(&self, (tracker, identity, instructors): &Reading, one: &Wanted) -> Seen {
+    fn issue(
+        &self,
+        settings: &SharedSettings,
+        (identity, instructors): &Reading,
+        one: &Wanted,
+    ) -> Seen {
         let at = self.clock.now();
         let seen = self
-            .read(&**tracker, identity, instructors, one)
-            .unwrap_or_else(|error| Seen::NotRead(error.to_string()));
+            .found(settings, &one.watched)
+            .and_then(|(tracker, _)| {
+                self.read(&*tracker, identity, instructors, one)
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap_or_else(Seen::NotRead);
         let mut all = lock(&self.issues);
         if all.get(&one.key()).is_none_or(|kept| kept.at <= at) {
             all.insert(
