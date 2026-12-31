@@ -7,7 +7,7 @@ import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
 import { jumpKey } from "./JumpPalette";
 import type { Needing } from "./needing";
-import { categories } from "./settingsNav";
+import { categories, categoryLink } from "./settingsNav";
 import { settingsKey } from "./shortcut";
 import { StateGlyph } from "./StateGlyph";
 import { SettingsIcon } from "./ThemeButton";
@@ -174,7 +174,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     also: "preferences options configure",
     family: "Settings:",
     icon: <SettingsIcon className="size-3.5" />,
-    run: () => void navigate({ to: "/settings/$category", params: { category } }),
+    run: () => void navigate(categoryLink(category)),
   }));
   return [...views, ...actions, ...pages];
 }

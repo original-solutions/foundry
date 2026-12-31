@@ -2,24 +2,22 @@ import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { machineChip, machineChipLook } from "./machineChip";
 import { Modal } from "./Modal";
-import type { Category, NavEntry, NavGroup } from "./settingsNav";
+import { categoryLink, type Category, type NavEntry, type NavGroup } from "./settingsNav";
 
 const testIds: Partial<Record<Category, string>> = { accounts: "ai-accounts-nav-item" };
 
 interface Where {
   category: Category;
   machine: string | undefined;
-  integration: string | undefined;
+  deeper: boolean;
 }
 
-function Entry({ entry, active, machine, integration, full, onPick }: { entry: NavEntry; active: boolean; machine: string | undefined; integration: string | undefined; full: boolean; onPick?: () => void }) {
-  const deeper = machine !== undefined || integration !== undefined;
+function Entry({ entry, active, deeper, machine, full, onPick }: { entry: NavEntry; active: boolean; deeper: boolean; machine: string | undefined; full: boolean; onPick?: () => void }) {
   const wide = full ? "block" : "hidden min-[720px]:block";
   return (
     <div className="shrink-0">
       <Link
-        to="/settings/$category"
-        params={{ category: entry.category }}
+        {...categoryLink(entry.category)}
         activeOptions={{ exact: true }}
         aria-current={active && !deeper ? "page" : undefined}
         data-open={active || undefined}
@@ -62,26 +60,6 @@ function Entry({ entry, active, machine, integration, full, onPick }: { entry: N
           ))}
         </ul>
       )}
-      {entry.integrations && entry.integrations.length > 0 && (
-        <ul className={`mt-0.5 ml-3 ${wide} border-l border-(--set-border)`}>
-          {entry.integrations.map((i) => (
-            <li key={i.id}>
-              <Link
-                to="/settings/integrations/$integration"
-                params={{ integration: i.id }}
-                aria-current={integration === i.id ? "page" : undefined}
-                onClick={onPick}
-                className={`block rounded-md px-2.5 text-xs ${full ? "py-2" : "py-1"} ${integration === i.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
-              >
-                <span className="block truncate">{i.name}</span>
-                <span title={i.summary} className="block truncate text-[11px] text-(--set-dim)">
-                  {i.summary}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -95,8 +73,8 @@ export function NavGroups({ groups, where, full = false, onPick }: { groups: Nav
           key={entry.category}
           entry={entry}
           active={entry.category === where.category}
+          deeper={where.deeper}
           machine={entry.category === "machines" ? where.machine : undefined}
-          integration={entry.category === "integrations" ? where.integration : undefined}
           full={full}
           onPick={onPick}
         />

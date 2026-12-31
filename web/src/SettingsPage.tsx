@@ -8,11 +8,13 @@ import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
+import { integrationOf } from "./integrations";
 import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
 import { SettingsNotifications } from "./SettingsNotifications";
+import { SettingsPlugins } from "./SettingsPlugins";
 import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
@@ -26,7 +28,7 @@ const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration) ? "vims" : "plugins") : categoryOf(named);
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
@@ -49,7 +51,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
   });
   const props: PageProps = { state, machines, here, notify, onSchedule };
-  const where = { category, machine, integration };
+  const where = { category, machine, deeper: machine !== undefined || (category === "plugins" && integration !== undefined) };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);
@@ -103,8 +105,10 @@ function PageFor({ category, machine, integration, props }: { category: Category
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
     case "accounts":
       return null;
-    case "integrations":
-      return <SettingsIntegrations {...props} integration={integration} />;
+    case "plugins":
+      return integration !== undefined ? <SettingsIntegrations {...props} integration={integration} /> : <SettingsPlugins {...props} />;
+    case "vims":
+      return <SettingsIntegrations {...props} integration={category} />;
     case "notifications":
       return <SettingsNotifications {...props} />;
     case "appearance":

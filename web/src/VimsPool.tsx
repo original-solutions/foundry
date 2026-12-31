@@ -31,12 +31,12 @@ const powerTone: Record<Power, string> = {
 
 const counts = (power: Power) => power === "running" || power === "unknown";
 
-const vimsProjects = (settings: SharedSettings) =>
+export const vimsProjects = (settings: SharedSettings) =>
   Object.entries(settings.project_host ?? {})
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
 
-function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
+export function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
   const workspaces: Pooled[] = [];
   const waits: Wait[] = [];
   const seen = new Set<string>();
