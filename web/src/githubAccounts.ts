@@ -50,7 +50,7 @@ export function copies(held: MachineHeld | undefined, account: Login): string[] 
   const same = (held?.logins ?? []).filter((login) => loginKey(login) === loginKey(account.login));
   return [...new Set([...spellings(held, account), ...same])];
 }
-export const holds = (held: MachineHeld | undefined, account: Login) => held !== undefined && spellings(held, account).every((login) => held.logins.includes(login));
+export const holds = (held: MachineHeld | undefined, account: Login) => held !== undefined && spellings(held, account).some((login) => held.logins.includes(login));
 
 export function targetsOf(machines: MachineView[], capabilities: Record<string, Capabilities>, here: string | undefined): Target[] {
   return rankedMachines(machines).map((machine) => {
