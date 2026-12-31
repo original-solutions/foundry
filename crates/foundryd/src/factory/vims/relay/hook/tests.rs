@@ -294,6 +294,7 @@ mod settings_files {
         let kind = Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         };
         let settings = settings(&kind, "/root/.foundry/s", REPO);
         assert_eq!(settings, factory(&command("/root/.foundry/s", REPO)));
@@ -313,6 +314,7 @@ mod settings_files {
         let kind = Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         };
         let settings = settings(&kind, &journal.folder(), REPO);
         let hook = settings["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
@@ -1356,6 +1358,7 @@ mod agent_credit {
         credit_once(&Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         });
     }
 }

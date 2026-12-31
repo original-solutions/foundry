@@ -1613,6 +1613,50 @@ echo "the end exited $?"
             )
         }
 
+        mod project_builder {
+            use super::*;
+
+            fn launch_of(rig: &Rig) -> Exec {
+                launch_exec(
+                    &rig.dir_text(),
+                    1,
+                    &rig.root.path().to_string_lossy(),
+                    "opus",
+                    "high",
+                    None,
+                    "/acme-build acme/widgets#7",
+                )
+            }
+
+            fn publish(rig: &Rig, name: &str) {
+                let folder = rig.dir().join("skills/.claude/skills").join(name);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("SKILL.md"), "---\n---\n").unwrap();
+            }
+
+            #[test]
+            fn turn_1_runs_on_a_hub_that_holds_the_builder_alone() {
+                let rig = Rig::new();
+                publish(&rig, "acme-build");
+                let out = run_open(&rig, &launch_of(&rig), "ok");
+                rig.note_pid(&rig.turn(1).join("pid"));
+                assert!(out.status.success(), "{out:?}");
+                rig.wait_gone(1);
+            }
+
+            #[test]
+            fn turn_1_is_refused_by_the_builders_name_on_a_hub_that_lacks_it() {
+                let rig = Rig::new();
+                publish(&rig, "factory-build");
+                let out = run_open(&rig, &launch_of(&rig), "ok");
+                assert!(!out.status.success(), "{out:?}");
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(said.contains("the skill acme-build"), "{said}");
+                assert!(!said.contains("factory-build"), "{said}");
+                assert!(!rig.turn(1).exists());
+            }
+        }
+
         #[test]
         fn a_body_finishes_and_is_written_while_standard_input_stays_open() {
             let rig = Rig::new();

@@ -236,6 +236,7 @@ fn factory_plan(session: SessionId, generation: u64) -> Plan {
         launch: Some(launch(Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         })),
         ..plan(session, generation)
     }
@@ -7536,6 +7537,7 @@ mod relaunch_reads {
         assert!(owner.relaunch(launch(Kind::Factory {
             effort: "high".into(),
             extra: Vec::new(),
+            builder: String::new(),
         })));
         rig.ticks(&mut owner, a(), 6);
 
@@ -7580,5 +7582,37 @@ mod resume_reads {
         let launches = rig.execs("launch");
         assert_eq!(launches.len(), 2, "{launches:?}");
         assert_eq!(rig.kept(session).launches, 2);
+    }
+}
+
+mod project_builder {
+    use super::*;
+
+    fn launch_by(builder: &str) -> Launch {
+        Launch {
+            checkout: "/workspace/widgets".into(),
+            model: "opus".into(),
+            resume: None,
+            kind: Kind::Factory {
+                effort: "high".into(),
+                extra: Vec::new(),
+                builder: builder.into(),
+            },
+            hooks: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn a_kept_launch_keeps_its_builder_and_is_written_as_before_without_one() {
+        let json = serde_json::to_string(&KeptLaunch::from(&launch_by("acme-build"))).unwrap();
+        let read = Launch::from(serde_json::from_str::<KeptLaunch>(&json).unwrap());
+        assert!(
+            matches!(&read.kind, Kind::Factory { builder, .. } if builder == "acme-build"),
+            "{json}"
+        );
+        let plain = serde_json::to_string(&KeptLaunch::from(&launch_by(""))).unwrap();
+        assert!(!plain.contains("builder"), "{plain}");
+        let read = Launch::from(serde_json::from_str::<KeptLaunch>(&plain).unwrap());
+        assert!(matches!(&read.kind, Kind::Factory { builder, .. } if builder.is_empty()));
     }
 }
