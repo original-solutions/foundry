@@ -2,7 +2,7 @@
 
 Product: Foundry. A person can add tools to the factory without changing Foundry: a service that hears what the factory does, a check that runs at a stage of a run, or a tracker other than GitHub that issues come from. tc-roadmap is the first such tracker. The Director, the Council and Vims are plugins too, built in.
 
-Status: draft 2026-12-31, version 2. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. Reviewed by the council over three rounds that day (claude, gemini, grok, codex and glmu). In the last, claude, grok and glmu were ready, and gemini and codex asked for four more points in the tracker contract: finding a lost claim, no Ready while claimed, removing the repo's tracker ref safely, and a true promise in criterion 13. All four are written in, and no seat has read them since. Version 2 adds Tom's decision, after that review, that the Director, the Council and Vims are plugins (PL15). Awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2026-12-31 by Tom, who merged it that day (#2767), version 3. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. Reviewed by the council over three rounds that day (claude, gemini, grok, codex and glmu). In the last, claude, grok and glmu were ready, and gemini and codex asked for four more points in the tracker contract: finding a lost claim, no Ready while claimed, removing the repo's tracker ref safely, and a true promise in criterion 13. All four are written in, and no seat has read them since. Version 2 adds Tom's decision, after that review, that the Director, the Council and Vims are plugins (PL15). Version 3 splits the work into issues, names the exported screens, and changes two points that a check against the code found: a machine's skills are already in `MachineHeld.hub`, and the build workflow is set beside Model and Effort. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -301,7 +301,8 @@ It cannot see the user's home, `$FOUNDRY_HOME`, a GitHub token, a gateway key or
 
 `ProjectFactory` gains `builder`, the name of a skill. Empty means `factory-build`.
 
-- The skill comes from the machine's skills hub ([machine-skills.md](machine-skills.md)). Foundry delivers nothing. `MachineHeld` gains `builders`, the build skills a machine holds, as a new field, since `skill` is a flag that older machines read. Placement asks for the project's.
+- The skill comes from the machine's skills hub ([machine-skills.md](machine-skills.md)). Foundry delivers nothing. `MachineHeld.hub` already names every skill a machine holds, and placement asks it for the project's. `skill` stays the flag for `factory-build`, which older machines read.
+- It is set in Settings → Projects, beside the project's Model and Effort.
 - The launch message starts with `/<builder>` in place of `/factory-build`, with the same arguments and the same brief file.
 - A build workflow has to end its turn as `factory-build` does: a pull request with its head commit, questions, or stuck with a reason (P2, "A run"). The guide gains a page that states this contract. A turn that ends any other way is handled as today.
 - A project's `builder` can be saved only when every machine that can coordinate speaks `BUILDER_SINCE`.
@@ -493,7 +494,7 @@ This spec adds one thing that one does not have: checks from outside, which only
 
 ## Settings
 
-- **Integrations → Plugins** lists the built-in plugins first, then checks, listeners and trackers. In the menu, Director, Council and Vims sit under Plugins, indented, and leave the places they have today. Their addresses do not change, so a saved link still opens. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
+- **Integrations → Plugins** lists the built-in plugins first, then checks, listeners and trackers. In the menu, Director, Council and Vims sit under Plugins, indented, and leave the places they have today. Their addresses do not change, so a saved link still opens. `/settings/integrations`, which lists only Vims today, opens the Plugins page. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
 - **Projects → a project → Workflow** shows the stages in order:
 
 ```
@@ -510,7 +511,27 @@ Issues    tc-roadmap · Platform roadmap      Change
           Take tickets from: Me · People · Everyone
 ```
 
-A row that is set elsewhere links there. Changes go through the review bar, as every setting does. The words in this section are the ones the page uses.
+A row that is set elsewhere links there, Build included. Changes go through the review bar, as every setting does. The words in this section are the ones the page uses.
+
+## The screens
+
+Designed in `~/Documents/foundry-board.pen` and exported to [plugins/](plugins/) as a PNG and as pen.dev's `html-css`, named `<name>-light` and `<name>-dark`. The HTML holds the layer names as `data-pencil-name`.
+
+| Name | Frame | Shows |
+|---|---|---|
+| `plugins` | `Settings · Plugins` | the built-in plugins, checks, listeners and trackers |
+| `workflow` | `Settings · os-people-hub · Workflow` | a project's stages, reviewers and issues |
+| `add-reviewer` | `Workflow · Add a reviewer` | the dialog |
+| `connect-tracker` | `Workflow · Connect a tracker` | the dialog |
+| `waiting` | `Flow · Waiting on people` | tickets that wait for someone, and the attention item |
+| `check-findings` | `Flow · Issue workspace · Check findings` | a check's findings |
+| `mobile-plugins`, `mobile-workflow` | `Mobile · Plugins`, `Mobile · os-people-hub · Workflow` | the same pages on a phone |
+
+Where this spec and a frame disagree on looks, the frame wins. Where they disagree on behaviour, this spec wins. Names, versions and counts in the frames are samples.
+
+- The drawn menu is not the app's. This spec adds only Plugins and the three under it. Credentials is not part of it.
+- `check-findings` is drawn as a page of its own. The app shows a run in a peek, so its content goes there.
+- Not drawn: the form that adds a listener, and the confirmations for disconnecting a tracker and for going back to GitHub Issues.
 
 ## Protocol and mixed builds
 
@@ -545,24 +566,31 @@ A row that is set elsewhere links there. Changes go through the review bar, as e
 
 Each part ships by itself and is useful without the next. The file splits already filed (#2715, #2703, #2690, #2708) land first, since several issues below edit the same files.
 
-| Part | Issue | What |
-|---|---|---|
-| 1. Events | A | The twelve events from the ledger, with the map and its test |
-| | B | Listeners: settings, secrets, signed delivery, Settings page, guide |
-| 2. Checks at Review | C | The package, `foundryd plugin`, `MachineHeld`, placement |
-| | D | Running a check in its sandbox, with the escape tests |
-| | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. Also what [council-decisions.md](council-decisions.md) asks of a saved list (its CD5 and CD6, and "Fits with the plugins spec"), with its tests. After issue 5 of that spec |
-| | F | Projects → Workflow, and the guide with an example check |
-| 3. Trackers | G | `IssueHost` and `CodeHost`, with no change in behaviour |
-| | H | `IssueKey` in `RunId`, with every old id unchanged |
-| | I | The contract's fake tracker and `foundryd tracker check` |
-| | J | The HTTP issue host: the connection, its lease, claims, states and owning the claim |
-| | K | The brief carries the ticket, and `factory-build`, the receipt, review-gate and the council read it from there |
-| | L | Take tickets from, waiting tickets, and the settings page |
-| 4. Build workflow | M | `builder`, the held skills, and the guide page |
-| 5. Built-in plugins | N | Director, Council and Vims under Plugins in the menu, on the phone too, and on the Plugins page |
+| Part | Issue | On GitHub | What |
+|---|---|---|---|
+| 1. Events | A | #2801 | The twelve events from the ledger, with the map and its test |
+|  | B | #2802 | Listeners: settings, secrets, signed delivery, guide |
+|  |  | #2803 | The Listeners section of the Plugins page |
+| 2. Checks at Review | C | #2804 | The package, `foundryd plugin` and `MachineHeld` |
+|  | D | #2805 | Running a check in its sandbox, with the escape tests |
+|  | E | #2806 | The list of reviewers and the result, read from the file until one is saved. Also what [council-decisions.md](council-decisions.md) asks of a saved list (its CD5 and CD6, and "Fits with the plugins spec"), with its tests. After issue 5 of that spec (#2788) |
+|  |  | #2807 | Checks in the list: placement, running them in order, their comment and the peek |
+|  | F | #2808 | Projects → Workflow, which shows the stages and links to their settings |
+|  |  | #2809 | Editing the reviewers there, the Checks section of the Plugins page, and the guide with an example check |
+| 3. Trackers | G | #2811 | `IssueHost` and `CodeHost`, with no change in behaviour |
+|  | H | #2812 | `IssueKey` in `RunId`, with every old id unchanged |
+|  | I | #2813 | The contract's client, its fake tracker and `foundryd tracker check` |
+|  | J | #2814 | A lease for each connection, and `refs/factory/issues` |
+|  |  | #2815 | The stored connection, and the rule for whose tickets |
+|  |  | #2818 | Claims, states and comments, from Ready to the merge, not yet reachable |
+|  |  | #2819 | Owning the claim, two Foundries, and connecting a project |
+|  | K | #2816 | The brief carries the ticket, and the receipt, review-gate and the council read it from there |
+|  |  | #2817 | `factory-build` reads its issue from the brief. Done by a person, outside this repo |
+|  | L | #2820 | Take tickets from, waiting tickets, and the pages |
+| 4. Build workflow | M | #2810 | `builder`, its setting, and the guide page |
+| 5. Built-in plugins | N | #2800 | The Plugins page, with Director, Council and Vims under Plugins in the menu, on the phone too |
 
-Parts 1, 2, 4 and 5 do not depend on each other. Whichever of B and N is built first adds the Plugins page. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
+Parts 1, 2, 4 and 5 do not depend on each other. N adds the Plugins page, and the sections of parts 1 to 3 join it. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
 
 ## Testing
 
