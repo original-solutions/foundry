@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod new;
 pub mod package;
 pub(crate) mod run;
+pub mod safe_mode;
 pub(crate) mod sample;
 #[cfg(test)]
 mod schema_tests;

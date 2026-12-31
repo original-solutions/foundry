@@ -598,6 +598,7 @@ pub(crate) struct HeldConfig {
     pub(crate) builds: Option<ReadBuildSources>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) freshness: Option<Arc<Freshness>>,
+    pub(crate) scripts_stopped: Arc<AtomicBool>,
 }
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
@@ -622,6 +623,7 @@ pub(crate) async fn run(config: HeldConfig) {
         builds,
         clock,
         freshness,
+        scripts_stopped,
     } = config;
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
@@ -746,6 +748,7 @@ pub(crate) async fn run(config: HeldConfig) {
         let epoch = reader.pool_epoch();
         let (checks, scripts, home) = (checks.clone(), scripts.clone(), home.clone());
         let freshness = freshness.clone();
+        let stopped = scripts_stopped.load(Ordering::SeqCst);
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
@@ -790,6 +793,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     freshness: freshness.as_deref(),
                     checks: home.as_deref().map(|home| (&*checks, home)),
                     scripts: home.as_deref().map(|home| (&*scripts, home)),
+                    scripts_stopped: stopped,
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -842,6 +846,7 @@ pub(crate) async fn run(config: HeldConfig) {
             && !agy.asked()
             && !grok.finished()
             && !updates.woken()
+            && scripts_stopped.load(Ordering::SeqCst) == stopped
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -922,6 +927,7 @@ struct Check<'a> {
     freshness: Option<&'a Freshness>,
     checks: Option<(&'a CheckWatch, &'a Path)>,
     scripts: Option<(&'a ScriptWatch, &'a Path)>,
+    scripts_stopped: bool,
 }
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
@@ -946,6 +952,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         freshness,
         checks,
         scripts,
+        scripts_stopped,
     } = check;
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -1009,6 +1016,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         checks_unable,
         checks,
         scripts,
+        scripts_stopped,
         agents,
         unread_agents,
         logins,
@@ -1582,6 +1590,7 @@ pub(crate) mod tests {
             builds: None,
             clock: Arc::new(FakeClock::new()),
             freshness: None,
+            scripts_stopped: Arc::default(),
         }
     }
 
@@ -1609,6 +1618,7 @@ pub(crate) mod tests {
             freshness: None,
             checks: None,
             scripts: None,
+            scripts_stopped: false,
         }
     }
 
@@ -1632,6 +1642,36 @@ pub(crate) mod tests {
     async fn version_after(rig: &Rig, before: Option<u64>) -> Option<u64> {
         wait_for(|| version(rig) != before).await;
         version(rig)
+    }
+
+    mod scripts_stopped {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn a_stop_of_the_scripts_here_is_in_the_record_at_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, me) = (
+                Arc::new(Mutex::new(
+                    Store::open(dir.path().join("foundry.db")).unwrap(),
+                )),
+                MachineId::random(),
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            let task = tokio::spawn(run(HeldConfig {
+                scripts_stopped: flag.clone(),
+                ..bare_config(store.clone(), me)
+            }));
+            let said = || {
+                let held = store.lock().unwrap().held(me).unwrap();
+                held.map(|held| held.scripts_stopped)
+            };
+            wait_for(|| said() == Some(false)).await;
+            flag.store(true, Ordering::SeqCst);
+            wait_for(|| said() == Some(true)).await;
+            flag.store(false, Ordering::SeqCst);
+            wait_for(|| said() == Some(false)).await;
+            task.abort();
+        }
     }
 
     /// Moves the fake clock by `by` and lets the loop's pacing sleep fire once.
@@ -1680,6 +1720,7 @@ pub(crate) mod tests {
                 checks: Vec::new(),
                 checks_unable: None,
                 scripts: Vec::new(),
+                scripts_stopped: false,
                 notify_webhook: Some(false),
             })
         );

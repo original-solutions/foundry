@@ -36,6 +36,8 @@ pub enum Kind {
     RemovedMachineNotRevoked,
     ScheduledOverLimit,
     WebhookFailing,
+    ScriptFailing,
+    ScriptDropped,
 }
 
 impl fmt::Display for Kind {
@@ -73,6 +75,8 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::RemovedMachineNotRevoked => "Removed machine not revoked at the gateway",
         Kind::ScheduledOverLimit => "Scheduled session over its limit",
         Kind::WebhookFailing => "Webhook not delivering",
+        Kind::ScriptFailing => "Script failing",
+        Kind::ScriptDropped => "Script missed events",
     }
 }
 
@@ -246,7 +250,7 @@ mod limit {
 mod notify_webhook {
     use super::*;
 
-    const TITLES: [(Kind, &str); 22] = [
+    const TITLES: [(Kind, &str); 24] = [
         (Kind::MachineOffline, "Machine offline"),
         (Kind::SessionStuck, "Session stuck"),
         (Kind::SessionWaiting, "Session waiting for you"),
@@ -272,6 +276,8 @@ mod notify_webhook {
             Kind::RemovedMachineNotRevoked,
             "Removed machine not revoked at the gateway",
         ),
+        (Kind::ScriptFailing, "Script failing"),
+        (Kind::ScriptDropped, "Script missed events"),
     ];
 
     fn fleet() -> Fleet {

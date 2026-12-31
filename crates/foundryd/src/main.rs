@@ -189,6 +189,17 @@ enum PluginCommand {
         #[arg(long, help = "Answer yes without being asked")]
         yes: bool,
     },
+    #[command(
+        about = "Stop every script on this machine at once, and then across the fleet",
+        long_about = "Stop every script on this machine at once, and then across the fleet. It \
+            works when the web does not answer, names the machines that have not confirmed, and \
+            hides what scripts show on runs. `off` brings each script back with its own switch \
+            as it was. Checks, trackers and Foundry's own plugins go on."
+    )]
+    SafeMode {
+        #[arg(value_parser = ["on", "off"], help = "`on` or `off`")]
+        choice: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -446,6 +457,9 @@ fn main() -> ExitCode {
             PluginCommand::Add { folder, yes } => scripts::command::add_command(&folder, yes),
             PluginCommand::List => scripts::command::list_command(),
             PluginCommand::Remove { name, yes } => scripts::command::remove_command(&name, yes),
+            PluginCommand::SafeMode { choice } => {
+                scripts::safe_mode::safe_mode_command(choice == "on")
+            }
         },
         Command::Keys {
             command: KeysCommand::Show,

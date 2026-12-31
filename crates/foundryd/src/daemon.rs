@@ -778,6 +778,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
     ));
     let webhook = Arc::new(crate::digest::webhook::Failing::default());
+    let script_items = Arc::new(crate::script_runs::items::Items::default());
     let attention = attention(
         me,
         &store,
@@ -797,6 +798,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         leases.clone(),
         session_keys.clone(),
         webhook.clone(),
+        script_items.clone(),
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention.clone(), peers.clone());
@@ -840,6 +842,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
+    let keeper = crate::scripts::keeper::Keeper {
+        program: exe.clone(),
+    };
     let machine_update_routes = api::machine_update::bare(
         api.clone(),
         home.clone(),
@@ -966,6 +971,26 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .merge(join::peer_router(peers.clone(), keys.clone()));
 
     let refusals = crate::workspaces::tidy::ArchiveRefusals::default();
+    let scripts_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let scripts = crate::script_runs::looks::Turn::new(
+        crate::script_runs::Parts {
+            me,
+            store: store.clone(),
+            home: home.clone(),
+            secrets: secrets.clone(),
+            holds: {
+                let leases = leases.clone();
+                Arc::new(move |repo| {
+                    let (project, leased) = leases.of_repo(repo)?;
+                    leased.holding().map(|_| project)
+                })
+            },
+            starter: Arc::new(keeper),
+            port,
+        },
+        script_items,
+        scripts_stopped.clone(),
+    );
     let services: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
         (
             "the logins and skill this machine holds",
@@ -990,6 +1015,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                     builds: Some(sessions.build_sources()),
                     clock: clock::system(),
                     freshness: Some(freshness.clone()),
+                    scripts_stopped,
                 },
             )),
         ),
@@ -1046,7 +1072,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                     peers: peers.clone(),
                     coordinator: coordinator.clone(),
                     secrets: secrets.clone(),
-                    wall,
+                    wall: wall.clone(),
                     clock: clock.clone(),
                     port,
                     within: POST_WITHIN,
@@ -1056,6 +1082,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 .with_digest(crate::digest::since)
                 .run(),
             ),
+        ),
+        (
+            "scripts",
+            Box::pin(crate::script_runs::looks::run(
+                scripts,
+                coordinator.clone(),
+                wall,
+            )),
         ),
         (
             "the factory",
@@ -1187,6 +1221,7 @@ fn attention(
     leases: Arc<crate::factory::Leases>,
     session_keys: Arc<crate::session_keys::SessionKeys>,
     webhook: Arc<crate::digest::webhook::Failing>,
+    script_items: Arc<crate::script_runs::items::Items>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -1207,7 +1242,8 @@ fn attention(
                 session_keys,
                 gateway,
             )))
-            .with_source(webhook),
+            .with_source(webhook)
+            .with_source(script_items),
     )
 }
 
@@ -1605,6 +1641,7 @@ mod tests {
                 Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
             )),
             webhook.clone(),
+            Arc::default(),
         );
         placements.wait(
             Want {
@@ -3938,6 +3975,7 @@ chmod 755 "$bin/grok"
                     "placement",
                     "schedules",
                     "the notify webhook",
+                    "scripts",
                     "the factory",
                     "the Director conversation",
                     "the relay",

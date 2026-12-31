@@ -138,7 +138,7 @@ pub(crate) fn cut_off(home: &Path, now: EpochMs) -> io::Result<()> {
 }
 
 pub(crate) fn failing(starts: &[Start], since: EpochMs) -> Option<(&str, EpochMs)> {
-    let mut reasons = starts
+    let streak: Vec<_> = starts
         .iter()
         .filter(|start| start.at >= since)
         .filter_map(|start| start.ended.as_ref())
@@ -146,11 +146,11 @@ pub(crate) fn failing(starts: &[Start], since: EpochMs) -> Option<(&str, EpochMs
         .map(|ended| match &ended.outcome {
             Outcome::Failed(why) => Some((why.as_str(), ended.at)),
             _ => None,
-        });
-    let last = reasons.next()??;
-    reasons.next()??;
-    let third = reasons.next()??;
-    Some((last.0, third.1))
+        })
+        .map_while(|failure| failure)
+        .collect();
+    let third = streak.iter().rev().nth(2)?;
+    Some((streak.first()?.0, third.1))
 }
 
 #[cfg(test)]

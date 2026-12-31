@@ -45,6 +45,8 @@ const NEED: Record<AttentionKind, Row> = {
   setting_overwritten: { tone: "warn", word: "fleet", goes: "fleet" },
   removed_machine_not_revoked: { tone: "err", word: "machine", goes: "machine" },
   webhook_failing: { tone: "warn", word: "machine", goes: "machine" },
+  script_failing: { tone: "warn", word: "machine", goes: "machine" },
+  script_dropped: { tone: "warn", word: "machine", goes: "machine" },
 };
 
 export const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };

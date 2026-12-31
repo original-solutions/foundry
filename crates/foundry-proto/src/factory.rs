@@ -2476,6 +2476,9 @@ pub struct MachineHeld {
         ts(optional, as = "Option<Vec<HeldScript>>")
     )]
     pub scripts: Vec<HeldScript>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub scripts_stopped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,3 +1,6 @@
+pub(crate) mod items;
+pub(crate) mod looks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
@@ -206,11 +209,23 @@ impl Runner {
         Ok(())
     }
 
+    pub(crate) fn halt(&self) {
+        for going in &self.going {
+            going.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn kept(&self, asked: &Asked) -> bool {
+        let shelf = self.parts.home.join("scripts").join(&asked.script);
+        shelf.join(&asked.digest).is_dir()
+    }
+
     fn stop_unwanted(&self, settings: &SharedSettings, may_run: bool) {
         for going in &self.going {
             let asked = &going.started.asked;
             let wanted = may_run
                 && (self.parts.holds)(asked.run.repo()) == Some(asked.project)
+                && self.kept(asked)
                 && settings.scripts.get(&asked.script).is_some_and(|script| {
                     script.on
                         && script.digest == asked.digest
