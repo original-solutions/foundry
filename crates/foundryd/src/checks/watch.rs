@@ -159,6 +159,7 @@ pub(crate) fn unable(linux: bool, sandbox: bool) -> Option<String> {
 mod tests {
     use super::super::kept::tests::add_package;
     use super::*;
+    use crate::test_log::Logged;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
@@ -245,6 +246,28 @@ mod tests {
         assert_eq!(watch.held(home.path(), Ok(&[])), None);
         let why = lock(&watch.seen).failing.clone().unwrap();
         assert!(why.contains("the kept checks cannot be read"), "{why}");
+    }
+
+    #[test]
+    fn checks_that_cannot_be_read_are_warned_of_once_until_they_can_be() {
+        const WARNED: &str = "what was last said of this machine's checks stands";
+        const AGAIN: &str = "the checks kept on this machine can be read again";
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let times = |line: &str| logged.text().matches(line).count();
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("plugins");
+        let watch = CheckWatch::default();
+        for round in 1..=2 {
+            fs::write(&plugins, "").unwrap();
+            assert_eq!(watch.held(home.path(), Ok(&[])), None);
+            assert_eq!(watch.held(home.path(), Ok(&[])), None);
+            assert_eq!((times(WARNED), times(AGAIN)), (round, round - 1));
+            fs::remove_file(&plugins).unwrap();
+            assert_eq!(watch.held(home.path(), Ok(&[])), Some(Vec::new()));
+            assert_eq!(watch.held(home.path(), Ok(&[])), Some(Vec::new()));
+            assert_eq!((times(WARNED), times(AGAIN)), (round, round));
+        }
     }
 
     #[test]

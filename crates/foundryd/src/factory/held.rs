@@ -975,18 +975,17 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         Some((watch, home)) => watch.held(home, names.as_deref()),
         None => Some(Vec::new()),
     };
-    let (checks, checks_unable) = match checks {
-        Some(checks) => {
-            let unable = (!checks.is_empty())
-                .then(|| unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None)))
-                .flatten();
-            (checks, unable)
-        }
+    let unread = checks.is_none();
+    let checks = match checks {
+        Some(checks) => checks,
         None => lock(store)
             .held(me)?
-            .map_or((Vec::new(), Some(NOT_READ.to_owned())), |last| {
-                (last.checks, last.checks_unable)
-            }),
+            .map_or_else(Vec::new, |last| last.checks),
+    };
+    let checks_unable = if !checks.is_empty() {
+        unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None))
+    } else {
+        unread.then(|| NOT_READ.to_owned())
     };
     let names = names.ok();
     let held = MachineHeld {
@@ -5779,6 +5778,7 @@ pub(crate) mod tests {
         use crate::secrets::MemorySecrets;
 
         const VALUE: &str = "unique-check-secret-mark";
+        const LINUX: bool = cfg!(target_os = "linux");
 
         fn reported(
             (store, me): (&Mutex<Store>, MachineId),
@@ -5852,11 +5852,12 @@ pub(crate) mod tests {
             }
             let last = reported((&store, me), &secrets.inner, dir.path(), Err(None));
             assert!(last.checks[0].secrets.iter().all(|secret| secret.set));
+            assert_eq!(last.checks_unable, unable_to_check(LINUX, false));
             assert_eq!(last.logins, Vec::<String>::new());
             let carried = |secrets: &dyn Secrets, logins: &[&str]| {
                 let held = reported((&store, me), secrets, dir.path(), Ok(()));
                 assert_eq!(held.checks, last.checks);
-                assert_eq!(held.checks_unable, last.checks_unable);
+                assert_eq!(held.checks_unable, unable_to_check(LINUX, true));
                 assert_eq!(held.logins, logins);
                 assert_eq!(held.sandbox, Some(true));
                 assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -5866,6 +5867,23 @@ pub(crate) mod tests {
             unreadable(dir.path());
             secrets.set("github:hubot", "ghp_held_eleven").unwrap();
             carried(&secrets.inner, &["hubot", "octocat"]);
+            let held = reported((&store, me), &secrets.inner, dir.path(), Err(None));
+            assert_eq!(held.checks, last.checks);
+            assert_eq!(held.checks_unable, unable_to_check(LINUX, false));
+        }
+
+        #[test]
+        fn a_read_that_fails_after_a_record_with_no_checks_says_they_cannot_be_read() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let before = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!((before.checks, before.checks_unable), (Vec::new(), None));
+            unreadable(dir.path());
+            for sandbox in [Ok(()), Err(None), Ok(())] {
+                let held = reported((&store, me), &secrets, dir.path(), sandbox);
+                assert_eq!(held.checks, Vec::new());
+                assert_eq!(held.checks_unable.as_deref(), Some(NOT_READ));
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+            }
         }
 
         #[test]

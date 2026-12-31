@@ -41,6 +41,6 @@ Preconditions:
 ## Gotchas
 
 - The digest covers modes, so `chmod` on one file of the folder makes another version of the check, kept beside the first.
-- A record with no checks has neither `checks` nor `checks_unable`, as one from before this feature.
+- A machine that keeps no checks has neither `checks` nor `checks_unable` in its record, as one from before this feature. When `$DATA/plugins` cannot be read, a record that listed checks still lists them, and one that listed none has `checks_unable` reading `the checks this machine keeps cannot be read`. The daemon's log warns once, and says once when they can be read again.
 - On a Mac a check can be added and listed, and `checks_unable` reads `checks run on Linux only`.
 - The names `review-gate` and `council` are refused, since they are Foundry's own reviewers.
