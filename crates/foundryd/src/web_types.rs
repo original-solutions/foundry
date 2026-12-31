@@ -20,7 +20,7 @@ use crate::api::factory::{
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
 use crate::api::machine_storage::{Cleanups, Storage};
-use crate::api::projects::{ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig};
+use crate::api::projects::{ConfigGate, ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig};
 use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
 use crate::api::shares::Share;
@@ -128,6 +128,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Share>();
     collect.visit::<FactoryConfig>();
     collect.visit::<ConfigProblem>();
+    collect.visit::<ConfigGate>();
     collect.visit::<ConfigLimit>();
     collect.visit::<ConfigProposed>();
     collect.visit::<IssueSearch>();

@@ -347,6 +347,7 @@ const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, pa
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
 const settingsIntegrationRoute = createRoute({ getParentRoute: () => settingsRoute, path: "integrations/$integration" });
+const settingsWorkflowRoute = createRoute({ getParentRoute: () => settingsRoute, path: "projects/$project/workflow" });
 
 export const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -354,7 +355,7 @@ export const routeTree = rootRoute.addChildren([
   machinesRoute,
   directorRoute,
   storageRoute,
-  settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]),
+  settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute, settingsWorkflowRoute]),
 ]);
 export const router = createRouter({ routeTree });
 
