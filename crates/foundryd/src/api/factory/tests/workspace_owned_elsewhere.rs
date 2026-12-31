@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use foundry_proto::record::{AnyRecord, Record, Workspace};
 
-use super::super::council_review::{Councils, test_hosts::Parked};
+use super::super::super::council_review::{Councils, test_hosts::Parked};
 use super::arbiter::{HEAD, a_repo_in, answer, held, review_body, start as ruling};
 use super::council_review_routes::council;
 use super::director::{start as directing, waiting};
@@ -144,7 +144,7 @@ async fn the_same_requests_are_taken_for_a_workspace_of_this_machine() {
 }
 
 fn source_of(name: &str) -> &'static str {
-    let source = include_str!("../../factory.rs");
+    let source = include_str!("../worker.rs");
     let from = source.find(&format!("\nasync fn {name}(")).unwrap();
     let body = &source[from..];
     &body[..body.find("\n}\n").unwrap()]

@@ -2957,6 +2957,7 @@ mod session_file_owners {
         assert!(jobs.len() >= 3, "{jobs:?}");
         let readers = [
             "api/factory.rs",
+            "api/factory/worker.rs",
             "api/review_round.rs",
             "api/session_job.rs",
             "workspaces/review.rs",
