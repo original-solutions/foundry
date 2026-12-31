@@ -4316,6 +4316,15 @@ mod rules_still_copied_after_185 {
             "ask keys::attempt_held"
         );
     }
+
+    #[test]
+    fn a_projects_repo_and_the_logins_its_fetch_carries_are_read_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["carried_logins", "("])),
+            pinned(&[("workspaces/mod.rs", 2)]),
+            "ask Inner::source_of"
+        );
+    }
 }
 
 mod cause_words {
