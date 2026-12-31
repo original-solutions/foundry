@@ -98,7 +98,7 @@ Record: seconds from **Start** to **Ready** on each machine, and any state the t
 
 ## C5 Factory
 
-1. **Store the factory's token on both machines**, as [Store a token on every machine](../../guide/settings.md#store-a-token-on-every-machine) says. In **Settings**, then **Machines**, under **GitHub tokens**, click **Store a token**. In the dialog, type `<login>` as the **Login** and its token as the **Token**: the token of the `gh` login, or a classic token with the `repo` and `workflow` scopes. Both machines start ticked. Click **Add token on 2 machines**. Each machine reads `Token stored.`
+1. **Store the factory's token on both machines**, as [Credentials](../../guide/settings.md#credentials) says. In **Settings**, then **Credentials**, click **Add account**. With no account yet, the form is already open. Type `<login>` as the **GitHub login** and its token as the **Personal access token**: the token of the `gh` login, or a classic token with the `repo` and `workflow` scopes. Both machines start ticked. Click **Add token on 2 machines**. Each machine reads `Token saved`.
 2. **Name the default login on each machine**, as [GitHub tokens and the default login](../../install.md#github-tokens-and-the-default-login) says. On the Mac, and on the VPS as the service user:
 
    ```sh

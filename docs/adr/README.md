@@ -203,3 +203,4 @@
 - [201. A sign-in's terminal is held in its own module, and four more rules have one owner](0201-a-sign-ins-terminal-is-held-in-its-own-module.md)
 - [202. An issue is named by a key that can carry a prefix](0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
 - [203. The Director's message is typed once, by the session's own machine](0203-the-director-s-message-is-typed-once-by-the-session-s-own-machine.md)
+- [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)

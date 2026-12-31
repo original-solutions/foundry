@@ -92,7 +92,7 @@ describe("SettingsMachines", () => {
     const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1)], laptopFirst, {}, [ME, OTHER]);
     await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, held }, machines, here: ME })} />);
     const titles = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(titles.slice(titles.indexOf("Install the waiting release"))).toEqual(["Install the waiting release", "Update agent CLIs", "Other hosts", "GitHub tokens"]);
+    expect(titles.slice(titles.indexOf("Install the waiting release"))).toEqual(["Install the waiting release", "Update agent CLIs", "Other hosts", "Credentials"]);
     expect(within(screen.getByRole("region", { name: "Update agent CLIs" })).getByRole("listitem", { name: "laptop Codex" })).toBeDefined();
   });
 
@@ -448,29 +448,13 @@ describe("the release line", () => {
   });
 });
 
-describe("Token on every machine", () => {
-  it("opens from GitHub tokens, with a box for each machine", async () => {
+describe("Credentials", () => {
+  it("leads to the Credentials page and holds no form of its own", async () => {
     await show();
-    fireEvent.click(within(screen.getByRole("region", { name: "GitHub tokens" })).getByRole("button", { name: "Store a token" }));
-    const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
-    expect(within(dialog).getAllByRole("checkbox").map((b) => b.getAttribute("aria-label"))).toEqual(["laptop offline", "studio"]);
-    expect(within(dialog).getByLabelText("Token").getAttribute("type")).toBe("password");
-  });
-
-  it("stays open while it stores, so every machine's result can be read, then closes", async () => {
-    const answers: ((r: Response) => void)[] = [];
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
-    await show();
-    fireEvent.click(screen.getByRole("button", { name: "Store a token" }));
-    const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
-    fireEvent.change(within(dialog).getByLabelText("Login"), { target: { value: "octo" } });
-    fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "ghp_secret" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add token on 1 machine" }));
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    await act(async () => answers[0]!(json(503, { error: "the store is locked" })));
-    expect(within(dialog).getByRole("alert").textContent).toContain("the store is locked");
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const section = screen.getByRole("region", { name: "Credentials" });
+    expect(within(section).getByText("Enter a token once and choose which machines should store it.")).toBeDefined();
+    expect(within(section).getByRole("link", { name: "Manage accounts →" }).getAttribute("href")).toBe("/settings/credentials");
+    expect(within(section).queryByRole("button")).toBeNull();
+    expect(screen.queryByText("GitHub tokens")).toBeNull();
   });
 });
