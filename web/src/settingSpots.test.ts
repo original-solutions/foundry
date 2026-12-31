@@ -6,6 +6,7 @@ import type { FactorySettings } from "./api";
 import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { forgetExperiments, setExperiment } from "./experiments";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
 import { setTheme } from "./theme";
 
@@ -442,5 +443,32 @@ describe("a council list in the settings search", () => {
     expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
     for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
     for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+  });
+});
+
+describe("the experiments in the settings search", () => {
+  afterEach(() => {
+    localStorage.clear();
+    forgetExperiments();
+  });
+
+  it("finds What this unlocks on Settings → Labs, off until it is on", () => {
+    const found = (experiments?: string[]) => named(settingsToFind({ ...base, experiments }), "What this unlocks", "Labs");
+    expect(found()).toMatchObject({ value: "Off", href: "/settings/labs#unlocks" });
+    expect(found(["unlocks"])?.value).toBe("On");
+  });
+
+  it("follows the switch through useSettingsToFind", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result } = renderHook(() => useSettingsToFind({ machines: [], notify: base.notify, desktop: base.desktop }), { wrapper });
+    expect(named(result.current, "What this unlocks")?.value).toBe("Off");
+    act(() => setExperiment("unlocks", true));
+    expect(named(result.current, "What this unlocks")?.value).toBe("On");
+  });
+
+  it("marks the experiment's place on the page and nothing else", () => {
+    expect(spotOn("labs")("#unlocks")).toEqual({ mark: "unlocks", kept: false });
+    expect(spotOn("labs")("#other")).toBeUndefined();
   });
 });

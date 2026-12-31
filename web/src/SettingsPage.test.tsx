@@ -322,6 +322,7 @@ describe("SettingsPage's one frame", () => {
     ["/settings/notifications", "Notifications"],
     ["/settings/appearance", "Appearance"],
     ["/settings/keyboard", "Keyboard"],
+    ["/settings/labs", "Labs"],
   ];
 
   async function open(path: string) {

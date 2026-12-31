@@ -8,6 +8,7 @@ import { emptyState, type MachineView } from "../fleet";
 import { ME, settings } from "../test-fixtures";
 import { withBoard, withFleet } from "../test-utils";
 import { TerminalActions } from "../TerminalMenu";
+import { forgetExperiments, setExperiment } from "../experiments";
 import { forgetLabels } from "./labels";
 import type { FlowCard } from "./place";
 import { useBoard } from "./useFlowBoard";
@@ -79,6 +80,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   forgetLabels();
+  forgetExperiments();
   vi.mocked(setIssueLabels).mockReset();
   vi.useRealTimers();
 });
@@ -724,5 +726,107 @@ describe("Up next queue", () => {
         expect(labels).not.toHaveBeenCalled();
       });
     });
+  });
+});
+
+describe("the names of what an entry unlocks", () => {
+  const on = () => setExperiment("unlocks", true);
+  const names = (key: string) => within(article(key)).queryByRole("list", { name: /^Unlocked by/ });
+  const lines = (key: string) => within(names(key)!).getAllByRole("listitem").map((line) => line.textContent);
+  const queued = () => [entry(1), entry(4), entry(2, after(1, 9)), entry(3, after(1)), entry(5, after(4))];
+
+  it("shows none while the experiment is off", () => {
+    show(queued());
+    expect(names("p1#1")).toBeNull();
+    expect(names("p1#4")).toBeNull();
+    expect(document.querySelector("[data-unlocked]")).toBeNull();
+  });
+
+  it("lists number and title under the NEXT card and a THEN row, those that wait on nothing else first", () => {
+    on();
+    show(queued());
+    expect(lines("p1#1")).toEqual(["#3issue 3", "#2issue 2still after #9"]);
+    expect(lines("p1#4")).toEqual(["#5issue 5"]);
+    expect(within(article("p1#1")).getByText("unlocks 2")).toBeDefined();
+    expect(within(article("p1#4")).getByText("unlocks 1")).toBeDefined();
+    for (const key of ["p1#1", "p1#4"]) expect(within(article(key)).getByRole("heading").nextElementSibling?.contains(names(key))).toBe(true);
+  });
+
+  it("lists nothing under an entry that unlocks nothing", () => {
+    on();
+    show([entry(1), entry(2)]);
+    expect(names("p1#1")).toBeNull();
+    expect(names("p1#2")).toBeNull();
+    expect(screen.queryByText(/^unlocks/)).toBeNull();
+  });
+
+  it("leaves a postponed issue out of the list and the badge, and only while on", () => {
+    const cards = [entry(1), entry(4), entry(2, after(1)), entry(3, { ...after(1), postponed: true }), entry(5, { ...after(4), postponed: true })];
+    show(cards);
+    expect(within(article("p1#1")).getByText("unlocks 2")).toBeDefined();
+    expect(within(article("p1#4")).getByText("unlocks 1")).toBeDefined();
+    act(on);
+    expect(lines("p1#1")).toEqual(["#2issue 2"]);
+    expect(within(article("p1#1")).getByText("unlocks 1")).toBeDefined();
+    expect(names("p1#4")).toBeNull();
+    expect(within(article("p1#4")).queryByText(/^unlocks/)).toBeNull();
+  });
+
+  it("shows five lines, then the rest in place", () => {
+    on();
+    const onPick = vi.fn();
+    show([entry(1), ...claimable(7, 10).map((card) => entry(card.issue!, after(1)))], { onPick });
+    expect(lines("p1#1")).toHaveLength(5);
+    expect(within(article("p1#1")).getByText("unlocks 7")).toBeDefined();
+    fireEvent.click(within(article("p1#1")).getByRole("button", { name: "2 more" }));
+    expect(lines("p1#1")).toHaveLength(7);
+    expect(within(article("p1#1")).queryByRole("button", { name: /more$/ })).toBeNull();
+    expect(document.activeElement).toBe(within(article("p1#1")).getByRole("link", { name: "#15" }));
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("shows exactly five with no button", () => {
+    on();
+    show([entry(1), ...claimable(5, 10).map((card) => entry(card.issue!, after(1)))]);
+    expect(lines("p1#1")).toHaveLength(5);
+    expect(within(article("p1#1")).queryByRole("button", { name: /more$/ })).toBeNull();
+  });
+
+  it("links the number to the issue in a new tab, and a press on a line picks nothing", () => {
+    on();
+    const onPick = vi.fn();
+    show(queued(), { onPick });
+    const link = within(names("p1#1")!).getByRole("link", { name: "#3" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/3");
+    expect(link.getAttribute("target")).toBe("_blank");
+    fireEvent.click(within(names("p1#1")!).getByText("issue 3"));
+    fireEvent.click(link);
+    fireEvent.click(names("p1#1")!);
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.click(within(article("p1#1")).getByRole("heading"));
+    expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it("changes neither the order, the THEN rows nor the groups", () => {
+    showGroup("postponed", true);
+    showGroup("waiting", true);
+    const cards = [...claimable(20), entry(30, after(1)), entry(31, after(2)), entry(32, { ...after(1), postponed: true })];
+    const drawn = () => [...document.querySelectorAll("article")].map((one) => one.dataset.card);
+    show(cards);
+    const was = drawn();
+    const rows = thenRows().length;
+    act(on);
+    expect(drawn()).toEqual(was);
+    expect(thenRows()).toHaveLength(rows);
+    expect(names("p1#30")).toBeNull();
+    expect(names("p1#32")).toBeNull();
+  });
+
+  it("keeps the badge a waiting entry has, and names nothing under it", () => {
+    showGroup("waiting", true);
+    on();
+    show([entry(1), entry(2, after(1)), entry(3, after(2))]);
+    expect(within(article("p1#2")).getByText("unlocks 1")).toBeDefined();
+    expect(names("p1#2")).toBeNull();
   });
 });
