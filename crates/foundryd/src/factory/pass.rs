@@ -1061,7 +1061,7 @@ fn not_holding(world: &World<'_>, report: &mut PassReport, pass: u64) {
                 generation: *generation,
             },
         ),
-        LeaseState::Unknown { reason } => idle_not_holding(project, (*reason).to_owned()),
+        LeaseState::Unknown { reason } => idle_not_holding(project, reason.to_string()),
     };
     write(world, report, with_pass(status, pass));
 }
