@@ -5202,11 +5202,6 @@ mod perf_indexes {
                 && plan.contains("factory_records_director_act_issue (<expr>=? AND <expr>=?)"),
             "DIRECTOR_ACTIONS_ON plan: {plan}"
         );
-        let ended = self::plan(&store, factory::RUN_ENDED_BY_A_CLOSE);
-        assert!(
-            ended.contains("factory_records_run_event_name (<expr>=? AND id>? AND id<?)"),
-            "RUN_ENDED_BY_A_CLOSE plan: {ended}"
-        );
     }
 
     #[test]

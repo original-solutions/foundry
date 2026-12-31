@@ -407,15 +407,6 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-const FINISHED: &str = "finished";
-const ISSUE_CLOSED: &str = "issue-closed";
-
-pub(super) const RUN_ENDED_BY_A_CLOSE: &str = "SELECT 1 FROM factory_records \
-     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
-     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
-     AND id >= ?1 AND id < ?2 AND owner = ?5 AND version > ?6 \
-     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.cause.reason') END = ?4";
-
 pub(super) const DIRECTOR_ACTIONS_ON: &str = "SELECT id, version, record FROM factory_records \
      INDEXED BY factory_records_director_act_issue WHERE kind = 'director_action' \
      AND CASE WHEN json_valid(record) THEN \
@@ -2603,14 +2594,7 @@ struct Covered {
 impl Covered {
     fn names(&mut self, tx: &Transaction<'_>, record: &FactoryRecord) -> Result<bool, StoreError> {
         let (place, answers) = match &record.body {
-            FactoryBody::DirectorAction(action)
-                if outlives_its_summary(
-                    tx,
-                    action,
-                    &record.owner.to_string(),
-                    to_sql("version", record.version)?,
-                )? =>
-            {
+            FactoryBody::DirectorAction(action) if outlives_its_summary(tx, action)? => {
                 return Ok(false);
             }
             FactoryBody::DirectorEvent(event) => (&event.place, None),
@@ -2713,17 +2697,11 @@ fn action_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActionRow> {
     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
 }
 
-fn outlives_its_summary(
-    tx: &Transaction<'_>,
-    action: &DirectorAction,
-    owner: &str,
-    version: i64,
-) -> Result<bool, StoreError> {
+fn outlives_its_summary(tx: &Transaction<'_>, action: &DirectorAction) -> Result<bool, StoreError> {
     let DirectorAct::Comment { repo, issue, .. } = &action.act else {
         return Ok(false);
     };
-    Ok(!closed_by_the_director_after(tx, action, repo, *issue)?
-        && !run_ended_by_a_close_after(tx, repo, *issue, owner, version)?)
+    Ok(!closed_by_the_director_after(tx, action, repo, *issue)?)
 }
 
 fn closed_by_the_director_after(
@@ -2749,26 +2727,6 @@ fn closed_by_the_director_after(
                     && order(&action) > order(comment)
         )
     }))
-}
-
-fn run_ended_by_a_close_after(
-    tx: &Transaction<'_>,
-    repo: &str,
-    issue: IssueKey,
-    owner: &str,
-    version: i64,
-) -> Result<bool, StoreError> {
-    let Some((_, from, to)) = issue_key_range(repo, issue) else {
-        return Ok(false);
-    };
-    Ok(tx.prepare_cached(RUN_ENDED_BY_A_CLOSE)?.exists(params![
-        from,
-        to,
-        FINISHED,
-        ISSUE_CLOSED,
-        owner,
-        version
-    ])?)
 }
 
 fn emptied(body: FactoryBody) -> FactoryBody {
@@ -2848,9 +2806,7 @@ fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
             continue;
         };
         let outlives = match &body {
-            FactoryBody::DirectorAction(action) => {
-                outlives_its_summary(tx, action, &owner, version)?
-            }
+            FactoryBody::DirectorAction(action) => outlives_its_summary(tx, action)?,
             _ => false,
         };
         if !outlives {
@@ -6648,10 +6604,9 @@ mod hand_off {
         DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorReply,
         DirectorSaved, DirectorSummary, DirectorWork,
     };
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey, RunEvent, RunId};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey};
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::Stamp;
-    use serde_json::json;
     use tempfile::TempDir;
     use uuid::Uuid;
 
@@ -6918,18 +6873,6 @@ mod hand_off {
             }
         }
 
-        fn ended(issue: u64, event: &str, reason: &str) -> FactoryBody {
-            FactoryBody::RunEvent(RunEvent {
-                run: RunId::new(FOUNDRY, issue, 1).unwrap(),
-                generation: 1,
-                ts: AT.into(),
-                ms: 1,
-                event: event.into(),
-                data: json!({}),
-                cause: Some(json!({ "step": "poll", "reason": reason })),
-            })
-        }
-
         fn texts(store: &Store) -> usize {
             stored_text(store).matches("Keep the old name.").count()
         }
@@ -7068,61 +7011,6 @@ mod hand_off {
         }
 
         #[test]
-        fn a_covered_comment_goes_once_a_later_run_ended_because_its_issue_was_closed() {
-            for (name, by, version, body, kept) in [
-                ("closed", 1, 5, ended(12, "finished", "issue-closed"), 0),
-                (
-                    "closed before",
-                    1,
-                    1,
-                    ended(12, "finished", "issue-closed"),
-                    1,
-                ),
-                (
-                    "another machine's count",
-                    4,
-                    5,
-                    ended(12, "finished", "issue-closed"),
-                    1,
-                ),
-                (
-                    "another issue",
-                    1,
-                    5,
-                    ended(120, "finished", "issue-closed"),
-                    1,
-                ),
-                (
-                    "merged",
-                    1,
-                    5,
-                    ended(12, "finished", "pull-request-ended"),
-                    1,
-                ),
-                ("not ended", 1, 5, ended(12, "stopping", "issue-closed"), 1),
-            ] {
-                let (_dir, mut store) = open();
-                let said = acted(
-                    place(2, 1),
-                    0,
-                    comment_on(FOUNDRY, 12.into()),
-                    DirectorActionState::Done,
-                );
-                if version == 1 {
-                    put(&mut store, by, version, body);
-                    put(&mut store, 1, 3, said);
-                } else {
-                    put(&mut store, 1, 3, said);
-                    put(&mut store, by, version, body);
-                }
-                put(&mut store, 1, 6, message(place(9, 1), 9));
-                assert_eq!(texts(&store), 1, "{name}, uncovered");
-                put(&mut store, 2, 1, summary(place(10, 2), vec![place(2, 1)]));
-                assert_eq!(texts(&store), kept, "{name}");
-            }
-        }
-
-        #[test]
         fn a_covered_comment_whose_issue_closes_later_goes_with_the_next_summary() {
             let (_dir, mut store) = open();
             let done = DirectorActionState::Done;
@@ -7164,13 +7052,6 @@ mod hand_off {
                 acted(place(2, 1), 0, comment_on(FOUNDRY, 12.into()), done),
             );
             assert_eq!(texts(&store), 0);
-        }
-
-        #[test]
-        fn the_store_and_the_ledger_name_an_issues_closing_alike() {
-            use crate::factory::ledger::events::{causes, names};
-            assert_eq!(super::super::FINISHED, names::FINISHED);
-            assert_eq!(super::super::ISSUE_CLOSED, causes::ISSUE_CLOSED);
         }
 
         #[test]
