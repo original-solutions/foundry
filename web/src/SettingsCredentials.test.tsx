@@ -615,6 +615,14 @@ describe("a report", () => {
     expect(within(row("laptop")).getByText("No token")).toBeTruthy();
   });
 
+  it("without the login after it was replaced reads No token", async () => {
+    const { report, answer } = await laptopSaves({ held: { [ME]: holding(["octo"]), [OTHER]: holding(["octo"]) } });
+    await answer.resolve(stored());
+    expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
+    await report({ [OTHER]: holding(["Work-Bot"]) });
+    expect(within(row("laptop")).getByText("No token")).toBeTruthy();
+  });
+
   it("before a lost answer confirms no replacement on a machine that already held the login", async () => {
     const { report, answer } = await laptopSaves({ held: { [ME]: holding(["octo"]), [OTHER]: holding(["octo"]) } });
     await report({ [OTHER]: holding(["octo", "zed"]) });
@@ -677,7 +685,7 @@ describe("the login's spelling", () => {
   });
 
   it("clears a failed save once the machine reports the spelling its default uses", async () => {
-    const { report } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT", answers: [json(400, { error: "the disk is full" })] });
+    const { report } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT", answers: [json(400, { error: "the disk is full" }), stored()] });
     press("Add token");
     await send();
     expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
@@ -692,7 +700,7 @@ describe("the login's spelling", () => {
 
   it("reads Token stored when the machine reports its default's spelling before the answer is lost", async () => {
     const answer = pending();
-    const { report } = await show({ ...missing(), answers: [answer.promise] });
+    const { report } = await show({ ...missing(), answers: [answer.promise, stored()] });
     press("Add token");
     await send();
     await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
@@ -774,6 +782,16 @@ describe("the login's spelling", () => {
       await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
     });
+  });
+
+  it("still reads Save failed after a report of its default's when that answer was lost and the copy it held was refused", async () => {
+    const { calls, report } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot", "octo"], "FM_BOT") }, answers: [json(504, { error: "no answer" }), refusal("the disk is full")] });
+    press(/^fm_bot/i);
+    press("Add token");
+    await send();
+    expect(calls.map((c) => c.body)).toEqual([{ name: "github:FM_BOT", value: TOKEN }, { name: "github:fm_bot", value: TOKEN }]);
+    await report({ [ME]: holding(["FM_BOT", "fm_bot", "octo"], "FM_BOT") });
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
   });
 
   it.each([
@@ -913,6 +931,51 @@ describe("the login's spelling", () => {
       await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       await answer.resolve(second());
       expect(within(row("studio")).getByText(reads)).toBeTruthy();
+      await report({ [ME]: holding(["FM_BOT", "fm_bot", "zed"], "FM_BOT") });
+      expect(within(row("studio")).getByText(reads === "Not confirmed" ? "Token stored" : reads)).toBeTruthy();
+    });
+
+    it("sends the second when the answer to the first is lost, and reads Token stored once the first is reported", async () => {
+      const { calls, report, client } = await show(split([], [lost(), stored()]));
+      press("Add token");
+      await send();
+      expect(calls.map((c) => c.body)).toEqual(both);
+      expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+      expectNoToken(client);
+      await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    });
+
+    it.each(outcomes)("still reads %s once the first is reported when its answer was lost and the second is %s", async (reads, _, second) => {
+      const { report } = await show(split([], [lost(), second()]));
+      press("Add token");
+      await send();
+      expect(within(row("studio")).getByText(reads)).toBeTruthy();
+      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      expect(within(row("studio")).getByText(reads)).toBeTruthy();
+      await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    });
+
+    it.each(outcomes)("still reads %s when the first is reported before both answers, the first lost and the second %s", async (reads, _, second) => {
+      const first = pending();
+      const { report } = await show(split([], [first.promise, second()]));
+      press("Add token");
+      await send();
+      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      await first.resolve(lost());
+      expect(within(row("studio")).getByText(reads)).toBeTruthy();
+    });
+
+    it("reads Not confirmed once the refused one of the two is reported and the unanswered one is not", async () => {
+      const { report } = await show(split([], [refusal("the disk is full"), lost()]));
+      press("Add token");
+      await send();
+      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      expect(row("studio").textContent).toContain("the disk is full");
+      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+      expect(row("studio").textContent).not.toContain("the disk is full");
     });
 
     it.each(outcomes)("stops reading %s once the machine reports the second it did not hold", async (reads, _, second) => {
@@ -944,10 +1007,12 @@ describe("the login's spelling", () => {
     });
 
     it("stops reading Save failed once the machine reports the first, when the first was refused", async () => {
-      const { report } = await show(split([], [refusal("the disk is full")]));
+      const { report } = await show(split([], [refusal("the disk is full"), stored()]));
       press("Add token");
       await send();
-      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      await report({ [ME]: holding(["FM_BOT"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
     });
 
@@ -961,13 +1026,14 @@ describe("the login's spelling", () => {
       expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
     });
 
-    it("reads Save failed without sending the second when the first is refused, and goes on to the next machine", async () => {
-      const { calls } = await show(split([], [refusal("the disk is full"), stored()]));
+    it("reads Save failed when only the first is refused, after sending the second, and goes on to the next machine", async () => {
+      const { calls } = await show(split([], [refusal("the disk is full"), stored(), stored()]));
       press("Add token");
       fireEvent.click(box("laptop"));
       await send();
       expect(calls.map((c) => [c.url.includes(ME) ? "studio" : "laptop", c.body])).toEqual([
         ["studio", both[0]],
+        ["studio", both[1]],
         ["laptop", both[0]],
       ]);
       expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
