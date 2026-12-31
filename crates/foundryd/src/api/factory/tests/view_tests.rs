@@ -3548,6 +3548,8 @@ mod merge_queue_presses;
 
 mod issue_labels_from_the_board;
 
+mod state_label_for_the_director;
+
 mod login_underscore {
     use super::*;
 

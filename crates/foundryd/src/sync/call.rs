@@ -40,9 +40,9 @@ use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
-    DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
+    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE,
+    ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
     RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,7 @@ pub const CARRIED: &str = "x-foundry-carried";
 
 /// How long the owner's API may take to answer a carried call: longer than any git step a
 /// create runs, which the workspaces bound at ten minutes.
-const CALL_LIMIT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const CALL_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// How often a caller checks whether the records a call wrote have arrived.
 const SYNCED_EVERY: Duration = Duration::from_millis(50);
@@ -120,6 +120,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "accounts", _, "remove"] => GROK_SINCE,
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
+        ["", "api", "projects", _, "issues", _, "state-label"] => DIRECTOR_ACTS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
         ["", "api", "sessions", _, "factory", "resume"] if names_a_comment(body) => {
@@ -521,7 +522,7 @@ async fn answer(
 /// `builder` as the client a carried call is made to this machine's API with: no proxy,
 /// whatever the environment says, and no redirect, so the call never leaves this machine, and at
 /// most `limit`.
-fn loopback(
+pub(crate) fn loopback(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     limit: Duration,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
@@ -751,6 +752,33 @@ mod tests {
                 MIN_PROTOCOL,
                 "{other}"
             );
+        }
+    }
+
+    mod director_acts {
+        use super::*;
+        use foundry_proto::messages::DIRECTOR_ACTS_SINCE;
+
+        #[tokio::test]
+        async fn a_state_label_call_to_a_machine_below_the_constant_names_it_and_is_never_sent() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, DIRECTOR_ACTS_SINCE - 1, link);
+            let path = format!(
+                "/api/projects/{}/issues/7/state-label",
+                uuid::Uuid::new_v4()
+            );
+            assert_eq!(needs(&path, b"{}"), DIRECTOR_ACTS_SINCE);
+            match peers
+                .call(old, &path, Some("application/json"), b"{}")
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty());
         }
     }
 

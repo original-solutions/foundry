@@ -16,6 +16,7 @@ use crate::api::{ApiError, blocking, on_store, parse_id};
 use crate::factory::github::PullSummary;
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::ledger::events::CauseStep;
+use crate::factory::ledger::list::issue_runs;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
@@ -199,6 +200,115 @@ pub(super) async fn issue_labels(
     }
     view.readable().await?;
     issue_labels_here(&view, &settings, project, &repo, issue, change).await
+}
+
+#[derive(Deserialize)]
+struct StateLabelAsk {
+    label: String,
+}
+
+pub(super) async fn issue_state_label(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let issue: u64 = issue
+        .parse()
+        .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
+    let asked = serde_json::from_slice::<StateLabelAsk>(&body)
+        .ok()
+        .and_then(|ask| LifecycleState::from_label(&ask.label));
+    let Some(state @ (LifecycleState::Ready | LifecycleState::Proposed)) = asked else {
+        return Err(ApiError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "send label as \"factory:ready\" or \"factory:proposed\"".to_owned(),
+        ));
+    };
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let Some(known) = settings.project(project) else {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    };
+    let Some(repo) = github_repo(&known.repo) else {
+        return Err(conflict(format!(
+            "project {:?} names no GitHub repo, so the label was not set",
+            known.name
+        )));
+    };
+    let held =
+        view.leases
+            .of_repo(&repo)
+            .is_some_and(|(leased_project, leased): (ProjectId, Leased)| {
+                leased_project == project && leased.holding().is_some()
+            });
+    if !held {
+        return to_lease_holder(
+            &view,
+            &headers,
+            &repo,
+            Carry {
+                path: &format!("/api/projects/{project}/issues/{issue}/state-label"),
+                content_type: Some("application/json"),
+                body: &body,
+                not_done: "the label was not set",
+                holder_does: "sets it",
+                project: Some(project),
+            },
+        )
+        .await;
+    }
+    view.readable().await?;
+    issue_state_label_here(&view, &settings, project, &repo, issue, state).await
+}
+
+async fn issue_state_label_here(
+    view: &View,
+    settings: &SharedSettings,
+    project: ProjectId,
+    repo: &str,
+    issue: u64,
+    state: LifecycleState,
+) -> Result<Response, ApiError> {
+    let (store, looked) = (view.store.clone(), repo.to_owned());
+    let live = blocking(move || issue_runs(&store, &looked, issue)).await??;
+    if let Some(run) = live.first() {
+        return Err(conflict(format!(
+            "run {} of the issue is live, so the label was not set",
+            run.id
+        )));
+    }
+    let taken = on_tracker(
+        view,
+        settings,
+        project,
+        repo,
+        "the label was not set",
+        move |tracker, repo| {
+            let taken = tracker
+                .issue_labels(repo, &[issue])?
+                .remove(&issue)
+                .and_then(|now| {
+                    [LifecycleState::Triage, LifecycleState::Building]
+                        .into_iter()
+                        .find(|state| now.labels.iter().any(|label| label == state.label()))
+                });
+            if taken.is_none() {
+                tracker.set_state(repo, issue, state)?;
+            }
+            Ok(taken)
+        },
+    )
+    .await?;
+    if let Some(taken) = taken {
+        return Err(conflict(format!(
+            "the issue carries {}, so a run of it is live and the label was not set",
+            taken.label()
+        )));
+    }
+    let mut done = Map::new();
+    done.insert("label".to_owned(), Value::from(state.label()));
+    view.answer_made(Value::Object(done)).await
 }
 
 async fn issue_labels_here(
