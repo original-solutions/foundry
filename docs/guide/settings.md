@@ -134,7 +134,7 @@ Click a project to open it. The address names the project, so you can link to it
 - **Use default** goes back to the default, and follows it from then on.
 - **Reset all to defaults** does the same for all five.
 
-The table's last row is **Build workflow**, the skill a build session of the project runs. It has no value for all projects, so it reads `Set per project` in that column. The list offers `factory-build`, which is what a project runs until you choose another, and the skills the project's machines hold in their skills hub. [Build workflows](build-workflows.md) says what a skill has to do to be one.
+The table's last row is **Build workflow**, the skill a build session of the project runs. It has no value for all projects, so it reads `Set per project` in that column. The list offers `factory-build`, which is what a project runs until you choose another, and the skills the project's machines hold in their skills hub. [Build workflows](build-workflows.md) says what a skill has to do to be one. The **Build** row of the project's Workflow page names the skill, and its **Change** link opens this row.
 
 - A build goes only to a machine that has the skill. The row names the ones that lack it, such as `Not on studio. A build goes only to a machine that has it.` When no machine can take an issue, the issue waits and its card gives the reason, such as `mini: no night-build skill`.
 - A gate that runs its checks on a machine, and not in GitHub Actions, still needs `factory-build` there. Once you choose another skill, the row names the machines without it: `No factory-build on studio. A gate that runs its checks on a machine still needs it.`

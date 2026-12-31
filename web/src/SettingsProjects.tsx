@@ -14,7 +14,7 @@ import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { MoreIcon } from "./icons";
 import { button, largeButton, Modal } from "./Modal";
 import { githubRepo, onGithub } from "./integrations";
-import { projectSpot, readProject } from "./landing";
+import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
 import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
@@ -551,6 +551,8 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
 
 function BuilderRow({ project: p, draft, state, machines }: { project: Project; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[] }) {
   const { now, values, set, builderLock, markOf } = draft;
+  const row = useRef<HTMLTableRowElement>(null);
+  useLanding(row, "build-workflow", readProjectPart);
   const key = keyBuilder(p.id);
   const builder = String(values[key]);
   const allowed = splitIds(values[keyMachines(p.id)]);
@@ -559,7 +561,7 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
   const mark = markOf(key);
   const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
   return (
-    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${builder === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
+    <tr ref={row} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${builder === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
       <td className="px-6 py-4 align-middle @max-xl:p-0">
         <p className="text-[15px] font-semibold text-(--set-text)">{BUILDER_LABEL}</p>
         <p className="mt-1 text-[13px] text-(--set-muted)">{BUILDER_HELP}</p>
@@ -567,7 +569,7 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
         <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
       </td>
       <td className="px-2 py-4 align-middle text-[15px] text-(--set-muted) @max-xl:hidden">Set per project</td>
-      <td colSpan={2} className="py-4 pr-6 pl-2 align-middle @max-xl:p-0">
+      <td colSpan={2} data-land={projectSpot(p.id, "build-workflow")} className="py-4 pr-6 pl-2 align-middle @max-xl:p-0">
         <SettingSelect aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
         {lacking.length > 0 && (
           <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
