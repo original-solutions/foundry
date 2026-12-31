@@ -587,6 +587,9 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
           </h3>
           {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inheritable - own} inherited ${inheritable - own === 1 ? "setting" : "settings"}`}</p>}
         </div>
+        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${largeButton} hover:bg-(--set-raised)`}>
+          Workflow
+        </Link>
         <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
           Reset all to defaults
           <ResetIcon />

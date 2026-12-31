@@ -249,6 +249,19 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
     merge_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    gate: Option<ConfigGate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    review: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigGate {
+    commands: usize,
+    in_ci: bool,
 }
 
 #[derive(Serialize)]
@@ -464,27 +477,41 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 arbiter_set: false,
                 limits: Vec::new(),
                 merge_notes: Vec::new(),
+                gate: None,
+                review: None,
             });
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set, limits, merge_notes) = match config::parse_with_set_limits(&text) {
-        Ok((config, set)) => (
-            Vec::new(),
-            config.arbiter_set,
-            limits_in_effect(&config.limits, &set),
-            config.merge_notes.iter().map(ToString::to_string).collect(),
-        ),
-        Err(refused) => (problems(&refused), false, Vec::new(), Vec::new()),
-    };
-    Ok(FactoryConfig {
-        text,
+    let read = FactoryConfig {
+        text: String::new(),
         head,
         branch,
-        errors,
-        arbiter_set,
-        limits,
-        merge_notes,
+        errors: Vec::new(),
+        arbiter_set: false,
+        limits: Vec::new(),
+        merge_notes: Vec::new(),
+        gate: None,
+        review: None,
+    };
+    Ok(match config::parse_with_set_limits(&text) {
+        Ok((config, set)) => FactoryConfig {
+            arbiter_set: config.arbiter_set,
+            limits: limits_in_effect(&config.limits, &set),
+            merge_notes: config.merge_notes.iter().map(ToString::to_string).collect(),
+            gate: Some(ConfigGate {
+                commands: config.gate.len(),
+                in_ci: config.gate_in_ci,
+            }),
+            review: Some(config.review.as_str().to_string()),
+            text,
+            ..read
+        },
+        Err(refused) => FactoryConfig {
+            errors: problems(&refused),
+            text,
+            ..read
+        },
     })
 }
 
@@ -1846,9 +1873,17 @@ mod tests {
             #[tokio::test]
             async fn a_config_that_loads_answers_how_many_gate_commands_it_runs() {
                 let one = answer(Some(CONFIG)).await;
-                assert_eq!(one["gate"], json!({ "commands": 1, "in_ci": false }), "{one}");
+                assert_eq!(
+                    one["gate"],
+                    json!({ "commands": 1, "in_ci": false }),
+                    "{one}"
+                );
                 let two = answer(Some(CHANGED)).await;
-                assert_eq!(two["gate"], json!({ "commands": 2, "in_ci": false }), "{two}");
+                assert_eq!(
+                    two["gate"],
+                    json!({ "commands": 2, "in_ci": false }),
+                    "{two}"
+                );
             }
 
             #[tokio::test]

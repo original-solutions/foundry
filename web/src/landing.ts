@@ -19,11 +19,23 @@ const project = "project:";
 
 export const loginSpot = (login: string) => `${github}${login}`;
 
-export const projectSpot = (id: string) => `${project}${id}`;
+export const projectSpot = (id: string, part?: string) => `${project}${id}${part === undefined ? "" : `/${part}`}`;
+
+function projectParts(hash: string): { id: string; part?: string } | undefined {
+  const at = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!at.startsWith(project)) return undefined;
+  const [id, ...rest] = at.slice(project.length).split("/");
+  return id ? { id, ...(rest.length > 0 && { part: rest.join("/") }) } : undefined;
+}
 
 export function readProject(hash: string): Spot | undefined {
-  const at = hash.startsWith("#") ? hash.slice(1) : hash;
-  return at.startsWith(project) && at.length > project.length ? { mark: at, kept: false } : undefined;
+  const at = projectParts(hash);
+  return at && { mark: projectSpot(at.id), kept: false };
+}
+
+export function readProjectPart(hash: string): Spot | undefined {
+  const at = projectParts(hash);
+  return at?.part ? { mark: projectSpot(at.id, at.part), kept: false } : undefined;
 }
 
 export const STATUS_SPOT = "status";
