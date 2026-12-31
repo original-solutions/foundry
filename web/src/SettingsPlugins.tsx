@@ -1,14 +1,17 @@
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
 import { directorDefaults } from "./directorApi";
+import { claimsPaused, factoryWatched } from "./factoryReadout";
 import type { FleetState } from "./fleet";
+import { LucideChevronRight } from "./flow/icons";
 import { decidable } from "./flow/NeedYou";
 import { vimsSettings } from "./integrations";
 import { plural } from "./labels";
+import { overflowReads } from "./projectApi";
 import type { PageProps } from "./SettingsRow";
 import { categories, categoryLink, type Category } from "./settingsNav";
 import { councilSeats } from "./settingSpots";
-import { pooled, vimsProjects } from "./VimsPool";
+import { pooled, uncounted } from "./VimsPool";
 
 type Tone = "ok" | "warn" | "off";
 
@@ -29,15 +32,13 @@ interface BuiltIn {
 
 const tones: Record<Tone, string> = { ok: "text-(--set-ok-text)", warn: "text-(--set-warn)", off: "text-(--set-muted)" };
 
-function named(state: FleetState, uses: (project: string) => boolean): string {
-  const names = state.settings.projects.filter((p) => uses(p.id)).map((p) => p.name);
-  return names.length > 0 ? names.join(", ") : "No projects";
-}
+const namesOf = ({ settings }: FleetState, uses: (project: string) => boolean): string => settings.projects.filter((p) => uses(p.id)).map((p) => p.name).join(", ");
 
 function directorStanding({ settings, factory = {} }: FleetState): Standing {
   const { paused } = settings.director ?? directorDefaults;
   const status = paused ? "Paused" : "Running";
-  const drafts = Object.values(factory).reduce((sum, f) => sum + f.held_up.filter((held) => decidable(held.draft)).length, 0);
+  const held = Object.entries(factory).flatMap(([project, f]) => (factoryWatched(settings, project) ? f.held_up : []));
+  const drafts = held.filter((h) => decidable(h.draft)).length;
   const count = drafts > 0 ? plural(drafts, "draft") : undefined;
   return {
     usedBy: "All projects",
@@ -48,21 +49,37 @@ function directorStanding({ settings, factory = {} }: FleetState): Standing {
   };
 }
 
-function councilStanding(state: FleetState): Standing {
-  const usedBy = named(state, (project) => {
-    const role = state.factory?.[project]?.council;
-    return state.settings.project_factory?.[project]?.on === true && (role === "advises" || role === "decides");
+function councilUse(state: FleetState): string {
+  const { settings, factory = {} } = state;
+  const runs = (project: string) => factoryWatched(settings, project) && !claimsPaused(settings, project, settings.project_factory?.[project]);
+  const uses = namesOf(state, (project) => {
+    const role = factory[project]?.council;
+    return runs(project) && (role === "advises" || role === "decides");
   });
+  const unknown = namesOf(state, (project) => runs(project) && !factory[project]?.holds);
+  if (!unknown) return uses || "No projects";
+  return uses ? `${uses}, not known yet for ${unknown}` : "Not known yet";
+}
+
+function councilStanding(state: FleetState): Standing {
+  const usedBy = councilUse(state);
   const members = plural(councilSeats(state.settings.council).length, "voting member");
   return { usedBy, status: "Ready", tone: "ok", more: members, line: [usedBy, members] };
 }
 
 function vimsStanding(state: FleetState): Standing {
-  const on = vimsProjects(state.settings);
-  const usedBy = named(state, (project) => on.includes(project));
-  const { inUse } = pooled(state.factory ?? {}, state.hostWorkspaces ?? [], state.hostSessions ?? []);
-  const used = `${inUse} of ${vimsSettings(state.settings.host).vcpu_limit} vCPU in use`;
-  return { usedBy, status: on.length > 0 ? "On" : "Off", tone: on.length > 0 ? "ok" : "off", more: used, line: [usedBy, used] };
+  const { settings, factory = {}, hostWorkspaces = [], hostSessions = [] } = state;
+  const usedBy = namesOf(state, (project) => {
+    const host = settings.project_host?.[project];
+    return host !== undefined && overflowReads(host);
+  });
+  const { inUse, unsized, unreachable } = pooled(factory, hostWorkspaces, hostSessions);
+  const { unheard, unheld } = uncounted(factory, settings);
+  const missing = unheard.length > 0 || unheld.length > 0 || unsized.length > 0;
+  const doubt = missing ? ", some not counted" : unreachable ? ", may be out of date" : "";
+  const used = `${inUse} of ${vimsSettings(settings.host).vcpu_limit} vCPU in use${doubt}`;
+  const shown = usedBy || "No projects";
+  return { usedBy: shown, status: usedBy ? "On" : "Off", tone: !usedBy ? "off" : doubt ? "warn" : "ok", more: used, line: [shown, used] };
 }
 
 const builtIn: BuiltIn[] = [
@@ -134,15 +151,7 @@ function BuiltInRow({ plugin: { category, does, turnedOn }, standing }: { plugin
         <p className={tones[standing.tone]}>{standing.status}</p>
         {standing.more && <p className="text-[12px] font-normal text-(--set-muted)">{standing.more}</p>}
       </div>
-      <Chevron />
+      <LucideChevronRight className="size-4 [&_path]:fill-(--set-muted)" />
     </div>
-  );
-}
-
-function Chevron() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 fill-(--set-muted)">
-      <path d="M5.824 3.359q-.289 .098-.433 .352-.047 .098-.047 .289 0 .191 .047 .289 .05 .094 1.855 1.902l1.809 1.809-1.809 1.809q-1.805 1.808-1.855 1.906-.047 .094-.047 .269 0 .176 .039 .274 .043 .094 .152 .207 .113 .109 .207 .152 .098 .039 .274 .039 .175 0 .277-.054 .105-.059 2.176-2.129 2.074-2.075 2.129-2.176 .058-.106 .058-.297 0-.191-.05-.285-.047-.098-2.125-2.18l-1.649-1.633q-.383-.382-.527-.476-.114-.082-.227-.082h-.047q-.16 0-.207 .015z" />
-    </svg>
   );
 }

@@ -65,9 +65,11 @@
         }
       },
       "host": {
-        "kind": "vims",
-        "login": "",
-        "vcpu_limit": 8
+        "vims": {
+          "kind": "vims",
+          "login": "",
+          "vcpu_limit": 8
+        }
       }
     },
     "online": [

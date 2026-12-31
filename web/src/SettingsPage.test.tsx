@@ -58,6 +58,7 @@ describe("SettingsPage integrations", () => {
   it.each([
     ["/settings/director", "Director"],
     ["/settings/council", "Council"],
+    ["/settings/vims", "Vims"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/integrations/vims#vcpu_limit", "Vims"],
     ["/settings/plugins", "Plugins"],

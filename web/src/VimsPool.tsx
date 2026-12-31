@@ -31,10 +31,15 @@ const powerTone: Record<Power, string> = {
 
 const counts = (power: Power) => power === "running" || power === "unknown";
 
-export const vimsProjects = (settings: SharedSettings) =>
+const vimsProjects = (settings: SharedSettings) =>
   Object.entries(settings.project_host ?? {})
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
+
+export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
+  const switchedOn = vimsProjects(settings);
+  return { unheard: switchedOn.filter((id) => !statuses[id]), unheld: switchedOn.filter((id) => statuses[id] && !statuses[id].holds) };
+}
 
 export function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
   const workspaces: Pooled[] = [];
@@ -95,8 +100,9 @@ export function VimsPool({
   const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, hostSessions);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
-  const unheard = statuses ? switchedOn.filter((id) => !statuses[id]).map(projectName) : [];
-  const unheld = statuses ? switchedOn.filter((id) => statuses[id] && !statuses[id].holds).map(projectName) : [];
+  const missing = statuses ? uncounted(statuses, settings) : { unheard: [], unheld: [] };
+  const unheard = missing.unheard.map(projectName);
+  const unheld = missing.unheld.map(projectName);
   const partial = unheard.length > 0 || unheld.length > 0 || unsized.length > 0 || unreachable;
   return (
     <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">

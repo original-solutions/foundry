@@ -28,7 +28,7 @@ const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration) ? "vims" : "plugins") : categoryOf(named);
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : categoryOf(named);
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
