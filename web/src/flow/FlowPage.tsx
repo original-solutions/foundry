@@ -1,13 +1,15 @@
 import "./flow.css";
-import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { Dismissed, type DismissedRow } from "../Dismissal";
+import { useExperiment } from "../experiments";
 import { useFactoryOverview } from "../factory";
 import { IN_CONTACT } from "../contact";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
+import { FlaskConicalIcon } from "../icons";
 import { Launchpad } from "../Launchpad";
 import { lookAtColumn } from "./columnInView";
 import { MD, useMediaQuery } from "../media";
@@ -151,6 +153,15 @@ function moreText(column: Column, hidden: Placed[]): string | undefined {
   return column === "building" ? `${hidden.length} more building` : undefined;
 }
 
+function LabsLink() {
+  return (
+    <Link to="/settings/$category" params={{ category: "labs" }} className="flex w-fit items-center gap-1.5 self-start rounded-md px-1 py-1.5 text-xs leading-[normal] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10">
+      <FlaskConicalIcon size="size-3.5" />
+      Labs settings
+    </Link>
+  );
+}
+
 export function FlowPage({
   factory,
   machines,
@@ -206,6 +217,7 @@ export function FlowPage({
   const slotsToggle = useRef<HTMLButtonElement>(null);
   const slowBuilding = slow(board.columns.building, factory);
   const shownGroups = useShownGroups();
+  const naming = useExperiment("unlocks");
   const blocked = useMemo(() => upNextGroups(board.columns.next).waiting, [board]);
   const waiting = new Set(blocked);
   const anyBlocked = blocked.length > 0;
@@ -511,7 +523,7 @@ export function FlowPage({
         }
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : []).concat(naming && !phone ? [<LabsLink key="labs" />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
@@ -604,9 +616,10 @@ export function FlowPage({
             drawn={drawn}
             opens={{ whole: !stale && read, reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
-            kept={{ merge: lines.length > 0, need: dismissed.length > 0 }}
+            kept={{ merge: lines.length > 0, need: dismissed.length > 0, next: naming }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             blockedList={<HoldsList {...holds} />}
+            labs={naming && <LabsLink />}
           />
           {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>

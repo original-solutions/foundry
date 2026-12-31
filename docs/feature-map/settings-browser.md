@@ -1,8 +1,8 @@
 # Settings: this browser
 
-A user sets how this browser tells them about sessions, which theme it shows and reads the list of every key Foundry answers. Each choice is kept in this browser only and takes effect the moment it is made. The one exception is section `When nobody is watching` on the Notifications page: it sets the morning digest and the webhook for the whole fleet, through the daemon.
+A user sets how this browser tells them about sessions, which theme it shows and which experiments it tries, and reads the list of every key Foundry answers. Each choice is kept in this browser only and takes effect the moment it is made. The one exception is section `When nobody is watching` on the Notifications page: it sets the morning digest and the webhook for the whole fleet, through the daemon.
 
-Source: web/src/SettingsNotifications.tsx, web/src/SettingsAway.tsx, web/src/SettingsAppearance.tsx, web/src/SettingsKeyboard.tsx, web/src/notify.ts, web/src/theme.ts, web/src/KeySheet.tsx
+Source: web/src/SettingsNotifications.tsx, web/src/SettingsAway.tsx, web/src/SettingsAppearance.tsx, web/src/SettingsKeyboard.tsx, web/src/SettingsLabs.tsx, web/src/experiments.ts, web/src/notify.ts, web/src/theme.ts, web/src/KeySheet.tsx
 
 ## Sub-features
 
@@ -13,13 +13,15 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAway.tsx, web/src/Set
 - **Theme**: radiogroup `Theme` with radios `Dark`, `Light` and `System`, each a card holding a small picture of Foundry drawn in that theme's colours; `System` shows the device's theme and follows it. Each picture's top bar is drawn in its own theme too. A browser that never chose starts on `System`.
 - **Appearance summary**: under link `Appearance`, a line reads the current choice (`dark`, `light` or `system`).
 - **Keyboard list**: every key Foundry answers, grouped by where it works. Read-only.
+- **Labs**: the count `<n> of 1 enabled` and a card per experiment. The only one is `What this unlocks`, with its switch, a sample drawing marked `PREVIEW` and link `Open Up next`. Under link `Labs` in navigation `Settings`, the line always reads `Experimental features`. What the experiment does to the board is in [flow](flow.md), **Names under a blocker**.
 
 ## How to get to it (user POV)
 
-- Link `Notifications`, `Appearance` or `Keyboard` under `Personal` in navigation `Settings`, once Settings is open.
+- Link `Notifications`, `Appearance`, `Keyboard` or `Labs` under `Personal` in navigation `Settings`, once Settings is open.
 - Settings opens from link `Settings` in the top bar (the bottom bar on a phone), `Cmd+,` (`Ctrl+,` on a non-Mac keyboard) with focus outside a field, or the jump palette (`Settings`, `Settings: Notifications` and so on).
-- URLs `/settings/notifications`, `/settings/appearance`, `/settings/keyboard`.
-- In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark`, `Light` or `System`) opens `/settings/appearance`.
+- URLs `/settings/notifications`, `/settings/appearance`, `/settings/keyboard`, `/settings/labs`.
+- In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark`, `Light` or `System`) opens `/settings/appearance`. Option `What this unlocks` (`Labs`, `On` or `Off`) opens `/settings/labs#unlocks` with its switch focused.
+- While the experiment is on, link `Labs settings` at the foot of `Up next` opens `/settings/labs`.
 - Theme also switches from the jump palette command `Switch to light theme` or `Switch to dark theme`.
 - Keyboard list also opens as dialog `Keyboard` by pressing `?` with focus outside a field, or from the jump palette command `Keyboard shortcuts`.
 
@@ -40,6 +42,7 @@ Preconditions:
 - **Appearance summary.** Press `Cmd+K` (`Ctrl+K`), type `theme`, and the option `Switch to dark theme` shows. Choose it. Radio `Dark` is checked again and the link reads `dark`. The palette's command and the radios are one setting.
 - **Keyboard list.** Open `/settings/keyboard`. Heading `Keyboard` shows with text `You cannot change them here`, and headings `Anywhere`, `A terminal`, `The Flow board, with a card selected`, `A peek's steps, with the keyboard on them`, `The Flow board`, `What holds work back`, `Going through what needs you`, `The Flow board, when something changed since you looked`, `The task box`, `The jump palette`, `Find in a terminal`, `A workspace's changes`, `A name being edited, a machine's or a session's` and `A reply box, on a card or a toast`. Under `Anywhere`, term `Esc` is defined as `Close what is on top: a dialog, sheet or card`, term `?` as `This list, while the keyboard is not in a field or a terminal` and term `⌘,` as `Settings, while the keyboard is not in a field or a terminal`. The headings show in capitals but their names are as listed.
 - **Keyboard dialog.** Open `/`, click link `Foundry` in banner so focus is outside a field, and press `?`. Dialog `Keyboard` opens with the same groups. Press `Esc` and it closes.
+- **Labs.** Click link `Labs` in navigation `Settings`. The page goes to `/settings/labs` and region `Labs` reads `0 of 1 enabled`, `Off by default` and `Turn on to see the issue names below each blocker in Up next.` Switch `What this unlocks` is unchecked and `foundry.labs` is absent. Click it: the region reads `1 of 1 enabled`, `Preview enabled` and `Open Up next to see the issue names below each blocker.`, and `foundry.labs` holds `{"unlocks":true}`. Press `Ctrl+K` and type `What this unlocks`: option `What this unlocks` reads `Labs` and `On`, and opens `/settings/labs#unlocks` with the switch focused. Click link `Open Up next`: Flow opens with `Up next` in view, also at 390 × 844. Turn the switch off again: `foundry.labs` holds `{}`.
 - **Settings shortcut.** From `/`, click link `Foundry` in banner and press `Meta+Comma` (`"$PWCLI" press Meta+Comma`). The page goes to `/settings` and region `Factory` shows. Open the jump palette (`Cmd+K`) and type `settings`: the options include `Settings` (with `⌘,` shown), `Settings: Factory`, `Settings: Notifications`, `Settings: Appearance`, `Settings: Keyboard` and the rest.
 - **Persistence.** Click `Notifications`, turn `Catch-up when you come back` off, open `Appearance`, pick radio `Light`, and reload the page. Radio `Light` is still checked, and on `Notifications` only `Cards in the page` is checked and the summary reads `cards`.
 - **Cleanup.** Pick radio `Dark` on `Appearance`. On `Notifications` turn `Catch-up when you come back` back on, so `Cards in the page` and `Catch-up when you come back` are checked and `Desktop alerts` is not. The summaries read `cards · catch-up` and `dark`, with the digest and the webhook after `cards · catch-up` once they were driven. Nothing in the page turns `When nobody is watching` off again or removes a stored webhook, so drive those steps last and stop the app after them: a new run directory starts without them.
@@ -50,7 +53,7 @@ Preconditions:
 - `Meta+Comma` opens settings in the automated browser (it reports a Mac platform), from `/` after clicking link `Foundry` in banner. `Control+Comma` did nothing there; the shortcut is the Mac one in that browser. On the first-run screen the task box is focused on load, so pressing it straight after opening the page does nothing: the shortcut is ignored while a field has focus. Click a plain link first. The Flow board focuses no field on load, so there it works at once.
 - Each switch is a button with role `switch`, not a checkbox. Read `checked`, not `selected`.
 - `Desktop alerts` also reads checked only while permission is `allowed`. A stored `on` with permission not granted shows unchecked.
-- Except for `When nobody is watching`, nothing in these pages is sent to the daemon. State lives in this browser's localStorage (`foundry.notify`, `foundry.theme`), so a new profile starts at the defaults and another browser is unaffected.
+- Except for `When nobody is watching`, nothing in these pages is sent to the daemon. State lives in this browser's localStorage (`foundry.notify`, `foundry.theme`, `foundry.labs`), so a new profile starts at the defaults and another browser is unaffected.
 - No `Save` bar outside `When nobody is watching`: unlike the fleet categories, a change to a browser setting saves on click. A reload is the only persistence check.
 - Cards, desktop alerts and the catch-up card are not driven here. What they show is outside this file (see [flow](flow.md): While you were away is driven there, Toasts are not).
 - In the drive of `When nobody is watching` the headless browser read `Browser permission: blocked` from the start, not `not asked yet`.

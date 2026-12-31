@@ -38,7 +38,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Plugins, Vims) and Personal (Notifications, Appearance, Keyboard). Review Gates shows once one of its pages is built ([plugins.md](plugins.md)). Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
+| S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Plugins, Vims) and Personal (Notifications, Appearance, Keyboard, Labs). Review Gates shows once one of its pages is built ([plugins.md](plugins.md)). Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
 | S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
 | S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
 | S4 | Login coverage | The open project in Projects says which machines report holding its login |
@@ -52,14 +52,14 @@ Out:
 Routes:
 
 - `/settings`, which opens the first category, Factory.
-- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `plugins`, `notifications`, `appearance` or `keyboard`. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
+- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `plugins`, `notifications`, `appearance`, `keyboard` or `labs`. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
 - `/settings/machines/$machine`, where `$machine` is the machine's id.
 
 Ways in:
 
 - A gear button beside the theme button, in the sidebar and in the rail.
 - A "Settings" entry in the jump palette, and one entry per category.
-- One jump palette entry per setting, listed only once something is typed: the Factory fields, the fleet's three limits (`Machines › All machines`), each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
+- One jump palette entry per setting, listed only once something is typed: the Factory fields, the fleet's three limits (`Machines › All machines`), each listed machine's three limits, the Vims fields, the three notification choices, the theme and each Labs experiment. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
 - `⌘,` (Ctrl+, off macOS), with the same guard as `?`: not while the focus is in a text field or a terminal.
 
 The nav:
@@ -85,6 +85,7 @@ PERSONAL
   Notifications    cards · catch-up
   Appearance       dark
   Keyboard
+  Labs             Experimental features
 ```
 
 Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
@@ -172,6 +173,8 @@ Appearance: dark, light or system, each a card with a small picture of Foundry i
 
 Keyboard: the KeySheet's list.
 
+Labs: one card for each experiment, a feature a person tries in their own browser before it changes the page for everyone. The `experiments` table in `web/src/experiments.ts` lists them, and the head counts how many are on. Each is off in a browser that never chose. The choices are kept under `foundry.labs` as `{"unlocks":true}`: a missing, broken or unknown value reads as off, and an unknown key is ignored. When the browser refuses storage, a choice lasts until the page is reloaded. The first experiment, "What this unlocks", names the waiting issues in Up next ([flow-board.md](flow-board.md), Unlocks).
+
 ## Saving
 
 A value saves in one of three ways, depending on where it lives.
@@ -184,7 +187,7 @@ Save sends today's requests, one per changed item: `POST /api/factory/settings` 
 
 The daemon checks the ranges: the page sends the values, and a refusal shows beside the field it names. A changed row is marked until it is saved or discarded. Leaving a page with unsaved changes asks first. Fields follow incoming settings while they are untouched, as `FleetSettings` does now. When an incoming change touches a field being edited, the row says so and the bar asks for a fresh look before Save.
 
-Browser settings (notifications, appearance) save the moment they change, in this browser's storage, as today.
+Browser settings (notifications, appearance, labs) save the moment they change, in this browser's storage, as today.
 
 Two shared settings save the moment they change and never join the review bar, because a pause is wanted now: **Run the Director**, and a machine's **Take new work**. Each is on while the Director or the machine works, and off means paused. Turning **Take new work** off sends `POST /api/machines/{id}/pause` with `{"paused": true}`, and turning it on sends `false` ([settings-clarity.md](settings-clarity.md), SC11). A refusal shows beside the switch, and the switch goes back to the saved value.
 
