@@ -244,6 +244,7 @@ pub enum Op {
     MergedHold,
     OpenBlockers,
     TextBlockers,
+    OpenBlocked,
     ActivitySince,
     PrFeedback,
     PullRequest,
@@ -269,6 +270,7 @@ pub enum Op {
     FileAt,
     SetState,
     SetIssueLabel,
+    CloseNotPlanned,
     RetryStuck,
     Assign,
     Unassign,
@@ -316,6 +318,7 @@ impl Op {
         match self {
             Op::SetState
             | Op::SetIssueLabel
+            | Op::CloseNotPlanned
             | Op::RetryStuck
             | Op::Assign
             | Op::Unassign
@@ -353,6 +356,7 @@ impl Op {
             | Op::MergedHold
             | Op::OpenBlockers
             | Op::TextBlockers
+            | Op::OpenBlocked
             | Op::ActivitySince
             | Op::PrFeedback
             | Op::PullRequest
@@ -1975,6 +1979,33 @@ impl FakeGitHub {
             .collect())
     }
 
+    fn open_blocked_of(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+        let hub = self.lock();
+        hub.repo(repo)?.issue(issue)?;
+        let waits = |known: &FakeIssue| {
+            !known.closed
+                && known
+                    .blocked_by
+                    .iter()
+                    .any(|on| key(&on.repo) == key(repo) && on.number == issue)
+        };
+        Ok(hub
+            .repos
+            .iter()
+            .flat_map(|(named, at)| {
+                at.issues
+                    .iter()
+                    .map(move |(number, known)| (named, number, known))
+            })
+            .filter(|(_, _, known)| waits(known))
+            .map(|(named, number, _)| Blocker {
+                repo: named.clone(),
+                number: *number,
+                readable: true,
+            })
+            .collect())
+    }
+
     fn text_blockers_of(&self, repo: &str, body: &str) -> Result<Vec<Blocker>, TrackerError> {
         let hub = self.lock();
         let mut open = Vec::new();
@@ -2249,6 +2280,19 @@ impl IssueHost for FakeGitHub {
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
         self.call(Op::OpenBlockers, issue.to_string(), || {
             self.open_blockers_of(repo, issue)
+        })
+    }
+
+    fn open_blocked(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+        self.call(Op::OpenBlocked, issue.to_string(), || {
+            self.open_blocked_of(repo, issue)
+        })
+    }
+
+    fn close_not_planned(&self, repo: &str, issue: u64) -> Result<(), TrackerError> {
+        self.write(Op::CloseNotPlanned, issue.to_string(), repo, |at| {
+            at.issue_mut(issue)?.closed = true;
+            Ok(())
         })
     }
 
@@ -3071,6 +3115,18 @@ impl Commenting for FakeGitHub {
     ) -> Result<(), TrackerError> {
         self.call(Op::PostComment, format!("{issue} {body}"), || {
             self.quietly(|| super::write::post_decision(self, repo, issue, run, body))
+        })
+    }
+
+    fn post_marked(
+        &self,
+        repo: &str,
+        issue: u64,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), TrackerError> {
+        self.call(Op::PostComment, format!("{issue} {body}"), || {
+            self.quietly(|| super::write::post_marked(self, repo, issue, marker, body))
         })
     }
 
@@ -4212,7 +4268,7 @@ mod fake_github_typed_calls {
         }
         let misfiled: Vec<Op> = sorted!(
             writes:
-                SetState, SetIssueLabel, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
+                SetState, SetIssueLabel, CloseNotPlanned, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
@@ -4220,7 +4276,7 @@ mod fake_github_typed_calls {
                 CancelPullRuns, RerunCancelledPullRuns, CancelQueueRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
-                TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
+                TextEditedSince, MergedHold, OpenBlockers, TextBlockers, OpenBlocked, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, PullRequestSummary, OpenPullRequestsOnHead, BranchMerged, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,

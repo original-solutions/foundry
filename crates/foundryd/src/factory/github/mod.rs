@@ -360,7 +360,7 @@ macro_rules! forward_tracker {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
     };
     (@issues $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, open_blocked, activity_since, set_state, set_issue_label, close_not_planned, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
         $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
@@ -380,6 +380,8 @@ macro_rules! forward_tracker {
     (@unless $to:ident merged_hold [merged_hold $($rest:ident)*]) => {};
     (@unless $to:ident open_blockers [open_blockers $($rest:ident)*]) => {};
     (@unless $to:ident text_blockers [text_blockers $($rest:ident)*]) => {};
+    (@unless $to:ident open_blocked [open_blocked $($rest:ident)*]) => {};
+    (@unless $to:ident close_not_planned [close_not_planned $($rest:ident)*]) => {};
     (@unless $to:ident activity_since [activity_since $($rest:ident)*]) => {};
     (@unless $to:ident pr_feedback [pr_feedback $($rest:ident)*]) => {};
     (@unless $to:ident pull_request [pull_request $($rest:ident)*]) => {};
@@ -488,6 +490,16 @@ macro_rules! forward_tracker {
     (@ $to:ident merged_hold) => {
         fn merged_hold(&self, repo: &str, issue: u64, prs: &::std::collections::BTreeSet<u64>, branches: &::std::collections::BTreeSet<String>, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::MergedHold, $crate::factory::github::TrackerError> {
             $crate::factory::github::IssueHost::merged_hold(self.$to(), repo, issue, prs, branches, instructors)
+        }
+    };
+    (@ $to:ident open_blocked) => {
+        fn open_blocked(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::Blocker>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::IssueHost::open_blocked(self.$to(), repo, issue)
+        }
+    };
+    (@ $to:ident close_not_planned) => {
+        fn close_not_planned(&self, repo: &str, issue: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::IssueHost::close_not_planned(self.$to(), repo, issue)
         }
     };
     (@ $to:ident open_blockers) => {
@@ -942,6 +954,10 @@ pub trait IssueHost: Send + Sync {
     /// The open issues GitHub's dependency links say block `issue`.
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError>;
 
+    fn open_blocked(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError>;
+
+    fn close_not_planned(&self, repo: &str, issue: u64) -> Result<(), TrackerError>;
+
     /// The issues the `## Depends on` section of `body`, issue `issue`'s body, names that are
     /// not closed.
     fn text_blockers(
@@ -1295,6 +1311,14 @@ impl<T: Gh> IssueHost for T {
 
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
         read::open_blockers(self, repo, issue)
+    }
+
+    fn open_blocked(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+        read::open_blocked(self, repo, issue)
+    }
+
+    fn close_not_planned(&self, repo: &str, issue: u64) -> Result<(), TrackerError> {
+        write::close_not_planned(self, repo, issue)
     }
 
     fn text_blockers(
@@ -1726,6 +1750,16 @@ pub trait Commenting: IssueHost + CodeHost {
         body: &str,
     ) -> Result<(), TrackerError> {
         write::post_decision(self, repo, issue, run, body)
+    }
+
+    fn post_marked(
+        &self,
+        repo: &str,
+        issue: u64,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), TrackerError> {
+        write::post_marked(self, repo, issue, marker, body)
     }
 
     /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].

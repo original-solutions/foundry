@@ -389,6 +389,16 @@ pub fn create_issue_comment<G: Gh + ?Sized>(
     call(gh, &args)
 }
 
+pub fn close_not_planned<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<(), TrackerError> {
+    let mut args = repo_args(&["issue", "close", &issue.to_string()], repo);
+    args.extend(["--reason".to_string(), "not planned".to_string()]);
+    call(gh, &args)
+}
+
 pub struct GhDirector<G: Gh> {
     login: String,
     token: String,
@@ -679,6 +689,23 @@ pub fn post_decision<G: Commenting + ?Sized>(
 ) -> Result<(), TrackerError> {
     let body = CommentBody(comment_body(gh, body, &decision::marker(run)));
     gh.create_issue_comment(repo, issue, &body)
+}
+
+pub fn post_marked<G: Commenting + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    marker: &str,
+    body: &str,
+) -> Result<(), TrackerError> {
+    gh.create_issue_comment(repo, issue, &CommentBody(comment_body(gh, body, marker)))
+}
+
+pub fn has_own_marked(comments: &[IssueComment], identity: &FactoryIdentity, marker: &str) -> bool {
+    comments.iter().any(|comment| {
+        identity.is_own_comment(comment.author.as_deref())
+            && as_posted_body(&comment.body).lines().last() == Some(marker)
+    })
 }
 
 /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
