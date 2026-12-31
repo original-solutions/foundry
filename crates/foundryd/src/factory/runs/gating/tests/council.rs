@@ -2233,7 +2233,7 @@ mod after_a_stop {
     fn the_director_leaves_the_stop_to_a_person_as_after_a_review_gate_send_back() {
         let (flow, _) = stopped();
         let seen = flow.rig.ctx().seen(&flow.run).unwrap();
-        assert_eq!(seen.sent_back_kind.as_deref(), Some(directing::REVIEW_KIND));
+        assert_eq!(seen.sent_back_kind.as_deref(), Some(Kind::Review.name()));
         let required = ["test".to_owned()];
         let checks = Checks {
             required: &required,

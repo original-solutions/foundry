@@ -191,4 +191,6 @@
 - [189. A UUID's first 8 letters are spelled out in a Mac's Codex profile](0189-a-uuids-first-8-letters-are-spelled-out-in-a-macs-codex-profile.md)
 - [190. A machine with no limit of its own follows the fleet's](0190-a-machine-with-no-limit-of-its-own-follows-the-fleets.md)
 - [191. A factory lease can be one of several on a repo, and one ref says where its issues come from](0191-a-factory-lease-can-be-one-of-several-on-a-repo.md)
-- [192. The Director is given what it can search, and only words that count](0192-the-director-is-given-what-it-can-search-and-only-words-that-count.md)
+- [192. A project's tracker connection is saved under two names](0192-a-projects-tracker-connection-is-saved-under-two-names.md)
+- [193. A tracker's client names the contract on every message and follows no redirect](0193-a-trackers-client-names-the-contract-on-every-message-and-follows-no-redirect.md)
+- [194. The Director is given what it can search, and only words that count](0194-the-director-is-given-what-it-can-search-and-only-words-that-count.md)

@@ -129,7 +129,8 @@ pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
-pub const DIRECTOR_SIGHT_SINCE: u16 = 84;
+pub const TRACKERS_SINCE: u16 = 84;
+pub const DIRECTOR_SIGHT_SINCE: u16 = 85;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1563,6 +1564,7 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
+                trackers: None,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);
@@ -2364,12 +2366,23 @@ mod fleet_limits {
 }
 
 #[cfg(test)]
+mod trackers {
+    use super::*;
+
+    #[test]
+    fn a_projects_tracker_is_newer_than_the_fleets_limits() {
+        assert_eq!(TRACKERS_SINCE, FLEET_LIMITS_SINCE + 1);
+        const { assert!(PROTOCOL >= TRACKERS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod director_sight {
     use super::*;
 
     #[test]
     fn what_the_director_sees_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_SIGHT_SINCE, FLEET_LIMITS_SINCE + 1);
+        assert_eq!(DIRECTOR_SIGHT_SINCE, TRACKERS_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_SIGHT_SINCE);
     }
 }

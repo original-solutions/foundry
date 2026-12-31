@@ -1,4 +1,4 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrackerConnection, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -25,6 +25,8 @@ export type CleanupState = "waiting" | "failed" | "done";
 export type CleanupsAnswer = { rows: Array<CleanupRow>, freed?: number, };
 
 export type Commit = { hash: string, subject: string, };
+
+export type ConfigGate = { commands: number, in_ci: boolean, };
 
 export type ConfigLimit = { key: string, value: number, default: boolean, };
 
@@ -84,7 +86,7 @@ export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, paused: 
 
 export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, gate?: ConfigGate, review?: ReviewMode, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 
@@ -148,7 +150,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, warnin
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, model?: string, effort?: string, follows?: FollowsAsk, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, model?: string, effort?: string, follows?: FollowsAsk, tracker?: TrackerConnection, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 
@@ -165,6 +167,8 @@ export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable,
 export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
+
+export type ReviewMode = "off" | "review-gate" | "council" | "shadow";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
 

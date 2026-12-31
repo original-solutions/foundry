@@ -55,6 +55,11 @@ enum Command {
         #[command(subcommand)]
         command: FactoryCommand,
     },
+    #[command(about = "A check of a ticket tracker against Foundry's tracker contract")]
+    Tracker {
+        #[command(subcommand)]
+        command: TrackerCommand,
+    },
     #[command(about = "Whether this machine appends the fleet's lessons to its skills source")]
     Lessons {
         #[command(subcommand)]
@@ -86,11 +91,11 @@ enum Command {
 enum SecretCommand {
     /// Store the gateway key (`gateway`), its management key (`gateway-management`), the gateway
     /// URL (`gateway-url`, an http or https URL), the notification webhook (`notify-webhook`, an
-    /// http or https URL), the Vims access token (`vims`) or a GitHub token (`github:<login>`), read as one line from stdin, or a GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first
+    /// http or https URL), the Vims access token (`vims`), a project's tracker token (`tracker:<project>`, with the project's id) or a GitHub token (`github:<login>`), read as one line from stdin, or a GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first
     /// line and its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in
     /// `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.
     Set {
-        /// The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `github:<login>` or
+        /// The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `tracker:<project>`, `github:<login>` or
         /// `github-app:<owner>`, where a login, and an owner, is letters, digits, - and _, at
         /// most 39 characters.
         name: String,
@@ -101,6 +106,38 @@ enum SecretCommand {
     Clear {
         #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrackerCommand {
+    #[command(
+        about = "Check that a tracker keeps the seven promises of the tracker contract",
+        long_about = "Check that a tracker keeps the seven promises of the tracker contract. It \
+            prints a line for each promise, with PASS or FAIL and what was seen, and exits 1 when \
+            any fails. It says what it needs before it changes anything: a scope made for testing, \
+            two tickets that nobody needs, a token on standard input or in a file, and a person to \
+            press Ready where a token cannot. It changes only the tickets you name, and closes \
+            both. It releases its claims when it ends, on a failure too."
+    )]
+    Check {
+        #[arg(help = "The tracker's address, https://")]
+        address: String,
+        #[arg(long, value_name = "ID", help = "The id of a scope made for testing")]
+        scope: Option<String>,
+        #[arg(
+            long = "ticket",
+            value_name = "KEY",
+            help = "An open ticket of that scope that nobody needs. Name two"
+        )]
+        tickets: Vec<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "A file whose first line is the token. Without it, the token is read from \
+                standard input"
+        )]
+        token_file: Option<PathBuf>,
     },
 }
 
@@ -294,6 +331,20 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Init { login, gate, base },
         } => factory_init(&login, &gate, &base),
+        Command::Tracker {
+            command:
+                TrackerCommand::Check {
+                    address,
+                    scope,
+                    tickets,
+                    token_file,
+                },
+        } => factory::tracker::command::command(factory::tracker::command::Ask {
+            address,
+            scope,
+            tickets,
+            token_file,
+        }),
         Command::Lessons {
             command: LessonsCommand::WriteHere { choice },
         } => foundryd::lessons::write_here_command(choice == "on"),
