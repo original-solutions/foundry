@@ -4157,6 +4157,30 @@ mod cleanups {
     }
 }
 
+mod open_cleanup_reads {
+    use super::{open, plan};
+    use crate::store::cleanups::{OPEN_CLEANUP_OF_FOLDER, OPEN_CLEANUPS, STUCK_CLEANUPS};
+
+    #[test]
+    fn each_open_cleanup_read_uses_the_open_cleanups_index() {
+        let (_dir, store) = open();
+        for sql in [STUCK_CLEANUPS, OPEN_CLEANUPS, OPEN_CLEANUP_OF_FOLDER] {
+            let steps = plan(&store, sql);
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step.contains(" cleanups ")
+                        && step.contains("INDEX cleanups_open")),
+                "{sql}: {steps:?}"
+            );
+            assert!(
+                !steps.iter().any(|step| step.contains("TEMP B-TREE")),
+                "{sql}: {steps:?}"
+            );
+        }
+    }
+}
+
 mod host_session_reads {
     use foundry_proto::factory::{
         FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, SessionSteps,
