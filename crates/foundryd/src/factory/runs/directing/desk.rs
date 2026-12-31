@@ -202,7 +202,7 @@ impl Desk<'_> {
         events: &[RunEvent],
         machine: MachineId,
         name: &str,
-    ) -> Result<Result<(), String>, LeaseLost> {
+    ) -> Result<Result<(), NotSent>, LeaseLost> {
         self.send_as(run, events, machine, name, None)
     }
 
@@ -213,7 +213,7 @@ impl Desk<'_> {
         machine: MachineId,
         name: &str,
         text: &str,
-    ) -> Result<Result<(), String>, LeaseLost> {
+    ) -> Result<Result<(), NotSent>, LeaseLost> {
         self.send_as(run, events, machine, name, Some(text))
     }
 
@@ -224,17 +224,17 @@ impl Desk<'_> {
         machine: MachineId,
         name: &str,
         edited: Option<&str>,
-    ) -> Result<Result<(), String>, LeaseLost> {
+    ) -> Result<Result<(), NotSent>, LeaseLost> {
         self.guard.check()?;
         let record = match self.record(run) {
             Ok(record) => record,
-            Err(reason) => return Ok(Err(reason)),
+            Err(reason) => return Ok(Err(reason.into())),
         };
         if !matches!(record.state, DirectorState::Drafted | DirectorState::Held) {
-            return Ok(Err(not_sendable(&record)));
+            return Ok(Err(not_sendable(&record).into()));
         }
         let Some(draft) = record.draft.clone() else {
-            return Ok(Err(not_sendable(&record)));
+            return Ok(Err(not_sendable(&record).into()));
         };
         let edited = match (edited.map(str::trim), &draft) {
             (None, _) => None,
@@ -243,17 +243,17 @@ impl Desk<'_> {
             }
             (Some(text), DirectorDraft::Answer { .. }) => match trimmed_edit(text) {
                 Some(text) => Some(text.to_owned()),
-                None => return Ok(Err(edit_length())),
+                None => return Ok(Err(edit_length().into())),
             },
             (Some(_), DirectorDraft::Retry { .. }) => {
-                return Ok(Err(NO_TEXT_TO_EDIT.into()));
+                return Ok(Err(NO_TEXT_TO_EDIT.to_owned().into()));
             }
         };
         let Some(_flight) = self.sending.hold(self.me, run) else {
-            return Ok(Err(BEING_SENT.into()));
+            return Ok(Err(BEING_SENT.to_owned().into()));
         };
         if let Err(reason) = self.gate(&record.stop) {
-            return Ok(Err(reason));
+            return Ok(Err(reason.into()));
         }
         let decision = match &edited {
             Some(text) => DirectorDecision::SentEdited {
@@ -268,7 +268,7 @@ impl Desk<'_> {
         };
         let sending = match self.decide(run, record.state.named(), sending, |_| None)? {
             Ok(sending) => sending,
-            Err(reason) => return Ok(Err(reason)),
+            Err(reason) => return Ok(Err(reason.into())),
         };
         let sent = director::Sent::Person { machine: name };
         let body = match (&edited, &draft) {
@@ -298,18 +298,23 @@ impl Desk<'_> {
                 director::retry_comment(run.issue(), run.attempt(), reason, &sent)
             }
         };
-        self.post(&sending, events, &body)?;
+        if self.post(&sending, events, &body).is_err() {
+            return Ok(Err(NotSent::Unanswered(format!(
+                "{POST_UNKNOWN} This machine lost the lease of {}.",
+                self.repo
+            ))));
+        }
         match self.record(run) {
             Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
-                Ok(Err(record
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| not_sendable(&record))))
+                let reason = record.reason.clone();
+                Ok(Err(reason.unwrap_or_else(|| not_sendable(&record)).into()))
             }
-            Ok(record) if record.state == DirectorState::Sending => Ok(Err(match record.reason {
-                Some(reason) => format!("{POST_UNKNOWN} {reason}"),
-                None => POST_UNKNOWN.into(),
-            })),
+            Ok(record) if record.state == DirectorState::Sending => {
+                Ok(Err(NotSent::Unanswered(match record.reason {
+                    Some(reason) => format!("{POST_UNKNOWN} {reason}"),
+                    None => POST_UNKNOWN.into(),
+                })))
+            }
             _ => Ok(Ok(())),
         }
     }
@@ -957,6 +962,18 @@ pub enum Refused {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotSent {
+    Refused(String),
+    Unanswered(String),
+}
+
+impl From<String> for NotSent {
+    fn from(reason: String) -> Self {
+        NotSent::Refused(reason)
+    }
+}
+
 pub struct Counter<'a> {
     pub me: MachineId,
     pub sending: &'a Sending,
@@ -1035,7 +1052,9 @@ impl Counter<'_> {
             ),
         };
         let decided = match asked {
-            Asked::Leave => desk.leave(run, machine),
+            Asked::Leave => desk
+                .leave(run, machine)
+                .map(|left| left.map_err(NotSent::Refused)),
             Asked::Send { name } => {
                 let events = ledger
                     .read(run)
@@ -1051,10 +1070,8 @@ impl Counter<'_> {
         };
         match decided {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(reason)) if reason.starts_with(POST_UNKNOWN) => {
-                Err(Refused::Unanswered(hide(&reason)))
-            }
-            Ok(Err(reason)) => Err(Refused::Conflict(hide(&reason))),
+            Ok(Err(NotSent::Unanswered(reason))) => Err(Refused::Unanswered(hide(&reason))),
+            Ok(Err(NotSent::Refused(reason))) => Err(Refused::Conflict(hide(&reason))),
             Err(_) => Err(Refused::Conflict(format!(
                 "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
             ))),

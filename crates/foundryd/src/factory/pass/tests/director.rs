@@ -3761,14 +3761,25 @@ mod sending {
         }
     }
 
+    pub(super) fn said(
+        sent: Result<(), crate::factory::runs::directing::NotSent>,
+    ) -> Result<(), String> {
+        sent.map_err(|not_sent| match not_sent {
+            crate::factory::runs::directing::NotSent::Refused(reason)
+            | crate::factory::runs::directing::NotSent::Unanswered(reason) => reason,
+        })
+    }
+
     pub(super) fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
         send_from(rig, run, me(), "studio")
     }
 
     fn send_from(rig: &Rig, run: &RunId, machine: MachineId, name: &str) -> Result<(), String> {
         at_desk(rig, |desk, events| {
-            desk.send(run, events, machine, name)
-                .expect("the lease is held")
+            said(
+                desk.send(run, events, machine, name)
+                    .expect("the lease is held"),
+            )
         })
     }
 
@@ -3811,8 +3822,10 @@ mod sending {
         let inner = run.clone();
         hand.faults().during_post = Some(Box::new(move || {
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             told.send(sent).unwrap();
         }));
@@ -3836,8 +3849,10 @@ mod sending {
         let inner = run.clone();
         hand.faults().during_post = Some(Box::new(move || {
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             told.send(sent).unwrap();
         }));
@@ -3864,8 +3879,10 @@ mod sending {
             let stored = || reopened.lock().unwrap().director_record(&inner).unwrap();
             let before = stored();
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
             told.send((sent, before.clone(), stored())).unwrap();
@@ -3894,8 +3911,10 @@ mod sending {
             let stored = || store.lock().unwrap().director_record(&inner).unwrap();
             let before = stored();
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
             told.send((sent, before.clone(), stored())).unwrap();
@@ -4051,7 +4070,7 @@ mod sending {
             let before = held(&rig);
 
             let refused = at_desk(&rig, |desk, events| {
-                desk.send(&run, events, me(), "studio").unwrap()
+                said(desk.send(&run, events, me(), "studio").unwrap())
             });
 
             assert_eq!(refused, Err(reason.into()), "{name}");
@@ -6059,6 +6078,62 @@ mod sending {
             assert_eq!(hand.posts(), 1);
         }
 
+        struct LostAfterPost {
+            hand: Hand,
+            more: AtomicUsize,
+        }
+
+        impl Guard for LostAfterPost {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.hand.posts() == 0 {
+                    return Ok(1);
+                }
+                if self.more.load(Ordering::SeqCst) > 0 {
+                    self.more.fetch_sub(1, Ordering::SeqCst);
+                    return Ok(1);
+                }
+                Err(LeaseLost {
+                    reason: "taken".into(),
+                })
+            }
+        }
+
+        #[test]
+        fn a_lease_lost_once_the_comment_is_posted_is_unanswered_and_never_says_to_try_again() {
+            for (more, state) in [
+                (0, DirectorState::Sending),
+                (1, DirectorState::Posted),
+                (2, readied()),
+            ] {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                let guard = Arc::new(LostAfterPost {
+                    hand: hand.clone(),
+                    more: AtomicUsize::new(more),
+                });
+
+                let sent = act(
+                    &rig,
+                    &hand,
+                    Asked::Send { name: "laptop" },
+                    At {
+                        guard,
+                        ..At::default()
+                    },
+                );
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(format!(
+                        "{POST_UNKNOWN} This machine lost the lease of rawphp/softfac."
+                    ))),
+                    "{more}"
+                );
+                assert_eq!(hand.posts(), 1, "{more}");
+                assert_eq!(record(&rig, &run).unwrap().state, state, "{more}");
+            }
+        }
+
         #[test]
         fn a_leave_at_the_counter_stores_the_decision_of_the_machine_that_asked() {
             let mut rig = Rig::new();
@@ -6231,8 +6306,10 @@ mod sending {
 
             fn send_edited(rig: &Rig, run: &RunId, text: &str) -> Result<(), String> {
                 at_desk(rig, |desk, events| {
-                    desk.send_edited(run, events, me(), "studio", text)
-                        .expect("the lease is held")
+                    said(
+                        desk.send_edited(run, events, me(), "studio", text)
+                            .expect("the lease is held"),
+                    )
                 })
             }
 
