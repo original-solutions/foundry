@@ -5,7 +5,7 @@ import { accentButton, plainButton } from "./AddAccount";
 import { useFactoryOverview } from "./factory";
 import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, copies, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
+import { accountsOf, afterReport, begin, copies, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
@@ -441,18 +441,17 @@ function TokenForm({
     onStart(run.map((target) => target.id));
     for (const target of run) {
       onStoring(target.id);
-      let answer: Answer = { kind: "saved" };
-      for (const [at, login] of target.logins.entries()) {
+      const unsaved: Unsaved[] = [];
+      for (const login of target.logins) {
         if (value.current === null) return;
         try {
           await storeSecret(target.id, `github:${login}`, value.current);
         } catch (error) {
           const { text, tone } = failure(error, target.name, "save");
-          answer = { kind: tone === "refused" ? "failed" : "unconfirmed", text, login, accepted: target.logins.slice(0, at) };
-          break;
+          unsaved.push({ kind: tone === "refused" ? "failed" : "unconfirmed", text, login });
         }
       }
-      onAnswer(target.id, answer);
+      onAnswer(target.id, { sent: target.logins, unsaved });
     }
     value.current = null;
     setToken("");

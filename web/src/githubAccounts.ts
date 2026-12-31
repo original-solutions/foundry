@@ -6,7 +6,7 @@ import { loginKey } from "./projectApi";
 
 export type Held = Record<string, MachineHeld>;
 export type Lock = "Offline" | "Update needed";
-interface Unsaved {
+export interface Unsaved {
   kind: "failed" | "unconfirmed";
   text: string;
   login: string;
@@ -17,8 +17,12 @@ interface Storing {
   arrived: string[];
   complete: boolean;
 }
-export type Outcome = Storing | { kind: "saved"; seen: boolean } | (Unsaved & { held: boolean; awaited: string[] });
-export type Answer = { kind: "saved" } | (Unsaved & { accepted: string[] });
+type Left = Unsaved & { held: boolean };
+export type Outcome = Storing | { kind: "saved"; seen: boolean } | { kind: Unsaved["kind"]; text: string; left: Left[]; awaited: string[] };
+export interface Answer {
+  sent: string[];
+  unsaved: Unsaved[];
+}
 export interface Login {
   login: string;
   isDefault: boolean;
@@ -71,16 +75,23 @@ export function accountsOf(targets: Target[], held: Held, fallback: string, adde
     .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.key.localeCompare(b.key));
 }
 
+function unsavedOutcome(left: Left[], awaited: string[]): Outcome | undefined {
+  const worst = left.find((one) => one.kind === "failed") ?? left[0];
+  return worst && { kind: worst.kind, text: worst.text, left, awaited };
+}
+
 function reported(outcome: Outcome, now: MachineHeld | undefined, account: Login): Outcome | undefined {
   const has = holds(now, account);
   const logins = now?.logins ?? [];
   if (outcome.kind === "storing") return { ...outcome, arrived: [...outcome.arrived, ...logins.filter((login) => !outcome.held.includes(login))], complete: outcome.complete || has };
   if (outcome.kind === "saved") return has ? { ...outcome, seen: true } : outcome.seen ? undefined : outcome;
-  const shown = logins.includes(outcome.login);
-  if (shown && !outcome.held) return undefined;
   const awaited = outcome.awaited.filter((login) => !logins.includes(login));
-  if (outcome.kind === "unconfirmed" && awaited.length === outcome.awaited.length) return undefined;
-  return { ...outcome, held: shown, awaited };
+  const arriving = awaited.length < outcome.awaited.length;
+  const left = outcome.left.filter((one) => (one.kind === "failed" || arriving) && (one.held || !logins.includes(one.login)));
+  return unsavedOutcome(
+    left.map((one) => ({ ...one, held: logins.includes(one.login) })),
+    awaited,
+  );
 }
 
 const sameHeld = (a: MachineHeld | undefined, b: MachineHeld | undefined) => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -113,11 +124,11 @@ export function storing(transfers: Transfers, key: string, id: string, held: Hel
 export function settle(transfers: Transfers, key: string, id: string, answer: Answer): Transfers {
   const before = transfers.get(key)?.outcomes[id];
   const { held, arrived, complete }: Omit<Storing, "kind"> = before?.kind === "storing" ? before : { held: [], arrived: [], complete: false };
-  if (answer.kind === "saved") return withOutcome(transfers, key, id, { kind: "saved", seen: complete });
-  const { kind, text, login, accepted } = answer;
-  if (kind === "unconfirmed" && arrived.includes(login)) return withOutcome(transfers, key, id, undefined);
+  if (answer.unsaved.length === 0) return withOutcome(transfers, key, id, { kind: "saved", seen: complete });
   const known = [...held, ...arrived];
-  return withOutcome(transfers, key, id, { kind, text, login, held: known.includes(login), awaited: accepted.filter((one) => !known.includes(one)) });
+  const left = answer.unsaved.filter((one) => one.kind === "failed" || !arrived.includes(one.login)).map((one) => ({ ...one, held: known.includes(one.login) }));
+  const awaited = answer.sent.filter((login) => !known.includes(login));
+  return withOutcome(transfers, key, id, unsavedOutcome(left, awaited));
 }
 
 function withOutcome(transfers: Transfers, key: string, id: string, outcome: Outcome | undefined): Transfers {
