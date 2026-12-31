@@ -61,6 +61,7 @@ mod credential;
 pub mod cutoff;
 pub mod decision;
 pub mod director;
+pub mod director_comments;
 pub mod director_records;
 pub mod director_thread;
 pub mod file_read;

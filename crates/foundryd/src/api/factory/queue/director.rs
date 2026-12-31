@@ -1,0 +1,347 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use foundry_proto::director_thread::CloseReason;
+use foundry_proto::ids::ProjectId;
+use foundry_proto::settings::SharedSettings;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::super::{Refused, View, logins_of, on_tracker};
+use super::{IssuePost, IssueRoute, issue_ids, issue_route};
+use crate::api::actions::conflict;
+use crate::api::{ApiError, blocking};
+use crate::factory::director_comments::{self, Closing, Named};
+use crate::factory::github::write::has_own_marked;
+use crate::factory::github::{
+    CodeHost, Commenting, FactoryIdentity, Hiding, Hosts, IssueHost, TrackerError,
+};
+use crate::factory::ledger::list::issue_runs;
+use crate::factory::ledger::read::events;
+use crate::factory::lifecycle::State as LifecycleState;
+use crate::factory::lifecycle::depends_on;
+use crate::factory::runs::progress::read_progress;
+use crate::lock::lock;
+use crate::store::StoreError;
+
+const NOT_CLOSED: &str = "the issue was not closed";
+
+const NOT_POSTED: &str = "the comment was not posted";
+
+const TOLD: &str = "The reason was already posted as a comment.";
+
+#[derive(Deserialize)]
+struct CommentAsk {
+    key: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct CloseAsk {
+    key: String,
+    reason: CloseReason,
+    #[serde(default)]
+    other: Option<String>,
+    #[serde(default)]
+    why: Option<String>,
+}
+
+fn bad(why: impl Into<String>) -> ApiError {
+    ApiError::Rejected(StatusCode::BAD_REQUEST, why.into())
+}
+
+pub(crate) async fn issue_director_comment(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let ids @ (project, issue) = issue_ids(&id, &issue)?;
+    let asked = serde_json::from_slice::<CommentAsk>(&body)
+        .ok()
+        .and_then(|ask| {
+            Some((
+                director_comments::marker(&ask.key)?,
+                director_comments::comment(&ask.text)?,
+            ))
+        });
+    let Some((marker, text)) = asked else {
+        return Err(bad("send key as the action's key, and text"));
+    };
+    let post = IssuePost {
+        suffix: "director-comment",
+        not_done: NOT_POSTED,
+        holder_does: "posts it",
+    };
+    let (repo, settings) = match issue_route(&view, &headers, &body, ids, post).await? {
+        IssueRoute::Answered(answer) => return Ok(answer),
+        IssueRoute::Here { repo, settings } => (repo, settings),
+    };
+    let own = Own::read(&view, &settings, project, &repo, marker).await?;
+    let refused = on_tracker(
+        &view,
+        &settings,
+        project,
+        &repo,
+        NOT_POSTED,
+        move |hosts, repo| {
+            let tracker = own.hiding(hosts);
+            let known = tracker.issue_labels(repo, &[issue])?;
+            if !known.contains_key(&issue) {
+                return Ok(Some(format!(
+                    "issue {issue} is not on GitHub, so {NOT_POSTED}"
+                )));
+            }
+            if !own.posted(&tracker, repo, issue)? {
+                tracker.post_marked(repo, issue, &own.marker, &text)?;
+            }
+            Ok(None)
+        },
+    )
+    .await?;
+    if let Some(why) = refused {
+        return Err(conflict(why));
+    }
+    let mut done = Map::new();
+    done.insert("posted".to_owned(), Value::from(true));
+    view.answer_made(Value::Object(done)).await
+}
+
+pub(crate) async fn issue_director_close(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let ids @ (project, issue) = issue_ids(&id, &issue)?;
+    let ask = serde_json::from_slice::<CloseAsk>(&body)
+        .map_err(|_| bad("send key as the action's key, and reason"))?;
+    let marker = director_comments::marker(&ask.key)
+        .ok_or_else(|| bad("send key as the action's key, and reason"))?;
+    let post = IssuePost {
+        suffix: "director-close",
+        not_done: NOT_CLOSED,
+        holder_does: "closes it",
+    };
+    let (repo, settings) = match issue_route(&view, &headers, &body, ids, post).await? {
+        IssueRoute::Answered(answer) => return Ok(answer),
+        IssueRoute::Here { repo, settings } => (repo, settings),
+    };
+    let closing = director_comments::closing(
+        &repo,
+        issue,
+        ask.reason,
+        ask.other.as_deref(),
+        ask.why.as_deref(),
+    )
+    .map_err(bad)?;
+    let (store, looked) = (view.store.clone(), repo.clone());
+    let runs = blocking(move || -> Result<Runs, StoreError> {
+        let live = issue_runs(&store, &looked, issue)?
+            .first()
+            .map(|run| run.id.to_string());
+        let store = lock(&store);
+        let mut pulls = Vec::new();
+        for run in store.runs_of_issue(&looked, issue)? {
+            let seen = read_progress(&events(&store, &run)?);
+            pulls.extend(seen.opened);
+            pulls.extend(seen.left.iter().map(|pull| pull.pr));
+        }
+        pulls.sort_unstable();
+        pulls.dedup();
+        Ok(Runs { live, pulls })
+    })
+    .await??;
+    let own = Own::read(&view, &settings, project, &repo, marker).await?;
+    let closed = on_tracker(
+        &view,
+        &settings,
+        project,
+        &repo,
+        NOT_CLOSED,
+        move |hosts, repo| close(&own.hiding(hosts), &own, repo, issue, &closing, &runs),
+    )
+    .await?;
+    let releases = closed.map_err(conflict)?;
+    let mut done = Map::new();
+    done.insert("closed".to_owned(), Value::from(true));
+    done.insert("releases".to_owned(), Value::from(releases));
+    view.answer_made(Value::Object(done)).await
+}
+
+struct Runs {
+    live: Option<String>,
+    pulls: Vec<u64>,
+}
+
+struct Own {
+    identity: FactoryIdentity,
+    hider: crate::factory::ledger::Hide,
+    marker: String,
+}
+
+impl Own {
+    async fn read(
+        view: &View,
+        settings: &SharedSettings,
+        project: ProjectId,
+        repo: &str,
+        marker: String,
+    ) -> Result<Self, ApiError> {
+        let owner = repo.split('/').next().unwrap_or(repo).to_owned();
+        let bot = view.bot.clone();
+        let bots = blocking(move || bot.and_then(|bot| bot(&owner))).await?;
+        Ok(Own {
+            identity: FactoryIdentity {
+                logins: logins_of(settings, project),
+                bots: bots.into_iter().collect(),
+            },
+            hider: view.ledger_hide(),
+            marker,
+        })
+    }
+
+    fn hiding(&self, hosts: &Hosts) -> Hiding {
+        Hiding::new(hosts.clone(), self.hider.clone())
+    }
+
+    fn posted(&self, tracker: &Hiding, repo: &str, issue: u64) -> Result<bool, TrackerError> {
+        let comments = tracker.issue_comments(repo, issue)?;
+        Ok(has_own_marked(&comments, &self.identity, &self.marker))
+    }
+}
+
+fn close(
+    tracker: &Hiding,
+    own: &Own,
+    repo: &str,
+    issue: u64,
+    closing: &Closing,
+    runs: &Runs,
+) -> Result<Result<Vec<String>, String>, Refused> {
+    let Some(now) = tracker.issue_labels(repo, &[issue])?.remove(&issue) else {
+        return Ok(Err(format!(
+            "issue {issue} is not on GitHub, so {NOT_CLOSED}"
+        )));
+    };
+    let told = own.posted(tracker, repo, issue)?;
+    if now.closed && told {
+        return Ok(Ok(releases(tracker, repo, issue)?));
+    }
+    let refused = if now.closed {
+        Some(format!("issue {issue} is already closed"))
+    } else {
+        not_closed(
+            tracker,
+            repo,
+            issue,
+            &now.labels,
+            closing.other.as_ref(),
+            runs,
+        )?
+    };
+    if let Some(why) = refused {
+        return Ok(Err(if told { format!("{why}. {TOLD}") } else { why }));
+    }
+    let releases = releases(tracker, repo, issue)?;
+    if !told {
+        tracker.post_marked(repo, issue, &own.marker, &closing.comment())?;
+    }
+    tracker
+        .close_not_planned(repo, issue)
+        .map_err(|error| Refused {
+            error,
+            after: format!("; the reason was posted as a comment, but {NOT_CLOSED}"),
+        })?;
+    Ok(Ok(releases))
+}
+
+fn not_closed(
+    tracker: &Hiding,
+    repo: &str,
+    issue: u64,
+    labels: &[String],
+    other: Option<&Named>,
+    runs: &Runs,
+) -> Result<Option<String>, TrackerError> {
+    if let Some(run) = &runs.live {
+        return Ok(Some(format!(
+            "run {run} of the issue is live, so {NOT_CLOSED}: stop the run first"
+        )));
+    }
+    if let Some(taken) = [LifecycleState::Triage, LifecycleState::Building]
+        .into_iter()
+        .find(|state| labels.iter().any(|label| label == state.label()))
+    {
+        return Ok(Some(format!(
+            "the issue carries {}, so a run of it is live and {NOT_CLOSED}: stop the run first",
+            taken.label()
+        )));
+    }
+    if let Some(pull) = open_pull(tracker, repo, issue, &runs.pulls)? {
+        return Ok(Some(format!(
+            "pull request {pull} of the issue is open, so {NOT_CLOSED}: a person closes the pull request first"
+        )));
+    }
+    if let Some(other) = other
+        && !exists(tracker, other)?
+    {
+        return Ok(Some(format!("{other} is not on GitHub, so {NOT_CLOSED}")));
+    }
+    Ok(None)
+}
+
+fn open_pull(
+    tracker: &Hiding,
+    repo: &str,
+    issue: u64,
+    of_runs: &[u64],
+) -> Result<Option<u64>, TrackerError> {
+    let closing = tracker.open_pull_requests_closing(repo, issue)?;
+    if let Some(pull) = closing.first() {
+        return Ok(Some(pull.number));
+    }
+    for number in of_runs {
+        if tracker
+            .pull_request(repo, *number)?
+            .is_some_and(|pull| pull.open)
+        {
+            return Ok(Some(*number));
+        }
+    }
+    Ok(None)
+}
+
+fn exists(tracker: &Hiding, other: &Named) -> Result<bool, TrackerError> {
+    let issues = tracker.issue_labels(&other.repo, &[other.number])?;
+    Ok(issues.contains_key(&other.number)
+        || tracker.pull_request(&other.repo, other.number)?.is_some())
+}
+
+fn releases(tracker: &Hiding, repo: &str, issue: u64) -> Result<Vec<String>, TrackerError> {
+    let mut found: Vec<(String, u64)> = tracker
+        .open_blocked(repo, issue)?
+        .into_iter()
+        .map(|blocked| (blocked.repo, blocked.number))
+        .collect();
+    let open = tracker.snapshot(repo, Duration::ZERO)?;
+    for other in &open.issues {
+        let waits = depends_on::blockers(&other.body).iter().any(|blocker| {
+            let of = blocker.repo.as_deref().unwrap_or(repo);
+            blocker.number == issue && of.eq_ignore_ascii_case(repo)
+        });
+        if waits {
+            found.push((repo.to_owned(), other.number));
+        }
+    }
+    found.sort_by_key(|(of, number)| (of.to_ascii_lowercase(), *number));
+    found.dedup_by(|a, b| a.1 == b.1 && a.0.eq_ignore_ascii_case(&b.0));
+    Ok(found
+        .into_iter()
+        .map(|(of, number)| format!("{of}#{number}"))
+        .collect())
+}

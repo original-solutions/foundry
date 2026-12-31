@@ -139,8 +139,8 @@ mod settings;
 mod worker;
 
 use queue::{
-    issue_labels, issue_state_label, merge_run, pull_run, queue_run, queue_try_again,
-    resolve_conflicts_run,
+    issue_director_close, issue_director_comment, issue_labels, issue_state_label, merge_run,
+    pull_run, queue_run, queue_try_again, resolve_conflicts_run,
 };
 pub(super) use settings::{GATE_NOT_YET, codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
@@ -342,6 +342,14 @@ pub fn view_router(view: View) -> Router {
         .route(
             "/api/projects/{id}/issues/{issue}/state-label",
             post(issue_state_label),
+        )
+        .route(
+            "/api/projects/{id}/issues/{issue}/director-comment",
+            post(issue_director_comment),
+        )
+        .route(
+            "/api/projects/{id}/issues/{issue}/director-close",
+            post(issue_director_close),
         )
         .route(
             "/api/projects/{id}/merge-queue/try-again",

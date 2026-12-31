@@ -389,7 +389,13 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
-        ["projects", id, "issues", issue, "labels" | "state-label"] => {
+        [
+            "projects",
+            id,
+            "issues",
+            issue,
+            "labels" | "state-label" | "director-comment" | "director-close",
+        ] => {
             id.parse::<uuid::Uuid>().ok()?;
             issue.parse::<u64>().ok()?;
             Some(Target::View)

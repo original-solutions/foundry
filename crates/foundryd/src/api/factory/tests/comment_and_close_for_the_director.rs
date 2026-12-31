@@ -149,9 +149,9 @@ async fn a_close_comments_with_its_reason_and_then_closes_as_not_planned() {
             .writes()
             .into_iter()
             .map(|(op, _)| op)
-            .filter(|op| matches!(op, Op::PostComment | Op::CloseNotPlanned))
+            .filter(|op| matches!(op, Op::CreateIssueComment | Op::CloseNotPlanned))
             .collect();
-        assert_eq!(order, [Op::PostComment, Op::CloseNotPlanned]);
+        assert_eq!(order, [Op::CreateIssueComment, Op::CloseNotPlanned]);
     }
 }
 

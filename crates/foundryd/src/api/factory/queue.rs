@@ -29,6 +29,10 @@ use crate::factory::{Leased, github_repo};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
+mod director;
+
+pub(super) use director::{issue_director_close, issue_director_comment};
+
 fn merges_through_its_queue(
     settings: &SharedSettings,
     repo: &str,
