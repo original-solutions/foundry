@@ -70,7 +70,7 @@ test("a machine paused from its page reads Paused on the machines board with its
   const app = process.env.FOUNDRY_E2E_URL;
 
   await page.goto(`${app}/settings/machines/${W2}`);
-  const work = page.getByRole("region", { name: "New work", exact: true });
+  const work = page.getByRole("group", { name: "New work", exact: true });
   const toggle = work.getByRole("switch", { name: "Take new work", exact: true });
   await expect(work.getByText("Taking work", { exact: true })).toBeVisible();
   await expect(toggle).toBeChecked();
@@ -97,4 +97,37 @@ test("a machine paused from its page reads Paused on the machines board with its
   await page.getByRole("link", { name: "Machines", exact: true }).first().click();
   await expect(card.getByText(LIMITS, { exact: true })).toBeVisible();
   await expect(card.getByText("Paused", { exact: true })).toHaveCount(0);
+});
+
+test("a click on a machine row's limits or providers opens the machine's page", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+
+  for (const across of [0.4, 0.55, 0.7, 0.85]) {
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines`);
+    const row = page.getByRole("listitem", { name: "foundry-w2", exact: true });
+    await expect(row).toBeVisible();
+    const box = (await row.boundingBox())!;
+    await page.mouse.click(box.x + box.width * across, box.y + box.height / 2);
+    await expect(page).toHaveURL(new RegExp(`/settings/machines/${W2}$`));
+  }
+});
+
+test("pointing at a machine row's provider bars names each provider's state", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines`);
+  const bars = page.getByRole("listitem", { name: "foundry-w2", exact: true }).getByText("0 / 4").filter({ visible: true });
+  await bars.hover();
+  await expect(bars.locator("xpath=..")).toHaveAttribute("title", /^Claude: .+\nCodex: /);
+});
+
+test("a machine page's save bar stays in the window while its limits scroll past the foot", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines/${W2}`);
+  await page.getByRole("spinbutton", { name: "Max sessions", exact: true }).fill("5");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page.getByRole("button", { name: "Save 1 change", exact: true })).toBeInViewport({ ratio: 1 });
 });

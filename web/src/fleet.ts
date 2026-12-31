@@ -1,3 +1,4 @@
+import { limitsInEffect } from "./machineLimits";
 import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord, Provider } from "./generated/wire";
 import { followCliRuns } from "./cliRuns";
@@ -331,6 +332,7 @@ export interface MachineView {
   listed: boolean;
   address?: string;
   limits?: Limits;
+  ownLimits?: Limits;
   paused?: boolean;
   rank?: number;
   acting?: boolean;
@@ -526,7 +528,8 @@ export function fleet(
     name: machineNames.get(id) ?? shortId(id),
     listed: machineNames.has(id),
     address: machineAddresses.get(id),
-    limits: settings.limits[id],
+    limits: limitsInEffect(settings.limits[id], settings.fleet_limits),
+    ownLimits: settings.limits[id],
     paused: settings.paused?.includes(id) || undefined,
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
