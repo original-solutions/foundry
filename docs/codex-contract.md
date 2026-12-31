@@ -613,6 +613,21 @@ Say what happened as well as whether the test passed.
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
 | The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | A seat: `Command blocked by PreToolUse hook: A seat changes no files`. A build: `patch rejected: writing outside of the project; rejected by user approval settings` | The same |
 
+### The run of 2026-12-31, on a Mac with the patterns
+
+Codex 0.180.0, on macOS 27.3.1, at `b7525d839`, with the profile of #2569. It ran the ten C10 tests that need no key, with no key and no model call, one at a time: 9 passed and 1 failed. #2719 then changed the profile, so no line of C10 in the table holds a result of this run.
+
+**`build_works_in_folders_named_by_uuids` failed, because no command starts.** What it printed depends on how long the path of the test's folder is:
+
+| Folder of the test | What was printed |
+|---|---|
+| The usual place, Cargo's `target/tmp` in a worktree | `Argument list too long (os error 7)` |
+| A short folder in the home folder, by a link in the place of `target/tmp` | `sandbox-exec: too many levels of backtracking` |
+
+The other nine passed in both places. Their folders have short names, such as `w`, which make few patterns. So a passed line of C10 with short names does not show that a build can start on a Mac.
+
+**The number of patterns is what is too large.** A script made the same rules from `build.config.toml` and ran `codex sandbox` with them. With UUID names it failed with the second text at each length tried, from 30 to 110 letters for the path of `<foundry>`.
+
 ### The run of 2026-12-30, with the build's profile that ships
 
 Codex 0.180.0, on macOS and on Linux (foundry-w4), at `799a19087`, which has #2160's change. It ran the 36 build tests of C1, C2, C4, "C4, one attempt" and C10 that need no key, with no key and no model call. Both systems gave the same results: 27 passed, and the 9 of C4 failed.
