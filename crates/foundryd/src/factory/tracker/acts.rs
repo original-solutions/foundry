@@ -66,8 +66,9 @@ impl fmt::Display for Act {
             ),
             Self::CommentAsAnother { ticket } => write!(
                 f,
-                "Write any comment on {}, as a person who may not press Ready on it. If everybody \
-                 may press it, write the one word {NOBODY} as the comment.",
+                "Write any comment on {}, as a person who may not press Ready on it and did not \
+                 write the earlier comment. If everybody may press it, write the one word {NOBODY} \
+                 as the comment.",
                 plain(ticket)
             ),
             Self::Release { ticket } => write!(

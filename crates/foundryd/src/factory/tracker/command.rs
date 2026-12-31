@@ -130,15 +130,20 @@ fn stop_on_a_signal(stop: Arc<AtomicBool>, left: String) -> std::io::Result<()> 
         .name("tracker-check-signals".to_owned())
         .spawn(move || {
             runtime.block_on(async {
+                let mut asked = false;
                 loop {
-                    tokio::select! {
-                        _ = interrupt.recv() => {}
-                        _ = terminate.recv() => {}
-                        _ = hangup.recv() => {}
-                    }
-                    if stop.swap(true, Ordering::SeqCst) {
+                    let hung_up = tokio::select! {
+                        _ = interrupt.recv() => false,
+                        _ = terminate.recv() => false,
+                        _ = hangup.recv() => true,
+                    };
+                    if asked && !hung_up {
                         say(&left);
                         std::process::exit(i32::from(FAILED));
+                    }
+                    asked |= !hung_up;
+                    if stop.swap(true, Ordering::SeqCst) && hung_up {
+                        continue;
                     }
                     say(
                         "Stopping. The check releases its claims first, for up to 2 minutes. \

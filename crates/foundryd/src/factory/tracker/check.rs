@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -5,7 +6,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::acts::{Act, Hands, NOBODY, plain};
-use super::client::{Address, CallError, Client, Kind, Token, WriteKey};
+use super::client::{Address, CALL_TIMEOUT, CallError, Client, Kind, Token, WriteKey};
 use super::contract::{
     Claim, ClaimAsk, Comment, Connection, Person, Release, Report as Progress, RunState, Take,
     Text, Ticket, Words,
@@ -43,8 +44,6 @@ impl Default for Pace {
         }
     }
 }
-
-const LAST_CALL: Duration = Duration::from_secs(10);
 
 struct Halt(String);
 
@@ -137,13 +136,17 @@ impl Suite<'_> {
         if plan.first == plan.second {
             return Err(Halt("the two tickets must not be the same one".to_owned()));
         }
-        let me = match self.connections[0].hello() {
-            Ok(hello) => hello.person,
+        let first = match self.connections[0].hello() {
             Err(error) if matches!(error.kind, Kind::Unreachable { .. }) => {
                 return Err(error.into());
             }
-            Err(_) => self.send(|suite| suite.connections[0].hello())?.person,
+            answer => Cell::new(Some(answer)),
         };
+        let hello = self.send(|suite| {
+            let again = || suite.connections[0].hello();
+            first.take().unwrap_or_else(again)
+        })?;
+        let me = hello.person;
         let scopes = self.send(|suite| suite.connections[0].scopes())?;
         let Some(scope) = scopes.into_iter().find(|scope| scope.id == plan.scope) else {
             return Err(Halt("the tracker has no scope with that id".to_owned()));
@@ -318,9 +321,14 @@ impl Suite<'_> {
         let (pace, stop) = (self.pace, Some(self.stop));
         let until = Instant::now() + pace.away;
         let answers = std::thread::scope(|scope| {
-            let late =
-                scope.spawn(|| persist(pace, until, stop, || two.claim(first, &sent, &keys[1])));
-            let early = persist(pace, until, stop, || one.claim(first, &sent, &keys[0]));
+            let late = scope.spawn(|| {
+                persist(pace, until, until, stop, || {
+                    two.claim(first, &sent, &keys[1])
+                })
+            });
+            let early = persist(pace, until, until, stop, || {
+                one.claim(first, &sent, &keys[0])
+            });
             [Some(early), late.join().ok()]
         });
         for (by, answer) in answers.iter().enumerate() {
@@ -343,15 +351,16 @@ impl Suite<'_> {
             format!("of two claims at once, {taken} were taken and {refused} answered 409"),
         );
         let now = self.read(first)?;
-        let by = |claim: &Claim| {
-            self.connections
-                .iter()
-                .position(|client| client.connection() == claim.connection)
-        };
-        let holder = now.claim.as_ref().and_then(by);
+        let holder = now.claim.as_ref().and_then(|claim| self.holder(claim));
         let Some((claim, by)) = now.claim.zip(holder) else {
             return Err(Halt(format!("{} could not be claimed", plain(first))));
         };
+        if self.connections[by].connection() != claim.connection {
+            return Err(Halt(format!(
+                "{} is claimed, and its claim names another connection than the one that took it",
+                plain(first)
+            )));
+        }
         Ok(Held {
             by,
             claim,
@@ -981,7 +990,7 @@ impl Suite<'_> {
     ) -> Step<Result<T, CallError>> {
         self.going()?;
         let until = Instant::now() + self.pace.away;
-        let answer = persist(self.pace, until, Some(self.stop), || call(self));
+        let answer = persist(self.pace, until, until, Some(self.stop), || call(self));
         if answer.as_ref().is_err_and(|error| error.kind.may_pass()) {
             self.going()?;
         }
@@ -1006,12 +1015,8 @@ impl Suite<'_> {
         }
         let plan = self.plan;
         let end = Instant::now() + self.pace.leave;
-        let share = |steps: u32| {
-            let now = Instant::now();
-            now + end.saturating_duration_since(now) / steps
-        };
         for (steps, key) in [(4, &plan.first), (3, &plan.second)] {
-            if let Err(why) = self.let_go(key, share(steps)) {
+            if let Err(why) = self.let_go(key, end, steps) {
                 self.report.leave(format!(
                     "{} may still be claimed ({why}). A person who may press Ready on it can \
                      release it in the tracker.",
@@ -1021,7 +1026,7 @@ impl Suite<'_> {
         }
         for (steps, by) in [(2, 0), (1, 1)] {
             let write = WriteKey::new();
-            let gone = self.last(by, share(steps), |client| client.disconnect(&write));
+            let gone = self.last(by, end, steps, |client| client.disconnect(&write));
             if let Err(error) = gone {
                 self.report.leave(format!(
                     "the tracker still counts connection {} ({}).",
@@ -1035,24 +1040,26 @@ impl Suite<'_> {
     fn last<T>(
         &self,
         by: usize,
-        until: Instant,
+        end: Instant,
+        steps: u32,
         call: impl Fn(&Client) -> Result<T, CallError>,
     ) -> Result<T, CallError> {
-        persist(self.pace, until, None, || {
-            let left = until.saturating_duration_since(Instant::now());
+        let share = || end.saturating_duration_since(Instant::now()) / steps;
+        let until = Instant::now() + share();
+        persist(self.pace, until, end, None, || {
             let client = Client::with_timeout(
                 self.plan.address.clone(),
                 self.plan.token.clone(),
                 self.connections[by].connection(),
-                left.clamp(Duration::from_millis(1), LAST_CALL),
+                share().clamp(Duration::from_millis(1), CALL_TIMEOUT),
             );
             call(&client)
         })
     }
 
-    fn let_go(&self, key: &str, until: Instant) -> Result<(), String> {
+    fn let_go(&self, key: &str, end: Instant, steps: u32) -> Result<(), String> {
         let claimed = || {
-            self.last(0, until, |client| client.ticket(key))
+            self.last(0, end, steps, |client| client.ticket(key))
                 .map(|ticket| ticket.claim)
                 .map_err(|error| error.kind.to_string())
         };
@@ -1064,7 +1071,9 @@ impl Suite<'_> {
         };
         let release = release(&claim);
         let write = WriteKey::new();
-        let result = self.last(by, until, |client| client.release(key, &release, &write));
+        let result = self.last(by, end, steps, |client| {
+            client.release(key, &release, &write)
+        });
         match (claimed()?, result) {
             (None, _) => Ok(()),
             (Some(_), Err(error)) => Err(error.kind.to_string()),
@@ -1085,6 +1094,7 @@ impl Suite<'_> {
 fn persist<T>(
     pace: Pace,
     until: Instant,
+    end: Instant,
     stop: Option<&AtomicBool>,
     call: impl Fn() -> Result<T, CallError>,
 ) -> Result<T, CallError> {
@@ -1094,9 +1104,11 @@ fn persist<T>(
             Err(error) if error.kind.may_pass() => error,
             answer => return answer,
         };
-        let left = until.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let left = until.saturating_duration_since(now);
         let asked = error.wait.unwrap_or_default();
-        if left.is_zero() || asked > left || !slept(pause.max(asked).min(left), stop) {
+        let fits = !left.is_zero() && asked <= end.saturating_duration_since(now);
+        if !fits || !slept(pause.min(left).max(asked), stop) {
             return Err(error);
         }
         pause = (pause * 4).min(pace.retry);
