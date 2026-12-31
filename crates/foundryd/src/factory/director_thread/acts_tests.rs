@@ -1439,6 +1439,40 @@ mod queue_note {
     }
 
     #[test]
+    fn an_answered_note_ends_while_an_earlier_one_to_another_project_waits() {
+        let mut me = Machine::new(ME, &github(&[]));
+        let other = ProjectId(Uuid::from_u128(10));
+        {
+            let mut store = me.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.push(Project {
+                id: other,
+                name: "site".into(),
+                repo: "https://github.com/acme/site".into(),
+            });
+            store.apply_settings(settings).unwrap();
+        }
+        me.asked_to(&json!([
+            { "do": "queue_note", "repo": REPO, "note": NOTE },
+            { "do": "queue_note", "repo": "acme/site", "note": NOTE },
+        ]));
+        me.settle();
+        let waits = DirectorActionState::Asked;
+        assert_eq!(me.states(), [waits.clone(), waits.clone()]);
+        let queue = queue(&me);
+        queue.note(other, place(&me), 1, NOTE).unwrap();
+        let answered = QueueNoteState::Answered {
+            answer: "Yes.".into(),
+        };
+        queue
+            .move_note(other, place(&me), 1, &QueueNoteState::Waiting, answered)
+            .unwrap();
+        me.acting.turn().unwrap();
+        assert_eq!(me.states(), [waits, DirectorActionState::Done]);
+    }
+
+    #[test]
     fn every_other_end_of_the_note_is_the_actions_with_its_reason() {
         for (ended, state) in [
             (
