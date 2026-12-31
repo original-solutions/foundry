@@ -886,13 +886,46 @@ pub fn create_label_if_missing<G: IssueHost + ?Sized>(
     description: &str,
     same: fn(&str, &str) -> bool,
 ) -> Result<bool, TrackerError> {
+    create_unless_known(
+        known,
+        name,
+        same,
+        || tracker.create_label(repo, name, color, description),
+        || tracker.label_names(repo),
+    )
+}
+
+pub fn create_pull_label_if_missing<G: CodeHost + ?Sized>(
+    host: &G,
+    repo: &str,
+    known: &[String],
+    name: &str,
+    color: &str,
+    description: &str,
+) -> Result<bool, TrackerError> {
+    create_unless_known(
+        known,
+        name,
+        str::eq_ignore_ascii_case,
+        || host.create_pull_label(repo, name, color, description),
+        || host.pull_label_names(repo),
+    )
+}
+
+fn create_unless_known(
+    known: &[String],
+    name: &str,
+    same: fn(&str, &str) -> bool,
+    create: impl FnOnce() -> Result<(), TrackerError>,
+    names_now: impl FnOnce() -> Result<Vec<String>, TrackerError>,
+) -> Result<bool, TrackerError> {
     let has = |names: &[String]| names.iter().any(|known| same(known, name));
     if has(known) {
         return Ok(false);
     }
-    match tracker.create_label(repo, name, color, description) {
+    match create() {
         Ok(()) => Ok(true),
-        Err(error) => match tracker.label_names(repo) {
+        Err(error) => match names_now() {
             Ok(names) if has(&names) => Ok(false),
             _ => Err(error),
         },
@@ -4787,6 +4820,34 @@ mod merge_queue {
     }
 
     const LABELS: &str = "repos/rawphp/softfac/issues/12/labels";
+
+    #[test]
+    fn a_pull_request_label_is_made_when_the_repo_lacks_it_in_any_case() {
+        let make = |answers: Vec<Answer>| {
+            let gh = scripted(answers);
+            let known = gh.pull_label_names(REPO).unwrap();
+            let made =
+                create_pull_label_if_missing(&gh, REPO, &known, "queue:out", "ededed", "Left out");
+            (made, gh.calls())
+        };
+        let (made, calls) = make(vec![Answer::ok(r#"[{"name":"Queue:Out"}]"#)]);
+        assert!(!made.unwrap());
+        assert_eq!(calls.len(), 1);
+
+        let (made, calls) = make(vec![Answer::ok(r#"[{"name":"bug"}]"#), Answer::ok("")]);
+        assert!(made.unwrap());
+        assert_eq!(calls[1][..3], ["label", "create", "queue:out"]);
+
+        let refused = || Answer::fail(1, "HTTP 422: Validation Failed");
+        let (made, _) = make(vec![
+            Answer::ok("[]"),
+            refused(),
+            Answer::ok(r#"[{"name":"queue:out"}]"#),
+        ]);
+        assert!(!made.unwrap(), "another caller made it first");
+        let (made, _) = make(vec![Answer::ok("[]"), refused(), Answer::ok("[]")]);
+        assert!(made.is_err());
+    }
 
     #[test]
     fn a_label_is_added_to_a_pull_request_only_when_it_lacks_it() {

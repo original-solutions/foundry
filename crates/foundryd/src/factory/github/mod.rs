@@ -372,7 +372,7 @@ macro_rules! forward_tracker {
         $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, pull_label_names, create_pull_label, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     (@each $to:ident $skips:tt $($method:ident),+) => {
         $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
@@ -434,6 +434,8 @@ macro_rules! forward_tracker {
     (@unless $to:ident put_file [put_file $($rest:ident)*]) => {};
     (@unless $to:ident open_pull_request [open_pull_request $($rest:ident)*]) => {};
     (@unless $to:ident delete_queue_ref [delete_queue_ref $($rest:ident)*]) => {};
+    (@unless $to:ident pull_label_names [pull_label_names $($rest:ident)*]) => {};
+    (@unless $to:ident create_pull_label [create_pull_label $($rest:ident)*]) => {};
     (@unless $to:ident set_pull_label [set_pull_label $($rest:ident)*]) => {};
     (@unless $to:ident commit_shape [commit_shape $($rest:ident)*]) => {};
     (@unless $to:ident tree_links [tree_links $($rest:ident)*]) => {};
@@ -738,6 +740,16 @@ macro_rules! forward_tracker {
     (@ $to:ident delete_queue_ref) => {
         fn delete_queue_ref(&self, repo: &str, branch: &str) -> ::std::result::Result<$crate::factory::github::QueueRefGone, $crate::factory::github::TrackerError> {
             $crate::factory::github::CodeHost::delete_queue_ref(self.$to(), repo, branch)
+        }
+    };
+    (@ $to:ident pull_label_names) => {
+        fn pull_label_names(&self, repo: &str) -> ::std::result::Result<::std::vec::Vec<::std::string::String>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::CodeHost::pull_label_names(self.$to(), repo)
+        }
+    };
+    (@ $to:ident create_pull_label) => {
+        fn create_pull_label(&self, repo: &str, name: &str, color: &str, description: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::CodeHost::create_pull_label(self.$to(), repo, name, color, description)
         }
     };
     (@ $to:ident set_pull_label) => {
@@ -1198,6 +1210,14 @@ pub trait CodeHost: Send + Sync {
         body: &CommentBody,
     ) -> Result<(), TrackerError>;
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError>;
+    fn pull_label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
+    fn create_pull_label(
+        &self,
+        repo: &str,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), TrackerError>;
     fn set_pull_label(
         &self,
         repo: &str,
@@ -1655,6 +1675,18 @@ impl<T: Gh> CodeHost for T {
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError> {
         write::delete_queue_ref(self, repo, branch)
     }
+    fn pull_label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
+        write::label_names(self, repo)
+    }
+    fn create_pull_label(
+        &self,
+        repo: &str,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), TrackerError> {
+        write::create_label(self, repo, name, color, description)
+    }
     fn set_pull_label(
         &self,
         repo: &str,
@@ -2009,6 +2041,10 @@ mod an_issue_key_with_a_prefix {
             (
                 "instructor_comments",
                 host.instructor_comments(REPO, issue, &people).is_err(),
+            ),
+            (
+                "trusted_comments",
+                host.trusted_comments(REPO, issue, &people, &own).is_err(),
             ),
             (
                 "create_issue_comment",

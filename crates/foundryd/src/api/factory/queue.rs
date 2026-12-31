@@ -14,7 +14,7 @@ use super::{Carry, Refused, View, ledger_here, on_tracker, run_named, to_json, t
 use crate::api::actions::conflict;
 use crate::api::{ApiError, blocking, on_store, parse_id};
 use crate::factory::github::PullSummary;
-use crate::factory::github::write::create_label_if_missing;
+use crate::factory::github::write::{create_label_if_missing, create_pull_label_if_missing};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
@@ -657,31 +657,28 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
         run.repo(),
         NOT_TAKEN_OUT,
         move |hosts, repo| {
-            let tracker = hosts.issues.as_ref();
+            let host = hosts.code.as_ref();
             let not_taken_out = |error| Refused {
                 error,
                 after: format!(", so {NOT_TAKEN_OUT}"),
             };
-            let known = tracker.label_names(repo).map_err(not_taken_out)?;
+            let known = host.pull_label_names(repo).map_err(not_taken_out)?;
             if let Err(lost) = guard.check() {
                 return Ok(Err(lost));
             }
-            create_label_if_missing(
-                tracker,
+            create_pull_label_if_missing(
+                host,
                 repo,
                 &known,
                 queue_records::OUT_LABEL,
                 queue_records::OUT_LABEL_COLOR,
                 queue_records::OUT_LABEL_DESCRIPTION,
-                str::eq_ignore_ascii_case,
             )
             .map_err(not_taken_out)?;
             if let Err(lost) = guard.check() {
                 return Ok(Err(lost));
             }
-            hosts
-                .code
-                .set_pull_label(repo, pr, queue_records::OUT_LABEL, true)
+            host.set_pull_label(repo, pr, queue_records::OUT_LABEL, true)
                 .map_err(not_taken_out)?;
             Ok(Ok(()))
         },

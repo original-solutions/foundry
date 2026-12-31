@@ -299,6 +299,8 @@ pub enum Op {
     CouncilPost,
     CouncilMarked,
     DeleteQueueRef,
+    PullLabelNames,
+    CreatePullLabel,
     SetPullLabel,
     CancelPullRuns,
     RerunCancelledPullRuns,
@@ -338,6 +340,7 @@ impl Op {
             | Op::DirectorMoveLabel
             | Op::CouncilPost
             | Op::DeleteQueueRef
+            | Op::CreatePullLabel
             | Op::SetPullLabel
             | Op::CancelPullRuns
             | Op::RerunCancelledPullRuns
@@ -383,6 +386,7 @@ impl Op {
             | Op::TrustedComments
             | Op::CouncilMarked
             | Op::LabelNames
+            | Op::PullLabelNames
             | Op::NewestOwn
             | Op::DirectorComments
             | Op::CommitShape
@@ -1010,6 +1014,17 @@ impl Repo {
             holds_base,
             files: files.into_values().take(MAX_COMPARED_FILES).collect(),
         })
+    }
+
+    fn make_label(&mut self, name: &str) -> Result<(), TrackerError> {
+        if self.labels.iter().any(|known| known == name) {
+            return Err(TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: format!("label with name \"{name}\" already exists"),
+            });
+        }
+        self.labels.push(name.to_owned());
+        Ok(())
     }
 
     fn labels_of_pull(&mut self, pr: u64) -> Result<&mut Vec<String>, TrackerError> {
@@ -2460,14 +2475,7 @@ impl IssueHost for FakeGitHub {
 
     fn create_label(&self, repo: &str, name: &str, _: &str, _: &str) -> Result<(), TrackerError> {
         self.write(Op::CreateLabel, name.to_owned(), repo, |at| {
-            if at.labels.iter().any(|known| known == name) {
-                return Err(TrackerError::Other {
-                    kind: OtherKind::Failed,
-                    message: format!("label with name \"{name}\" already exists"),
-                });
-            }
-            at.labels.push(name.to_owned());
-            Ok(())
+            at.make_label(name)
         })
     }
 
@@ -3072,6 +3080,24 @@ impl CodeHost for FakeGitHub {
         self.write(Op::QueueRefs, repo.to_owned(), repo, |at| {
             let names = at.tips.keys().map(|name| name.to_string());
             Ok(names.filter(|name| queue_branch(name).is_ok()).collect())
+        })
+    }
+
+    fn pull_label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
+        self.read(Op::PullLabelNames, String::new(), repo, |at| {
+            Ok(at.labels.clone())
+        })
+    }
+
+    fn create_pull_label(
+        &self,
+        repo: &str,
+        name: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<(), TrackerError> {
+        self.write(Op::CreatePullLabel, name.to_owned(), repo, |at| {
+            at.make_label(name)
         })
     }
 
@@ -4328,7 +4354,7 @@ mod fake_github_typed_calls {
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
-                DeleteQueueRef, SetPullLabel,
+                DeleteQueueRef, CreatePullLabel, SetPullLabel,
                 CancelPullRuns, RerunCancelledPullRuns, CancelQueueRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
@@ -4337,7 +4363,7 @@ mod fake_github_typed_calls {
                 PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments, PrComments,
-                LabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, TrustedComments, CouncilMarked,
+                LabelNames, PullLabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, TrustedComments, CouncilMarked,
                 CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
         )
         .filter(|(op, writes)| op.writes() != *writes)

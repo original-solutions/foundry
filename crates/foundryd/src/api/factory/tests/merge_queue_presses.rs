@@ -316,7 +316,7 @@ async fn a_take_out_makes_the_label_when_the_repo_lacks_it_and_puts_it_on() {
     assert_eq!(
         label_writes(holder),
         [
-            (Op::CreateLabel, OUT.to_owned()),
+            (Op::CreatePullLabel, OUT.to_owned()),
             (Op::SetPullLabel, format!("{PR} {OUT} true")),
         ]
     );
@@ -335,7 +335,7 @@ async fn a_take_out_makes_the_label_when_the_repo_lacks_it_and_puts_it_on() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_take_out_github_refuses_is_not_done() {
-    for op in [Op::CreateLabel, Op::SetPullLabel] {
+    for op in [Op::PullLabelNames, Op::CreatePullLabel, Op::SetPullLabel] {
         let fleet = one_ready(&[]).await;
         let holder = &fleet[0];
         holder.hub.fail(op, 1);
@@ -348,6 +348,18 @@ async fn a_take_out_github_refuses_is_not_done() {
         );
         assert_eq!(holder.hub.pull_labels(REPO, PR), Vec::<String>::new());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_take_out_never_asks_the_issue_host() {
+    let fleet = one_ready(&[]).await;
+    let holder = &fleet[0];
+    for op in [Op::LabelNames, Op::CreateLabel] {
+        holder.hub.fail(op, 1);
+    }
+    let (status, answer) = holder.post(&queue_path(), take_out()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(holder.hub.pull_labels(REPO, PR), [OUT]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
