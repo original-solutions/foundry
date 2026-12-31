@@ -49,8 +49,8 @@ impl Refusing {
     }
 }
 
-impl Tracker for Refusing {
-    crate::factory::github::forward_tracker!(hub => ALL except set_issue_label, create_label, merge_pull_request);
+impl IssueHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => ISSUES except set_issue_label, create_label);
 
     fn retry_stuck(
         &self,
@@ -58,17 +58,7 @@ impl Tracker for Refusing {
         issue: u64,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
-    }
-
-    fn merge_pull_request(
-        &self,
-        repo: &str,
-        pull: u64,
-        sha: &str,
-        may_send: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, TrackerError> {
-        Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
 
     fn set_issue_label(
@@ -81,7 +71,7 @@ impl Tracker for Refusing {
         if label == self.refuses {
             return Err((self.error)());
         }
-        Tracker::set_issue_label(self.hub(), repo, issue, label, on)
+        IssueHost::set_issue_label(self.hub(), repo, issue, label, on)
     }
 
     fn create_label(
@@ -94,22 +84,36 @@ impl Tracker for Refusing {
         if self.races {
             self.hub.put_repo_label(repo, name);
         }
-        Tracker::create_label(self.hub(), repo, name, color, description)
+        IssueHost::create_label(self.hub(), repo, name, color, description)
+    }
+}
+
+impl CodeHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => CODE except merge_pull_request);
+
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pull: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError> {
+        CodeHost::merge_pull_request(self.hub(), repo, pull, sha, may_send)
     }
 }
 
 fn refusing(machine: &Served, refuses: &'static str, error: fn() -> TrackerError) {
-    let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+    let tracker = Arc::new(Refusing {
         hub: machine.hub.clone(),
         refuses,
         error,
         races: false,
     });
-    *machine.tracker.lock().unwrap() = Some(tracker);
+    *machine.tracker.lock().unwrap() = Some(tracker.into());
 }
 
 fn racing(machine: &Served) {
-    let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+    let tracker = Arc::new(Refusing {
         hub: machine.hub.clone(),
         refuses: "",
         error: || TrackerError::Other {
@@ -118,7 +122,7 @@ fn racing(machine: &Served) {
         },
         races: true,
     });
-    *machine.tracker.lock().unwrap() = Some(tracker);
+    *machine.tracker.lock().unwrap() = Some(tracker.into());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

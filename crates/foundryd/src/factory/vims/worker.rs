@@ -56,7 +56,7 @@ use super::{
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
-use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::github::{CodeHost, OtherKind, TrackerError};
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
@@ -1393,7 +1393,7 @@ pub struct VimsWorker<'a> {
     state: Arc<VimsState>,
     store: &'a Mutex<Store>,
     guard: &'a dyn Guard,
-    tracker: &'a dyn Tracker,
+    tracker: &'a dyn CodeHost,
     scope: Scope,
     runs: Mutex<Vec<HostRun>>,
     /// What paces its creates and starts this pass: `None` is a worker that asks nothing of
@@ -1441,7 +1441,7 @@ impl<'a> VimsWorker<'a> {
         state: Arc<VimsState>,
         store: &'a Mutex<Store>,
         guard: &'a dyn Guard,
-        tracker: &'a dyn Tracker,
+        tracker: &'a dyn CodeHost,
         scope: Scope,
         runs: Vec<HostRun>,
     ) -> Self {
@@ -1585,7 +1585,7 @@ impl<'a> VimsWorker<'a> {
         state: Arc<VimsState>,
         store: &'a Mutex<Store>,
         guard: &'a dyn Guard,
-        tracker: &'a dyn Tracker,
+        tracker: &'a dyn CodeHost,
         scope: Scope,
     ) -> Result<Self, StoreError> {
         let runs = lock(store).host_runs(&scope.repo)?;

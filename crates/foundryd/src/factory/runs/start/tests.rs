@@ -3,7 +3,7 @@ use foundry_proto::factory::{FactorySettings, HostKind, ProjectFactory};
 use super::super::testing::HeldFor;
 use super::super::testing::*;
 use super::*;
-use crate::factory::github::{Claim, FactoryIdentity, Tracker, newest_claim};
+use crate::factory::github::{Claim, FactoryIdentity, IssueHost, newest_claim};
 use crate::factory::ledger::events::Event;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::CUT_SHORT_COMMENT;
@@ -3176,7 +3176,7 @@ mod the_launch {
 
     mod the_approval_checked_before_the_session {
         use super::*;
-        use crate::factory::github::Tracker;
+        use crate::factory::github::IssueHost;
 
         #[test]
         fn is_checked_before_the_session_starts_not_after() {

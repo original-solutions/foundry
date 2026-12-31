@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::factory::github::gh::command_text;
-use crate::factory::github::{Answer, FakeTracker, Tracker};
+use crate::factory::github::{Answer, CodeHost, FakeTracker, IssueHost};
 
 fn args(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| part.to_string()).collect()
@@ -1703,7 +1703,7 @@ fn pull_request_files_that_gh_cannot_read_is_the_gh_failure() {
 #[test]
 fn pull_request_files_is_a_tracker_read() {
     let fake = FakeTracker::answering([Answer::ok(r#"[{"filename":"a.rs"}]"#)]);
-    let tracker: &dyn Tracker = &fake;
+    let tracker: &dyn CodeHost = &fake;
     let got = tracker.pull_request_files(REPO, 7).unwrap();
     assert_eq!(got.files, vec![changed("a.rs", None)]);
     assert_eq!(fake.calls(), vec![files_call()]);
@@ -1884,7 +1884,7 @@ fn actions_checks_is_a_tracker_read() {
         "completed",
         Some("success"),
     )]))]);
-    let tracker: &dyn Tracker = &fake;
+    let tracker: &dyn CodeHost = &fake;
     let got = tracker
         .actions_checks(REPO, BASE_SHA, &names(&["gate"]))
         .unwrap();

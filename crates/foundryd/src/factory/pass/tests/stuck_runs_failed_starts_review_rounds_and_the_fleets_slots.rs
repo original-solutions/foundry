@@ -74,9 +74,27 @@ impl Reviewed {
     }
 }
 
-impl crate::factory::github::Tracker for Reviewed {
-    crate::factory::github::forward_tracker!(hub => ALL except activity_since, pr_feedback, mark_pr_ready, mark_pr_draft);
+impl crate::factory::github::IssueHost for Reviewed {
+    crate::factory::github::forward_tracker!(hub => ISSUES except activity_since);
     crate::factory::github::forward_tracker!(hub => retry_stuck);
+
+    fn activity_since(
+        &self,
+        _repo: &str,
+        _issue: u64,
+        _since: &str,
+        _instructors: &[String],
+    ) -> Result<crate::factory::github::read::Activity, crate::factory::github::TrackerError> {
+        Ok(crate::factory::github::read::Activity {
+            comments: vec![],
+            body_edit: None,
+            dropped: vec![],
+        })
+    }
+}
+
+impl crate::factory::github::CodeHost for Reviewed {
+    crate::factory::github::forward_tracker!(hub => CODE except pr_feedback, mark_pr_ready, mark_pr_draft);
 
     fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), crate::factory::github::TrackerError> {
         Ok(())
@@ -110,20 +128,6 @@ impl crate::factory::github::Tracker for Reviewed {
             inline: vec![],
             inline_unread: 0,
         }])
-    }
-
-    fn activity_since(
-        &self,
-        _repo: &str,
-        _issue: u64,
-        _since: &str,
-        _instructors: &[String],
-    ) -> Result<crate::factory::github::read::Activity, crate::factory::github::TrackerError> {
-        Ok(crate::factory::github::read::Activity {
-            comments: vec![],
-            body_edit: None,
-            dropped: vec![],
-        })
     }
 }
 

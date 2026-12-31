@@ -3950,7 +3950,7 @@ fn a_lease_holds_for_a_stop_only_when_its_newest_tick_held_and_its_guard_passes(
             generation: 4,
         }),
         Some(LeaseState::Unknown {
-            reason: "the lease ref could not be read",
+            reason: "the lease ref could not be read".into(),
         }),
     ] {
         assert!(
