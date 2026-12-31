@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation } from "@tanstack/react-router";
 import { forgetExperiments } from "./experiments";
 import { forgetColumn, inView } from "./flow/columnInView";
+import { filledLinkButton, linkButton } from "./Modal";
 import { SettingsLabs } from "./SettingsLabs";
 import { pageProps, renderApp } from "./test-utils";
 
@@ -102,8 +103,10 @@ describe("the Labs page", () => {
 
   it("outlines Open Up next while off and fills it while on", async () => {
     await show();
+    expect(open().className).toContain(linkButton);
     expect(open().className).not.toContain("bg-(--set-accent)");
     fireEvent.click(toggle());
+    expect(open().className).toContain(filledLinkButton);
     expect(open().className).toContain("bg-(--set-accent)");
   });
 

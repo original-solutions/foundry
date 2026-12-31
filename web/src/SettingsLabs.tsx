@@ -4,6 +4,7 @@ import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments }
 import { lookAtColumn } from "./flow/columnInView";
 import { FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
 import { useLanding } from "./landing";
+import { filledLinkButton, linkButton } from "./Modal";
 import { spotOn } from "./settingSpots";
 import { Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
@@ -89,7 +90,7 @@ function OpenUpNext({ filled }: { filled: boolean }) {
     <Link
       to="/"
       onClick={() => lookAtColumn("next")}
-      className={`flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border px-3.5 text-[13px] font-semibold whitespace-nowrap max-[719px]:h-11 max-[719px]:w-full ${filled ? "border-(--set-accent) bg-(--set-accent) text-(--set-on-accent) hover:brightness-110" : "border-(--set-border) text-(--set-text) hover:bg-(--set-raised)"}`}
+      className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} max-[719px]:h-11 max-[719px]:w-full`}
     >
       Open Up next <span aria-hidden="true">→</span>
     </Link>
