@@ -1111,7 +1111,8 @@ fn failed(
         }
         results.config_unread = false;
         results.owner_ignored = config.owner_set;
-        results.council = config.review.council_role();
+        let gate = world.shared.council_gate(world.project.id);
+        results.council = config.clone().with_gate(gate).review.council_role();
     } else {
         results.config_unread = true;
         results.council = None;
