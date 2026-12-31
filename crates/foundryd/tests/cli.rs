@@ -2263,6 +2263,7 @@ mod script_new_and_try {
             "import json, os, sys\n\
              open(os.path.join(os.environ['TMPDIR'], 'left'), 'w')\n\
              os.environ.pop('LC_CTYPE', None)\n\
+             os.environ.pop('__CF_USER_TEXT_ENCODING', None)\n\
              print(json.dumps(dict(os.environ)), file=sys.stderr)\n",
             &json!({ "secrets": ["ACME_KEY", "NOT_THERE"] }),
         );

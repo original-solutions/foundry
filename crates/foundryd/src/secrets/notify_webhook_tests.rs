@@ -99,7 +99,7 @@ fn both_unknown_name_texts_name_it() {
         .to_owned()
             + LOGIN_RULE
             + ", and github-app:<owner>, where the owner is a login too, \
-               and plugin:<name>:<SECRET>, for a secret a check or a script names"
+               and plugin:<name>:<SECRET>, for a secret a check names"
     );
     assert_eq!(
         StoreError::UnknownName.to_string(),
@@ -108,6 +108,6 @@ fn both_unknown_name_texts_name_it() {
          is "
         .to_owned()
             + LOGIN_RULE
-            + ", and plugin:<name>:<SECRET>, for a secret a check or a script names"
+            + ", and plugin:<name>:<SECRET>, for a secret a check names"
     );
 }

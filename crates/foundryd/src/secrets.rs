@@ -1384,7 +1384,7 @@ pub enum SetError {
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
          {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too, and \
-         {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check or a script names"
+         {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1417,7 +1417,7 @@ pub enum StoreError {
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
-         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check or a script names"
+         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     UnknownName,
     /// The value is empty or only white space.

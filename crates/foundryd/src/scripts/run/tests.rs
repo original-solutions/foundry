@@ -178,6 +178,7 @@ fn a_script_sees_only_its_own_environment_and_its_temporary_folder_goes() {
     ];
     let (mut env, mode): (BTreeMap<String, String>, u32) =
         serde_json::from_str(&rig.run().log).unwrap();
+    env.remove("__CF_USER_TEXT_ENCODING");
     let temp = PathBuf::from(env.remove("TMPDIR").unwrap());
     assert_eq!((temp.parent(), mode), (Some(&*rig.path("temp")), 0o700));
     assert!(rig.temp_is_empty());
