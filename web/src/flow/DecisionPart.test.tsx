@@ -48,7 +48,7 @@ const alert = (at: RecordedDecision): AttentionItem => ({
   what: "Run stuck",
   todo: "look",
   terminal: null,
-  issue_url: at.told.issue_url,
+  issue_url: at.told.issue_url ?? null,
   pr_url: at.told.pr_url,
   retryable: true,
 });

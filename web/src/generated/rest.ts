@@ -1,4 +1,4 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrackerConnection, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrackerConnection, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -40,11 +40,11 @@ export type CouncilSaved = { settings: CouncilSettings, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
 
-export type DigestHeld = { project: ProjectId, project_name: string, issue: number, title: string, reason: string, };
+export type DigestHeld = { project: ProjectId, project_name: string, issue: IssueKey, title: string, reason: string, };
 
 export type DigestNeed = { item: AttentionItem, waiting_for?: string, };
 
-export type DigestRun = { project: ProjectId, project_name: string, run: RunId, issue: number, title?: string, issue_url: string, pr_url?: string, code?: string, reason?: string, squash?: string, };
+export type DigestRun = { project: ProjectId, project_name: string, run: RunId, issue: IssueKey, title?: string, issue_url?: string, pr_url?: string, code?: string, reason?: string, squash?: string, };
 
 export type DigestSlot = { schedule: ScheduleId, name: string, project?: ProjectId, project_name?: string, slot: EpochMs, machine?: MachineId, machine_name?: string, session?: SessionId, terminal?: TerminalId, end: SlotEnd, last_state?: TrailState, waiting_for?: string, code?: number, place_failed?: string, limit?: SlotLimit, fired_at?: EpochMs, started_at?: EpochMs, ended_at?: EpochMs, };
 
@@ -56,7 +56,7 @@ export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
 
-export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, };
+export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, };
 
 export type DirectorLearningAdded = { number?: number | null, };
 
@@ -136,7 +136,7 @@ export type NamedSize = { name: string, bytes: number, };
 
 export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, };
 
-export type OpenDecision = { issue: number, issue_url: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
+export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
 
