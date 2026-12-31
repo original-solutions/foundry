@@ -4,6 +4,8 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved; 2026-11-25, fourteenth revision. Ten revisions went through two council reviews by four models, and a review loop then revised the tenth before it merged. The thirteenth changed how a turn is run: Claude Code is started in the workspace with `vims exec`, and Vims's own session commands are not used, since a session started that way never took a turn in three trials. This one moves the Vims host to protocol 8, because P3 (`docs/specs/P3-settings.md`) takes 7 for its carried machine-settings routes, and moves Vims's controls into Settings, as the first entry of a new Integrations category, since P3 moves the Projects dialog and the Factory view's settings there. See [docs/specs/README.md](README.md) for build status.
 
+Amended on 2026-12-31. Tom decided that Vims is a plugin, and a built-in one ([plugins.md](plugins.md), PL15). Its settings page moves under Plugins in the menu, at the same address, when that spec's issue N is built. There is still no plugin loader and no host API beyond `Worker`, and a person cannot add a host. Nothing else in this spec changes.
+
 ## Why
 
 A fleet run takes a session slot and a worktree on one of Tom's machines, and shares that machine's database and ports with every other run. Vims (`https://vims.carevicinity.com.au`) makes a workspace from a saved template in seconds, with the repo checked out, the database and services up, Claude Code signed in on Tom's subscriptions and a GitHub token for the one repo. A run in its own Vims workspace takes no fleet machine and shares nothing with the run beside it.

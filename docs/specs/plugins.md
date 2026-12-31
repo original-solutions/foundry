@@ -526,6 +526,7 @@ A row that is set elsewhere links there. Changes go through the review bar, as e
 - `AGENTS.md`: "One binary per machine" gains checks as an exception, beside review-gate. The token invariant gains "no check, listener or tracker gets a GitHub token". A row is added to the area table.
 - [P2-factory.md](P2-factory.md): the Scope line "Linear: P4" points here. F5 and F13 say what they hold for a project on a tracker. The lease section names the second form of the ref.
 - [P2b-review-stage.md](P2b-review-stage.md) and [council.md](council.md): the reviewer comes from the project's list, checks may advise beside it, and `review` and `review_gate` are read only until a list is saved.
+- [director.md](director.md), [P2c-vims-host.md](P2c-vims-host.md) and [P1-core.md](P1-core.md) change with this spec: the first two say that the Director and Vims are built-in plugins, and the third no longer says that Foundry never has plugins. `council-decisions.md` says it of the council in #2766.
 - [ADR 0113](../adr/0113-the-factory-lease.md): `REF` depends on the project's issue host.
 - `docs/guide/`: a page for each contract, with a working example of a listener and of a check.
 
