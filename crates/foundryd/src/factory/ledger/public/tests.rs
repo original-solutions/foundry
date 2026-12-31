@@ -150,6 +150,16 @@ fn gate_asked(attempt: u32, k: u32, head: &str) -> Step {
     }
 }
 
+fn ci_waiting(attempt: u32, head: &str) -> Step {
+    Step::CiWaiting {
+        attempt,
+        head: head.to_owned(),
+        generation: 1,
+        ms: T0,
+        base: C.to_owned(),
+    }
+}
+
 fn review_asked(attempt: u32, k: u32, head: &str) -> Step {
     Step::ReviewRequested {
         attempt,
@@ -927,6 +937,74 @@ mod a_gate {
     }
 
     #[test]
+    fn conflict_gone_before_the_gate_was_asked_for_is_not_given_by_the_stop() {
+        for asked in [
+            gate_asked(2, 2, B),
+            Step::GateRequested {
+                attempt: 2,
+                k: 2,
+                head: B.to_owned(),
+                base: C.to_owned(),
+                target: "local".to_owned(),
+            },
+            ci_waiting(2, B),
+        ] {
+            let run = Recorded::new(8);
+            run.step(gate_asked(1, 1, A))
+                .step(failing(1, "command"))
+                .event(line(2, "merge", 1))
+                .step(asked)
+                .step(stop(StuckCode::SessionStuck));
+            assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+        }
+    }
+
+    #[test]
+    fn did_not_fail_when_its_checks_or_its_receipt_were_put_right_on_the_same_head() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .event(checks_read(A, "failed"))
+            .event(checks_read(A, "passed"))
+            .step(stop(StuckCode::SessionStuck));
+        assert_eq!(run.names(), Vec::<String>::new());
+
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .step(Step::GateReceiptFailed { k: 1 })
+            .step(gate_asked(1, 2, A))
+            .step(stop(StuckCode::SessionStuck));
+        assert_eq!(run.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn failure_of_the_last_attempt_is_not_given_again_for_the_next() {
+        for (failure, kind) in [
+            (line(1, "cargo test", 101), "command"),
+            (checks_read(A, "failed"), "checks"),
+        ] {
+            let run = Recorded::new(8);
+            run.step(gate_asked(1, 1, A))
+                .event(failure)
+                .step(failing(1, kind))
+                .step(gate_asked(2, 2, B))
+                .step(stop(StuckCode::SessionStuck));
+            assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+        }
+    }
+
+    #[test]
+    fn failure_with_no_retry_left_wins_over_open_findings() {
+        for code in [StuckCode::ChecksRetriesUsedUp, StuckCode::GateRetriesUsedUp] {
+            let run = Recorded::new(8);
+            run.step(review_asked(1, 1, A))
+                .step(review_saved(1, "open", A))
+                .event(checks_read(A, "failed"))
+                .step(stop(code));
+            assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+        }
+    }
+
+    #[test]
     fn failure_a_stop_gave_is_not_given_by_a_later_stop() {
         let run = Recorded::new(8);
         run.step(gate_asked(1, 1, A))
@@ -997,6 +1075,46 @@ mod a_review {
             .event(line(1, "merge", 1))
             .step(stop(StuckCode::ReviewRoundsSpent));
         assert_eq!(run.names(), ["review.findings"]);
+    }
+
+    #[test]
+    fn saved_after_its_head_was_sent_back_for_the_gate_gives_no_findings_on_the_stop() {
+        for kind in ["conflict", "checks"] {
+            let run = Recorded::new(8);
+            run.step(review_asked(1, 1, A))
+                .step(failing(1, kind))
+                .step(review_saved(1, "open", A))
+                .step(stop(StuckCode::TimeLimit));
+            assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+        }
+    }
+
+    #[test]
+    fn that_stops_a_resumed_run_gives_its_findings_after_a_stop_for_the_gate() {
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .event(line(1, "cargo test", 101))
+            .step(stop(StuckCode::SessionStuck))
+            .step(gate_asked(1, 2, A))
+            .step(passed(A))
+            .step(review_asked(1, 3, A))
+            .step(review_saved(3, "open", A))
+            .step(stop(StuckCode::ReviewRoundsSpent));
+        assert_eq!(
+            run.names(),
+            ["gate.failed", "gate.passed", "review.findings"]
+        );
+    }
+
+    #[test]
+    fn findings_of_the_last_attempt_are_not_given_again_for_the_next() {
+        let run = Recorded::new(8);
+        run.step(review_asked(1, 1, A))
+            .step(review_saved(1, "open", A))
+            .step(failing(1, "review"))
+            .step(gate_asked(2, 2, B))
+            .step(stop(StuckCode::SessionStuck));
+        assert_eq!(run.heads(), [at("review.findings", Some(A))]);
     }
 
     #[test]

@@ -344,6 +344,7 @@ struct Before {
     councils: BTreeMap<u32, Council>,
     gate_failed: BTreeSet<u32>,
     review_failed: BTreeSet<u32>,
+    sent_back: Option<u32>,
     latest: Latest,
     passed: Option<String>,
     prs: BTreeSet<u64>,
@@ -407,6 +408,13 @@ impl Before {
         }
     }
 
+    fn gate_begins(&mut self, attempt: u32) {
+        if attempt == self.attempt {
+            self.latest.commands.clear();
+            self.latest.receipt_failed = false;
+        }
+    }
+
     fn latest_on(&mut self, k: u32, head: Option<&str>) -> Option<&mut Latest> {
         let (attempt, asked) = self.asked.get(&k)?;
         (*attempt == self.attempt && head.is_none_or(|head| asked.eq_ignore_ascii_case(head)))
@@ -414,6 +422,9 @@ impl Before {
     }
 
     fn owed_at_a_stop(&self, code: Option<&StuckCode>) -> Option<PublicEvent> {
+        if self.sent_back == Some(self.attempt) {
+            return None;
+        }
         let retries_used_up = matches!(
             code,
             Some(StuckCode::GateRetriesUsedUp | StuckCode::ChecksRetriesUsedUp)
@@ -448,10 +459,8 @@ impl Before {
             }
             Some(Event::ChecksRead { sha, checks }) => {
                 let read = self.heads.get(&self.attempt);
-                if read.is_some_and(|head| head.eq_ignore_ascii_case(&sha))
-                    && checks.iter().any(|check| check.state == "failed")
-                {
-                    self.latest.checks_failed = true;
+                if read.is_some_and(|head| head.eq_ignore_ascii_case(&sha)) {
+                    self.latest.checks_failed = checks.iter().any(|check| check.state == "failed");
                 }
             }
             Some(Event::StateChanged {
@@ -472,8 +481,11 @@ impl Before {
             }
             | Step::GateSessionRequested {
                 attempt, k, head, ..
+            } => {
+                self.asked(attempt, k, head);
+                self.gate_begins(attempt);
             }
-            | Step::ReviewRequested {
+            Step::ReviewRequested {
                 attempt, k, head, ..
             }
             | Step::ReviewSessionRequested {
@@ -482,7 +494,10 @@ impl Before {
             | Step::RulingGateRequested {
                 attempt, k, head, ..
             } => self.asked(attempt, k, head),
-            Step::CiWaiting { attempt, head, .. } => self.on(attempt, head),
+            Step::CiWaiting { attempt, head, .. } => {
+                self.on(attempt, head);
+                self.gate_begins(attempt);
+            }
             Step::CouncilRequested {
                 attempt,
                 k,
@@ -549,6 +564,7 @@ impl Before {
             }
             Step::GateFailing { attempt, kind } => {
                 self.reach(attempt);
+                self.sent_back = Some(attempt);
                 if kind == REVIEW_KIND {
                     self.review_failed.insert(attempt);
                 } else if is_gate_kind(&kind) {
