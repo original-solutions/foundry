@@ -63,6 +63,7 @@ struct Rig {
     store: Arc<Mutex<Store>>,
     fake: Arc<Fake>,
     held: Arc<AtomicBool>,
+    holds: Holds,
     secrets: Arc<MemorySecrets>,
     digest: String,
     home: TempDir,
@@ -120,7 +121,9 @@ impl Rig {
             starter: fake.clone(),
             port: 4747,
         };
+        let holds = parts.holds.clone();
         let rig = Self {
+            holds,
             me,
             project,
             store,
@@ -144,6 +147,18 @@ impl Rig {
             &turn_on(Uuid::from_u128(1), START, &rig.digest, events, project),
         );
         rig
+    }
+
+    fn parts(&self) -> Parts {
+        Parts {
+            me: self.me,
+            store: self.store.clone(),
+            home: self.home.path().to_owned(),
+            secrets: self.secrets.clone(),
+            holds: self.holds.clone(),
+            starter: self.fake.clone(),
+            port: 4747,
+        }
     }
 
     fn settings(&self, change: impl FnOnce(&mut SharedSettings)) {
@@ -882,5 +897,293 @@ mod what_the_machine_keeps {
         assert!(!rig.runner.idle());
         rig.hang(false);
         rig.settle(START + 12);
+    }
+}
+
+mod safe_mode {
+    use foundry_proto::settings::{SettingKey, Stamp, StampKey};
+
+    use super::*;
+    use crate::script_runs::items::Items;
+    use crate::script_runs::looks::Turn;
+    use crate::scripts::safe_mode::{Told, asks, told};
+
+    struct Case {
+        rig: Rig,
+        turn: Turn,
+        here: Arc<AtomicBool>,
+    }
+
+    impl Case {
+        fn new() -> Self {
+            let rig = Rig::new(&ALL);
+            let here = Arc::new(AtomicBool::new(false));
+            let turn = Turn::new(rig.parts(), Arc::new(Items::default()), here.clone());
+            Self { rig, turn, here }
+        }
+
+        fn look(&mut self, now: u64) -> Option<bool> {
+            let sent = self.turn.look(EpochMs(now), true).unwrap();
+            sent.map(|wish| wish.on)
+        }
+
+        fn stopped_reaches(&mut self, now: u64) {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !self.here.load(Ordering::SeqCst) {
+                assert!(Instant::now() < until, "the script does not stop");
+                self.look(now);
+            }
+        }
+
+        fn told(&self) -> Told {
+            told(self.rig.home.path())
+        }
+
+        fn fleet(&self, stopped: bool, seq: u64) -> Stamp {
+            let by = self.rig.me;
+            let stamp = Stamp { seq, by };
+            self.rig.settings(|settings| {
+                settings.scripts_stopped = stopped;
+                settings
+                    .stamps
+                    .insert(StampKey::Setting(SettingKey::ScriptsStopped), stamp);
+            });
+            stamp
+        }
+    }
+
+    #[test]
+    fn it_stops_what_runs_here_before_the_fleet_has_answered_and_off_gives_the_event_again() {
+        let mut case = Case::new();
+        let id = case.rig.line(1, 7, START + 1, "run.claimed");
+        case.rig.hang(true);
+        case.look(START + 10);
+        case.rig.starts_reach(1);
+        let on = asks(case.rig.home.path(), true).unwrap();
+        assert_eq!(case.look(START + 11), Some(true));
+        case.stopped_reaches(START + 12);
+        assert_eq!(case.rig.tries(7, &id), 0);
+        let told = case.told();
+        assert_eq!(
+            (told.wish, told.here, told.accepted),
+            (Some(on.id), true, false)
+        );
+        case.turn.answered(on.id, Err("no link is open".to_owned()));
+        assert_eq!(case.told().refused.as_deref(), Some("no link is open"));
+        assert_eq!(case.look(START + 13), Some(true));
+        let stamp = case.fleet(true, 40);
+        case.turn.answered(on.id, Ok(stamp));
+        assert_eq!(case.look(START + 14), None);
+        assert!(case.told().accepted && case.told().refused.is_none());
+        assert_eq!(case.rig.started().len(), 1);
+
+        case.rig.hang(false);
+        let off = asks(case.rig.home.path(), false).unwrap();
+        assert_eq!(case.look(START + 15), Some(false));
+        assert!(
+            case.here.load(Ordering::SeqCst),
+            "the fleet is still stopped"
+        );
+        assert!(!case.told().here);
+        let stamp = case.fleet(false, 41);
+        case.turn.answered(off.id, Ok(stamp));
+        case.look(START + 16);
+        assert!(!case.here.load(Ordering::SeqCst));
+        assert!(case.told().here && case.told().accepted);
+        case.rig.starts_reach(2);
+        assert_eq!(case.rig.started(), [id.clone(), id]);
+    }
+
+    #[test]
+    fn a_later_change_by_another_machine_ends_the_switch_made_here() {
+        let mut case = Case::new();
+        let on = asks(case.rig.home.path(), true).unwrap();
+        case.look(START + 1);
+        case.turn.answered(
+            on.id,
+            Ok(Stamp {
+                seq: 40,
+                by: case.rig.me,
+            }),
+        );
+        case.look(START + 2);
+        assert!(
+            !case.told().accepted,
+            "the copy here is older than the edit"
+        );
+        assert!(case.here.load(Ordering::SeqCst));
+        case.fleet(false, 41);
+        case.look(START + 3);
+        assert!(case.told().accepted);
+        assert!(!case.here.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_fleets_switch_stops_scripts_on_a_machine_that_was_not_asked() {
+        let mut case = Case::new();
+        case.rig.line(1, 7, START + 1, "run.claimed");
+        case.fleet(true, 40);
+        assert_eq!(case.look(START + 10), None);
+        assert!(case.here.load(Ordering::SeqCst));
+        assert_eq!(case.rig.started(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_machine_that_has_not_confirmed_is_named() {
+        let mut case = Case::new();
+        let other = MachineId::random();
+        case.rig.settings(|settings| {
+            for (id, name) in [(case.rig.me, "here"), (other, "studio")] {
+                settings.machines.push(
+                    serde_json::from_value(json!({
+                        "id": id, "name": name, "address": "100.64.0.1", "port": 4747
+                    }))
+                    .unwrap(),
+                );
+            }
+        });
+        asks(case.rig.home.path(), true).unwrap();
+        case.look(START + 1);
+        assert_eq!(case.told().unconfirmed, ["studio"]);
+        asks(case.rig.home.path(), false).unwrap();
+        case.look(START + 2);
+        assert_eq!(case.told().unconfirmed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_daemon_that_starts_finds_the_switch_and_starts_nothing() {
+        let case = Case::new();
+        case.rig.line(1, 7, START + 1, "run.claimed");
+        asks(case.rig.home.path(), true).unwrap();
+        let here = Arc::new(AtomicBool::new(false));
+        let mut next = Turn::new(case.rig.parts(), Arc::new(Items::default()), here.clone());
+        next.look(EpochMs(START + 10), true).unwrap();
+        assert!(here.load(Ordering::SeqCst));
+        assert_eq!(case.rig.started(), Vec::<String>::new());
+    }
+}
+
+mod attention {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::raise::{Fleet, Item, Kind, Source};
+    use crate::script_runs::items::Items;
+
+    fn items(rig: &Rig, acting: bool) -> Vec<Item> {
+        let items = Items::default();
+        let settings = lock(&rig.store).settings_shared().unwrap();
+        items
+            .read(&rig.store, rig.home.path(), &settings, acting)
+            .unwrap();
+        items.items(&Fleet {
+            me: rig.me,
+            accounts: Vec::new(),
+            records: Vec::new(),
+            settings: (*settings).clone(),
+            online: BTreeSet::new(),
+        })
+    }
+
+    fn of(rig: &Rig, kind: Kind) -> Option<Item> {
+        items(rig, true).into_iter().find(|item| item.kind == kind)
+    }
+
+    #[test]
+    fn three_failures_in_a_row_raise_one_item_and_a_good_answer_clears_it() {
+        let mut rig = Rig::new(&ALL);
+        rig.line(1, 7, START + 1, "run.claimed");
+        rig.fails();
+        let mut now = START + 10;
+        for _ in 0..2 {
+            rig.settle(now);
+            now += 5 * MINUTE;
+        }
+        assert!(items(&rig, true).is_empty());
+        rig.settle(now);
+        let item = of(&rig, Kind::ScriptFailing).unwrap();
+        assert_eq!(item.id, format!("script_failing:{NAME}"));
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("preview-link failed three times in a row: it exited with 1")
+        );
+        assert_eq!(item.raised_at, Some(EpochMs(now)));
+        assert!(items(&rig, false).is_empty());
+        rig.says(|_| Ok(shows("up")));
+        rig.settle(now + 5 * MINUTE);
+        assert!(items(&rig, true).is_empty());
+    }
+
+    #[test]
+    fn dropped_events_stand_until_dismissed_and_another_drop_raises_them_again() {
+        let mut rig = Rig::new(&ALL);
+        rig.line(1, 7, START + 1, "run.claimed");
+        rig.line(1, 8, START + 1, "run.claimed");
+        rig.held.store(false, Ordering::SeqCst);
+        rig.settle(START + 10);
+        rig.held.store(true, Ordering::SeqCst);
+        let first = START + DAY + 10;
+        rig.settle(first);
+        let item = of(&rig, Kind::ScriptDropped).unwrap();
+        assert_eq!(item.card(), format!("script_dropped:{NAME}@{first}"));
+        let said = item.detail.clone().unwrap();
+        for run in ["rawphp/softfac#7", "rawphp/softfac#8"] {
+            assert!(
+                said.contains(&format!("run.claimed of {run} (it waited 24 hours)")),
+                "{said}"
+            );
+        }
+
+        rig.line(2, 7, first, "build.started");
+        rig.settle(first + 1);
+        assert_eq!(rig.badge(7).as_deref(), Some("build.started"));
+        assert_eq!(of(&rig, Kind::ScriptDropped), Some(item.clone()));
+        rig.change(NAME, &ScriptChange::TurnOff);
+        assert_eq!(of(&rig, Kind::ScriptDropped), Some(item.clone()));
+        rig.change(
+            NAME,
+            &turn_on(Uuid::from_u128(2), first, &rig.digest, &ALL, rig.project),
+        );
+        assert_eq!(of(&rig, Kind::ScriptDropped), Some(item.clone()));
+
+        rig.settings(|settings| {
+            settings.dismissed.insert(item.card().to_owned());
+        });
+        assert_eq!(of(&rig, Kind::ScriptDropped), Some(item));
+        rig.line(2, 8, first + 1, "build.started");
+        rig.held.store(false, Ordering::SeqCst);
+        rig.settle(first + 2);
+        rig.held.store(true, Ordering::SeqCst);
+        let second = first + DAY + 10;
+        rig.settle(second);
+        let again = of(&rig, Kind::ScriptDropped).unwrap();
+        assert_eq!(again.card(), format!("script_dropped:{NAME}@{second}"));
+        let said = again.detail.unwrap();
+        assert!(
+            said.contains("build.started") && !said.contains("run.claimed"),
+            "{said}"
+        );
+
+        rig.settings(|settings| {
+            settings.scripts.remove(NAME);
+        });
+        assert!(items(&rig, true).is_empty());
+    }
+}
+
+mod removed {
+    use super::*;
+
+    #[test]
+    fn a_script_taken_off_this_machine_is_stopped_and_its_event_waits() {
+        let mut rig = Rig::new(&ALL);
+        let id = rig.line(1, 7, START + 1, "run.claimed");
+        rig.hang(true);
+        rig.look(START + 10);
+        rig.starts_reach(1);
+        crate::checks::kept::remove(rig.home.path(), NAME).unwrap();
+        rig.settle(START + 11);
+        assert_eq!(rig.tries(7, &id), 0);
+        assert_eq!(rig.started(), [id]);
     }
 }

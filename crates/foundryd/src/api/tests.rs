@@ -947,6 +947,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         checks: Vec::new(),
         checks_unable: None,
         scripts: Vec::new(),
+        scripts_stopped: false,
     }
 }
 

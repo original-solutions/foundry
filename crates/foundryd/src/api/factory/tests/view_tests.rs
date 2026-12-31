@@ -2883,6 +2883,7 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         checks: Vec::new(),
                         checks_unable: None,
                         scripts: Vec::new(),
+                        scripts_stopped: false,
                         notify_webhook: None,
                     }),
                 },

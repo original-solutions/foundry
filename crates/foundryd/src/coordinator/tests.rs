@@ -2224,6 +2224,7 @@ fn held_for(coordinator: &Coordinator, logins: &[&str]) {
                     checks: Vec::new(),
                     checks_unable: None,
                     scripts: Vec::new(),
+                    scripts_stopped: false,
                     notify_webhook: None,
                 }),
             },

@@ -692,6 +692,7 @@ pub(crate) fn held() -> MachineHeld {
         checks: Vec::new(),
         checks_unable: None,
         scripts: Vec::new(),
+        scripts_stopped: false,
     }
 }
 
@@ -1519,6 +1520,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             checks: Vec::new(),
             checks_unable: None,
             scripts: Vec::new(),
+            scripts_stopped: false,
         }
     );
 }
@@ -1867,6 +1869,7 @@ mod held_scripts {
                     set: true,
                 }],
             }],
+            scripts_stopped: true,
             ..MachineHeld::default()
         };
         assert_round_trip(&held);

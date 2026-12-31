@@ -75,7 +75,15 @@ fn three_failures_in_a_row_are_failing_and_a_good_answer_ends_it() {
     assert_eq!(failing(&[failed(2), failed(1)], none), None);
     assert_eq!(
         failing(&[failed(3), failed(2), failed(1)], none),
-        Some(("it exited with 3", EpochMs(1)))
+        Some(("it exited with 3", EpochMs(3)))
+    );
+    assert_eq!(
+        failing(
+            &[failed(5), failed(4), failed(3), failed(2), failed(1)],
+            none
+        ),
+        Some(("it exited with 5", EpochMs(3))),
+        "a later failure is the same item"
     );
     assert_eq!(
         failing(&[good(4), failed(3), failed(2), failed(1)], none),
@@ -93,7 +101,7 @@ fn a_start_that_was_stopped_or_runs_is_passed_over_and_an_earlier_listing_is_not
     let starts = [started(5), failed(4), stopped, failed(2), failed(1)];
     assert_eq!(
         failing(&starts, EpochMs(0)),
-        Some(("it exited with 4", EpochMs(1)))
+        Some(("it exited with 4", EpochMs(4)))
     );
     assert_eq!(failing(&starts, EpochMs(2)), None);
 }
