@@ -295,6 +295,8 @@ struct Inner {
     only_the_assigned_press: bool,
     keeps_released_claim: bool,
     disconnect_fails: bool,
+    disconnect_outage: usize,
+    disconnect_keys: BTreeMap<Uuid, Vec<String>>,
     loses_answers: bool,
     hides_holder: bool,
     hangs: bool,
@@ -512,6 +514,14 @@ impl Board {
         self.lock().disconnect_fails = true;
     }
 
+    pub fn fail_first_disconnects(&self, calls_of_each_connection: usize) {
+        self.lock().disconnect_outage = calls_of_each_connection;
+    }
+
+    pub fn disconnect_keys(&self) -> BTreeMap<Uuid, Vec<String>> {
+        self.lock().disconnect_keys.clone()
+    }
+
     pub fn lose_answers(&self) {
         self.lock().loses_answers = true;
     }
@@ -584,6 +594,8 @@ impl Inner {
             only_the_assigned_press: false,
             keeps_released_claim: false,
             disconnect_fails: false,
+            disconnect_outage: 0,
+            disconnect_keys: BTreeMap::new(),
             loses_answers: false,
             hides_holder: false,
             hangs: false,
@@ -725,6 +737,13 @@ impl Inner {
         if (releases && self.release_outage > 0) || (reads_a_ticket && self.hides_tickets) {
             self.release_outage -= usize::from(releases);
             return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if call.method == Method::DELETE && call.path == "/connection" {
+            let keys = self.disconnect_keys.entry(connection).or_default();
+            keys.extend(call.key.clone());
+            if keys.len() <= self.disconnect_outage {
+                return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
+            }
         }
         if call.method == Method::GET {
             return self.read(call, connection).unwrap_or_else(Answer::status);

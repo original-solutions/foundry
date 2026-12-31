@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -866,6 +867,24 @@ mod time_limits {
 
         assert!(report.left().is_empty(), "{:?}", report.left());
         nothing_is_left(&board, "a release whose answer was lost");
+    }
+
+    #[test]
+    fn a_disconnect_that_fails_for_a_moment_is_sent_again_with_its_key() {
+        let (board, report) = interrupted_with(Duration::from_secs(4), |board| {
+            board.fail_first_disconnects(2);
+        });
+
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "disconnects that failed twice each");
+        let sent = board.disconnect_keys();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        for keys in sent.values() {
+            assert_eq!(keys.len(), 3, "{sent:?}");
+            assert!(keys.iter().all(|key| *key == keys[0]), "{sent:?}");
+        }
+        let different: BTreeSet<_> = sent.values().flatten().collect();
+        assert_eq!(different.len(), 2, "{sent:?}");
     }
 
     #[test]
