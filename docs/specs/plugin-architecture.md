@@ -159,8 +159,9 @@ On its standard output, and it exits 0:
 
 **What is kept.** For each script and run, a machine writes one record, and only its own. It syncs as the factory's records do. It holds
 
-- the id the script's entry for that project had ("Adding one"). A record with any other id is read for its dropped events and nothing else;
-- the `id` of each event settled, whether it was answered or dropped, with a short reason for each one dropped, and the number of tries at the next one, each counted before its script starts;
+- the dropped events, each with its `id` and a short reason. They belong to the script and the run, and not to an entry, so they stay when the rest starts afresh;
+- the id the script's entry for that project had ("Adding one"). What follows belongs to that entry. Under any other id it is not read, and a machine that writes under a new id leaves it out;
+- the `id` of each event settled, whether it was answered or dropped, and the number of tries at the next one, each counted before its script starts;
 - the start that is running, if one is;
 - the badge and the facts, each with its place;
 - the last press, whether it is running, ended, failed or cut off, its message or the reason it failed, and the ids of the ones before it.
@@ -189,11 +190,13 @@ A merged run has no card on the board. What a script answers to `pull_request.me
 ## Adding one
 
 1. `foundryd plugin add <folder>`, the command #2804 is building, shows the name, the version, the command and the secrets, and says: "This script runs as you, with no sandbox. It can read and change anything you can." After a yes it copies the folder to `$FOUNDRY_HOME/scripts/<name>/<digest>/`, read-only. Checks stay in `plugins/`. The digest and the rule about links are those of plugins.md, "The package".
-2. A person turns it on, on its settings page, for the projects they choose. The fleet's settings hold its name, its digest, its switch, its settings' values, and its projects, each with an id and a time that are new whenever the script starts to run there.
+2. A person turns it on, on its settings page, for the projects they choose. The fleet's settings hold its name, its digest, the manifest of that digest, its switch, its settings' values, and its projects, each with an id and a time that are new whenever the script starts to run there.
 
 - **It starts from now.** Turning it on, adding a project and changing its version each give a new id and time. Events with an `at` before that time are not sent, and nothing from before is shown. So a new version starts with no badges, and never gets an event the old one failed. These two times, this one and the 24 hours, decide only what is still sent. They order nothing.
+- **What it had not answered is dropped, in sight.** A new version, turning it off and taking a project away each end an entry, and an event that was failing, running or waiting under it is not sent again. The daemon that saves the change writes each one it knows of as dropped, in its own record, with "the script was changed before it answered". So they are in the item and on the page like any other. An event that some machine has as answered is not shown as dropped.
 - **Turned off,** it hides everything it shows on runs and gets no events. Its page and the item for dropped events stay.
 - `foundryd plugin remove <name>`, which #2804 builds for checks, stops a script and removes it and its secrets from that machine, after a yes. Taking it off the list in Settings turns it off for the fleet.
+- **Any machine can draw it.** A machine reports each script it holds in `MachineHeld`, as it does a check, with the digest and the manifest. That record syncs, so a machine without the script has what the menu, the page and **Use this version** need. Turning a script on, and **Use this version**, copy the manifest into the fleet's settings. From then on its page, its buttons, its link and the check of a saved value are made from that copy, on every machine, even when no machine that holds the script can be reached. `plugin add` refuses a `plugin.json` over 32 KB.
 - A new version is another `plugin add`, and then **Use this version** in Settings. A machine that holds another digest does not run it.
 - On a fleet it is added on each machine that can coordinate. Settings names the ones that lack it. While one of those coordinates, the script waits, and its row says why.
 - No skill Foundry ships adds or turns on a script, and the Director cannot. Foundry cannot prove that a person ran a command, and does not claim to.
@@ -231,7 +234,7 @@ What changes is how Settings finds them. Each plugin registers its page in one t
 
 ## A script's page
 
-Foundry draws it from the manifest, with the parts those pages use. The script sends no HTML and writes no code for it. From the top:
+Foundry draws it from the manifest, the fleet's copy or the one a machine reports ("Adding one"), with the parts those pages use. The script sends no HTML and writes no code for it. From the top:
 
 1. **The name,** `about`, and the switch.
 2. **Its state:** the version and digest, the machines that hold it, the last failure, and **Use this version** when a newer one was added.
@@ -340,7 +343,7 @@ plugins.md is changed to match in the pull request that brings this spec. Everyt
 
 ## Protocol and mixed builds
 
-- `SCRIPTS_SINCE` gates the fleet's list of scripts and their records. The list cannot be changed while the acting coordinator is older.
+- `SCRIPTS_SINCE` gates the fleet's list of scripts with their manifests, the scripts in `MachineHeld`, and their records. The list cannot be changed while the acting coordinator is older.
 - A save by an older machine keeps the scripts it does not know ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)).
 - An older machine that comes to coordinate runs no script and no run depends on one. Events wait as they do for any machine that lacks the script.
 - A move of one of the five changes no wire type.
@@ -367,7 +370,7 @@ A page of a script's own HTML waits until a script needs more than facts, a link
 
 | Issue | What | After |
 |---|---|---|
-| A | The package with its settings, `plugin add` for a script, `plugin new`, `plugin try`, the schemas | #2804 |
+| A | The package with its settings, `plugin add` for a script, its manifest in `MachineHeld`, `plugin new`, `plugin try`, the schemas | #2804 |
 | B | Running one: the event's `id` from its ledger line, events, tries, records, safe mode, the two attention items | A, #2801 |
 | C | The badge, the facts and the link | B |
 | D | A script's settings page, its entry in the menu, project overrides, secrets by machine, and the Scripts section of the Plugins page | B, #2800 |
@@ -393,7 +396,9 @@ A to F and H are the first release, and ship with none of the others. C, D and F
 - An older coordinator's lines sync after the new one has sent events of its own. No `id` changes, no two events have the same one, nothing settled is sent again, the late public events are sent once, and their answers cover no newer badge.
 - A daemon that dies in the middle of a press and starts again on the same machine, with the lease still its own, ends that press as not known and gives the buttons back.
 - A daemon that is killed in the middle of an event takes the script and its children with it, and the next one sends that event again only once they are gone. A keeper that is killed takes its script with it too. A script that ends the daemon each time is started five times for an event and no more.
-- An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. It stands through a new version of the script too, and another machine shows it with its reason. After it is dismissed, another drop raises it again.
+- An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. It stands when a new version then answers a later event of the same run, and another machine shows it with its reason. After it is dismissed, another drop raises it again.
+- A version changed between two tries, and a script turned off while events wait: each unanswered event is listed as dropped, and none is sent to the new version.
+- A machine that does not hold a script draws its page and buttons and refuses a value that breaks its manifest, also while the machines that hold it are offline.
 - A machine that loses the lease stops its scripts, and a press it was running is not run again. When it dies in the middle of a press, the buttons come back and say what is not known.
 - The environment a script gets has only the names listed. Its secrets are in no log, record or answer.
 - A saved value that breaks the manifest is refused by the daemon, not only by the page. A new version that drops a setting or narrows it falls back to the default.
