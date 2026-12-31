@@ -60,6 +60,16 @@ pub enum Answer {
     Running,
     Order(Vec<Placed>),
     NoAnswer(String),
+    Noted {
+        reply: Option<String>,
+        gave: Result<Vec<Placed>, String>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct Noting<'a> {
+    pub text: &'a str,
+    pub sent: &'a dyn Fn() -> bool,
 }
 
 pub trait Room {
@@ -72,6 +82,7 @@ pub trait Room {
         view: &dyn FleetView,
         shared: &SharedSettings,
         login: &str,
+        need: placing::Need,
         name: &str,
     ) -> Result<MachineId, placing::Refused>;
 }
@@ -102,8 +113,12 @@ enum Reading {
 }
 
 impl Asker<'_> {
-    pub fn ask(&self, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
-        if waiting.is_empty() {
+    pub fn ask(
+        &self,
+        waiting: Vec<Candidate>,
+        note: Option<Noting<'_>>,
+    ) -> Result<Asking, LeaseLost> {
+        if waiting.is_empty() && note.is_none() {
             return Ok(Asking::Later);
         }
         if self.asked().is_some() {
@@ -126,17 +141,27 @@ impl Asker<'_> {
         if !self.room.take() {
             return Ok(Asking::NoSlot);
         }
-        let started = self.start(commit, waiting);
+        let started = self.start(commit, waiting, note);
         if !matches!(started, Ok(Asking::Started)) {
             self.room.give();
         }
         started
     }
 
-    fn start(&self, commit: String, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
+    fn start(
+        &self,
+        commit: String,
+        waiting: Vec<Candidate>,
+        note: Option<Noting<'_>>,
+    ) -> Result<Asking, LeaseLost> {
         let name = release_manager_name();
         let login = &self.project.fleet_login;
-        let machine = match self.room.place(self.view, self.shared, login, &name) {
+        let need = match note {
+            Some(_) => placing::Need::NotedReleaseManager,
+            None => placing::Need::ReleaseManager,
+        };
+        let placed = self.room.place(self.view, self.shared, login, need, &name);
+        let machine = match placed {
             Ok(machine) => machine,
             Err(refused) => return Ok(Asking::NoMachine(refused.reasons.join("; "))),
         };
@@ -163,8 +188,13 @@ impl Asker<'_> {
             head: commit.clone(),
             waiting,
             testing: Vec::new(),
+            note: note.map(|note| note.text.to_owned()),
         };
         self.guard.check()?;
+        if note.is_some_and(|note| !(note.sent)()) {
+            self.retire(workspace)?;
+            return Ok(Asking::Later);
+        }
         let unsent = match self.worker.start_release_manager(workspace, start.clone()) {
             Ok(()) => None,
             Err(WorkerError::Unreachable(_)) => Some(start),
@@ -279,8 +309,31 @@ impl Asker<'_> {
                 Answer::Order(order)
             }
             ReleaseManagerResult::NoAnswer { why } => Answer::NoAnswer(self.tracker.hide(&why)),
+            ReleaseManagerResult::Noted { reply, order, why } => {
+                let reply = match reply.map(|reply| self.replied(&reply)) {
+                    Some(None) => return Reading::Unseen,
+                    Some(reply) => reply,
+                    None => None,
+                };
+                let gave = if !why.is_empty() {
+                    Err(self.tracker.hide(&why))
+                } else if asked.waiting.is_empty() && order.is_empty() {
+                    Ok(order)
+                } else if let Err(why) = release_manager::check(&order, &asked.waiting) {
+                    Err(why.to_owned())
+                } else if let Some(order) = self.hidden(order) {
+                    Ok(order)
+                } else {
+                    return Reading::Unseen;
+                };
+                Answer::Noted { reply, gave }
+            }
             ReleaseManagerResult::Unknown => Answer::NoAnswer(LOST.to_owned()),
         })
+    }
+
+    fn replied(&self, reply: &str) -> Option<String> {
+        if_read(reply, self.tracker.hide(reply)).map(|reply| release_manager::reply(&reply))
     }
 
     fn hidden(&self, order: Vec<Placed>) -> Option<Vec<Placed>> {
@@ -396,7 +449,7 @@ mod tests {
     use crate::factory::gate::MACHINE_GONE_AFTER;
     use crate::factory::github::fake::{FakeGitHub, Op};
     use crate::factory::ledger::testing::hiding;
-    use crate::factory::placing::Refused;
+    use crate::factory::placing::{Need, Refused};
     use crate::factory::release_manager::{Candidate, Placed, TIME_LIMIT};
     use crate::factory::runs::RunProject;
     use crate::factory::runs::gating::UNSEEN_PASSES;
@@ -437,6 +490,7 @@ mod tests {
             _: &dyn FleetView,
             _: &SharedSettings,
             _: &str,
+            _: Need,
             name: &str,
         ) -> Result<MachineId, Refused> {
             self.named.borrow_mut().push(name.to_owned());
@@ -515,7 +569,9 @@ mod tests {
         }
 
         fn ask(&self) -> Asking {
-            self.asker().ask(vec![candidate(12), candidate(9)]).unwrap()
+            self.asker()
+                .ask(vec![candidate(12), candidate(9)], None)
+                .unwrap()
         }
 
         fn started() -> Self {
@@ -645,7 +701,7 @@ mod tests {
     #[test]
     fn with_nothing_waiting_none_is_asked() {
         let desk = Desk::new();
-        assert_eq!(desk.asker().ask(vec![]).unwrap(), Asking::Later);
+        assert_eq!(desk.asker().ask(vec![], None).unwrap(), Asking::Later);
         assert_eq!(desk.worker.calls(), []);
         assert_eq!(desk.free(), 1);
     }
@@ -828,7 +884,7 @@ mod tests {
             guard: Box::new(HeldFor::new(1)),
             ..Desk::new()
         };
-        assert!(desk.asker().ask(vec![candidate(12)]).is_err());
+        assert!(desk.asker().ask(vec![candidate(12)], None).is_err());
         assert!(desk.worker.release_manager_starts().is_empty());
         assert_eq!(desk.free(), 1);
         assert_eq!(super::holding(&desk.asked), 0);
@@ -1148,5 +1204,107 @@ mod tests {
                 .calls()
                 .contains(&Call::Archive { workspace: left })
         );
+    }
+
+    mod queue_note {
+        use super::*;
+        use crate::factory::runs::release_managing::Noting;
+
+        fn asks(desk: &Desk, waiting: Vec<Candidate>, marks: bool) -> (Asking, usize) {
+            let marked = Cell::new(0);
+            let sent = || {
+                marked.set(marked.get() + 1);
+                marks
+            };
+            let note = Noting {
+                text: "#9 first",
+                sent: &sent,
+            };
+            let asking = desk.asker().ask(waiting, Some(note)).unwrap();
+            (asking, marked.get())
+        }
+
+        fn noted(reply: Option<&str>, order: Vec<Placed>, why: &str) -> ReleaseManagerState {
+            ReleaseManagerState::Done {
+                result: ReleaseManagerResult::Noted {
+                    reply: reply.map(str::to_owned),
+                    order,
+                    why: why.to_owned(),
+                },
+            }
+        }
+
+        #[test]
+        fn a_note_goes_with_the_start_once_it_is_marked_sent() {
+            let desk = Desk::new();
+            let asked = asks(&desk, vec![candidate(12), candidate(9)], true);
+            assert_eq!(asked, (Asking::Started, 1));
+            let starts = desk.worker.release_manager_starts();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].note.as_deref(), Some("#9 first"));
+        }
+
+        #[test]
+        fn a_note_that_cannot_be_marked_sent_starts_nothing() {
+            let desk = Desk::new();
+            let asked = asks(&desk, vec![candidate(12)], false);
+            assert_eq!(asked, (Asking::Later, 1));
+            assert_eq!(desk.worker.release_manager_starts().len(), 0);
+            desk.retired(desk.workspace);
+            assert_eq!(desk.free(), 1);
+        }
+
+        #[test]
+        fn a_note_is_asked_with_nothing_waiting_and_its_reply_ends_the_session() {
+            let desk = Desk::new();
+            assert_eq!(asks(&desk, vec![], true), (Asking::Started, 1));
+            desk.reads(noted(Some("Nothing waits."), vec![], ""));
+            assert_eq!(
+                desk.follow(),
+                Answer::Noted {
+                    reply: Some("Nothing waits.".into()),
+                    gave: Ok(vec![]),
+                }
+            );
+            desk.ended();
+        }
+
+        #[test]
+        fn an_order_beside_the_reply_is_checked_like_any_order() {
+            let whole = vec![placed(9, "asked for"), placed(12, "large")];
+            let more = vec![
+                placed(5, "asked for"),
+                placed(9, "small"),
+                placed(12, "large"),
+            ];
+            for (order, why, taken) in [
+                (whole.clone(), "", true),
+                (more, "", false),
+                (vec![], "", false),
+                (vec![], "it gave no order", false),
+            ] {
+                let desk = Desk::new();
+                asks(&desk, vec![candidate(12), candidate(9)], true);
+                desk.reads(noted(Some("Yes."), order.clone(), why));
+                let Answer::Noted { reply, gave } = desk.follow() else {
+                    panic!("no reply for {order:?}");
+                };
+                assert_eq!(reply.as_deref(), Some("Yes."));
+                assert_eq!(gave.is_ok(), taken, "{order:?} {gave:?}");
+                desk.ended();
+            }
+        }
+
+        #[test]
+        fn a_secret_in_a_reply_is_hidden() {
+            let desk = Desk::new();
+            asks(&desk, vec![], true);
+            desk.reads(noted(Some(&format!("It is {TOKEN}.")), vec![], ""));
+            let Answer::Noted { reply, .. } = desk.follow() else {
+                panic!("no reply");
+            };
+            let reply = reply.unwrap();
+            assert!(!reply.contains(TOKEN), "{reply}");
+        }
     }
 }

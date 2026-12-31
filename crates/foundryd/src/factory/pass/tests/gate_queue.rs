@@ -697,7 +697,13 @@ mod release_manager {
         let name = release_manager_name();
         let old = RELEASE_MANAGER_SINCE - 1;
         let refused = a
-            .place(&two_machines(old, old), &settings(1), LOGIN, &name)
+            .place(
+                &two_machines(old, old),
+                &settings(1),
+                LOGIN,
+                placing::Need::ReleaseManager,
+                &name,
+            )
             .unwrap_err();
         assert!(
             refused.reasons.contains(&format!(
@@ -710,7 +716,16 @@ mod release_manager {
             (old, RELEASE_MANAGER_SINCE, reviewer_machine()),
         ] {
             let view = two_machines(builder, reviewer);
-            assert_eq!(a.place(&view, &settings(1), LOGIN, &name), Ok(picked));
+            assert_eq!(
+                a.place(
+                    &view,
+                    &settings(1),
+                    LOGIN,
+                    placing::Need::ReleaseManager,
+                    &name
+                ),
+                Ok(picked)
+            );
             assert_eq!(held_on(&book, &view, picked), 1);
         }
         let view = two_machines(PROTOCOL, PROTOCOL);

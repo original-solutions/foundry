@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{QueuePlace, RunId};
+use foundry_proto::settings::Stamp;
 
 use super::rules::MINUTE_MS;
 use crate::factory::github::PullChange;
@@ -10,6 +11,7 @@ const PATHS_SHOWN: usize = 100;
 const LONGEST_WAIT_DOUBLINGS: u32 = 5;
 
 pub(super) type Heads = BTreeMap<RunId, String>;
+pub(super) type NoteKey = Option<(Stamp, u32)>;
 
 #[derive(Debug, Default)]
 pub(super) struct Orders {
@@ -19,12 +21,14 @@ pub(super) struct Orders {
     pub(super) told: Option<Told>,
     pub(super) changes: BTreeMap<(u64, String), PullChange>,
     pub(super) refused: Option<String>,
+    pub(super) for_a_note: bool,
     failed: Option<Failed>,
 }
 
 #[derive(Debug)]
 struct Failed {
     waiting: Heads,
+    note: NoteKey,
     times: u32,
     until_ms: u64,
 }
@@ -35,20 +39,26 @@ impl Orders {
         self.noted.clear();
     }
 
-    pub(super) fn waits_after_a_failure(&self, waiting: &Heads, now_ms: u64) -> bool {
-        self.failed
-            .as_ref()
-            .is_some_and(|failed| failed.waiting == *waiting && now_ms < failed.until_ms)
+    pub(super) fn waits_after_a_failure(
+        &self,
+        waiting: &Heads,
+        note: NoteKey,
+        now_ms: u64,
+    ) -> bool {
+        self.failed.as_ref().is_some_and(|failed| {
+            failed.waiting == *waiting && failed.note == note && now_ms < failed.until_ms
+        })
     }
 
-    pub(super) fn failed(&mut self, waiting: Heads, now_ms: u64) {
+    pub(super) fn failed(&mut self, waiting: Heads, note: NoteKey, now_ms: u64) {
         let times = match &self.failed {
-            Some(failed) if failed.waiting == waiting => failed.times + 1,
+            Some(failed) if failed.waiting == waiting && failed.note == note => failed.times + 1,
             _ => 0,
         };
         let wait_ms = MINUTE_MS << times.min(LONGEST_WAIT_DOUBLINGS);
         self.failed = Some(Failed {
             waiting,
+            note,
             times,
             until_ms: now_ms + wait_ms,
         });

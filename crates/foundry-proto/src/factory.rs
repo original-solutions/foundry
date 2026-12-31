@@ -833,6 +833,42 @@ pub struct QueueRecord {
     pub try_again: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<QueueStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<QueueNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueNote {
+    pub reply: Stamp,
+    pub index: u32,
+    pub text: String,
+    #[serde(flatten)]
+    pub state: QueueNoteState,
+}
+
+impl QueueNote {
+    pub fn is(&self, reply: Stamp, index: u32) -> bool {
+        self.reply == reply && self.index == index
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum QueueNoteState {
+    Waiting,
+    Sent,
+    Answered {
+        answer: String,
+    },
+    NoReply,
+    Refused {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 impl QueueRecord {
@@ -845,6 +881,7 @@ impl QueueRecord {
             presses: Vec::new(),
             try_again: false,
             stops: Vec::new(),
+            note: None,
         }
     }
 }

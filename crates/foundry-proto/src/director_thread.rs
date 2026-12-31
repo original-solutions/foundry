@@ -149,6 +149,10 @@ pub enum DirectorAct {
         issue: u64,
         label: String,
     },
+    QueueNote {
+        repo: String,
+        note: String,
+    },
     NotTaken {
         name: String,
         reason: String,
@@ -168,6 +172,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub result: Option<String>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
@@ -674,6 +681,7 @@ pub(crate) mod director_acts {
             at: "2026-12-31T10:00:00.000Z".into(),
             act: DirectorAct::Retry { run: run() },
             before: None,
+            result: None,
             state,
         }
     }
@@ -723,6 +731,13 @@ pub(crate) mod director_acts {
                     label: "factory:ready".into(),
                 },
                 json!({"do": "label", "repo": "original-solutions/foundry", "issue": 12, "label": "factory:ready"}),
+            ),
+            (
+                DirectorAct::QueueNote {
+                    repo: "original-solutions/foundry".into(),
+                    note: "#12 first.".into(),
+                },
+                json!({"do": "queue_note", "repo": "original-solutions/foundry", "note": "#12 first."}),
             ),
             (
                 DirectorAct::NotTaken {

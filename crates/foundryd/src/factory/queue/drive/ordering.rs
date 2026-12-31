@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use foundry_proto::factory::{QueuePlace, QueueRecord};
+use foundry_proto::factory::{QueueNote, QueueNoteState, QueuePlace, QueueRecord};
 
 use super::{Driver, Snapshot, Step, candidate, members, refused, rules};
 use crate::factory::queue::members::Member;
@@ -8,13 +8,17 @@ use crate::factory::queue::orders::{self, Heads, Told, Waited};
 use crate::factory::queue::rules::{MINUTE_MS, Named, Pull};
 use crate::factory::release_manager;
 use crate::factory::runs::RunError;
-use crate::factory::runs::release_managing::{Answer, Asker, Asking};
+use crate::factory::runs::release_managing::{Answer, Asker, Asking, LOST, Noting};
 use crate::factory::worker::LeaseLost;
 
 const ENOUGH_TO_ORDER: usize = 2;
 
 pub trait Manager {
-    fn ask(&self, waiting: Vec<release_manager::Candidate>) -> Result<Asking, LeaseLost>;
+    fn ask(
+        &self,
+        waiting: Vec<release_manager::Candidate>,
+        note: Option<Noting<'_>>,
+    ) -> Result<Asking, LeaseLost>;
 
     fn follow(&self) -> Result<Answer, LeaseLost>;
 
@@ -22,8 +26,12 @@ pub trait Manager {
 }
 
 impl Manager for Asker<'_> {
-    fn ask(&self, waiting: Vec<release_manager::Candidate>) -> Result<Asking, LeaseLost> {
-        Asker::ask(self, waiting)
+    fn ask(
+        &self,
+        waiting: Vec<release_manager::Candidate>,
+        note: Option<Noting<'_>>,
+    ) -> Result<Asking, LeaseLost> {
+        Asker::ask(self, waiting, note)
     }
 
     fn follow(&self) -> Result<Answer, LeaseLost> {
@@ -36,15 +44,21 @@ impl Manager for Asker<'_> {
 }
 
 impl Driver<'_, '_> {
-    pub(super) fn stop_ordering(&self) -> Result<(), RunError> {
+    pub(super) fn stop_ordering(&self, why: &str) -> Result<(), RunError> {
         self.manager.stop()?;
+        self.ctx.held()?;
+        let records = self.ctx.ledger.queue_records();
+        records
+            .end_note(self.ctx.project.id, why)
+            .map_err(refused)?;
         self.ctx.reads().queue.orders = orders::Orders::default();
         self.keep_places(|_| false).map(drop)
     }
 
     pub(super) fn follow_the_order(&self) -> Result<(), RunError> {
         let answer = self.manager.follow()?;
-        if let Answer::NoAnswer(why) = &answer {
+        self.end_the_note(&answer)?;
+        if let Answer::NoAnswer(why) | Answer::Noted { gave: Err(why), .. } = &answer {
             tracing::warn!(
                 project = %self.ctx.project.id,
                 "factory: the Release Manager gave no order, so the queue keeps its rule order: {}",
@@ -60,16 +74,58 @@ impl Driver<'_, '_> {
                     kept.told = None;
                 }
             }
-            Answer::NoAnswer(_) => {
+            Answer::NoAnswer(_) | Answer::Noted { gave: Err(_), .. } => {
                 kept.asked = None;
-                kept.give(Vec::new());
+                if !kept.for_a_note {
+                    kept.give(Vec::new());
+                }
             }
-            Answer::Order(order) => {
+            Answer::Order(order)
+            | Answer::Noted {
+                gave: Ok(order), ..
+            } => {
                 let asked = kept.asked.take().unwrap_or_default();
                 kept.give(orders::places(&asked, order));
             }
         }
         Ok(())
+    }
+
+    fn end_the_note(&self, answer: &Answer) -> Result<(), RunError> {
+        let state = match answer {
+            Answer::Running => return Ok(()),
+            Answer::Noted {
+                reply: Some(reply), ..
+            } => QueueNoteState::Answered {
+                answer: reply.clone(),
+            },
+            Answer::Noted { reply: None, .. } | Answer::Order(_) => QueueNoteState::NoReply,
+            Answer::NoAnswer(why) => QueueNoteState::Failed {
+                reason: self.ctx.hide(why),
+            },
+            Answer::Nothing => QueueNoteState::Failed {
+                reason: LOST.to_owned(),
+            },
+        };
+        self.move_note(&QueueNoteState::Sent, state).map(drop)
+    }
+
+    fn move_note(&self, from: &QueueNoteState, to: QueueNoteState) -> Result<bool, RunError> {
+        if self.note_that_is(from)?.is_none() {
+            return Ok(false);
+        }
+        self.ctx.held()?;
+        let records = self.ctx.ledger.queue_records();
+        let moved = records.move_note(self.ctx.project.id, from, to);
+        moved.map_err(refused)
+    }
+
+    fn note_that_is(&self, state: &QueueNoteState) -> Result<Option<QueueNote>, RunError> {
+        let records = self.ctx.ledger.queue_records();
+        let record = records.read(self.ctx.project.id)?;
+        Ok(record
+            .and_then(|record| record.note)
+            .filter(|note| note.state == *state))
     }
 
     pub(super) fn apply_the_order(
@@ -171,6 +227,9 @@ impl Driver<'_, '_> {
         pulls.sort_by_key(|pull| line.iter().position(|number| *number == pull.number));
         let of = |pull: &Pull| members.iter().find(|member| member.pull == pull.number);
         let waiting = heads(members, &pulls);
+        let note = self.note_that_is(&QueueNoteState::Waiting)?;
+        let key = note.as_ref().map(|note| (note.reply, note.index));
+        let due;
         {
             let mut reads = self.ctx.reads();
             let kept = &mut reads.queue.orders;
@@ -185,10 +244,10 @@ impl Driver<'_, '_> {
                     .iter()
                     .any(|pull| pull.number == *number && pull.head == *head)
             });
-            if waiting.len() < ENOUGH_TO_ORDER
-                || !changed
+            due = waiting.len() >= ENOUGH_TO_ORDER && changed;
+            if !(due || note.is_some())
                 || kept.asked.is_some()
-                || kept.waits_after_a_failure(&waiting, self.ctx.ledger.now_ms())
+                || kept.waits_after_a_failure(&waiting, key, self.ctx.ledger.now_ms())
             {
                 return Ok(());
             }
@@ -204,7 +263,18 @@ impl Driver<'_, '_> {
                 head: pull.head.clone(),
             });
         }
-        let asking = self.manager.ask(told)?;
+        let sent = || {
+            let marked = self.move_note(&QueueNoteState::Waiting, QueueNoteState::Sent);
+            matches!(marked, Ok(true))
+        };
+        let noting = note.as_ref().map(|note| Noting {
+            text: &note.text,
+            sent: &sent,
+        });
+        let asking = self.manager.ask(told, noting)?;
+        if note.is_some() && asking != Asking::Started {
+            self.move_note(&QueueNoteState::Sent, QueueNoteState::Waiting)?;
+        }
         let refused = match &asking {
             Asking::NoSlot => Some("no slot is free".to_owned()),
             Asking::NoMachine(why) => Some(self.ctx.hide(why)),
@@ -213,8 +283,11 @@ impl Driver<'_, '_> {
         let mut reads = self.ctx.reads();
         let kept = &mut reads.queue.orders;
         match asking {
-            Asking::Started => kept.started(asked, Told::of(waiting)),
-            Asking::Later => kept.failed(waiting, self.ctx.ledger.now_ms()),
+            Asking::Started => {
+                kept.started(asked, Told::of(waiting));
+                kept.for_a_note = !due;
+            }
+            Asking::Later => kept.failed(waiting, key, self.ctx.ledger.now_ms()),
             Asking::Already | Asking::NoSlot | Asking::NoMachine(_) => {}
         }
         if let Some(why) = refused.as_ref().filter(|_| kept.refused != refused) {

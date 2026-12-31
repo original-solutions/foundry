@@ -673,19 +673,26 @@ fn base_merge_request(workspace: WorkspaceId, base: &str) -> Request {
     }
 }
 
+fn redacted(order: Vec<Placed>) -> Vec<Placed> {
+    let hide = |placed: Placed| Placed {
+        why: redact(&placed.why),
+        ..placed
+    };
+    order.into_iter().map(hide).collect()
+}
+
 fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, WorkerError> {
     let read = decoded::<ReleaseManagerRead>(answer, "a release manager state")?;
     let state = match read.state {
         ReleaseManagerState::Done { result } => ReleaseManagerState::Done {
             result: match result {
                 ReleaseManagerResult::Order { order } => ReleaseManagerResult::Order {
-                    order: order
-                        .into_iter()
-                        .map(|placed| Placed {
-                            why: redact(&placed.why),
-                            ..placed
-                        })
-                        .collect(),
+                    order: redacted(order),
+                },
+                ReleaseManagerResult::Noted { reply, order, why } => ReleaseManagerResult::Noted {
+                    reply: reply.map(|reply| redact(&reply)),
+                    order: redacted(order),
+                    why: redact(&why),
                 },
                 ReleaseManagerResult::NoAnswer { why } => {
                     ReleaseManagerResult::NoAnswer { why: redact(&why) }
@@ -2743,6 +2750,7 @@ mod tests {
                     title: "feat: b".into(),
                     ..Candidate::default()
                 }],
+                note: None,
             };
             let request = release_manager_start_request(WorkspaceId(id), &start);
             assert_eq!(
