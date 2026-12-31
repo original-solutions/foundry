@@ -4,7 +4,7 @@ Status: accepted, 2026-12-16
 
 ## Context
 
-Settings → Appearance shows each theme as a small picture of Foundry, so a person sees the choice before making it. Both pictures are on screen at once, so one of them is always in the theme that is not in use. The theme is one attribute on `<html>` ([61](0061-the-theme-is-one-attribute.md)), and the settings colours are the `--set-*` tokens it switches. A picture with colours of its own would drift from the real theme the first time a token changed.
+Settings → This browser shows each theme as a small picture of Foundry, so a person sees the choice before making it. Both pictures are on screen at once, so one of them is always in the theme that is not in use. The theme is one attribute on `<html>` ([61](0061-the-theme-is-one-attribute.md)), and the settings colours are the `--set-*` tokens it switches. A picture with colours of its own would drift from the real theme the first time a token changed.
 
 ## Decision
 

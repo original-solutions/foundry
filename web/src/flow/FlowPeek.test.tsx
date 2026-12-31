@@ -81,6 +81,7 @@ function runCard(item: Partial<LiveRun>, column: Column, extra: Partial<Placed> 
 
 const noShell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

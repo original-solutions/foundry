@@ -19,6 +19,7 @@ const projects: Project[] = [{ id: "p0", name: "shop", repo: "https://github.com
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},
@@ -179,6 +180,19 @@ describe("going through what needs you", () => {
     key("k");
     key("ArrowLeft");
     expect(title()).toBe("login");
+  });
+
+  it("leaves the arrows to a focused radio, and still takes J", async () => {
+    await show(boardOf([waiting(), asks(), stuck()]));
+    key("j");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    view().append(radio);
+    expect(fireEvent.keyDown(radio, { key: "ArrowRight" })).toBe(true);
+    expect(fireEvent.keyDown(radio, { key: "ArrowLeft" })).toBe(true);
+    expect(title()).toBe("Sign in with a passkey");
+    fireEvent.keyDown(radio, { key: "j" });
+    expect(title()).toBe("Retry webhooks");
   });
 
   it("lists every card beside it, and goes to the one pressed", async () => {

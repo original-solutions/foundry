@@ -232,12 +232,12 @@ For any item in the digest, a person can follow this chain without asking anyone
 
 ## Settings
 
-- Settings → Notifications, the page that already holds this browser's catch-up toggle, gains a fleet section, **When nobody is watching**, below its browser choices. It sets the fleet's `away` key, for every machine and browser:
+- **When nobody is watching** is a page of its own at `/settings/watching`, opened from Settings → This browser, the page that holds this browser's catch-up toggle. It sets the fleet's `away` key, for every machine and browser:
   - "Morning digest at", with a time and a zone, default 07:30 in the browser's zone when first saved;
   - "Send to the webhook": a checkbox for each kind in U8;
   - a line per machine that can act as coordinator, saying whether it holds `notify-webhook`, linking to its machine page.
 
-  The page's nav summary gains "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook". No new Settings category is added: catch-up is set in one place.
+  Beside the button that opens it, This browser shows "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook". The menu gains no entry: This browser is marked open while the page shows.
 - A machine's page, under "Kept on this machine", gains **Notification webhook**, Set or Not set, with Set or Replace, through P3's secrets route. `storable` and `is_hidden_name` (`secrets.rs`) gain the name.
 - The New task dialog's Repeat block gains "Stop after", a number of minutes, default 120, and "Then", a select of "End it" (`stop`) and "Only tell me" (`notify`). While a repeat is chosen it also says "A run does not ask before it edits a file or runs a command, and it has no sandbox."
 - Each Settings → Schedules row shows its limit and action, "120 min, then end". Above the schedules the page says the same sentence about runs, so the owner of a schedule made before B7 changed is told too.
@@ -252,7 +252,7 @@ For any item in the digest, a person can follow this chain without asking anyone
   - The `Schedule` struct gains `limit_minutes` and `on_limit`, and the Change edit takes them, with a pointer here.
 - `P1-core.md`, D5: unchanged. It already says what this spec relies on.
 - `docs/install.md`, "Set up the factory": B6's ruleset, as a step before the factory is turned on.
-- `docs/guide/`: the fleet section of Settings → Notifications, the digest, the limit in New task, and History in Schedules. It says that a schedule made before this lands reads as 120 minutes and `stop`, so a nightly job longer than two hours should have its limit changed after updating.
+- `docs/guide/`: Settings → When nobody is watching, the digest, the limit in New task, and History in Schedules. It says that a schedule made before this lands reads as 120 minutes and `stop`, so a nightly job longer than two hours should have its limit changed after updating.
 - `docs/code-map.md`: a row for `crates/foundryd/src/digest.rs`, "The morning digest and the webhook: what changed since a time, and posting it".
 - `docs/specs/README.md`: a row for this spec.
 - A new ADR, with the next free number on `main`, `unattended-work-is-owned-by-the-digest-reader`, records U1, U4, B1 and B6. B1's record names [council.md](council.md) CN8 as the one path on which the factory merges. Its `## Code` list names `crates/foundryd/src/digest.rs` and `crates/foundryd/src/schedule.rs`.
@@ -261,7 +261,7 @@ The `AGENTS.md` row:
 
 | Area | Code | What to build | Area rules | Plan |
 |------|------|---------------|------------|------|
-| Unattended work | `crates/foundryd/src/digest.rs`, `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx`, `web/src/SettingsNotifications.tsx` | `docs/specs/unattended-work.md` (its Cut section names each issue's files) | none | none |
+| Unattended work | `crates/foundryd/src/digest.rs`, `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx`, `web/src/SettingsAway.tsx` | `docs/specs/unattended-work.md` (its Cut section names each issue's files) | none | none |
 
 ## Testing
 
@@ -272,7 +272,7 @@ The `AGENTS.md` row:
 - **Digest:** each section from a store built by hand. Ordering by project and number, whatever the timestamps. A run that reached `factory:pr-open` before `from` and that a person merged after it is listed under Merged. A run that went stuck before `from` and is still stuck shows under "Needs you now" and not under "Wedged since".
 - **Trail:** each event written by the machine named, and none by another. Records past 90 days dropped. No event holds prompt or message text, checked by writing a session whose prompt, question and tool input each hold a marker and finding the marker in no record.
 - **Protocol:** `AWAY_SINCE` gates `away`, the new `Schedule` fields, `ChangeSchedule`'s limit fields, `schedule_event` and `away_post` on the link, as P4's family is gated. A copy merged from an older peer keeps them. `SCHEDULED_STARTS_SINCE` gates a scheduled `Want`'s placement.
-- **Web:** the Fleet section in `Away.tsx` after `AWAY_MS` and not before it, and never with `notify.away` off; the **When nobody is watching** section of Settings → Notifications; the New task limit fields; History.
+- **Web:** the Fleet section in `Away.tsx` after `AWAY_MS` and not before it, and never with `notify.away` off; the Settings page **When nobody is watching**; the New task limit fields; History.
 
 ## Acceptance criteria
 
@@ -310,4 +310,4 @@ Four issues, in a line: A, B, C, D. A waits for #1877, which adds `effort` to th
 - **A scheduled session acts without asking.** It runs with `--dangerously-skip-permissions`, whatever mode the machine's own Claude Code is set to (B7). It has no sandbox, and no person sees a call before it runs, so an instruction hidden in a repo can reach every file and token that the user Foundry runs as can. The limit is the only bound: it ends the session, and undoes nothing the session did before. Under `notify`, the limit only tells.
 - **Model keys.** Once [scoped-session-credentials.md](scoped-session-credentials.md) (pending, #1957) is built, a session's key is renewed while it runs, so a long night needs no restart, and a machine whose key issuer refuses starts no session. A scheduled session refused that way shows in the trail and the digest with the reason its start failed.
 - **B6 rests on GitHub settings.** A repo without the ruleset lets a build session force-push with the login's token, and a repo whose gate does not run in GitHub Actions lets it merge a pull request whose gate failed, even with the ruleset. The install guide requires it, and nothing in Foundry checks it yet. Foundry cannot hold this from inside.
-- **One coordinator posts.** A fleet whose acting coordinator lacks the webhook secret is silent outside Foundry, and Settings → Notifications says so in its nav summary.
+- **One coordinator posts.** A fleet whose acting coordinator lacks the webhook secret is silent outside Foundry, and Settings → This browser says so beside When nobody is watching →.

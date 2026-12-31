@@ -111,7 +111,7 @@ describe("the jump palette's preview", () => {
     const dialog = await screen.findByRole("dialog", { name: "Jump to" });
     fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "catch-up" } });
     const peek = await within(dialog).findByRole("region", { name: "Preview of Catch-up when you come back" });
-    expect(peek.textContent).toContain("Settings › Notifications");
+    expect(peek.textContent).toContain("Settings › This browser");
     expect(peek.textContent).toContain("After two minutes away: what each session did meanwhile.");
     expect(peek.textContent).toContain("Now: On");
     expect(peek.textContent).not.toContain("task box");

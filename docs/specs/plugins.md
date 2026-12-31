@@ -499,7 +499,7 @@ This spec adds one thing that one does not have: checks from outside, which only
   | Intelligence | AI accounts, Skills, Director, Council |
   | Review Gates | Review Gate, Council Review Gate |
   | Integrations | Plugins, Vims, then each script |
-  | Personal | Notifications, Appearance, Keyboard |
+  | Personal | This browser, Labs |
 
   The pages keep their addresses, so a saved link still opens. `/settings/integrations`, which listed only Vims, opens the Plugins page.
 - **Integrations → Plugins** lists the built-in plugins first, then checks, scripts and trackers. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A script has its version, its projects and its state, and opens its page. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.

@@ -14,7 +14,7 @@ use crate::secrets::Hider;
 
 pub mod answer;
 mod cage;
-pub mod command;
+pub(crate) mod fields;
 mod folder;
 pub mod kept;
 pub mod package;
@@ -30,7 +30,8 @@ pub use package::CONTRACT;
 
 use answer::Finding;
 use cage::Cage;
-use package::{MINUTES_MAX, Package, STAGE};
+use fields::MINUTES_MAX;
+use package::{Package, STAGE};
 use proxy::{Proxy, Reach};
 
 const ANSWER_AT_MOST: usize = 1 << 20;

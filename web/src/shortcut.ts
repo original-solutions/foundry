@@ -35,7 +35,7 @@ export function onMac(): boolean {
 
 export function typing(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || target.closest("input, textarea, select, .xterm") !== null;
+  return target.isContentEditable || target.closest("input:not([type=checkbox], [type=radio]), textarea, select, .xterm") !== null;
 }
 
 export function useSettingsKey(run: () => void) {

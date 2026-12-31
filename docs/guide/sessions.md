@@ -367,7 +367,7 @@ The bottom bar has **Flow**, **Machines** and **Settings**, and hides while a te
 
 ![The keyboard sheet](images/sessions-keys.png)
 
-Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the jump palette, for the list of every key. `Esc` closes it. [Settings → Keyboard](settings.md#keyboard) shows the same list. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
+Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the jump palette, for the list of every key. `Esc` closes it. [Settings → This browser](settings.md#keyboard) lists the keys that work anywhere, and its **All shortcuts →** opens the same list. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
 
 | Where | Keys | What it does |
 | --- | --- | --- |
