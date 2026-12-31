@@ -1022,3 +1022,273 @@ mod run_notes_and_gate_detail {
         );
     }
 }
+
+mod the_council_gate {
+    use super::*;
+    use crate::factory::github::Gh;
+    use crate::factory::ledger::steps::CouncilKind;
+    use crate::factory::ledger::steps::Step;
+    use foundry_proto::settings::CouncilGate;
+
+    const OLDER: &str = "1111111111111111111111111111111111111111";
+
+    struct GreenCheck(Arc<Hub>);
+
+    impl Gh for GreenCheck {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            if !args.iter().any(|arg| arg.contains("/check-runs")) {
+                return self.0.gh(args);
+            }
+            Ok(serde_json::json!([{
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "html_url": null,
+                "app_id": 15368,
+            }])
+            .to_string())
+        }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.0.label_writes(repo)
+        }
+    }
+
+    fn left_with_a_finding(council: bool, feedback: bool) -> (Rig, RunId) {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().config =
+            format!("{CONFIG}  review_gate: true\n  gate_in_ci: true\n  required_checks: [test]\n");
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        write(
+            &rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(&rig, &run, "turn-read 1");
+        let left = if council {
+            vec![
+                Step::CouncilFinding {
+                    pr: 12,
+                    kind: CouncilKind::Review,
+                    id: "c1".into(),
+                    head: OLDER.into(),
+                    site: None,
+                    text: "the retry never ends".into(),
+                },
+                Step::CouncilSaved {
+                    pr: 12,
+                    kind: CouncilKind::Review,
+                    review: 1,
+                    head: OLDER.into(),
+                    base: "0".repeat(40),
+                    clean: false,
+                    open: vec!["c1".into()],
+                    closed: vec![],
+                    settled: vec![],
+                },
+            ]
+        } else {
+            vec![Step::ReviewSaved {
+                k: 1,
+                status: "open".into(),
+                round: 1,
+                score: "3".into(),
+                head: OLDER.into(),
+                blockers: 1,
+                actions: 0,
+                settled: 0,
+                comment: format!("https://github.com/{REPO}/pull/12#issuecomment-1"),
+                ids: vec!["f1".into()],
+            }]
+        };
+        for left in left {
+            step(&rig, &run, &left.to_string());
+        }
+        rig.hub.edit(5, |issue| {
+            issue.body = "Do it.\n\n## Acceptance criteria\n\n- [ ] It works.\n".into()
+        });
+        rig.tracker = Hiding::new(
+            Arc::new(GreenCheck(rig.hub.clone())),
+            Arc::new(|text: &str| text.to_string()),
+        );
+        if feedback {
+            a_feedback_round_ends(&rig, &run);
+        }
+        council_ready(&mut rig, feedback, None);
+        (rig, run)
+    }
+
+    fn built_in(feedback: bool) -> (WorkspaceId, SessionId) {
+        let of = |n| uuid::Uuid::from_u128(n);
+        if feedback {
+            (WorkspaceId(of(0x59)), SessionId(of(0x5a)))
+        } else {
+            (WorkspaceId(of(0x55)), SessionId(of(0x56)))
+        }
+    }
+
+    fn a_feedback_round_ends(rig: &Rig, run: &RunId) {
+        let (workspace, session) = built_in(true);
+        let moved = |from, to| Event::StateChanged { from, to };
+        let asked = || Event::FeedbackRelaunching {
+            n: 1,
+            branch: "fac/5-1".into(),
+            items: vec!["review:11".into()],
+            left: vec![],
+            message: "Fix it".into(),
+        };
+        for event in [
+            moved(State::Building, State::PrOpen),
+            asked(),
+            moved(State::PrOpen, State::Building),
+            asked(),
+        ] {
+            write(rig, run, event);
+        }
+        step(rig, run, &format!("feedback-workspace 1 {workspace}"));
+        write(
+            rig,
+            run,
+            Event::SessionLaunched {
+                thread_id: session.to_string(),
+                worktree: Some(workspace.to_string()),
+                branch: Some("fac/5-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: Some(crate::factory::ledger::events::ResumedFrom {
+                    branch: "fac/5-1".into(),
+                    run: run.to_string(),
+                }),
+                base: Some("main".into()),
+                title: Some("Issue 5".into()),
+            },
+        );
+        write(
+            rig,
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(rig, run, "turn-read 1");
+    }
+
+    fn council_ready(rig: &mut Rig, feedback: bool, gate: Option<WorkspaceId>) {
+        let (workspace, session) = built_in(feedback);
+        let mut view = StoreView::builder()
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    review: true,
+                    ..builder_held()
+                },
+            )
+            .speaks(
+                builder_machine(),
+                foundry_proto::messages::COUNCIL_GATE_SINCE,
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            });
+        if let Some(gate) = gate {
+            view = view.workspace(workspace_record(builder_machine(), gate, "fac/5-1-g1"));
+        }
+        rig.view = view.build();
+    }
+
+    fn follows(rig: &mut Rig, gate: CouncilGate) {
+        rig.project_settings(|factory| {
+            factory.on = true;
+            factory.council_gate = Some(gate);
+        });
+        let mut stored = rig.shared.clone();
+        stored.seq = 1;
+        stored.limits.remove(&me());
+        rig.store.lock().unwrap().apply_settings(stored).unwrap();
+    }
+
+    fn steps(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .filter_map(|event| Some(event.data["step"].as_str()?.to_owned()))
+            .collect()
+    }
+
+    fn passes(rig: &mut Rig) {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+    }
+
+    fn gate_passes(rig: &mut Rig, run: &RunId, feedback: bool) {
+        passes(rig);
+        let gate = steps(rig, run)
+            .iter()
+            .find_map(|step| step.strip_prefix("gate-created 1 ")?.parse().ok())
+            .map(WorkspaceId)
+            .unwrap_or_else(|| panic!("no gate session: {:#?}", steps(rig, run)));
+        step(rig, run, "gate-receipt-passed 1");
+        rig.ledger
+            .write(
+                run,
+                &Event::StepChanged {
+                    step: format!("gate-passed {SHA} 1"),
+                },
+                &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+            )
+            .unwrap();
+        council_ready(rig, feedback, Some(gate));
+    }
+
+    fn reviewed_by_the_council(rig: &Rig, run: &RunId) -> bool {
+        let steps = steps(rig, run);
+        let asked = |start: &str| steps.iter().any(|step| step.starts_with(start));
+        let council = asked("council-requested ");
+        let review_gate = asked("review-session-requested ");
+        assert_ne!(council, review_gate, "one reviewer is asked: {steps:#?}");
+        council
+    }
+
+    fn stays_with_its_reviewer(feedback: bool) {
+        for (council, gate) in [(true, CouncilGate::Off), (false, CouncilGate::Decides)] {
+            let (mut rig, run) = left_with_a_finding(council, feedback);
+            follows(&mut rig, gate);
+            gate_passes(&mut rig, &run, feedback);
+            passes(&mut rig);
+            assert_eq!(
+                reviewed_by_the_council(&rig, &run),
+                council,
+                "{gate:?}: {:#?}",
+                steps(&rig, &run)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pull_request_with_an_open_finding_gets_its_next_review_from_the_same_reviewer() {
+        stays_with_its_reviewer(false);
+    }
+
+    #[test]
+    fn a_finding_left_open_before_a_feedback_round_keeps_its_reviewer_after_the_round() {
+        stays_with_its_reviewer(true);
+    }
+}
