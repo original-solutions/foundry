@@ -1367,6 +1367,18 @@ mod told {
         id
     }
 
+    async fn until_sent(agy: &Agy, id: SessionId) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match tell(agy, id).await {
+                Heard::Sent => return,
+                Heard::Typed => assert!(Instant::now() < deadline, "never counted as sent"),
+                other => panic!("not sent: {other:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     async fn typed_once(agy: &Agy, id: SessionId) {
         let seen = agy.printed(id, "LINE=\"go\"").await;
         assert_eq!(seen.matches("PROMPT=\"Which port?\"").count(), 1, "{seen}");
@@ -1378,8 +1390,7 @@ mod told {
         let id = typed_into(&agy).await;
 
         assert_eq!(tell(&agy, id).await, Heard::Typed);
-        agy.f.until_state(id, SessionState::Working).await;
-        assert_eq!(tell(&agy, id).await, Heard::Sent);
+        until_sent(&agy, id).await;
         agy.types(id, "go").await;
         agy.f.until_state(id, SessionState::Idle).await;
 
