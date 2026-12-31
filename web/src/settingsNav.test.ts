@@ -3,8 +3,7 @@ import type { FactorySettings, Lesson, MachineHeld, MachineSample, Project, Proj
 import type { MachineView } from "./fleet";
 import type { AccountRecord, AwaySettings } from "./generated/wire";
 import { settingsLine } from "./factory";
-import type { Notify } from "./notify";
-import { categories, categoryOf, navEntries, type NavEntry, type NavInput } from "./settingsNav";
+import { categories, categoryOf, navEntries, watchingLine, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
@@ -130,9 +129,9 @@ describe("navEntries", () => {
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
       ["Integrations", ["plugins", "vims"]],
-      ["Personal", ["notifications", "appearance", "keyboard"]],
+      ["Personal", ["browser"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "This browser"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -214,18 +213,20 @@ describe("navEntries", () => {
     expect(categoryOf("nowhere")).toBe("factory");
   });
 
-  it("summarises Notifications as the choices that are on", () => {
-    expect(entry("notifications").summary).toBe("cards · catch-up");
-    const all: Notify = { cards: true, desktop: true, away: true };
-    expect(entry("notifications", { notify: all }).summary).toBe("cards · desktop · catch-up");
-    expect(entry("notifications", { notify: { cards: false, desktop: false, away: false } }).summary).toBe("all off");
+  it("opens This browser at the names its sections and When nobody is watching have", () => {
+    for (const name of ["browser", "notifications", "appearance", "keyboard", "watching"]) expect(categoryOf(name)).toBe("browser");
   });
 
-  it("summarises Appearance as the theme, and Keyboard as nothing", () => {
-    expect(entry("appearance").summary).toBe("dark");
-    expect(entry("appearance", { theme: "light" }).summary).toBe("light");
-    expect(entry("appearance", { theme: "system" }).summary).toBe("system");
-    expect(entry("keyboard").summary).toBeUndefined();
+  it("sums up This browser as its notifications, its theme and its keys", () => {
+    expect(entry("browser").summary).toBe("notifications · dark · keys");
+    expect(entry("browser", { theme: "light" }).summary).toBe("notifications · light · keys");
+    expect(entry("browser", { theme: "system" }).summary).toBe("notifications · system · keys");
+  });
+
+  it("says notifications off only when all three switches are off", () => {
+    const off = { cards: false, desktop: false, away: false };
+    expect(entry("browser", { notify: off }).summary).toBe("notifications off · dark · keys");
+    for (const on of ["cards", "desktop", "away"]) expect(entry("browser", { notify: { ...off, [on]: true } }).summary).toBe("notifications · dark · keys");
   });
 
   it("lists each machine under Machines with the first chip that applies", () => {
@@ -293,36 +294,32 @@ describe("unattended work", () => {
   const away: AwaySettings = { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] };
   const three = [machine("m1", { acting: true, rank: 1 }), machine("m2", { rank: 2 }), machine("m3", { rank: 3 })];
   const secrets = (...ids: string[]) => Object.fromEntries(["m1", "m2", "m3"].map((id) => [id, { notify_webhook: ids.includes(id) } as MachineHeld]));
-  const summary = (extra: Partial<NavInput>) => entry("notifications", { machines: three, ...extra }).summary;
+  const line = (extra: Partial<Parameters<typeof watchingLine>[0]>) => watchingLine({ away: undefined, held: undefined, machines: three, ...extra });
 
-  it("keeps the Notifications summary as it is while away was never saved", () => {
-    expect(summary({ held: secrets("m1", "m2") })).toBe("cards · catch-up");
+  it("says nothing while away was never saved", () => {
+    expect(line({ held: secrets("m1", "m2") })).toBeUndefined();
   });
 
-  it("adds the digest time and how many machines hold the webhook", () => {
-    expect(summary({ away, held: secrets("m1", "m2") })).toBe("cards · catch-up · digest 07:30 · webhook on 2 of 3");
+  it("gives the digest time and how many machines hold the webhook", () => {
+    expect(line({ away, held: secrets("m1", "m2") })).toBe("digest 07:30 · webhook on 2 of 3");
   });
 
   it("says no webhook when no machine holds it, or none has said", () => {
-    expect(summary({ away, held: secrets() })).toBe("cards · catch-up · digest 07:30 · no webhook");
-    expect(summary({ away })).toBe("cards · catch-up · digest 07:30 · no webhook");
+    expect(line({ away, held: secrets() })).toBe("digest 07:30 · no webhook");
+    expect(line({ away })).toBe("digest 07:30 · no webhook");
   });
 
   it("says when the acting coordinator is not one of the machines that hold it", () => {
-    expect(summary({ away, held: secrets("m2") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3 · not on the coordinator");
-    expect(summary({ away, held: secrets("m1") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3");
+    expect(line({ away, held: secrets("m2") })).toBe("digest 07:30 · webhook on 1 of 3 · not on the coordinator");
+    expect(line({ away, held: secrets("m1") })).toBe("digest 07:30 · webhook on 1 of 3");
   });
 
   it("claims nothing about the coordinator while no machine is acting", () => {
-    expect(summary({ away, held: secrets("m2"), machines: three.map((m) => ({ ...m, acting: false })) })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3");
+    expect(line({ away, held: secrets("m2"), machines: three.map((m) => ({ ...m, acting: false })) })).toBe("digest 07:30 · webhook on 1 of 3");
   });
 
   it("counts only the machines in the coordinator order", () => {
     const machines = [three[0], three[1], machine("m3")];
-    expect(summary({ away, machines, held: secrets("m1", "m3") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 2");
-  });
-
-  it("keeps all off in front when every browser choice is off", () => {
-    expect(summary({ away, notify: { cards: false, desktop: false, away: false } })).toBe("all off · digest 07:30 · no webhook");
+    expect(line({ away, machines, held: secrets("m1", "m3") })).toBe("digest 07:30 · webhook on 1 of 2");
   });
 });

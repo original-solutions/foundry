@@ -19,9 +19,7 @@ const groups = [
   "Plugins",
   "Vims",
   "Personal",
-  "Notifications",
-  "Appearance",
-  "Keyboard",
+  "This browser",
 ];
 const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
 

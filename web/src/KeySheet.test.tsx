@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeySheet, keyGroups, useHelpKey } from "./KeySheet";
@@ -136,16 +136,27 @@ describe("keyGroups for a terminal", () => {
 });
 
 describe("SettingsKeyboard", () => {
-  it("renders every group of keyGroups, read-only", () => {
+  it("lists the keys of the group Anywhere, and of no other group", () => {
     render(<SettingsKeyboard {...pageProps()} />);
-    for (const group of keyGroups) expect(screen.getByRole("heading", { name: group.where })).toBeDefined();
-    expect(screen.getByText("Settings, while the keyboard is not in a field or a terminal")).toBeDefined();
-    expect(screen.queryByRole("button")).toBeNull();
+    const section = within(screen.getByRole("region", { name: "Keyboard" }));
+    expect(section.getByText("Anywhere in Foundry. Press ? for every key, grouped by where it works.")).toBeDefined();
+    const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
+    expect(section.getAllByRole("definition").map((d) => d.textContent)).toEqual(anywhere.keys.map(([, what]) => what));
+    expect(section.getAllByRole("term").map((t) => t.querySelectorAll("kbd").length)).toEqual(anywhere.keys.map(([keys]) => keys.length));
   });
 
-  it("says the keys cannot be changed here, so nobody hunts for an edit control", () => {
+  it("sets the keys in two columns, and in one below 720px", () => {
     render(<SettingsKeyboard {...pageProps()} />);
-    expect(screen.getByText(/You cannot change them here\./)).toBeDefined();
+    const list = screen.getAllByRole("definition")[0].closest("dl")!;
+    expect(list.className.split(" ")).toContain("min-[720px]:grid-cols-2");
+    expect(list.className.split(" ")).not.toContain("grid-cols-2");
+  });
+
+  it("opens the sheet that ? opens from All shortcuts", () => {
+    const onKeys = vi.fn();
+    render(<SettingsKeyboard {...pageProps({ onKeys })} />);
+    fireEvent.click(screen.getByRole("button", { name: "All shortcuts →" }));
+    expect(onKeys).toHaveBeenCalledTimes(1);
   });
 });
 

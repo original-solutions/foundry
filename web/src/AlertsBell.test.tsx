@@ -66,10 +66,10 @@ const cards = () => screen.getByTestId("cards").textContent;
 describe("SettingsNotifications", () => {
   it("sets every way news reaches you in one place: cards, desktop alerts and the catch-up", () => {
     render(<Harness state="working" onOpen={() => {}} />);
-    expect(screen.getAllByRole("switch").map((s) => [s.getAttribute("aria-label"), s.getAttribute("aria-checked")])).toEqual([
-      ["Cards in the page", "true"],
-      ["Desktop alerts", "false"],
-      ["Catch-up when you come back", "true"],
+    expect(screen.getAllByRole("switch").map((s) => [s.getAttribute("aria-label"), (s as HTMLInputElement).checked])).toEqual([
+      ["Cards in the page", true],
+      ["Desktop alerts", false],
+      ["Catch-up when you come back", true],
     ]);
     expect(document.body.textContent).toContain("screen reader");
 
@@ -80,12 +80,12 @@ describe("SettingsNotifications", () => {
 
   it("turns desktop alerts on once the browser allows them, and says the permission beside them", async () => {
     render(<Harness state="working" onOpen={() => {}} />);
-    expect(screen.getByText("Browser permission: not asked yet")).toBeDefined();
+    expect(screen.getByText("Browser permission not asked yet")).toBeDefined();
     FakeNotification.permission = "granted";
     await act(async () => fireEvent.click(toggle(/^Desktop/)));
     expect(FakeNotification.requestPermission).toHaveBeenCalled();
-    expect(toggle(/^Desktop/).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("Browser permission: allowed")).toBeDefined();
+    expect((toggle(/^Desktop/) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText(/Browser permission/)).toBeNull();
     expect(JSON.parse(localStorage.getItem("foundry.notify")!).desktop).toBe(true);
   });
 
@@ -94,27 +94,27 @@ describe("SettingsNotifications", () => {
     const { unmount } = render(<Harness state="working" onOpen={() => {}} />);
     expect(toggle(/^Desktop/).hasAttribute("disabled")).toBe(true);
     expect(document.body.textContent).toContain("site settings");
-    expect(screen.getByText("Browser permission: blocked")).toBeDefined();
+    expect(screen.getByText("Browser permission blocked")).toBeDefined();
     unmount();
 
     vi.stubGlobal("Notification", undefined);
     render(<Harness state="working" onOpen={() => {}} />);
     expect(toggle(/^Desktop/).hasAttribute("disabled")).toBe(true);
     expect(toggle(/^Cards/).hasAttribute("disabled")).toBe(false);
-    expect(screen.getByText("Browser permission: not supported")).toBeDefined();
+    expect(screen.getByText("Browser permission not supported")).toBeDefined();
   });
 });
 
 describe("SettingsNotifications, one shared switch", () => {
-  const drawn = (name: RegExp) => toggle(name).querySelectorAll<HTMLElement>("[data-switch-track]");
+  const drawn = (name: RegExp) => toggle(name).parentElement!.querySelectorAll<HTMLElement>("[data-switch-track]");
 
-  it("draws each choice's track with the shared switch inside the one row button, label and help beside it", () => {
+  it("draws each choice with the shared switch, its label and help beside it", () => {
     render(<Harness state="working" onOpen={() => {}} />);
     expect(drawn(/^Cards/)).toHaveLength(1);
     expect(drawn(/^Cards/)[0].hasAttribute("data-checked")).toBe(true);
     expect(drawn(/^Desktop/)[0].hasAttribute("data-checked")).toBe(false);
-    expect(toggle(/^Cards/).tagName).toBe("BUTTON");
-    expect(toggle(/^Cards/).textContent).toContain("Cards in the page");
+    expect(toggle(/^Cards/).tagName).toBe("INPUT");
+    expect(screen.getByText("Cards in the page").closest("[data-land]")!.contains(toggle(/^Cards/))).toBe(true);
     expect(screen.getAllByRole("switch")).toHaveLength(3);
   });
 
@@ -124,12 +124,6 @@ describe("SettingsNotifications, one shared switch", () => {
     expect(toggle(/^Desktop/).hasAttribute("disabled")).toBe(true);
     expect(drawn(/^Desktop/)[0].className).toContain("opacity-40");
     expect(drawn(/^Cards/)[0].className).not.toContain("opacity-40");
-  });
-
-  it("rings a focused choice in the --set-* accent, as the shared switch does", () => {
-    render(<Harness state="working" onOpen={() => {}} />);
-    expect(toggle(/^Cards/).className).toContain("focus-visible:outline-(--set-accent)");
-    expect(toggle(/^Cards/).className).not.toContain("sky-400");
   });
 });
 

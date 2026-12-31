@@ -73,7 +73,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "plugins", "integrations/vims", "notifications", "appearance", "keyboard"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "plugins", "integrations/vims", "browser"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -118,7 +118,7 @@ describe("SettingsPage's All settings on a phone", () => {
   }
 
   it("opens every category in a dialog with what it holds now, the machines with their chips and the group names, the open page marked", async () => {
-    const { sheet } = await phone("/settings/notifications");
+    const { sheet } = await phone("/settings/browser");
     const links = within(sheet).getAllByRole("link");
     const row = document.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
     expect(links.map((l) => l.getAttribute("href"))).toEqual([...row.querySelectorAll("a")].map((l) => l.getAttribute("href")));
@@ -127,10 +127,10 @@ describe("SettingsPage's All settings on a phone", () => {
     expect(within(sheet).getByRole("link", { name: /^build-box/ }).textContent).toContain("offline");
     expect(within(sheet).getByRole("link", { name: /^studio/ }).textContent).toContain("coordinator");
     expect(within(sheet).getByRole("link", { name: /^Vims/ }).textContent).toContain("tomkaczocha · 8 vCPU");
-    const open = within(sheet).getByRole("link", { name: /^Notifications/ });
+    const open = within(sheet).getByRole("link", { name: /^This browser/ });
     expect(open.getAttribute("aria-current")).toBe("page");
     await waitFor(() => expect(document.activeElement).toBe(open));
-    expect(open.textContent).toContain("cards · catch-up");
+    expect(open.textContent).toContain("notifications · system · keys");
     for (const element of [sheet, ...sheet.querySelectorAll("[class]")]) expect(element.getAttribute("class") ?? "").not.toMatch(/(^|\s)hidden(\s|$)/);
   });
 
@@ -273,38 +273,79 @@ describe("SettingsPage skills", () => {
 
 describe("SettingsPage notifications", () => {
   it("lands on the choice a link names", async () => {
-    await at("/settings/notifications#away");
+    await at("/settings/browser#away");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("switch", { name: "Catch-up when you come back" })));
   });
 
   it("lands on the Desktop alerts choice itself while the browser blocks its switch", async () => {
     const state = { ...emptyState, synced: true, settings: settings({}) };
     const notify = { notify: { cards: true, desktop: false, away: true }, desktop: "blocked" as const, onChoose: () => {} };
-    await renderApp(<SettingsPage {...pageProps({ state, notify })} />, "/settings/notifications#desktop");
+    await renderApp(<SettingsPage {...pageProps({ state, notify })} />, "/settings/browser#desktop");
     const blocked = screen.getByRole("switch", { name: "Desktop alerts" }) as HTMLButtonElement;
     expect(blocked.disabled).toBe(true);
     await waitFor(() => expect((document.activeElement as HTMLElement).dataset.land).toBe("desktop"));
     expect(document.activeElement!.contains(blocked)).toBe(true);
   });
 
+  it.each([
+    ["notifications", "Notifications"],
+    ["theme", "Theme"],
+    ["keyboard", "Keyboard"],
+  ])("lands on the section #%s names", async (spot, title) => {
+    await at(`/settings/browser#${spot}`);
+    const section = screen.getByRole("region", { name: title });
+    await waitFor(() => expect(section.contains(document.activeElement)).toBe(true));
+  });
+
   it("lands on nothing for a name that is not one of its choices, or on another page", async () => {
-    const first = await at("/settings/notifications#poll_seconds");
+    const first = await at("/settings/browser#poll_seconds");
     expect(screen.getByRole("switch", { name: "Cards in the page" })).toBeDefined();
     expect(document.activeElement).toBe(document.body);
     first.unmount();
-    await at("/settings/keyboard#away");
+    await at("/settings/watching#away");
     expect(document.activeElement).toBe(document.body);
   });
 });
 
 describe("unattended work", () => {
-  it("sums up the digest and the webhook in the nav from the saved settings and what each machine holds", async () => {
-    const away: AwaySettings = { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] };
-    const state = { ...emptyState, synced: true, settings: settings({ away }), held: { [ME]: { notify_webhook: false } as MachineHeld, [OTHER]: { notify_webhook: true } as MachineHeld } };
-    const machines = [ME, OTHER].map((id, rank): MachineView => ({ id, name: id, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [], rank, acting: id === ME }));
+  const THIRD = "third";
+  const machines = [ME, OTHER, THIRD].map((id, rank): MachineView => ({ id, name: `box ${rank + 1}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [], rank, acting: id === ME }));
+
+  async function open(path: string, away?: AwaySettings) {
+    const held = { [ME]: { notify_webhook: false } as MachineHeld, [OTHER]: { notify_webhook: true } as MachineHeld };
+    const state = { ...emptyState, synced: true, settings: settings({ ...(away && { away }) }), held };
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
-    await renderApp(<SettingsPage {...pageProps({ state, machines, here: ME })} />, "/settings/notifications");
-    expect(within(nav()).getByText("cards · catch-up · digest 07:30 · webhook on 1 of 2 · not on the coordinator")).toBeDefined();
+    return renderApp(<SettingsPage {...pageProps({ state, machines, here: ME })} />, path);
+  }
+  const line = "digest 07:30 · webhook on 1 of 3 · not on the coordinator";
+
+  it("sums up the digest and the webhook beside the way to When nobody is watching, and not in the menu", async () => {
+    await open("/settings/browser", { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] });
+    const head = screen.getByRole("region", { name: "This browser" }).querySelector("header")!;
+    expect(within(head).getByText(line)).toBeDefined();
+    expect(within(head).getByRole("link", { name: "When nobody is watching →" }).getAttribute("href")).toBe("/settings/watching");
+    expect(nav().textContent).not.toContain("digest");
+  });
+
+  it("shows nothing beside the button until that setting has been saved once", async () => {
+    await open("/settings/browser");
+    const page = screen.getByRole("region", { name: "This browser" });
+    expect(within(page).getByRole("link", { name: "When nobody is watching →" })).toBeDefined();
+    expect(page.textContent).not.toMatch(/digest|webhook/);
+  });
+
+  it("marks This browser open in the menu at /settings/watching", async () => {
+    await open("/settings/watching");
+    const marked = nav().querySelectorAll('[aria-current="page"]');
+    expect([...marked].map((l) => l.getAttribute("href"))).toEqual(["/settings/browser"]);
+  });
+
+  it("says which machines hold the webhook, from what each one reports", async () => {
+    await open("/settings/watching");
+    const page = within(screen.getByRole("region", { name: "When nobody is watching" }));
+    expect(page.getByRole("link", { name: "box 1: no webhook" })).toBeDefined();
+    expect(page.getByRole("link", { name: "box 2: holds the webhook" })).toBeDefined();
+    expect(page.getByRole("link", { name: "box 3: unknown" })).toBeDefined();
   });
 });
 
@@ -319,9 +360,8 @@ describe("SettingsPage's one frame", () => {
     ["/settings/machines/machine-1", "Machines"],
     ["/settings/plugins", "Plugins"],
     ["/settings/integrations/vims", "Vims"],
-    ["/settings/notifications", "Notifications"],
-    ["/settings/appearance", "Appearance"],
-    ["/settings/keyboard", "Keyboard"],
+    ["/settings/browser", "This browser"],
+    ["/settings/watching", "When nobody is watching"],
   ];
 
   async function open(path: string) {
@@ -372,10 +412,10 @@ describe("SettingsPage theme choice", () => {
     ["system", "system"],
     ["dark", "dark"],
     ["light", "light"],
-  ])("reads the Appearance link as the choice when %s is stored", async (kept, summary) => {
+  ])("names the choice in the This browser link when %s is stored", async (kept, summary) => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-color-scheme: light)", media: query }));
     localStorage.setItem("foundry.theme", kept);
-    await at("/settings/notifications");
-    expect(within(nav()).getByRole("link", { name: /^Appearance/ }).textContent).toMatch(new RegExp(`^Appearance\\s*${summary}$`));
+    await at("/settings/browser");
+    expect(within(nav()).getByRole("link", { name: /^This browser/ }).textContent).toMatch(new RegExp(`^This browser\\s*notifications · ${summary} · keys$`));
   });
 });
