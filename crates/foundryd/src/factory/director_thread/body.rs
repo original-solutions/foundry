@@ -37,7 +37,7 @@ pub struct Turn<'a> {
     pub thread: &'a [FactoryBody],
     pub projects: &'a [Project<'a>],
     pub changed: &'a [DirectorEvent],
-    pub counts: Counts,
+    pub counts: Option<Counts>,
     pub paused: bool,
     pub compact_at: CompactAt,
 }
@@ -72,7 +72,7 @@ struct Parts<'a> {
     summaries: Vec<String>,
     turns: Vec<String>,
     changed: Vec<String>,
-    counts: Counts,
+    counts: Option<Counts>,
 }
 
 pub fn files(turn: &Turn) -> Files {
@@ -177,7 +177,10 @@ impl<'a> Parts<'a> {
     }
 }
 
-fn files_beside(counts: Counts) -> String {
+fn files_beside(counts: Option<Counts>) -> String {
+    let Some(counts) = counts else {
+        return "\n## Files\nThis session's machine runs an older Foundry, so the whole reasons, the issues, the live sessions and the merge queues are not beside this file. Say so when an answer needs them: updating Foundry on that machine gives them.\n".to_owned();
+    };
     let Counts {
         held,
         issues,
@@ -543,7 +546,7 @@ mod tests {
                 thread,
                 projects,
                 changed,
-                counts: Counts::default(),
+                counts: Some(Counts::default()),
                 paused: false,
                 compact_at: CompactAt::new(CompactAt::FIRST).unwrap(),
             }

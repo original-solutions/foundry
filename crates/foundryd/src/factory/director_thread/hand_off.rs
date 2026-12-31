@@ -853,6 +853,10 @@ mod tests {
             Ok(machine(GATE))
         }
 
+        fn takes_sight(&self, _: MachineId) -> bool {
+            true
+        }
+
         fn start(
             &self,
             machine: MachineId,

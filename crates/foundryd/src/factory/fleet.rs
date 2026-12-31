@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::DIRECTOR_SIGHT_SINCE;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -801,7 +802,17 @@ fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, W
     })
 }
 
+fn speaks_sight(protocols: &BTreeMap<MachineId, u16>, machine: MachineId) -> bool {
+    protocols
+        .get(&machine)
+        .is_some_and(|speaks| *speaks >= DIRECTOR_SIGHT_SINCE)
+}
+
 impl ThreadSessions for FleetThreads {
+    fn takes_sight(&self, machine: MachineId) -> bool {
+        speaks_sight(&self.worker.reach.peers.protocols(), machine)
+    }
+
     fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
         let Reach { store, peers, .. } = &self.worker.reach;
         let me = peers.me();
@@ -3414,6 +3425,25 @@ mod tests {
                 assert!(!refused.reason.is_empty());
             }
             assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn only_a_machine_known_to_speak_the_sight_protocol_takes_its_files() {
+            let f = Fx::new();
+            let (older, newer, unknown) = (
+                MachineId::random(),
+                MachineId::random(),
+                MachineId::random(),
+            );
+            assert!(f.threads.takes_sight(f.me));
+            assert!(!f.threads.takes_sight(unknown));
+            let protocols = BTreeMap::from([
+                (older, DIRECTOR_SIGHT_SINCE - 1),
+                (newer, DIRECTOR_SIGHT_SINCE),
+            ]);
+            assert!(!speaks_sight(&protocols, older));
+            assert!(speaks_sight(&protocols, newer));
+            assert!(!speaks_sight(&protocols, unknown));
         }
 
         #[test]

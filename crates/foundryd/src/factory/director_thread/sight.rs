@@ -65,7 +65,6 @@ pub(super) struct Sight {
 #[derive(Default)]
 pub(super) struct Titles {
     approved: HashMap<Key, String>,
-    open: HashMap<String, HashSet<u64>>,
 }
 
 pub(super) struct Eyes {
@@ -132,13 +131,8 @@ struct Lines {
 }
 
 impl Titles {
-    pub(super) fn of(&self, run: &RunId, title: &str) -> Option<String> {
-        let (repo, number) = key(run.repo(), run.issue());
-        let open = self.open.get(&repo);
-        self.approved.get(&(repo, number)).cloned().or_else(|| {
-            open.is_some_and(|open| !open.contains(&number))
-                .then(|| title.to_owned())
-        })
+    pub(super) fn of(&self, run: &RunId) -> Option<String> {
+        self.approved.get(&key(run.repo(), run.issue())).cloned()
     }
 }
 
@@ -181,6 +175,11 @@ pub struct GitHubReads {
 }
 
 impl Eyes {
+    #[cfg(test)]
+    pub(super) fn rest(&self) -> bool {
+        Arc::strong_count(&self.reader.busy) == 1
+    }
+
     pub(super) fn new(
         me: MachineId,
         store: Arc<Mutex<Store>>,
@@ -505,19 +504,19 @@ impl Eyes {
             .map(|repo| (repo.clone(), snapshots(&repo)))
             .collect();
         let mut titles = Titles::default();
-        for (repo, snapshot) in &read {
-            if let Some(snapshot) = snapshot.as_ref().filter(|snapshot| !snapshot.cut) {
-                let open = snapshot.issues.iter().map(|issue| issue.number).collect();
-                titles.open.insert(repo.to_ascii_lowercase(), open);
-            }
-        }
         let mut notes = Vec::new();
         let mut wanted = Vec::new();
-        for one in watched(settings) {
+        let on = watched(settings);
+        let off = projects_off(settings, &on);
+        let running = on.len();
+        for (at, one) in on.into_iter().chain(off).enumerate() {
             let project = settings
                 .project(one.project)
                 .map_or_else(|| one.repo.clone(), |project| project.name.clone());
             let Some(snapshot) = read.get(&one.repo).and_then(Option::as_ref) else {
+                if at >= running {
+                    continue;
+                }
                 notes.push((
                     one.repo.clone(),
                     json!({"project": project, "not_read": "Foundry has not read this project's issues from GitHub"}),
@@ -595,6 +594,23 @@ impl Eyes {
     }
 }
 
+fn projects_off(settings: &SharedSettings, on: &[Watched]) -> Vec<Watched> {
+    let mut off = settings.clone();
+    off.projects.retain(|project| {
+        github_repo(&project.repo).is_some_and(|repo| {
+            !on.iter()
+                .any(|one| one.project == project.id || one.repo.eq_ignore_ascii_case(&repo))
+        })
+    });
+    for factory in off.project_factory.values_mut() {
+        factory.on = !factory.logins.is_empty();
+    }
+    for host in off.project_host.values_mut() {
+        host.on = true;
+    }
+    watched(&off)
+}
+
 impl Wanted {
     fn key(&self) -> Key {
         key(&self.watched.repo, self.issue.number)
@@ -614,20 +630,20 @@ impl Reader {
         for (at, one) in wanted.iter().enumerate() {
             of_repo.entry(&one.watched.repo).or_default().push(at);
         }
-        let mut jobs: BTreeMap<usize, Job> = of_repo
-            .values()
-            .map(|issues| (issues[0], Job::Account))
-            .collect();
+        let mut jobs: BTreeMap<usize, Job> = BTreeMap::new();
+        let mut heard = Vec::new();
+        for (repo, issues) in &of_repo {
+            match self.known(&settings, &wanted[issues[0]].watched) {
+                Some(known) => heard.push(Found::Account((*repo).to_owned(), known)),
+                None => {
+                    jobs.insert(issues[0], Job::Account);
+                }
+            }
+        }
         let mut seen: BTreeMap<usize, Seen> = BTreeMap::new();
         let (tells, hears) = mpsc::channel();
-        while seen.len() < wanted.len() && self.clock.now() < until {
-            while Arc::strong_count(&self.busy) <= READERS
-                && let Some((at, job)) = jobs.pop_first()
-            {
-                self.start(job, at, &settings, wanted, tells.clone());
-            }
-            let first = hears.recv_timeout(LOOK_AGAIN).ok();
-            for found in first.into_iter().chain(hears.try_iter()) {
+        loop {
+            for found in heard.drain(..) {
                 match found {
                     Found::Issue(at, one) => {
                         seen.insert(at, one);
@@ -652,6 +668,16 @@ impl Reader {
                     }
                 }
             }
+            if seen.len() == wanted.len() || self.clock.now() >= until {
+                break;
+            }
+            while Arc::strong_count(&self.busy) <= READERS
+                && let Some((at, job)) = jobs.pop_first()
+            {
+                self.start(job, at, &settings, wanted, tells.clone());
+            }
+            heard.extend(hears.recv_timeout(LOOK_AGAIN));
+            heard.extend(hears.try_iter());
         }
         (0..wanted.len())
             .map(|at| {
@@ -689,26 +715,36 @@ impl Reader {
         shown(&self.hide, text)
     }
 
-    fn tracker(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
-        let (tracker, identity) = (self.github)(watched, settings)
-            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
-        let now = self.clock.now();
-        let kept = lock(&self.instructors).get(&watched.repo).cloned();
-        let instructors = match kept {
-            Some((at, kept)) if now.saturating_sub(at) < keep_for(kept.is_ok()) => kept,
-            _ => {
-                let read = config::instructors(&*tracker, &watched.repo)
-                    .unwrap_or_else(|error| Err(error.to_string()));
-                let mut all = lock(&self.instructors);
-                if all.get(&watched.repo).is_none_or(|(at, _)| *at <= now) {
-                    all.insert(watched.repo.clone(), (now, read.clone()));
-                }
-                read
-            }
+    fn account(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
+        (self.github)(watched, settings)
+            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())
+    }
+
+    fn known(
+        &self,
+        settings: &SharedSettings,
+        watched: &Watched,
+    ) -> Option<Result<Reading, String>> {
+        let account = match self.account(settings, watched) {
+            Ok(account) => account,
+            Err(why) => return Some(Err(why)),
         };
-        let instructors =
-            instructors.map_err(|why| format!("the project's instructors were not read: {why}"))?;
-        Ok((tracker, identity, instructors))
+        let now = self.clock.now();
+        let (at, kept) = lock(&self.instructors).get(&watched.repo).cloned()?;
+        (now.saturating_sub(at) < keep_for(kept.is_ok())).then(|| reading(account, kept))
+    }
+
+    fn tracker(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
+        let account = self.account(settings, watched)?;
+        let now = self.clock.now();
+        let read = config::instructors(&*account.0, &watched.repo)
+            .unwrap_or_else(|error| Err(error.to_string()));
+        let mut all = lock(&self.instructors);
+        if all.get(&watched.repo).is_none_or(|(at, _)| *at <= now) {
+            all.insert(watched.repo.clone(), (now, read.clone()));
+        }
+        drop(all);
+        reading(account, read)
     }
 
     fn kept(&self, (_, identity, instructors): &Reading, one: &Wanted) -> Option<Seen> {
@@ -791,6 +827,15 @@ impl Reader {
             comments,
         })
     }
+}
+
+fn reading(
+    (tracker, identity): Account,
+    instructors: Result<Vec<String>, String>,
+) -> Result<Reading, String> {
+    let instructors =
+        instructors.map_err(|why| format!("the project's instructors were not read: {why}"))?;
+    Ok((tracker, identity, instructors))
 }
 
 fn keep_for(read: bool) -> Duration {

@@ -95,6 +95,8 @@ pub struct NotPlaced {
 pub trait ThreadSessions: Send + Sync {
     fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced>;
 
+    fn takes_sight(&self, machine: MachineId) -> bool;
+
     fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError>;
 
     fn send(
@@ -139,6 +141,7 @@ struct FakeState {
     send: VecDeque<Result<(), WorkerError>>,
     read: VecDeque<Result<ThreadRead, WorkerError>>,
     end: VecDeque<Result<(), WorkerError>>,
+    older: bool,
     asked: Vec<(MachineId, Vec<SessionId>)>,
     said: BTreeMap<MachineId, Result<LastMessages, WorkerError>>,
 }
@@ -198,6 +201,11 @@ impl FakeThreads {
         self
     }
 
+    pub fn takes_sight_files(&self, takes: bool) -> &Self {
+        self.lock().older = !takes;
+        self
+    }
+
     pub fn asked_for_messages(&self) -> Vec<(MachineId, Vec<SessionId>)> {
         self.lock().asked.clone()
     }
@@ -207,6 +215,10 @@ impl ThreadSessions for FakeThreads {
     fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
         let scripted = self.called(ThreadCall::Place(kind)).place.pop_front();
         scripted.unwrap_or(Ok(self.machine))
+    }
+
+    fn takes_sight(&self, _: MachineId) -> bool {
+        !self.lock().older
     }
 
     fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError> {
