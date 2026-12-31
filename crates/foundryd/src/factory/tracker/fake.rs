@@ -53,6 +53,7 @@ pub enum Fault {
     WriteFromAnotherConnection,
     DoneLeavesOpen,
     TokenCommentInstructs,
+    TokenEditsPersonsComment,
     PersonCommentDoesNotInstruct,
     RepeatDoneAgain,
     RepeatAnsweredButDoneAgain,
@@ -61,7 +62,7 @@ pub enum Fault {
 }
 
 impl Fault {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::TokenPressesReady,
         Self::ReadyIdRepeats,
         Self::ReadyNamesAnotherRevision,
@@ -86,6 +87,7 @@ impl Fault {
         Self::WriteFromAnotherConnection,
         Self::DoneLeavesOpen,
         Self::TokenCommentInstructs,
+        Self::TokenEditsPersonsComment,
         Self::PersonCommentDoesNotInstruct,
         Self::RepeatDoneAgain,
         Self::RepeatAnsweredButDoneAgain,
@@ -114,7 +116,9 @@ impl Fault {
             | Self::WriteAfterHandover
             | Self::WriteFromAnotherConnection
             | Self::DoneLeavesOpen => 5,
-            Self::TokenCommentInstructs | Self::PersonCommentDoesNotInstruct => 6,
+            Self::TokenCommentInstructs
+            | Self::TokenEditsPersonsComment
+            | Self::PersonCommentDoesNotInstruct => 6,
             Self::RepeatDoneAgain
             | Self::RepeatAnsweredButDoneAgain
             | Self::RepeatRefusedAfterRelease

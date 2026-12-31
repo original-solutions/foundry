@@ -101,6 +101,7 @@ fn what_the_spec_lists_is_seen() {
         "it kept that text after an edit",
         "a second connection does not see it as its own",
         "this token could not press it",
+        "this token could not edit a person's comment",
     ] {
         assert!(lines.contains(seen), "{seen}\n{lines}");
     }
