@@ -155,6 +155,47 @@ fn every_status_a_pass_writes_names_the_app_to_install() {
     assert_eq!(rig.status().app_to_install, rig.app_to_install);
 }
 
+mod the_council_a_project_uses {
+    use super::*;
+    use foundry_proto::factory::CouncilRole;
+
+    fn status_with(review: &str) -> FactoryStatus {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}{review}");
+        rig.pass();
+        rig.status()
+    }
+
+    #[test]
+    fn a_status_names_what_the_council_does_in_the_projects_config() {
+        for (review, council) in [
+            ("", None),
+            ("  review: \"off\"\n", None),
+            ("  review: review-gate\n", None),
+            ("  review: shadow\n", Some(CouncilRole::Advises)),
+            ("  review: council\n", Some(CouncilRole::Decides)),
+        ] {
+            let status = status_with(review);
+            assert_eq!(status.idle, None, "{review}");
+            assert_eq!(status.council, council, "{review}");
+        }
+    }
+
+    #[test]
+    fn a_status_that_holds_no_lease_or_read_no_config_names_no_council() {
+        assert_eq!(
+            status_with("  review: shadow\n  autonomy: nonsense\n").council,
+            None
+        );
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}  review: council\n");
+        rig.guard = Box::new(Lost);
+        rig.lease = LeaseState::Unknown { reason: "x" };
+        rig.pass();
+        assert_eq!(rig.status().council, None);
+    }
+}
+
 #[test]
 fn a_lease_with_no_known_holder_is_not_holding_with_the_reason_as_idle() {
     let mut rig = Rig::new();

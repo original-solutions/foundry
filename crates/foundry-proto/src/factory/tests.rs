@@ -447,6 +447,7 @@ pub(crate) fn status() -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
+        council: None,
         queue: None,
     }
 }
@@ -2057,6 +2058,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     gate_infra_detail: vec![],
                     director_token_missing: vec![],
                     app_to_install: None,
+                    council: None,
                     queue: None,
                 }),
             },
@@ -4128,6 +4130,45 @@ mod app_to_install {
         assert_round_trip(&status);
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["app_to_install"], "original-solutions-foundry");
+    }
+}
+
+mod council_role {
+    use super::*;
+
+    const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
+
+    fn before() -> FactoryStatus {
+        serde_json::from_str(BEFORE).unwrap()
+    }
+
+    #[test]
+    fn a_status_written_before_the_field_has_no_council_and_none_writes_no_key() {
+        assert_eq!(before().council, None);
+        assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
+    }
+
+    #[test]
+    fn each_role_round_trips_under_its_name() {
+        for (role, name) in [
+            (CouncilRole::Advises, "advises"),
+            (CouncilRole::Decides, "decides"),
+        ] {
+            let status = FactoryStatus {
+                council: Some(role),
+                ..before()
+            };
+            assert_round_trip(&status);
+            assert_eq!(serde_json::to_value(&status).unwrap()["council"], name);
+        }
+    }
+
+    #[test]
+    fn a_role_from_a_later_build_reads_as_unknown() {
+        let mut json = serde_json::to_value(before()).unwrap();
+        json["council"] = "chairs".into();
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.council, Some(CouncilRole::Unknown));
     }
 }
 
