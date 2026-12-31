@@ -211,17 +211,17 @@ fn a_token_edits_only_a_comment_that_was_made_with_one() {
     let claim = claimed(&board, &client, FIRST);
     board.comment(SAM, FIRST, "Do this").unwrap();
     board.comment(ADA, FIRST, "Do that").unwrap();
+    let posted = client
+        .comment(FIRST, &words(&claim, None), &WriteKey::new())
+        .unwrap();
     let before = client.ticket(FIRST).unwrap().comments;
-    for comment in &before {
+    for comment in &before[..2] {
         let refused = client
             .edit_comment(FIRST, &comment.id, &words(&claim, None), &WriteKey::new())
             .unwrap_err();
         assert_eq!(refused.kind, Kind::Refused { status: 403 });
     }
     assert_eq!(client.ticket(FIRST).unwrap().comments, before);
-    let posted = client
-        .comment(FIRST, &words(&claim, None), &WriteKey::new())
-        .unwrap();
     let edited = Words {
         body: Text::new("a newer status"),
         ..words(&claim, None)
@@ -230,7 +230,7 @@ fn a_token_edits_only_a_comment_that_was_made_with_one() {
         .edit_comment(FIRST, &posted.id, &edited, &WriteKey::new())
         .unwrap();
     let after = client.ticket(FIRST).unwrap().comments;
-    assert_eq!(after[..2], before);
+    assert_eq!(after[..2], before[..2]);
     assert_eq!(after[2].body, edited.body);
     assert!(!after[2].instructs);
 }
