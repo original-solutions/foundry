@@ -20,7 +20,7 @@ interface Storing {
 type Left = Unsaved & { held: boolean };
 export type Outcome = Storing | { kind: "saved"; seen: boolean } | { kind: Unsaved["kind"]; text: string; left: Left[]; awaited: string[] };
 export interface Answer {
-  sent: string[];
+  needed: string[];
   unsaved: Unsaved[];
 }
 export interface Login {
@@ -54,6 +54,7 @@ export function copies(held: MachineHeld | undefined, account: Login): string[] 
   const same = (held?.logins ?? []).filter((login) => loginKey(login) === loginKey(account.login));
   return [...new Set([...spellings(held, account), ...same])];
 }
+export const heldBack = (login: string, held: string[], unsaved: Unsaved[]) => (held.includes(login) ? undefined : unsaved.find((one) => !held.includes(one.login)));
 export const holds = (held: MachineHeld | undefined, account: Login) => held !== undefined && spellings(held, account).some((login) => held.logins.includes(login));
 
 export function targetsOf(machines: MachineView[], capabilities: Record<string, Capabilities>, here: string | undefined): Target[] {
@@ -127,7 +128,7 @@ export function settle(transfers: Transfers, key: string, id: string, answer: An
   if (answer.unsaved.length === 0) return withOutcome(transfers, key, id, { kind: "saved", seen: complete });
   const known = [...held, ...arrived];
   const left = answer.unsaved.filter((one) => one.kind === "failed" || !arrived.includes(one.login)).map((one) => ({ ...one, held: known.includes(one.login) }));
-  const awaited = answer.sent.filter((login) => !known.includes(login));
+  const awaited = answer.needed.filter((login) => !known.includes(login));
   return withOutcome(transfers, key, id, unsavedOutcome(left, awaited));
 }
 

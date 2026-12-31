@@ -5,7 +5,7 @@ import { accentButton, plainButton } from "./AddAccount";
 import { useFactoryOverview } from "./factory";
 import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, copies, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
+import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
@@ -153,7 +153,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               key={open.id}
               titleRef={title}
               draft={open}
-              rows={targets.map((target) => ({ ...target, logins: copies(state.held[target.id], named), has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
+              rows={targets.map((target) => ({ ...target, logins: copies(state.held[target.id], named), held: state.held[target.id]?.logins ?? [], has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
@@ -383,7 +383,7 @@ function Banner({ tone, title, children }: { tone: keyof typeof BANNER; title: s
   );
 }
 
-type FormRow = Target & { logins: string[]; has: boolean; picked: boolean; outcome: Outcome | undefined };
+type FormRow = Target & { logins: string[]; held: string[]; has: boolean; picked: boolean; outcome: Outcome | undefined };
 
 const SENDING: Record<Outcome["kind"], string> = { storing: "Storing…", saved: "Token saved", failed: "Save failed", unconfirmed: "Not confirmed" };
 
@@ -437,12 +437,17 @@ function TokenForm({
 
   async function send() {
     value.current = token;
-    const run = picked.map((row) => ({ id: row.id, name: row.name, logins: row.logins }));
+    const run = picked.map((row) => ({ id: row.id, name: row.name, logins: row.logins, held: row.held }));
     onStart(run.map((target) => target.id));
     for (const target of run) {
       onStoring(target.id);
       const unsaved: Unsaved[] = [];
       for (const login of target.logins) {
+        const failed = heldBack(login, target.held, unsaved);
+        if (failed) {
+          unsaved.push({ ...failed, login });
+          continue;
+        }
         if (value.current === null) return;
         try {
           await storeSecret(target.id, `github:${login}`, value.current);
@@ -451,7 +456,7 @@ function TokenForm({
           unsaved.push({ kind: tone === "refused" ? "failed" : "unconfirmed", text, login });
         }
       }
-      onAnswer(target.id, { sent: target.logins, unsaved });
+      onAnswer(target.id, { needed: target.logins, unsaved });
     }
     value.current = null;
     setToken("");
