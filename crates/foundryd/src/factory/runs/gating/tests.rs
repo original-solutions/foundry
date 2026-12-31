@@ -1178,6 +1178,7 @@ mod gate_sessions;
 mod out_of_memory;
 mod parallel_review_with_ci;
 mod placement;
+mod recorded_run;
 mod recovery;
 mod review_end;
 mod review_sessions;
