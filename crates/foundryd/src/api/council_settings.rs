@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
@@ -6,15 +7,20 @@ use axum::routing::post;
 use axum::{Json, Router};
 use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, Provider};
 use foundry_proto::settings::{
-    CouncilLens, CouncilSeat, CouncilSettings, Edit, LensSeat, SeatAgent, is_effort,
+    CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
+    is_effort,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::factory::{codex_sent, known_efforts, one_word, one_word_rule};
+use super::factory::{GATE_NOT_YET, codex_sent, known_efforts, one_word, one_word_rule};
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
+
+mod lenses;
+
+const EXTRAS: [&str; 3] = ["members", "lenses", "gate"];
 
 struct Held {
     coordinator: Arc<Coordinator>,
@@ -53,6 +59,55 @@ impl SeatsOpen {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Seat,
+    Member,
+}
+
+impl Who {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Seat => "seat",
+            Self::Member => "member",
+        }
+    }
+
+    fn keys(self) -> &'static str {
+        match self {
+            Self::Seat => "model, effort, codex and agent",
+            Self::Member => "model, effort, codex, agent and account",
+        }
+    }
+
+    fn list(self) -> &'static str {
+        match self {
+            Self::Seat => "seats",
+            Self::Member => "members",
+        }
+    }
+
+    fn needs_both(self, a_model: &str) -> String {
+        format!("Choose {a_model} and an effort for this {}.", self.noun())
+    }
+
+    fn needs_model(self, provider: Provider, a_model: &str) -> String {
+        match (self, provider) {
+            (Self::Seat, _) | (Self::Member, Provider::Antigravity) => {
+                format!("Choose {a_model} for this {}.", self.noun())
+            }
+            (Self::Member, _) => self.needs_both(a_model),
+        }
+    }
+
+    fn needs_effort(self, a_model: &str) -> String {
+        match self {
+            Self::Seat => "Choose an effort for this seat.".to_owned(),
+            Self::Member => self.needs_both(a_model),
+        }
+    }
+}
+
 fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
     match seat.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -67,9 +122,20 @@ fn read_seat(
     stored: &CouncilSeat,
     open: SeatsOpen,
 ) -> Result<CouncilSeat, ApiError> {
+    read_entry(Who::Seat, name, sent, stored, open)
+}
+
+fn read_entry(
+    who: Who,
+    name: &str,
+    sent: &Value,
+    stored: &CouncilSeat,
+    open: SeatsOpen,
+) -> Result<CouncilSeat, ApiError> {
+    let noun = who.noun();
     let Value::Object(seat) = sent else {
         return Err(unprocessable(format!(
-            "a council seat is an object of model and effort; {name} sends {sent}"
+            "a council {noun} is an object of model and effort; {name} sends {sent}"
         )));
     };
     if let Some(key) = seat
@@ -77,7 +143,8 @@ fn read_seat(
         .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex" | "agent"))
     {
         return Err(unprocessable(format!(
-            "a council seat takes model, effort, codex and agent only; {name} sends \"{key}\""
+            "a council {noun} takes {} only; {name} sends \"{key}\"",
+            who.keys()
         )));
     }
     let model_field = format!("{name}_model");
@@ -98,7 +165,7 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
-    let (agent, codex) = on_one_agent(name, seat, stored, open)?;
+    let (agent, codex) = on_one_agent(who, name, seat, stored, open)?;
     Ok(CouncilSeat {
         model,
         effort,
@@ -109,6 +176,7 @@ fn read_seat(
 }
 
 fn read_agent(
+    who: Who,
     name: &str,
     sent: &Value,
     stored: Option<&SeatAgent>,
@@ -123,7 +191,10 @@ fn read_agent(
         Some("antigravity") => (Provider::Antigravity, "an Antigravity model"),
         _ => {
             return Err(unprocessable_field(
-                "A seat's agent is one of codex, grok or antigravity.".to_owned(),
+                format!(
+                    "A {}'s agent is one of codex, grok or antigravity.",
+                    who.noun()
+                ),
                 &agent_field,
             ));
         }
@@ -142,9 +213,9 @@ fn read_agent(
         _ => Err(()),
     };
     let model_rule = || unprocessable_field(one_word_rule("a model"), &model_field);
-    let model = text("model").map_err(|()| model_rule())?.ok_or_else(|| {
-        unprocessable_field(format!("Choose {a_model} for this seat."), &model_field)
-    })?;
+    let model = text("model")
+        .map_err(|()| model_rule())?
+        .ok_or_else(|| unprocessable_field(who.needs_model(provider, a_model), &model_field))?;
     let effort =
         text("effort").map_err(|()| unprocessable_field(known_efforts(), &effort_field))?;
     let agent = SeatAgent {
@@ -162,7 +233,7 @@ fn read_agent(
         }
         None if provider != Provider::Antigravity => {
             return Err(unprocessable_field(
-                "Choose an effort for this seat.".to_owned(),
+                who.needs_effort(a_model),
                 &effort_field,
             ));
         }
@@ -173,6 +244,7 @@ fn read_agent(
 }
 
 fn on_one_agent(
+    who: Who,
     name: &str,
     seat: &Map<String, Value>,
     stored: &CouncilSeat,
@@ -183,7 +255,10 @@ fn on_one_agent(
     if let Some(sent) = seat.get("agent").filter(|agent| !agent.is_null()) {
         if names_codex {
             return Err(unprocessable_field(
-                "A seat runs on one agent. Send agent or codex, not both.".to_owned(),
+                format!(
+                    "A {} runs on one agent. Send agent or codex, not both.",
+                    who.noun()
+                ),
                 &format!("{name}_agent"),
             ));
         }
@@ -192,7 +267,13 @@ fn on_one_agent(
             model: codex.model.clone(),
             effort: Some(codex.effort.clone()),
         });
-        let agent = read_agent(name, sent, stored.agent.as_ref().or(held.as_ref()), open)?;
+        let agent = read_agent(
+            who,
+            name,
+            sent,
+            stored.agent.as_ref().or(held.as_ref()),
+            open,
+        )?;
         return Ok(match (agent.provider, agent.effort) {
             (Provider::Codex, Some(effort)) => (
                 None,
@@ -207,14 +288,114 @@ fn on_one_agent(
     let codex = codex_sent(
         sent_codex,
         stored.codex.as_ref(),
-        "Choose a Codex model and an effort for this seat.",
+        &who.needs_both("a Codex model"),
         &format!("{name}_codex"),
     )?;
     let kept = !names_codex && !seat.contains_key("agent");
     Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
-fn read_lens(name: &str, sent: Option<&Value>) -> Result<CouncilLens, ApiError> {
+fn take_account(name: &str, entry: &mut Map<String, Value>) -> Result<Option<String>, ApiError> {
+    match entry.remove("account") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(account)) => Ok(Some(account).filter(|account| !account.is_empty())),
+        Some(_) => Err(unprocessable_field(
+            "an account is the text that names it, or blank for none".to_owned(),
+            &format!("{name}_account"),
+        )),
+    }
+}
+
+fn agent_of(seat: &CouncilSeat) -> Provider {
+    seat.resolved_agent()
+        .map_or(Provider::Claude, |(provider, ..)| provider)
+}
+
+fn refuse_account<'a>(
+    who: Who,
+    name: &str,
+    account: Option<&str>,
+    seat: &CouncilSeat,
+    stored: impl Iterator<Item = &'a CouncilSeat>,
+) -> Result<(), ApiError> {
+    let Some(account) = account else {
+        return Ok(());
+    };
+    let agents: Vec<Provider> = stored
+        .filter(|held| {
+            held.account
+                .as_ref()
+                .is_some_and(|held| held.as_str() == account)
+        })
+        .map(agent_of)
+        .collect();
+    let agent_changed = !agents.is_empty() && !agents.contains(&agent_of(seat));
+    if agent_changed {
+        return Ok(());
+    }
+    Err(unprocessable_field(
+        format!(
+            "An account for one {} is not available in this version yet.",
+            who.noun()
+        ),
+        &format!("{name}_account"),
+    ))
+}
+
+fn refuse_an_older_page<'a>(
+    who: Who,
+    mut stored: impl Iterator<Item = &'a CouncilSeat>,
+    mut sent: impl Iterator<Item = &'a Value>,
+) -> Result<(), ApiError> {
+    let leaves_out = |entry: &Value| {
+        entry
+            .as_object()
+            .is_some_and(|entry| !entry.contains_key("account"))
+    };
+    if stored.any(|held| held.account.is_some()) && sent.any(leaves_out) {
+        let list = who.list();
+        return Err(unprocessable_field(
+            format!("These {list} changed in a newer version of this page. Reload it."),
+            list,
+        ));
+    }
+    Ok(())
+}
+
+fn read_listed(
+    who: Who,
+    name: &str,
+    mut entry: Map<String, Value>,
+    held: &mut Vec<&CouncilSeat>,
+    open: SeatsOpen,
+) -> Result<CouncilSeat, ApiError> {
+    for whole in ["agent", "codex"] {
+        entry.entry(whole).or_insert(Value::Null);
+    }
+    let entry = Value::Object(entry);
+    read_entry(who, name, &entry, &CouncilSeat::default(), open).or_else(|refused| {
+        let kept = held.iter().enumerate().find_map(|(at, held)| {
+            let seat = read_entry(who, name, &entry, held, open).ok()?;
+            Some((at, seat))
+        });
+        let (at, seat) = kept.ok_or(refused)?;
+        held.remove(at);
+        Ok(seat)
+    })
+}
+
+fn read_lens(
+    name: &str,
+    sent: Option<&Value>,
+    stored: &CouncilSettings,
+) -> Result<CouncilLens, ApiError> {
+    let added = sent.is_some_and(|sent| lenses::held(stored, sent).is_some());
+    if added {
+        return Err(unprocessable_field(
+            "A seat on an added lens is not available in this version yet.".to_owned(),
+            &format!("{name}_lens"),
+        ));
+    }
     CouncilLens::ALL
         .into_iter()
         .find(|lens| sent.and_then(Value::as_str) == Some(lens.as_str()))
@@ -243,7 +424,13 @@ fn read_list(
             "seats",
         ));
     }
-    let mut held: Vec<&LensSeat> = stored.seats().iter().collect();
+    let stored_seats = || stored.seats().iter().map(|held| &held.seat);
+    refuse_an_older_page(Who::Seat, stored_seats(), entries.iter())?;
+    let mut held: BTreeMap<&'static str, Vec<&CouncilSeat>> = BTreeMap::new();
+    for lens in CouncilLens::ALL {
+        let on_lens = stored.seats().iter().filter(|held| held.lens == lens);
+        held.insert(lens.as_str(), on_lens.map(|held| &held.seat).collect());
+    }
     let mut seats = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
         let name = format!("seats_{at}");
@@ -253,30 +440,63 @@ fn read_list(
             )));
         };
         let mut entry = entry.clone();
-        let lens = read_lens(&name, entry.remove("lens").as_ref())?;
-        for whole in ["agent", "codex"] {
-            entry.entry(whole).or_insert(Value::Null);
-        }
-        let entry = Value::Object(entry);
-        let seat = match read_seat(&name, &entry, &CouncilSeat::default(), open) {
-            Ok(seat) => seat,
-            Err(refused) => {
-                let kept = held.iter().enumerate().find_map(|(at, held)| {
-                    (held.lens == lens)
-                        .then(|| read_seat(&name, &entry, &held.seat, open).ok())
-                        .flatten()
-                        .map(|seat| (at, seat))
-                });
-                let Some((at, seat)) = kept else {
-                    return Err(refused);
-                };
-                held.remove(at);
-                seat
-            }
-        };
+        let lens = read_lens(&name, entry.remove("lens").as_ref(), stored)?;
+        let account = take_account(&name, &mut entry)?;
+        let held = held.entry(lens.as_str()).or_default();
+        let seat = read_listed(Who::Seat, &name, entry, held, open)?;
+        refuse_account(Who::Seat, &name, account.as_deref(), &seat, stored_seats())?;
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
+}
+
+fn read_members(
+    sent: &Value,
+    stored: &CouncilSettings,
+    open: SeatsOpen,
+) -> Result<Vec<CouncilSeat>, ApiError> {
+    let entries = match sent {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(entries) => entries,
+        _ => {
+            return Err(unprocessable_field(
+                "members is a list of council members".to_owned(),
+                "members",
+            ));
+        }
+    };
+    refuse_an_older_page(Who::Member, stored.members.iter(), entries.iter())?;
+    let mut held: Vec<&CouncilSeat> = stored.members.iter().collect();
+    let mut members = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let name = format!("members_{at}");
+        let Value::Object(entry) = entry else {
+            return Err(unprocessable(format!(
+                "a council member is an object of model and effort; {name} sends {entry}"
+            )));
+        };
+        let mut entry = entry.clone();
+        let account = take_account(&name, &mut entry)?;
+        let member = read_listed(Who::Member, &name, entry, &mut held, open)?;
+        let stored = stored.members.iter();
+        refuse_account(Who::Member, &name, account.as_deref(), &member, stored)?;
+        members.push(member);
+    }
+    Ok(members)
+}
+
+fn read_gate(sent: &Value) -> Result<CouncilGate, ApiError> {
+    let refused = match sent {
+        Value::Null => return Ok(CouncilGate::Off),
+        Value::String(gate) => match gate.as_str() {
+            "" | "off" => return Ok(CouncilGate::Off),
+            "advises" => GATE_NOT_YET,
+            "decides" => "The default cannot be Decides. Choose it on a project.",
+            _ => "The council's gate is off, advises or decides.",
+        },
+        _ => "The council's gate is off, advises or decides.",
+    };
+    Err(unprocessable_field(refused.to_owned(), "gate"))
 }
 
 fn read_each_lens(
@@ -292,15 +512,25 @@ fn read_each_lens(
             )));
         }
     }
+    let stored_seats = || stored.seats().iter().map(|held| &held.seat);
+    let entries = CouncilLens::ALL.iter().map(|lens| &sent[lens.as_str()]);
+    refuse_an_older_page(Who::Seat, stored_seats(), entries)?;
     let none = CouncilSeat::default();
     let mut seats = Vec::new();
     for lens in CouncilLens::ALL {
+        let name = lens.as_str();
+        let mut entry = sent[name].clone();
+        let account = match &mut entry {
+            Value::Object(entry) => take_account(name, entry)?,
+            _ => None,
+        };
         let held = stored
             .seats()
             .iter()
             .find(|held| held.lens == lens)
             .map_or(&none, |held| &held.seat);
-        let seat = read_seat(lens.as_str(), &sent[lens.as_str()], held, open)?;
+        let seat = read_seat(name, &entry, held, open)?;
+        refuse_account(Who::Seat, name, account.as_deref(), &seat, stored_seats())?;
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
@@ -316,11 +546,14 @@ async fn save(
         ));
     };
     let list = sent.get("seats");
-    if let Some(key) = sent.keys().find(|key| match list {
-        Some(_) => *key != "seats",
-        None => !CouncilLens::ALL
-            .iter()
-            .any(|lens| lens.as_str() == key.as_str()),
+    let is_lens = |key: &str| CouncilLens::ALL.iter().any(|lens| lens.as_str() == key);
+    let is_extra = |key: &str| EXTRAS.contains(&key);
+    if let Some(key) = sent.keys().find(|key| {
+        !is_extra(key)
+            && match list {
+                Some(_) => *key != "seats",
+                None => !is_lens(key),
+            }
     }) {
         return Err(unprocessable(format!(
             "the council settings have no seat \"{key}\""
@@ -329,15 +562,35 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let settings = match list {
-        Some(list) => read_list(list, &stored, SeatsOpen::BUILT)?,
-        None => read_each_lens(&sent, &stored, SeatsOpen::BUILT)?,
+    let extras_alone = !sent.is_empty() && sent.keys().all(|key| is_extra(key));
+    let seats = match list {
+        Some(list) => Some(read_list(list, &stored, SeatsOpen::BUILT)?),
+        None if extras_alone => None,
+        None => Some(read_each_lens(&sent, &stored, SeatsOpen::BUILT)?),
     };
+    let keeps = KeptCouncil {
+        seats: seats.is_none(),
+        members: !sent.contains_key("members"),
+        lenses: !sent.contains_key("lenses"),
+        gate: !sent.contains_key("gate"),
+    };
+    let mut settings = seats.unwrap_or_default();
+    if let Some(members) = sent.get("members") {
+        settings.members = read_members(members, &stored, SeatsOpen::BUILT)?;
+    }
+    if let Some(sent) = sent.get("lenses") {
+        settings.lenses = lenses::read(sent, &stored)?;
+    }
+    if let Some(gate) = sent.get("gate") {
+        settings.gate = read_gate(gate)?;
+    }
+    keeps.fill(&mut settings, &stored);
+    lenses::refuse_removing_a_used_one(&settings, &stored)?;
     match held
         .coordinator
         .edit(Edit::SetCouncil {
             settings: settings.clone(),
-            keeps: foundry_proto::settings::KeptCouncil::default(),
+            keeps,
         })
         .await
     {

@@ -576,7 +576,7 @@ mod accounts {
         for lens in CouncilLens::ALL {
             each[lens.as_str()] = json!({ "account": "" });
         }
-        each["intent"] = json!({ "account": account() });
+        each["intent"] = json!({ "agent": null, "account": account() });
         let council = saved(&served, each).await;
         assert_eq!(council.seats()[2].seat, CouncilSeat::default());
 

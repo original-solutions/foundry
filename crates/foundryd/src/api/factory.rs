@@ -139,7 +139,7 @@ mod settings;
 mod worker;
 
 use queue::{issue_labels, merge_run, pull_run, queue_run, queue_try_again, resolve_conflicts_run};
-pub(super) use settings::{codex_sent, known_efforts};
+pub(super) use settings::{GATE_NOT_YET, codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
 
 #[cfg(test)]

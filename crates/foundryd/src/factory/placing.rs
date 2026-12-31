@@ -1161,7 +1161,7 @@ fn no_factory_account(
     Some(format!("{} is {status}", account.email))
 }
 
-fn sandbox_reason(held: &MachineHeld) -> Option<String> {
+pub(crate) fn sandbox_reason(held: &MachineHeld) -> Option<String> {
     match held.sandbox {
         Some(true) => None,
         Some(false) => Some(
@@ -1173,7 +1173,7 @@ fn sandbox_reason(held: &MachineHeld) -> Option<String> {
     }
 }
 
-fn claude_code_reason(held: &MachineHeld) -> Option<String> {
+pub(crate) fn claude_code_reason(held: &MachineHeld) -> Option<String> {
     let claude = held.claude.as_ref()?;
     let Some(found) = claude.version.as_deref().and_then(ClaudeVersion::parse) else {
         return Some("Claude Code version unknown".to_owned());

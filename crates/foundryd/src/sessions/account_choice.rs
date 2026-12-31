@@ -227,6 +227,18 @@ pub(crate) fn factory_candidate<'a>(
     })
 }
 
+pub(crate) fn usable<'a, 's>(
+    records: &'a [AccountRecord],
+    settings: &'s SharedSettings,
+    me: MachineId,
+    provider: Provider,
+) -> impl Iterator<Item = &'a AccountRecord> + use<'a, 's> {
+    records
+        .iter()
+        .filter(move |record| startable(me, provider)(record))
+        .filter(move |record| barred(settings, provider, &record.identity).is_none())
+}
+
 fn first_usable<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
@@ -234,10 +246,7 @@ fn first_usable<'a>(
     provider: Provider,
     takes: impl Fn(&AccountRecord) -> bool,
 ) -> Option<&'a AccountRecord> {
-    let mut usable: Vec<&AccountRecord> = records
-        .iter()
-        .filter(|record| startable(me, provider)(record))
-        .filter(|record| barred(settings, provider, &record.identity).is_none())
+    let mut usable: Vec<&AccountRecord> = usable(records, settings, me, provider)
         .filter(|record| takes(record))
         .collect();
     usable.sort_by_key(|record| {
@@ -314,11 +323,7 @@ pub(crate) fn grok_seat_account<'a>(
     settings: &SharedSettings,
     me: MachineId,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
-    let usable = startable(me, Provider::Grok);
-    let record = records
-        .iter()
-        .filter(|record| usable(record))
-        .filter(|record| barred(settings, Provider::Grok, &record.identity).is_none())
+    let record = usable(records, settings, me, Provider::Grok)
         .min_by_key(|record| {
             (
                 record.status != AccountStatus::Ready,
