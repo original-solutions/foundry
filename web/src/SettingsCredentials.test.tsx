@@ -51,20 +51,24 @@ interface Setup {
   capabilities?: Record<string, Capabilities>;
   fallback?: string;
   answers?: (Response | Promise<Response>)[];
+  factory?: () => Response;
 }
 
-async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [] }: Setup = {}) {
-  const daemon: FakeDaemon = fakeDaemon({ "GET /api/factory": overview(fallback) }, ...answers);
+async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [], factory = overview(fallback) }: Setup = {}) {
+  const daemon: FakeDaemon = fakeDaemon({ "GET /api/factory": factory }, ...answers);
   let report: (next: Record<string, MachineHeld>) => void = () => {};
+  let fleet: (next: MachineView[]) => void = () => {};
   function Shell() {
     const [now, setNow] = useState(held);
+    const [listed, setListed] = useState(machines);
+    fleet = setListed;
     report = (next) => setNow((was) => ({ ...was, ...next }));
     const state = { ...emptyState, synced: true, settings: settings(), held: now, capabilities };
-    return <SettingsCredentials {...pageProps({ state, machines, here: ME })} />;
+    return <SettingsCredentials {...pageProps({ state, machines: listed, here: ME })} />;
   }
   const view = await renderApp(<Shell />, "/settings/credentials");
-  await waitFor(() => expect(view.client.getQueryData(["factory"])).toBeTruthy());
-  return { ...view, ...daemon, report: (next: Record<string, MachineHeld>) => act(async () => report(next)) };
+  await waitFor(() => expect(view.client.getQueryState(["factory"])?.status).toMatch(/success|error/));
+  return { ...view, ...daemon, report: (next: Record<string, MachineHeld>) => act(async () => report(next)), relist: (next: MachineView[]) => act(async () => fleet(next)) };
 }
 
 const accounts = () => within(screen.getByRole("list", { name: "GitHub accounts" })).queryAllByRole("button");
@@ -526,5 +530,212 @@ describe("sending", () => {
     await second.resolve(stored());
     expect(calls).toHaveLength(2);
     expect(screen.getByText("Token saved on 2 machines")).toBeTruthy();
+  });
+});
+
+describe("a report", () => {
+  const lost = () => json(504, { error: "no answer" });
+  const laptopSaves = async (setup: Setup) => {
+    const answer = pending();
+    const shown = await show({ machines: [studio, laptop], answers: [answer.promise], ...setup });
+    press(/^(Add token|Manage tokens)$/);
+    if (!box("laptop").checked) fireEvent.click(box("laptop"));
+    await send();
+    return { ...shown, answer };
+  };
+
+  it("is no report when every machine's holdings are only sent again", async () => {
+    const holdings = () => ({ [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]), [ATTIC]: holding([]) });
+    const { report } = await show({ machines: three, capabilities: allSpeaking, held: holdings(), answers: [lost(), stored()] });
+    press("Add token");
+    await send();
+    await report(holdings());
+    expect(within(row("laptop")).getByText("Not confirmed")).toBeTruthy();
+    expect(within(row("tower")).getByText("Token saved")).toBeTruthy();
+    await report({ [OTHER]: holding(["Work-Bot", "zed"]) });
+    expect(within(row("laptop")).getByText("No token")).toBeTruthy();
+  });
+
+  it("that brings the login before the answer is lost leaves the token stored", async () => {
+    const { report, answer } = await laptopSaves({});
+    await report({ [OTHER]: holding(["Work-Bot", "octo"]) });
+    await answer.resolve(lost());
+    expect(within(row("laptop")).getByText("Token stored")).toBeTruthy();
+    expect(body()).not.toContain("Not confirmed");
+  });
+
+  it("before a lost answer confirms no replacement on a machine that already held the login", async () => {
+    const { report, answer } = await laptopSaves({ held: { [ME]: holding(["octo"]), [OTHER]: holding(["octo"]) } });
+    await report({ [OTHER]: holding(["octo", "zed"]) });
+    await answer.resolve(lost());
+    expect(within(row("laptop")).getByText("Not confirmed")).toBeTruthy();
+  });
+});
+
+describe("a machine that goes offline after its save", () => {
+  const away = [studio, { ...laptop, status: "offline" as const }, tower];
+  const sent = async (...answers: Response[]) => {
+    const shown = await show({ machines: three, capabilities: allSpeaking, held: {}, answers });
+    press("Add token");
+    await send();
+    return shown;
+  };
+
+  it("reads Offline with no Retry over its refusal, and offers the retry again once it is back", async () => {
+    const { relist } = await sent(stored(), refusal("The store is locked."), stored());
+    await relist(away);
+    expect(row("laptop").textContent).toBe("laptopOffline");
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(bar(/^octo/)).toEqual(["none", "none", "none"]);
+    expect(within(screen.getByRole("alert")).getByText("2 saved · 1 failed")).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByText("laptop did not save the token.")).toBeTruthy();
+    await relist(three);
+    expect(within(row("laptop")).getByRole("button", { name: "Retry laptop" })).toBeTruthy();
+  });
+
+  it("is left out of the retry when another machine failed too", async () => {
+    const { relist } = await sent(stored(), refusal("no"), refusal("no"));
+    await relist(away);
+    expect(screen.getByText("laptop and tower did not save the token. Enter it again to retry only tower.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry failed machines" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry tower" }));
+    expect(ticked()).toEqual(["tower"]);
+  });
+
+  it("reads Offline over a save that could not be confirmed", async () => {
+    const { relist } = await sent(stored(), json(504, { error: "no answer" }), stored());
+    await relist(away);
+    expect(row("laptop").textContent).toBe("laptopOffline");
+  });
+});
+
+describe("the login's spelling", () => {
+  it("counts a machine as missing the token when its default login is another spelling than the one it holds", async () => {
+    const { calls } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT", answers: [stored()] });
+    expect(screen.getByText("1 machine can receive this login")).toBeTruthy();
+    press("Add token");
+    expect(within(choice("studio")).getByText("Add token")).toBeTruthy();
+    expect(ticked()).toEqual(["studio"]);
+    await send();
+    expect(calls.map((c) => c.body)).toEqual([{ name: "github:FM_BOT", value: TOKEN }]);
+  });
+
+  it("is stored without the spaces typed around it", async () => {
+    const { calls } = await show({ machines: [studio, laptop], answers: [stored(), stored()] });
+    press("Add account");
+    type(login(), " Docs-Bot ");
+    await send();
+    expect(calls.map((c) => c.body)).toEqual([
+      { name: "github:Docs-Bot", value: TOKEN },
+      { name: "github:Docs-Bot", value: TOKEN },
+    ]);
+  });
+
+  it.each(["constructor", "__proto__"])("may be %s", async (name) => {
+    await show({ machines: [studio], answers: [stored()] });
+    press("Add account");
+    type(login(), name);
+    expect(ticked()).toEqual(["studio"]);
+    await send();
+    expect(account(new RegExp(`^${name}`)).textContent).toBe(`${name}Added to the fleet0 of 1`);
+    expect(screen.getByText("Token saved on 1 machine")).toBeTruthy();
+  });
+});
+
+describe("leaving the form", () => {
+  it("for a new account clears the token", async () => {
+    const { client } = await show();
+    press("Add token");
+    type(token(), TOKEN);
+    press("Add account");
+    expect(login().value).toBe("");
+    expect(token().value).toBe("");
+    expectNoToken(client);
+  });
+
+  it("for another account clears the token", async () => {
+    const { client } = await show();
+    press("Add token");
+    type(token(), TOKEN);
+    press(/^Work-Bot/);
+    expectNoToken(client);
+    press("Add token");
+    expect(login().value).toBe("Work-Bot");
+    expect(token().value).toBe("");
+  });
+
+  it("puts the focus on the account's name after Cancel and after a save", async () => {
+    await show({ answers: [stored()] });
+    press("Add token");
+    expect(document.activeElement).toBe(token());
+    press("Cancel");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "octo" }));
+    press("Add token");
+    await send();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "octo" }));
+  });
+
+  it("puts the focus on the form's title when there is no account to go back to", async () => {
+    await show({ held: {}, fallback: "" });
+    await waitFor(() => expect(login()).toBeTruthy());
+    expect(document.activeElement).toBe(document.body);
+    login().focus();
+    press("Cancel");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add GitHub account" }));
+  });
+
+  it("leaves the focus where a person moved it", async () => {
+    await show();
+    press("Add token");
+    account(/^Work-Bot/).focus();
+    press(/^Work-Bot/);
+    expect(document.activeElement).toBe(account(/^Work-Bot/));
+  });
+});
+
+describe("what a screen reader hears", () => {
+  it("is each machine's outcome while the rest are out", async () => {
+    const last = pending();
+    await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), last.promise] });
+    press("Add token");
+    expect(within(choices()).queryByRole("status")).toBeNull();
+    await send();
+    expect(within(choice("studio")).getByRole("status").textContent).toBe("Token saved");
+    expect(within(choice("laptop")).getByRole("alert").textContent).toBe("Save failed");
+    expect(within(choice("tower")).getByRole("status").textContent).toBe("Storing…");
+    await last.resolve(stored());
+  });
+
+  it("is a lost answer while the rest are out, and again once the form is closed", async () => {
+    const last = pending();
+    await show({ machines: [studio, laptop], held: {}, answers: [json(504, { error: "no answer" }), last.promise] });
+    press("Add token");
+    await send();
+    expect(within(choice("studio")).getByRole("alert").textContent).toBe("Not confirmed");
+    await last.resolve(json(504, { error: "no answer" }));
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual(["studio", "laptop"].map((name) => `Save could not be confirmed. Check ${name}'s page once it reports again.`));
+  });
+});
+
+describe("a project default that cannot be read", () => {
+  const broken = () => json(500, { error: "the store is locked" });
+
+  it("is said, with the accounts the machines hold still listed", async () => {
+    await show({ factory: broken });
+    expect(await screen.findByText("The project default login could not be read.")).toBeTruthy();
+    expect(accounts().map((a) => a.textContent)).toEqual(["octoAvailable for project overrides1 of 4", "Work-BotAvailable for project overrides1 of 4"]);
+  });
+
+  it("does not open the form for a new account", async () => {
+    await show({ factory: broken, held: {} });
+    expect(await screen.findByText("The project default login could not be read.")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Choose machines" })).toBeNull();
+    press("Add account");
+    expect(login().value).toBe("");
+  });
+
+  it("is not said when the default was read", async () => {
+    await show();
+    expect(body()).not.toContain("could not be read");
   });
 });
