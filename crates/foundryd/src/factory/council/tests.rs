@@ -1473,14 +1473,56 @@ mod no_progress_marks {
     }
 
     #[test]
-    fn the_same_open_ids_as_the_last_sent_back_review_is_no_progress() {
+    fn the_same_open_ids_as_the_last_two_sent_back_reviews_is_no_progress() {
         assert!(no_progress(&[
             review(&["c1", "c2"], true),
-            review(&["c2", "c1"], false)
+            review(&["c2", "c1"], true),
+            review(&["c1", "c2"], false)
         ]));
         assert!(no_progress(&[
             review(&["c1"], true),
             review(&["c1", "c2"], false),
+            review(&["c1"], true),
+            review(&["c3"], false),
+            review(&["c1"], true),
+        ]));
+    }
+
+    #[test]
+    fn another_set_between_two_equal_ones_starts_the_count_again() {
+        let returned = [
+            review(&["c1"], true),
+            review(&["c1"], true),
+            review(&["c2"], true),
+            review(&["c1"], false),
+        ];
+        assert!(!no_progress(&returned));
+        assert!(!repeats(&returned));
+        assert!(repeats(&returned[..2]));
+        assert!(!repeats(&returned[..3]));
+    }
+
+    #[test]
+    fn the_same_open_ids_as_only_the_last_sent_back_review_is_progress() {
+        assert!(!no_progress(&[
+            review(&["c1", "c2"], true),
+            review(&["c2", "c1"], false)
+        ]));
+        assert!(!no_progress(&[
+            review(&["c1"], true),
+            review(&["c1"], false),
+            review(&["c1"], true),
+        ]));
+        assert!(!no_progress(&[
+            review(&["c1"], true),
+            review(&["c1"], true),
+            review(&["c2"], true),
+            review(&["c2"], true),
+        ]));
+        assert!(!no_progress(&[
+            review(&["c1"], true),
+            review(&["c2"], true),
+            review(&["c1"], true),
             review(&["c1"], true),
         ]));
     }
@@ -1509,12 +1551,20 @@ mod no_progress_marks {
     fn a_feedback_round_between_starts_the_comparison_again() {
         assert!(!no_progress(&[
             review(&["c1"], true),
+            review(&["c1"], true),
             Mark::FeedbackRound,
+            review(&["c1"], true),
+        ]));
+        assert!(!no_progress(&[
+            review(&["c1"], true),
+            Mark::FeedbackRound,
+            review(&["c1"], true),
             review(&["c1"], true),
         ]));
         assert!(no_progress(&[
             review(&["c1"], true),
             Mark::FeedbackRound,
+            review(&["c1"], true),
             review(&["c1"], true),
             review(&["c1"], true),
         ]));
@@ -1523,6 +1573,11 @@ mod no_progress_marks {
     #[test]
     fn a_review_with_no_open_ids_is_never_no_progress() {
         assert!(!no_progress(&[review(&[], true), review(&[], true)]));
+        assert!(!no_progress(&[
+            review(&[], true),
+            review(&[], true),
+            review(&[], true)
+        ]));
     }
 }
 
@@ -1837,10 +1892,10 @@ mod council {
             ],
         );
         let events: Vec<RunEvent> = ledger.issue_events(REPO, ISSUE).unwrap();
-        let marks = marks(&events);
+        let read = marks(&events);
         let open: BTreeSet<String> = ["c1".to_owned()].into();
         assert_eq!(
-            marks,
+            read,
             [
                 Mark::Review {
                     open: open.clone(),
@@ -1852,6 +1907,20 @@ mod council {
                 },
             ]
         );
-        assert!(no_progress(&marks));
+        assert!(!no_progress(&read));
+        write(
+            &ledger,
+            &run,
+            &[
+                Step::GateFailing {
+                    attempt: 2,
+                    kind: "review".to_owned(),
+                },
+                saved(3, &["c1"], &[], &[]),
+            ],
+        );
+        assert!(no_progress(&marks(
+            &ledger.issue_events(REPO, ISSUE).unwrap()
+        )));
     }
 }
