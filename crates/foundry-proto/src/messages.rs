@@ -2344,8 +2344,19 @@ mod project_defaults {
     use super::*;
 
     #[test]
-    fn the_projects_defaults_are_the_newest_thing_this_build_speaks() {
+    fn the_projects_defaults_are_newer_than_a_projects_own_model() {
         assert_eq!(PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE + 1);
-        assert_eq!(PROTOCOL, PROJECT_DEFAULTS_SINCE);
+        const { assert!(PROTOCOL >= PROJECT_DEFAULTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod director_acts {
+    use super::*;
+
+    #[test]
+    fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_ACTS_SINCE, PROJECT_DEFAULTS_SINCE + 1);
+        assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
     }
 }
