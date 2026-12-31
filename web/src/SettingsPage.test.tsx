@@ -89,7 +89,8 @@ describe("SettingsPage on a phone's tab row", () => {
       await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m1");
       const entry = within(nav()).getByRole("link", { name: /^Machines/ });
       expect(scrolled).toContain(entry);
-      expect(entry.className.split(" ")).toContain("max-[719px]:bg-(--set-raised)");
+      expect(entry.className.split(" ")).toContain("max-[719px]:bg-(--group-wash)");
+      expect(entry.querySelector("span")!.className.split(" ")).toContain("max-[719px]:text-(--group)");
     } finally {
       if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -176,6 +177,41 @@ describe("SettingsPage AI accounts nav palette", () => {
     expect(sublists).toHaveLength(1);
     const classes = [nav(), ...nav().querySelectorAll("*")].map((element) => element.getAttribute("class") ?? "");
     expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
+  });
+});
+
+describe("SettingsPage's menu look", () => {
+  const colours = { Operations: "--set-operations", Intelligence: "--set-intelligence", Integrations: "--set-integrations", Personal: "--set-personal" };
+  const headings = (scope: HTMLElement) => [...scope.querySelectorAll<HTMLElement>("p.uppercase")];
+  const groupColour = (element: Element) => element.closest<HTMLElement>("[data-group]")!.style.getPropertyValue("--group");
+
+  it("heads each group with its icon, its name and a line, all in the group's colour, and its entries take the same one", async () => {
+    await at("/settings/factory");
+    expect(Object.fromEntries(headings(nav()).map((h) => [h.textContent, groupColour(h)]))).toEqual(Object.fromEntries(Object.entries(colours).map(([title, token]) => [title, `var(${token})`])));
+    const icons = headings(nav()).map((h) => h.querySelector("svg[aria-hidden]")!.innerHTML);
+    expect(new Set(icons).size).toBe(4);
+    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Vims", colours.Integrations], ["Keyboard", colours.Personal]]) {
+      expect(groupColour(within(nav()).getByRole("link", { name: new RegExp(`^${name}`) }))).toBe(`var(${token})`);
+    }
+  });
+
+  it("marks a machine's row, not the Machines entry, while that machine's page is open", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const machines: MachineView[] = ["studio", "build-box"].map((name, i) => ({ id: `m${i + 1}`, name, listed: true, status: "online", sample: null, workspaces: [] }));
+    await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m2");
+    const washed = [...nav().querySelectorAll("a")].filter((a) => a.className.split(" ").includes("bg-(--group-wash)"));
+    expect(washed.map((a) => a.textContent)).toEqual(["build-box"]);
+    expect(washed[0]!.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("ends each entry in All settings with a › a screen reader does not say, and the menu's entries with none", async () => {
+    await at("/settings/factory");
+    expect(nav().textContent).not.toContain("›");
+    fireEvent.click(screen.getByRole("button", { name: "All settings" }));
+    const sheet = await screen.findByRole("dialog", { name: "All settings" });
+    const links = within(sheet).getAllByRole("link");
+    expect(links.map((l) => l.lastElementChild!.textContent)).toEqual(links.map(() => "›"));
+    expect(links.every((l) => l.lastElementChild!.getAttribute("aria-hidden") === "true")).toBe(true);
   });
 });
 
