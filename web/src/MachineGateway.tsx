@@ -17,7 +17,7 @@ const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed"; storing?: boolean } | null;
 
-function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
+export function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
   const gateway = held?.gateway;
   if (!gateway) return undefined;
   if (gateway.url !== undefined) return gateway.url;
@@ -62,8 +62,8 @@ function Option({ on, active, stop, label, disabled, onPick }: { on: boolean; ac
   );
 }
 
-export function MachineGateway(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
-  const { machine, held, capabilities, here } = props;
+export function MachineGateway(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; open?: boolean }) {
+  const { machine, held, capabilities, here, open: unfolded = true } = props;
   const id = useId();
   const url = urlSource(machine, held, here);
   const known = url !== undefined;
@@ -77,7 +77,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Result>(null);
-  if (!editable && (editing || value)) {
+  if (!(editable && unfolded) && (editing || value)) {
     setEditing(false);
     setValue("");
   }
@@ -120,9 +120,10 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   const state = !known ? "unknown" : on ? "Set" : "Not set";
   const locked = !editable || pending;
   const shown = result?.tone === "ok" && (!known || result.storing !== on) ? null : result;
+  if (!unfolded) return <Line result={shown} />;
 
   return (
-    <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] flex-col items-start pt-6 font-flow">
+    <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] max-w-full flex-col items-start pt-6 font-flow">
       <div className={`${row} h-[59.5px] flex-col gap-0.5 pb-2`}>
         <h3 id={id} className="text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">
           Model gateway

@@ -3,11 +3,13 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
+import { FLEET_LIMITS_SINCE, NO_MAX_LOAD_PER_CORE } from "./generated/limits";
 import { SettingsMachines } from "./SettingsMachines";
 import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { TelemetryContext } from "./FleetView";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -49,35 +51,48 @@ async function live(start: SharedSettings = laptopFirst) {
 const order = () => screen.getByRole("list", { name: "Coordinator order" });
 const names = () => within(order()).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"));
 const entry = (name: string) => within(order()).getByRole("listitem", { name });
-const moveButton = (name: string, way: "up" | "down") => screen.getByRole<HTMLButtonElement>("button", { name: `Move ${name} ${way} in the coordinator order` });
+const grip = (name: string) => screen.getByRole("button", { name: new RegExp(`^Reorder ${name},`) });
+const press = (name: string, way: "up" | "down") => fireEvent.keyDown(grip(name), { key: way === "up" ? "ArrowUp" : "ArrowDown" });
 
 describe("SettingsMachines", () => {
-  it("names each coordinator order by its own heading when two are shown", async () => {
-    const machines = fleet(records, laptopFirst);
-    const props = pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst }, machines, here: ME });
-    await renderApp(
-      <>
-        <SettingsMachines {...props} />
-        <SettingsMachines {...props} />
-      </>,
-    );
-    const regions = screen.getAllByRole("region", { name: "Coordinator order" });
-    expect(regions).toHaveLength(2);
-    for (const region of regions) expect(region.contains(document.getElementById(region.getAttribute("aria-labelledby")!))).toBe(true);
-  });
-
   it("holds the update checklist", async () => {
     await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1)]);
     const checklist = screen.getByRole("region", { name: "Install the waiting release" });
     expect(within(checklist).getByRole("checkbox", { name: "studio v0.9.1" })).toBeDefined();
   });
 
+  it("keeps an install's result on the page once no release is waiting, until Done", async () => {
+    mockFetch(new Response(null, { status: 202 }));
+    let change: (next: AnyRecord[]) => void = () => {};
+    function Live() {
+      const [given, setGiven] = useState([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.1" })]);
+      change = setGiven;
+      return <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst }, machines: fleet(given, laptopFirst, {}, [ME, OTHER]), here: ME })} />;
+    }
+    await renderApp(<Live />);
+    fireEvent.click(within(screen.getByRole("region", { name: "Install the waiting release" })).getByRole("button", { name: /^Install/ }));
+    await screen.findByRole("list", { name: "Installs" });
+    act(() => change([at(ME, 2, { version: "0.9.1" }), at(OTHER, 1, { version: "0.9.1" })]));
+    expect(within(screen.getByRole("list", { name: "Installs" })).getByText(/Running v?0\.9\.1/)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Release" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("list", { name: "Installs" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Release" })).toBeDefined();
+  });
+
+  it("lands on a fleet limit's field from a link that names it", async () => {
+    const path = "/settings/machines#max_sessions";
+    const machines = fleet(records, laptopFirst, {}, [ME, OTHER]);
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, protocol: FLEET_LIMITS_SINCE }, machines, here: ME })} />, path);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Max sessions for all machines" })));
+  });
+
   it("holds the agent CLI updates right under the update checklist", async () => {
     const held: Record<string, MachineHeld> = { [OTHER]: { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] } };
-    const machines = fleet(records, laptopFirst, {}, [ME, OTHER]);
+    const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1)], laptopFirst, {}, [ME, OTHER]);
     await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, held }, machines, here: ME })} />);
     const titles = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(titles.slice(titles.indexOf("Install the waiting release"))).toEqual(["Install the waiting release", "Update agent CLIs"]);
+    expect(titles.slice(titles.indexOf("Install the waiting release"))).toEqual(["Install the waiting release", "Update agent CLIs", "Other hosts", "GitHub tokens"]);
     expect(within(screen.getByRole("region", { name: "Update agent CLIs" })).getByRole("listitem", { name: "laptop Codex" })).toBeDefined();
   });
 
@@ -88,10 +103,11 @@ describe("SettingsMachines", () => {
       expect(within(entry("laptop")).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
     });
 
-    it("leaves a machine the settings do not list out of the order", async () => {
-      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] });
+    it("lists a machine the settings do not hold after the ranked ones, with no place in the order", async () => {
+      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: "machine-3", name: "desk", address: "", key: "" }], priority: [ME, "machine-3"] });
       await show(given);
-      expect(names()).toEqual(["studio"]);
+      expect(names()).toEqual(["studio", "desk", OTHER]);
+      expect(within(entry(OTHER)).queryByRole("button", { name: /^Reorder/ })).toBeNull();
     });
 
     it("marks the machine that holds the coordinator role, not the first of the order", async () => {
@@ -104,7 +120,7 @@ describe("SettingsMachines", () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show();
 
-      fireEvent.click(moveButton("laptop", "down"));
+      press("laptop", "down");
 
       await waitFor(() => expect(calls).toEqual([{ url: "/api/machines/priority", method: "POST", body: { order: [ME, OTHER] } }]));
     });
@@ -128,51 +144,60 @@ describe("SettingsMachines", () => {
       );
       expect(names()).toEqual(["studio", "laptop", "desk"]);
 
-      fireEvent.click(moveButton(name, way));
+      press(name, way);
 
       await waitFor(() => expect(calls).toEqual([{ url: "/api/machines/priority", method: "POST", body: { order: posted } }]));
     });
 
-    it("disables the top machine's up and the bottom machine's down", async () => {
+    it("sends nothing for the top machine moved up or the bottom machine moved down", async () => {
+      const calls = mockFetch();
       await show();
-      expect(moveButton("laptop", "up").disabled).toBe(true);
-      expect(moveButton("studio", "down").disabled).toBe(true);
-      expect(moveButton("studio", "up").disabled).toBe(false);
+      press("laptop", "up");
+      press("studio", "down");
+      await act(async () => {});
+      expect(calls).toEqual([]);
     });
 
-    it("keeps both moves disabled after a 204 until the new order arrives", async () => {
+    it("posts the order when a machine is dropped on another", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
-      const change = await live();
-      const moves = () => screen.getAllByRole<HTMLButtonElement>("button", { name: /in the coordinator order/ });
+      await show();
+      fireEvent.dragStart(grip("studio"));
+      fireEvent.dragOver(entry("laptop"));
+      fireEvent.drop(entry("laptop"));
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/machines/priority", method: "POST", body: { order: [ME, OTHER] } }]));
+    });
 
-      fireEvent.click(moveButton("laptop", "down"));
+    it("takes no other move after a 204 until the new order arrives", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
+      const change = await live();
+      press("laptop", "down");
       await waitFor(() => expect(calls).toHaveLength(1));
       await act(async () => {});
-      expect(moves().every((b) => b.disabled)).toBe(true);
+      expect(grip("laptop").getAttribute("aria-disabled")).toBe("true");
+      press("laptop", "down");
+      await act(async () => {});
+      expect(calls).toHaveLength(1);
 
       change(settings({ machines: laptopFirst.machines, priority: [ME, OTHER] }));
       expect(names()).toEqual(["studio", "laptop"]);
-      expect(moveButton("studio", "down").disabled).toBe(false);
-      expect(calls).toHaveLength(1);
-
-      change(laptopFirst);
-      expect(names()).toEqual(["laptop", "studio"]);
-      expect(moves().filter((b) => b.disabled).map((b) => b.getAttribute("aria-label"))).toEqual(["Move laptop up in the coordinator order", "Move studio down in the coordinator order"]);
+      expect(grip("laptop").getAttribute("aria-disabled")).toBeNull();
+      press("laptop", "up");
+      await waitFor(() => expect(calls).toHaveLength(2));
     });
 
     it("shows a refusal's error in an alert", async () => {
       mockFetch(json(422, { error: 'no machine "x" in the machine list' }));
       await show();
 
-      fireEvent.click(moveButton("studio", "up"));
+      press("studio", "up");
 
       expect((await screen.findByRole("alert")).textContent).toBe('no machine "x" in the machine list');
-      expect(moveButton("studio", "up").disabled).toBe(false);
+      expect(grip("studio").getAttribute("aria-disabled")).toBeNull();
     });
 
     it("offers no move when fewer than two machines are listed", async () => {
       await show(settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] }));
-      expect(screen.queryByRole("button", { name: /in the coordinator order/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Reorder/ })).toBeNull();
     });
   });
 
@@ -266,69 +291,186 @@ describe("SettingsMachines", () => {
       expect((await screen.findByRole("status")).textContent).toBe("trilogy-mac.tail459612.ts.net joined");
     });
   });
+});
 
-  describe("side by side", () => {
-    const heldBy: Record<string, MachineHeld> = {
-      [ME]: { logins: ["sam-rivera-bot"], skill: false, default: "sam-rivera-bot", gateway: { key: true, management: false }, vims: true },
-      [OTHER]: { logins: ["sam-rivera-bot", "billing-bot"], skill: false, default: "sam-rivera-bot", gateway: { key: false, management: false }, vims: false },
+describe("the fleet's limits", () => {
+  const defaults = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 50_000_000_000 };
+  const given = { ...laptopFirst, fleet_limits: defaults, limits: { [OTHER]: { max_sessions: 3, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } };
+  const limit = (label: string) => screen.getByLabelText<HTMLInputElement>(`${label} for all machines`);
+  const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
+
+  it("shows the fleet's value in each header control and marks what a machine overrides", async () => {
+    await show(given);
+    expect([limit("Max sessions").value, limit("Max load per core").value, limit("Min free disk (GB)").value]).toEqual(["2", "2.0", "50"]);
+    expect(entry("laptop").textContent).toContain("Max sessions: 3");
+    expect(entry("laptop").textContent).toContain("Max load per core: fleet default");
+    expect(entry("studio").textContent).toContain("Max sessions: fleet default");
+  });
+
+  it("shows a sample that came after the page loaded, and marks a machine over the fleet's load or under its disk limit", async () => {
+    const machines = fleet(records, given, {}, [ME, OTHER]);
+    let latest = {};
+    const listeners = new Set<() => void>();
+    let snapshot = { samples: {}, latest };
+    const store = { subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)), getSnapshot: () => snapshot };
+    const hear = (extra: Parameters<typeof sample>[2]) =>
+      act(() => {
+        latest = { [ME]: sample(ME, 2 + listeners.size + Object.keys(latest).length, extra) };
+        snapshot = { samples: {}, latest };
+        listeners.forEach((l) => l());
+      });
+    await renderApp(
+      <TelemetryContext.Provider value={store}>
+        <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, records }, machines, here: ME })} />
+      </TelemetryContext.Provider>,
+    );
+    const facts = () => within(entry("studio")).getByText(/^\d+ sessions?$/).parentElement!;
+
+    hear({ sessions: 1, load: 1.9, disk: 60e9 });
+    expect(facts().textContent).toContain("1 session");
+    expect(facts().textContent).toContain("1.90 load");
+    expect(facts().textContent).not.toContain("GB free");
+    expect(facts().className).not.toContain("--set-err");
+
+    hear({ sessions: 6, load: 2, disk: 60e9 });
+    expect(facts().textContent).toContain("6 sessions");
+    expect(facts().className).toContain("--set-err");
+
+    hear({ sessions: 1, load: 0.1, disk: 10e9 });
+    expect(facts().textContent).toContain("10 GB free");
+    expect(facts().className).toContain("--set-err");
+  });
+
+  it("marks an edited limit, and marks it stale once the saved value moves under the edit", async () => {
+    const change = await live(given);
+    const cell = (label: string) => limit(label).closest("[data-row]")!;
+    fireEvent.change(limit("Max sessions"), { target: { value: "5" } });
+    expect([cell("Max sessions").hasAttribute("data-changed"), cell("Max sessions").hasAttribute("data-moved")]).toEqual([true, false]);
+    expect(cell("Max load per core").hasAttribute("data-changed")).toBe(false);
+    change({ ...given, seq: 9, fleet_limits: { ...defaults, max_sessions: 3 } });
+    expect(cell("Max sessions").hasAttribute("data-moved")).toBe(true);
+    expect(cell("Max load per core").hasAttribute("data-moved")).toBe(false);
+  });
+
+  it("changes nothing until saved, then sends all three in one request", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(given);
+    fireEvent.click(screen.getByRole("button", { name: "Raise Max sessions for all machines" }));
+    expect(bar()?.textContent).toContain("Max sessions 2 → 3");
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: "/api/machines/limits", method: "POST", body: { max_sessions: 3, max_load_per_core: 2, min_free_disk_gb: 50 } }]);
+    expect(limit("Max sessions").value).toBe("3");
+  });
+
+  it("sends a blank limit as none", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(given);
+    fireEvent.change(limit("Min free disk (GB)"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(calls[0]?.body).toEqual({ max_sessions: 2, max_load_per_core: 2, min_free_disk_gb: null }));
+  });
+
+  it("keeps a refused change with the daemon's reason", async () => {
+    mockFetch(json(422, { error: "the maximum load per core is a number above 0", field: "max_load_per_core" }));
+    await show(given);
+    fireEvent.change(limit("Max load per core"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the maximum load per core is a number above 0");
+    expect(limit("Max load per core").value).toBe("0");
+  });
+
+  it("locks the controls and says why while the acting coordinator is too old", async () => {
+    const machines = fleet(records, given, {}, [ME, OTHER]).map((m) => ({ ...m, acting: m.id === OTHER }));
+    const state = { ...emptyState, synced: true, settings: given, protocol: FLEET_LIMITS_SINCE, protocols: { [OTHER]: FLEET_LIMITS_SINCE - 1 } };
+    await renderApp(<SettingsMachines {...pageProps({ state, machines, here: ME })} />);
+    expect(limit("Max sessions").disabled).toBe(true);
+    expect(screen.getByText(`A limit for every machine can be edited once the acting coordinator speaks protocol ${FLEET_LIMITS_SINCE}`)).toBeDefined();
+  });
+});
+
+describe("unsaved fleet limits", () => {
+  const sessions = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Max sessions for all machines" });
+  const given: SharedSettings = { ...laptopFirst, fleet_limits: { max_sessions: 2, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } };
+  const page = () => <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, protocol: FLEET_LIMITS_SINCE }, machines: fleet(records, given, {}, [ME, OTHER]), here: ME })} />;
+
+  it("asks before leaving, and Cancel stays with the edit", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await renderApp(page(), "/settings/machines");
+    fireEvent.click(within(entry("laptop")).getByRole("link", { name: "laptop" }));
+    await waitFor(() => expect(confirm).not.toHaveBeenCalled());
+    fireEvent.change(sessions(), { target: { value: "3" } });
+    fireEvent.click(within(entry("studio")).getByRole("link", { name: "studio" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(sessions().value).toBe("3");
+    confirm.mockRestore();
+  });
+
+  it("goes back to the saved limit on Discard", async () => {
+    await renderApp(page(), "/settings/machines");
+    fireEvent.change(sessions(), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(sessions().value).toBe("2");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+});
+
+describe("a paused machine's row", () => {
+  it("reads No new sessions while it runs none, and its live numbers while it runs some", async () => {
+    const paused = { ...laptopFirst, paused: [OTHER] };
+    const running = (sessions: number) => {
+      const held = [at(ME, 1), sample(OTHER, 1, { sessions })];
+      return renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: paused, records: held }, machines: fleet(held, paused, {}, [ME, OTHER]), here: ME })} />);
     };
+    const idle = await running(0);
+    expect(within(entry("laptop")).getByText("No new sessions")).toBeDefined();
+    idle.unmount();
+    await running(4);
+    expect(within(entry("laptop")).queryByText("No new sessions")).toBeNull();
+    expect(within(entry("laptop")).getByText("4 sessions")).toBeDefined();
+  });
+});
 
-    function side(held: Record<string, MachineHeld> = heldBy) {
-      const machines = fleet(records, laptopFirst, {}, [ME]);
-      return renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, held }, machines, here: ME })} />);
-    }
+describe("the release line", () => {
+  it("says every machine is on the same release only when all report the same one", async () => {
+    const same = await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.0" })]);
+    expect(screen.getByText(/^Every machine is on the same release\./)).toBeDefined();
+    same.unmount();
+    await show(laptopFirst, undefined, [at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.1" })]);
+    expect(screen.queryByText(/^Every machine is on the same release\./)).toBeNull();
+    expect(screen.getByText(/^Machines run different releases\./)).toBeDefined();
+  });
 
-    const table = () => screen.getByRole("table", { name: "Machines side by side" });
-    const cells = (label: string) =>
-      within(table())
-        .getAllByRole("row")
-        .find((row) => within(row).queryByRole("rowheader")?.textContent?.startsWith(label))!
-        .querySelectorAll("td");
-
-    it("has a column per machine in coordinator order, each heading linking to its page and saying when it is offline", async () => {
-      await side();
-      const headers = within(within(table()).getAllByRole("row")[0]).getAllByRole("columnheader").slice(1);
-      expect(headers.map((h) => within(h).getByRole("link").textContent)).toEqual(["laptop", "studio"]);
-      expect(within(headers[0]).getByRole("link").getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
-      expect(headers[0].textContent).toContain("offline");
-      expect(headers[1].textContent).not.toContain("offline");
-    });
-
-    it("lines up every GitHub login, key and token the machines report", async () => {
-      await side();
-      expect([...cells("billing-bot")].map((c) => c.textContent)).toEqual(["held", "not held"]);
-      expect([...cells("sam-rivera-bot")].map((c) => c.textContent)).toEqual(["default", "default"]);
-      expect(within(table()).getByRole("rowheader", { name: /billing-bot/ }).textContent).toContain("1/2");
-      expect([...cells("Gateway key")].map((c) => c.textContent)).toEqual(["Not set", "Set"]);
-      expect([...cells("Vims token")].map((c) => c.textContent)).toEqual(["Not set", "Set"]);
-    });
-
-    it("links each cell to the control that changes it on that machine's page, named by its line and machine", async () => {
-      await side();
-      const missing = within(cells("billing-bot")[1]).getByRole("link", { name: "billing-bot on studio: not held" });
-      expect(missing.getAttribute("href")).toBe(`/settings/machines/${ME}#github:billing-bot`);
-      expect(within(cells("Gateway key")[0]).getByRole("link", { name: "Gateway key on laptop: Not set" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}#gateway`);
-      expect(within(cells("Vims token")[1]).getByRole("link", { name: "Vims token on studio: Set" }).getAttribute("href")).toBe(`/settings/machines/${ME}#vims`);
-      expect(within(cells("Max sessions")[1]).getByRole("link").getAttribute("href")).toBe(`/settings/machines/${ME}#max_sessions`);
-    });
-
-    it("says when no machine reports a GitHub login", async () => {
-      await side({});
-      expect(within(table()).getByText("No machine reports a GitHub login.")).toBeDefined();
-      expect([...cells("Gateway key")].map((c) => c.textContent)).toEqual(["unknown", "unknown"]);
-    });
+  it("does not call it one release while a machine has not reported its own", async () => {
+    await show(laptopFirst, undefined, [at(ME, 1), at(OTHER, 1)]);
+    expect(screen.getByText("No release is waiting. Some machines have not reported the release they run.")).toBeDefined();
   });
 });
 
 describe("Token on every machine", () => {
-  it("sits directly after the coordinator order, saying what it does, with a box for each machine", async () => {
+  it("opens from GitHub tokens, with a box for each machine", async () => {
     await show();
-    const section = screen.getByRole("region", { name: "Token on every machine" });
-    expect(screen.getByRole("region", { name: "Coordinator order" }).nextElementSibling).toBe(section);
-    expect(document.getElementById(section.getAttribute("aria-describedby")!)?.textContent).toBe(
-      "Store one GitHub login's token on the machines you choose. A machine's own page still sets a token for that machine alone.",
-    );
-    expect(within(section).getAllByRole("checkbox").map((b) => b.getAttribute("aria-label"))).toEqual(["laptop offline", "studio"]);
-    expect(within(section).getByLabelText("Token").getAttribute("type")).toBe("password");
+    fireEvent.click(within(screen.getByRole("region", { name: "GitHub tokens" })).getByRole("button", { name: "Store a token" }));
+    const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
+    expect(within(dialog).getAllByRole("checkbox").map((b) => b.getAttribute("aria-label"))).toEqual(["laptop offline", "studio"]);
+    expect(within(dialog).getByLabelText("Token").getAttribute("type")).toBe("password");
+  });
+
+  it("stays open while it stores, so every machine's result can be read, then closes", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Store a token" }));
+    const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
+    fireEvent.change(within(dialog).getByLabelText("Login"), { target: { value: "octo" } });
+    fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "ghp_secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add token on 1 machine" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    await act(async () => answers[0]!(json(503, { error: "the store is locked" })));
+    expect(within(dialog).getByRole("alert").textContent).toContain("the store is locked");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

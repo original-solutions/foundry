@@ -3986,8 +3986,8 @@ mod review_progress_baseline {
         }
     }
 
-    fn log(steps: &[String]) -> Log {
-        let events: Vec<RunEvent> = steps
+    fn step_events(steps: &[String]) -> Vec<RunEvent> {
+        steps
             .iter()
             .map(|step| RunEvent {
                 run: run(8),
@@ -3998,8 +3998,11 @@ mod review_progress_baseline {
                 data: json!({ "step": step }),
                 cause: None,
             })
-            .collect();
-        Log::read(&events)
+            .collect()
+    }
+
+    fn log(steps: &[String]) -> Log {
+        Log::read(&step_events(steps))
     }
 
     fn rounds_then_second(second_ending: &str) -> Vec<String> {
@@ -4041,6 +4044,120 @@ mod review_progress_baseline {
     #[test]
     fn a_round_saved_and_sent_back_is_the_next_rounds_baseline() {
         let steps = rounds_then_second("gate-failing 2 review");
-        assert_eq!(third_round_opens_f2(&steps), Some(Stuck::ReviewNoProgress));
+        assert_eq!(
+            log(&steps).tally(3).last_review.map(|open| open.ids),
+            Some(vec!["f2".to_string()])
+        );
+        assert_eq!(third_round_opens_f2(&steps), None);
+    }
+
+    fn round(attempt: u32, k: u32, ids: &str, ending: &str) -> Vec<String> {
+        vec![
+            format!("review-requested {attempt} {k} {MOVED} {MACHINE}"),
+            format!("review-saved {k} open {k} 3 {MOVED} 1 0 0 {COMMENT} {ids}"),
+            ending.to_string(),
+        ]
+    }
+
+    fn opens(steps: &[Vec<String>], attempt: u32, ids: &[&str]) -> Option<Stuck> {
+        opens_after(&step_events(&steps.concat()), attempt, ids)
+    }
+
+    fn opens_after(events: &[RunEvent], attempt: u32, ids: &[&str]) -> Option<Stuck> {
+        Log::read(events)
+            .tally(attempt)
+            .spend(
+                Event::ReviewOpen(Open {
+                    blockers: 1,
+                    actions: 0,
+                    ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+                }),
+                &limits(),
+            )
+            .stuck
+    }
+
+    const STOPPED: Option<Stuck> = Some(Stuck::ReviewNoProgress);
+
+    #[test]
+    fn a_third_round_with_the_same_ids_in_any_order_stops_from_the_recorded_steps() {
+        let steps = [
+            round(1, 1, "f1,f2", "gate-failing 1 review"),
+            round(2, 2, "f2,f1", "gate-failing 2 review"),
+        ];
+        assert_eq!(opens(&steps, 3, &["f1", "f2"]), STOPPED);
+        assert_eq!(opens(&steps, 3, &["f1"]), None);
+        assert_eq!(opens(&steps[..1], 2, &["f1", "f2"]), None);
+    }
+
+    #[test]
+    fn a_new_set_after_a_repeat_gets_its_own_second_try_from_the_recorded_steps() {
+        let steps = [
+            round(1, 1, "f1", "gate-failing 1 review"),
+            round(2, 2, "f1", "gate-failing 2 review"),
+            round(3, 3, "f2", "gate-failing 3 review"),
+        ];
+        assert_eq!(opens(&steps, 4, &["f2"]), None);
+    }
+
+    #[test]
+    fn a_round_dropped_for_a_moved_head_does_not_count_toward_the_third() {
+        let first = round(1, 1, "f1", "gate-failing 1 review");
+        let dropped = round(2, 2, "f1", "review-dropped 2");
+        assert_eq!(opens(&[first.clone(), dropped.clone()], 3, &["f1"]), None);
+        let second = round(3, 3, "f1", "gate-failing 3 review");
+        assert_eq!(opens(&[first, dropped, second], 4, &["f1"]), STOPPED);
+    }
+
+    #[test]
+    fn a_round_dropped_in_an_attempt_that_was_sent_back_later_counts_once() {
+        let steps = [
+            round(1, 1, "f1", "review-dropped 1"),
+            round(1, 2, "f1", "gate-failing 1 review"),
+        ];
+        assert_eq!(opens(&steps, 2, &["f1"]), None);
+    }
+
+    #[test]
+    fn a_failed_receipt_between_rounds_does_not_reset_the_count_to_the_third() {
+        let steps = [
+            round(1, 1, "f1", "gate-failing 1 review"),
+            vec!["gate-failing 2 receipt".to_string()],
+            round(3, 2, "f1", "gate-failing 3 review"),
+            vec!["gate-failing 4 receipt".to_string()],
+        ];
+        assert_eq!(opens(&steps, 5, &["f1"]), STOPPED);
+    }
+
+    #[test]
+    fn a_feedback_round_starts_the_count_to_the_third_again() {
+        let mut events = step_events(
+            &[
+                round(1, 1, "f1", "gate-failing 1 review"),
+                round(2, 2, "f1", "gate-failing 2 review"),
+            ]
+            .concat(),
+        );
+        events.push(RunEvent {
+            event: "state_changed".into(),
+            data: json!({ "from": "pr-open", "to": "building" }),
+            ..events[0].clone()
+        });
+        events.extend(step_events(&round(3, 3, "f1", "gate-failing 3 review")));
+        assert_eq!(opens_after(&events, 4, &["f1"]), None);
+        events.extend(step_events(&round(4, 4, "f1", "gate-failing 4 review")));
+        assert_eq!(opens_after(&events, 5, &["f1"]), STOPPED);
+    }
+
+    #[test]
+    fn rounds_with_no_ids_recorded_never_reach_a_third() {
+        let bare = |attempt: u32| {
+            vec![
+                format!("review-requested {attempt} {attempt} {MOVED} {MACHINE}"),
+                format!("review-saved {attempt} open {attempt} 3 {MOVED} 1 0 0 {COMMENT}"),
+                format!("gate-failing {attempt} review"),
+            ]
+        };
+        assert_eq!(opens(&[bare(1), bare(2)], 3, &[]), None);
     }
 }

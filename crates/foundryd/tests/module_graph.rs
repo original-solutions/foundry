@@ -555,8 +555,11 @@ fn outside_the_scan(path: &str) -> bool {
     let root = path.split('/').next().unwrap().trim_end_matches(".rs");
     matches!(path, "lib.rs" | "main.rs")
         || test_only_roots().contains(root)
-        || path.ends_with("tests.rs")
-        || path.split('/').any(|part| part == "tests")
+        || an_out_of_line_test(path)
+}
+
+fn an_out_of_line_test(path: &str) -> bool {
+    path.ends_with("tests.rs") || path.split('/').any(|part| part == "tests")
 }
 
 fn binary_only_files() -> BTreeSet<String> {
@@ -3248,12 +3251,19 @@ mod rules_shared_by_modules {
         collect_rust_files(&root, &mut files);
         let writers: BTreeSet<String> = files
             .iter()
-            .filter(|path| {
+            .map(|path| {
+                (
+                    path,
+                    path.strip_prefix(&root).unwrap().display().to_string(),
+                )
+            })
+            .filter(|(_, name)| !an_out_of_line_test(name))
+            .filter(|(path, _)| {
                 production_strings(&fs::read_to_string(path).unwrap())
                     .iter()
                     .any(|text| text.contains(":02x}") || text == "0123456789abcdef")
             })
-            .map(|path| path.strip_prefix(&root).unwrap().display().to_string())
+            .map(|(_, name)| name)
             .collect();
         assert_eq!(
             writers,

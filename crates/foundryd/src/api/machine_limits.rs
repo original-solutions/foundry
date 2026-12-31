@@ -1,19 +1,3 @@
-//! Machine limits: the maximum sessions, the maximum load per core and the minimum free disk
-//! placement keeps a machine under, set and cleared from the machines board. Both routes go
-//! through the acting coordinator, as every shared-settings change does.
-//!
-//! - `POST /api/machines/{id}/limits` `{max_sessions, max_load_per_core, min_free_disk_gb}`:
-//!   sets a listed machine's limits, `204`. A blank (`null` or missing) field is no limit for
-//!   that field. The disk limit is stored in bytes, rounded down. A `max_sessions` of 0 pauses
-//!   the machine: placement starts no new session there, while a gate, which has none, still
-//!   goes to it. A `max_sessions` that is not a whole number of at least 0, a
-//!   `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that is not
-//!   finite and at least 0 is `422`, and so is a body that leaves every field at no limit.
-//! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
-//!
-//! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
-//! and an edit the coordinator could not make answers through [`ApiError`].
-
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -42,6 +26,7 @@ struct Held {
 /// The limits routes. The caller guards them as it guards the rest of the API.
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
+        .route("/api/machines/limits", post(set_fleet))
         .route("/api/machines/{id}/limits", post(set))
         .route("/api/machines/{id}/limits/clear", post(clear))
         .route("/api/machines/{id}/pause", post(pause))
@@ -125,19 +110,31 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
             }
         },
     };
-    if max_sessions == Limits::NO_MAX_SESSIONS
-        && max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE
-        && min_free_disk == Limits::NO_MIN_FREE_DISK
-    {
-        return Err(unprocessable(
-            "set at least one limit, or clear the limits".to_owned(),
-        ));
-    }
     Ok(Limits {
         max_sessions,
         max_load_per_core,
         min_free_disk,
     })
+}
+
+fn turned_off(wanted: &Wanted, limits: &Limits, fleet: Option<&Limits>) -> Option<&'static str> {
+    let fleet = fleet?;
+    if wanted.max_sessions.is_some()
+        && limits.max_sessions == Limits::NO_MAX_SESSIONS
+        && fleet.max_sessions != Limits::NO_MAX_SESSIONS
+    {
+        return Some("max_sessions");
+    }
+    if wanted.max_load_per_core.is_some()
+        && limits.max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE
+        && fleet.max_load_per_core != Limits::NO_MAX_LOAD_PER_CORE
+    {
+        return Some("max_load_per_core");
+    }
+    (wanted.min_free_disk_gb.is_some()
+        && limits.min_free_disk == Limits::NO_MIN_FREE_DISK
+        && fleet.min_free_disk != Limits::NO_MIN_FREE_DISK)
+        .then_some("min_free_disk_gb")
 }
 
 /// `404` unless the machine list holds `id`.
@@ -162,7 +159,29 @@ async fn set(
 ) -> Result<Response, ApiError> {
     let machine = listed(&held, &id).await?;
     let limits = checked(&wanted)?;
+    let settings = on_store(&held.store, |store| store.settings()).await?;
+    if let Some(field) = turned_off(&wanted, &limits, settings.fleet_limits.as_ref()) {
+        return Err(unprocessable_field(
+            "a machine cannot turn a fleet limit off: give another value, or leave it blank to \
+             follow the fleet"
+                .to_owned(),
+            field,
+        ));
+    }
+    if limits == Limits::NONE {
+        return Err(unprocessable(
+            "set at least one limit, or clear the limits".to_owned(),
+        ));
+    }
     send(&held, Edit::SetLimits { machine, limits }).await
+}
+
+async fn set_fleet(
+    State(held): State<Arc<Held>>,
+    Body(wanted): Body<Wanted>,
+) -> Result<Response, ApiError> {
+    let limits = Some(checked(&wanted)?).filter(|limits| *limits != Limits::NONE);
+    send(&held, Edit::SetFleetLimits { limits }).await
 }
 
 async fn clear(
@@ -1064,6 +1083,143 @@ mod tests {
 
             assert_eq!(served.settings().seq, seq);
             assert!(served.settings().paused.is_empty());
+        }
+    }
+
+    mod fleet_limits {
+        use super::*;
+
+        async fn fleet(served: &Served, body: Value) -> (u16, String) {
+            served
+                .post("/api/machines/limits", Some(&body.to_string()))
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_fleet_limit_is_stored_once_and_no_machine_gets_its_own() {
+            let served = Served::new(|_, _| {}).await;
+            let (status, body) = fleet(
+                &served,
+                json!({ "max_sessions": 2, "max_load_per_core": 2.0, "min_free_disk_gb": 50 }),
+            )
+            .await;
+            assert_eq!(status, 204, "{body}");
+            let held = served.settings();
+            let stored = Limits {
+                max_sessions: 2,
+                max_load_per_core: 2.0,
+                min_free_disk: Bytes(50_000_000_000),
+            };
+            assert_eq!(held.fleet_limits.as_ref(), Some(&stored));
+            assert!(held.limits.is_empty());
+            assert_eq!(held.limits_in_effect()[&served.me], stored);
+        }
+
+        #[tokio::test]
+        async fn a_machine_cannot_send_a_value_that_would_turn_a_fleet_limit_off() {
+            let fleets = Limits {
+                max_sessions: 2,
+                max_load_per_core: 2.0,
+                min_free_disk: Bytes(50_000_000_000),
+            };
+            let served = Served::new(|_, held| held.fleet_limits = Some(fleets)).await;
+            let limits = format!("/api/machines/{}/limits", served.me);
+            let own =
+                json!({ "max_sessions": 4, "max_load_per_core": 1.5, "min_free_disk_gb": 20 });
+            for (field, none) in [
+                ("max_sessions", json!(Limits::NO_MAX_SESSIONS)),
+                ("max_load_per_core", json!(Limits::NO_MAX_LOAD_PER_CORE)),
+                ("min_free_disk_gb", json!(0)),
+            ] {
+                let mut sent = own.clone();
+                sent[field] = none;
+                let (status, body) = served.post(&limits, Some(&sent.to_string())).await;
+                assert_eq!(status, 422, "{field}: {body}");
+                let answer: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(answer["field"], field);
+                assert!(served.settings().limits.is_empty());
+            }
+            for field in ["max_sessions", "max_load_per_core", "min_free_disk_gb"] {
+                let mut sent = own.clone();
+                sent[field] = Value::Null;
+                let (status, body) = served.post(&limits, Some(&sent.to_string())).await;
+                assert_eq!(status, 204, "{field}: {body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_may_send_no_disk_minimum_where_the_fleet_has_none() {
+            let served = Served::new(|_, held| {
+                held.fleet_limits = Some(Limits {
+                    max_sessions: 2,
+                    ..Limits::NONE
+                });
+            })
+            .await;
+            let (status, body) = served
+                .post(
+                    &format!("/api/machines/{}/limits", served.me),
+                    Some(&json!({ "max_sessions": 4, "min_free_disk_gb": 0 }).to_string()),
+                )
+                .await;
+            assert_eq!(status, 204, "{body}");
+        }
+
+        #[tokio::test]
+        async fn every_fleet_limit_blank_clears_them() {
+            let served = Served::new(|_, held| {
+                held.fleet_limits = Some(Limits {
+                    max_sessions: 2,
+                    ..Limits::NONE
+                });
+            })
+            .await;
+            let (status, body) = fleet(
+                &served,
+                json!({ "max_sessions": null, "max_load_per_core": null, "min_free_disk_gb": null }),
+            )
+            .await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(served.settings().fleet_limits, None);
+        }
+
+        #[tokio::test]
+        async fn a_refused_fleet_limit_names_its_field_and_stores_nothing() {
+            let served = Served::new(|_, _| {}).await;
+            let (status, body) = fleet(
+                &served,
+                json!({ "max_sessions": 2, "max_load_per_core": 0, "min_free_disk_gb": null }),
+            )
+            .await;
+            assert_eq!(status, 422, "{body}");
+            let answer: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(answer["field"], "max_load_per_core");
+            assert_eq!(served.settings().fleet_limits, None);
+        }
+
+        #[tokio::test]
+        async fn a_fleet_limit_of_no_sessions_pauses_each_machine_without_its_own() {
+            let other = MachineId::random();
+            let served = Served::new(|_, held| {
+                held.limits.insert(
+                    other,
+                    Limits {
+                        max_sessions: 3,
+                        ..Limits::NONE
+                    },
+                );
+            })
+            .await;
+            let (status, body) = fleet(
+                &served,
+                json!({ "max_sessions": 0, "max_load_per_core": null, "min_free_disk_gb": null }),
+            )
+            .await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(
+                crate::factory::placing::paused(&served.settings()),
+                [served.me].into()
+            );
         }
     }
 }
