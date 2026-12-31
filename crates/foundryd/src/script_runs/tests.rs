@@ -759,6 +759,36 @@ mod more_machines {
     }
 
     #[test]
+    fn a_digest_is_the_same_with_what_a_script_showed_as_without_it() {
+        let mut rig = Rig::new(&ALL);
+        rig.line(1, 7, START, "run.claimed");
+        rig.line(2, 7, START + 1, PULL);
+        put(
+            &rig.store,
+            rig.me,
+            3,
+            &run(7),
+            1,
+            START + 2,
+            "stuck",
+            json!({ "reason": "the suite failed" }),
+            None,
+        );
+        let digest = |rig: &Rig| {
+            let store = lock(&rig.store);
+            let digest =
+                crate::digest::since(&*store, &[], &BTreeMap::new(), EpochMs(START - 1)).unwrap();
+            serde_json::to_string(&digest).unwrap()
+        };
+        let before = digest(&rig);
+        assert!(before.contains("rawphp/softfac"), "{before}");
+        rig.says(|_| Ok(shows("words of a script")));
+        rig.settle(START + 10);
+        assert_eq!(rig.badge(7).as_deref(), Some("words of a script"));
+        assert_eq!(digest(&rig), before);
+    }
+
+    #[test]
     fn a_badge_that_was_taken_away_stays_away() {
         let (mut first, mut second) = pair(&ALL);
         first.line(1, 7, START, "run.claimed");

@@ -324,6 +324,50 @@ fn githubs_rest_transport_reaches_no_other_module() {
     assert_eq!(found, listed);
 }
 
+mod what_a_script_shows {
+    use super::*;
+
+    const RECORDED_IN: &[&str] = &[
+        "ScriptRun",
+        "StoredScriptRun",
+        "ScriptBadge",
+        "ScriptFact",
+        "script_runs_with_a_badge_or_facts",
+        "script_runs_that_dropped",
+        "script_runs_running",
+    ];
+
+    const READERS: &[&str] = &[
+        "script_runs/items.rs",
+        "script_runs/mod.rs",
+        "script_runs/shown.rs",
+        "scripts/answer.rs",
+        "scripts/standing.rs",
+        "store/factory.rs",
+    ];
+
+    const STARTS_THEM: &[&str] = &["api/scripts.rs", "daemon.rs"];
+
+    #[test]
+    fn reaches_no_brief_no_director_question_and_no_digest() {
+        let found: BTreeSet<String> = RECORDED_IN
+            .iter()
+            .flat_map(|name| files_that_name(name))
+            .collect();
+        let listed: BTreeSet<String> = READERS.iter().map(|path| path.to_string()).collect();
+        assert_eq!(found, listed);
+        let users: BTreeSet<String> = production_files()
+            .iter()
+            .filter(|(_, file)| {
+                file.module != "script_runs" && file.reaches.contains("script_runs")
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        let listed: BTreeSet<String> = STARTS_THEM.iter().map(|path| path.to_string()).collect();
+        assert_eq!(users, listed);
+    }
+}
+
 #[test]
 fn only_git_auth_reads_a_github_token_from_the_store() {
     let found = files_that_name("github_token");
