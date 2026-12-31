@@ -484,7 +484,7 @@ Neither serves this contract, so each needs a small service between it and Found
 `council-decisions.md` is being written at the same time (#2766, draft). The two share the Review stage and agree on this:
 
 - One list of reviewers for a project, each `advises` or `decides`, with Review Gate and Council as the first two, and never two that decide.
-- The council is a built-in plugin (PL15): its seats are Foundry sessions, and it uses none of the contracts for added plugins. #2766 still says it is not a plugin and changes to match. It returns the result this spec defines.
+- The council is a built-in plugin (PL15): its seats are Foundry sessions, and it uses none of the contracts for added plugins. It returns the result this spec defines.
 - This spec moves the choice of reviewers to Settings. Until its issue E is built, CD5 of that spec stands: the file's key wins. After it, the council's state on its page and its entry in the list are one value, shown in two places.
 - CD6's rule, that the council may decide only after it has advised, holds for its entry in the list.
 - Asking the council a question belongs to no stage.
