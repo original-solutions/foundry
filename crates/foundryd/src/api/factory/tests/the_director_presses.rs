@@ -1,6 +1,6 @@
 use foundry_proto::director_thread::DirectorActionState;
 
-use super::answered_on_the_board::{is_ready, posts, resumes, stored, waiting};
+use super::answered_on_the_board::{is_ready, posts, resumes, stored, the_issue, waiting};
 use super::resume_route::{ask_of, ready, runs_allowed};
 use super::state_label_for_the_director::{approved, holder};
 use super::*;
@@ -63,6 +63,29 @@ async fn answers_whose_label_move_got_no_answer_are_not_known() {
     assert!(reason.contains("answer lost"), "{reason}");
     assert_eq!(posts(&fleet[0]).len(), 1);
     assert!(is_ready(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answers_posted_on_a_run_whose_issue_text_changed_are_not_known_and_say_they_are_public() {
+    let fleet = waiting().await;
+    the_issue(
+        &fleet[0],
+        "factory:stuck",
+        &[("2026-12-02T00:00:00Z", "a-stranger")],
+    );
+    let DirectorActionState::Unknown { reason } = does(&fleet[0], answers()).await else {
+        panic!("answers already public were taken as refused");
+    };
+    assert!(
+        reason.starts_with("The answers were posted on the pull request, but "),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("is not as an instructor approved it"),
+        "{reason}"
+    );
+    assert_eq!(posts(&fleet[0]).len(), 1);
+    assert!(!is_ready(&fleet[0]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

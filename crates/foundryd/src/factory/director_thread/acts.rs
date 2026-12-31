@@ -39,6 +39,8 @@ const LABELS_UNREAD: &str =
 const LABEL_MOVED: &str =
     "The coordinator moved while this was done, and the issue's label changed since.";
 const ANSWER_UNFINISHED: &str = "Foundry stopped before the answer was known to be posted and the run resumed. The run's card shows what is left.";
+const ANSWERS_POSTED: &str =
+    "The answers were posted on the pull request, but the run is not known to have been resumed.";
 const MOVED_ON: &str =
     "The coordinator moved while this was done, and the run changed in a way it cannot check.";
 
@@ -279,6 +281,7 @@ enum Looked {
     NotDone,
     Refused(String),
     Unsure(&'static str),
+    Posted(Option<String>),
 }
 
 pub struct Acting {
@@ -392,6 +395,9 @@ impl Acting {
                     return Ok(ended(begun, refused(&(self.hide)(&reason))));
                 }
                 Looked::Unsure(reason) => return Ok(ended(begun, unknown(reason))),
+                Looked::Posted(reason) => {
+                    return Ok(ended(begun, unknown(&(self.hide)(&only_posted(reason)))));
+                }
                 Looked::NotDone => {}
             }
         }
@@ -419,6 +425,9 @@ impl Acting {
         let state = match self.cards.press(&path, body.as_ref()) {
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
                 (200..=299, None) => DirectorActionState::Done,
+                (200..=299, Some(reason)) if posted(&body) => {
+                    unknown(&(self.hide)(&only_posted(Some(reason))))
+                }
                 (200..=299, Some(reason)) if unanswered(&body) => {
                     self.checked(act, &asked, reason)?
                 }
@@ -440,6 +449,7 @@ impl Acting {
         Ok(match self.look(act, asked.before.as_deref())? {
             Looked::Done => DirectorActionState::Done,
             Looked::Refused(reason) => refused(&(self.hide)(&reason)),
+            Looked::Posted(reason) => unknown(&(self.hide)(&only_posted(reason))),
             Looked::NotDone | Looked::Unsure(_) => unknown(&(self.hide)(&reason)),
         })
     }
@@ -535,6 +545,9 @@ impl Acting {
                     None => Looked::NotDone,
                     Some(held) if held.record.answers == *answers => match held.record.failed {
                         _ if held.record.resumed => Looked::Done,
+                        failed if held.record.posted.is_some() => {
+                            Looked::Posted(failed.map(|failed| failed.reason))
+                        }
                         Some(failed) if !failed.unanswered => Looked::Refused(failed.reason),
                         _ => Looked::Unsure(ANSWER_UNFINISHED),
                     },
@@ -657,6 +670,17 @@ fn said(status: u16, body: &Value) -> String {
     body.get("error")
         .and_then(Value::as_str)
         .map_or_else(|| format!("Foundry answered {status}."), str::to_owned)
+}
+
+fn only_posted(reason: Option<String>) -> String {
+    match reason {
+        Some(reason) => format!("{ANSWERS_POSTED} {reason}"),
+        None => ANSWERS_POSTED.to_owned(),
+    }
+}
+
+fn posted(body: &Value) -> bool {
+    body.pointer("/given/posted").is_some_and(Value::is_string)
 }
 
 fn unanswered(body: &Value) -> bool {

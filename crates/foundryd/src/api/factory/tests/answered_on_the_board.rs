@@ -90,7 +90,7 @@ fn pull() -> String {
     format!("https://github.com/{REPO}/pull/{PR}")
 }
 
-fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
+pub(super) fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
     machine.hub.put_issue(
         REPO,
         ISSUE,

@@ -1135,6 +1135,41 @@ mod a_takeover_in_the_middle {
     }
 
     #[test]
+    fn answers_posted_before_the_run_failed_to_resume_are_unknown_and_say_they_are_public() {
+        let resume_failed = |unanswered| AnswerFailure {
+            part: AnswerPart::Resume,
+            ..post_failed(unanswered)
+        };
+        let public = "The answers were posted on the pull request, but the run is not known to \
+                      have been resumed.";
+        for (failed, reason) in [
+            (None, public.to_owned()),
+            (
+                Some(resume_failed(false)),
+                format!("{public} GitHub said no."),
+            ),
+            (
+                Some(resume_failed(true)),
+                format!("{public} GitHub said no."),
+            ),
+        ] {
+            let case = cases().remove(2);
+            let kept = writes(move || {
+                let FactoryBody::RunAnswer(record) = run_answer("b", false, failed.clone()) else {
+                    unreachable!()
+                };
+                FactoryBody::RunAnswer(RunAnswerRecord {
+                    posted: Some("https://github.com/acme/app/pull/2#issuecomment-1".into()),
+                    ..record
+                })
+            });
+            let next = taken_over(&case, Some(kept), &github(&["factory:stuck"]));
+            assert_eq!(next.presses(), []);
+            assert_eq!(next.states(), [unknown(&reason)]);
+        }
+    }
+
+    #[test]
     fn a_draft_posted_and_then_dead_is_unknown_with_the_reason_of_the_card() {
         let mut me = Machine::with(
             ME,
