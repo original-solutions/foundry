@@ -94,14 +94,15 @@ enum SecretCommand {
     #[command(about = "Store the gateway key (`gateway`), its management key \
             (`gateway-management`), the gateway URL (`gateway-url`, an http or https URL), the \
             notification webhook (`notify-webhook`, an http or https URL), the Vims access token \
-            (`vims`), a GitHub token (`github:<login>`) or a secret a check names \
+            (`vims`), a project's tracker token (`tracker:<project>`, with the project's id), \
+            a GitHub token (`github:<login>`) or a secret a check names \
             (`plugin:<name>:<SECRET>`), read as one line from stdin, or a GitHub App \
             (`github-app:<owner>`), read to the end of stdin: the App ID on the first line and \
             its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in \
             `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.")]
     Set {
         #[arg(
-            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `github:<login>`, `github-app:<owner>` or `plugin:<name>:<SECRET>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
+            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `tracker:<project>`, `github:<login>`, `github-app:<owner>` or `plugin:<name>:<SECRET>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
         )]
         name: String,
     },

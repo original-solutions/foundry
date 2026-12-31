@@ -59,7 +59,7 @@ use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
     PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RE_ADDS_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE};
@@ -98,12 +98,12 @@ mod merge;
 use edit_rules::{
     Held, LESSON_ROLLOUT, breaks, changes_defaults, changes_director, changes_machines,
     changes_merge_queue, changes_model, changes_pool, changes_schedule, changes_schedule_effort,
-    changes_schedule_limit, codex_listing_refusal, held_back_for_codex, held_back_for_defaults,
-    held_back_for_director, held_back_for_machines, held_back_for_merge_queue, held_back_for_model,
-    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
-    held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_defaults,
-    keep_schedule_effort, keep_unnamed, passed_on_refusal_of, relay_refusal, template_of,
-    turns_relay_on, unseeded_refusal,
+    changes_schedule_limit, changes_tracker, codex_listing_refusal, held_back_for_codex,
+    held_back_for_defaults, held_back_for_director, held_back_for_machines,
+    held_back_for_merge_queue, held_back_for_model, held_back_for_pool, held_back_for_relay,
+    held_back_for_schedule_change, held_back_for_schedule_effort, held_back_for_schedule_limit,
+    held_back_for_tracker, held_pool, keep_defaults, keep_schedule_effort, keep_unnamed,
+    passed_on_refusal_of, relay_refusal, template_of, turns_relay_on, unseeded_refusal,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -705,6 +705,7 @@ impl Coordinator {
             || held_back_for_model(edit, speaks, held)
             || held_back_for_defaults(edit, speaks, held)
             || held_back_for_merge_queue(edit, speaks, held)
+            || held_back_for_tracker(edit, speaks, held)
             || held_back_for_schedule_change(edit, speaks)
             || held_back_for_schedule_effort(edit, speaks, held)
             || held_back_for_schedule_limit(edit, speaks)
@@ -1307,6 +1308,11 @@ impl Coordinator {
         };
         let needs = if changes_merge_queue(edit, held) {
             needs.max(QUEUE_RECORD_SINCE)
+        } else {
+            needs
+        };
+        let needs = if changes_tracker(edit, held) {
+            needs.max(TRACKERS_SINCE)
         } else {
             needs
         };

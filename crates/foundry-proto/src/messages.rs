@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = FLEET_LIMITS_SINCE;
+pub const PROTOCOL: u16 = TRACKERS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -129,6 +129,7 @@ pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
+pub const TRACKERS_SINCE: u16 = 84;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1562,6 +1563,7 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
+                trackers: None,
                 checks: Vec::new(),
                 checks_unable: None,
             },
@@ -2358,8 +2360,19 @@ mod fleet_limits {
     use super::*;
 
     #[test]
-    fn the_fleets_limits_are_the_newest_thing_this_build_speaks() {
+    fn the_fleets_limits_are_newer_than_the_projects_defaults() {
         assert_eq!(FLEET_LIMITS_SINCE, PROJECT_DEFAULTS_SINCE + 1);
-        assert_eq!(PROTOCOL, FLEET_LIMITS_SINCE);
+        const { assert!(PROTOCOL >= FLEET_LIMITS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod trackers {
+    use super::*;
+
+    #[test]
+    fn a_projects_tracker_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(TRACKERS_SINCE, FLEET_LIMITS_SINCE + 1);
+        assert_eq!(PROTOCOL, TRACKERS_SINCE);
     }
 }
