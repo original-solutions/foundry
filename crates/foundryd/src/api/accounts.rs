@@ -17,12 +17,13 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{
-    Cancelled, GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+    GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
 };
 use crate::coordinator::{
     ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
 };
 use crate::secrets::{Secrets, check_value, is_web_url};
+use crate::sign_in_terminal::Cancelled;
 use crate::store::Store;
 
 const CLAUDE: &str = "claude";

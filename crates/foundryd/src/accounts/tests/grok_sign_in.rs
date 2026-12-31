@@ -3,12 +3,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use foundry_proto::factory::AccountKind;
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
 use super::*;
 use crate::sessions::grok;
+use crate::sign_in_terminal::Watched;
+use crate::terminals::Output;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -335,7 +337,7 @@ impl Rig {
     pub(crate) fn has(&self, provider: Provider, status: AccountStatus) -> AccountRecord {
         let id = AccountId::random();
         let directory = self.accounts().join(id.to_string());
-        private_folder(&directory).unwrap();
+        crate::private_folder::make_own(&directory).unwrap();
         std::fs::create_dir(directory.join("sessions")).unwrap();
         std::fs::write(directory.join("sessions").join("one.json"), "a talk").unwrap();
         let sign_in = directory.join("auth.json");

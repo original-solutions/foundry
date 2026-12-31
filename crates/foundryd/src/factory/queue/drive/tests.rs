@@ -398,7 +398,7 @@ impl Queue {
     }
 
     fn faults(&self) -> BTreeMap<String, String> {
-        self.rig.reads.lock().unwrap().queue.faults.clone()
+        self.rig.reads.lock().unwrap().queue.faults.said()
     }
 
     fn passes(&self, count: usize) -> Board {

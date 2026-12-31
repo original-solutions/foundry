@@ -2,9 +2,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use futures::stream;
+use futures::{StreamExt as _, stream};
 
 use super::*;
+use crate::sign_in_terminal::Watched;
 use crate::store::Op;
 
 pub(super) struct Shut {
