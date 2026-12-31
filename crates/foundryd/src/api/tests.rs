@@ -1398,7 +1398,7 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
     assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
     assert_eq!(
         capabilities.get(&peer),
-        Some(&Capabilities::default()),
+        Some(&Capabilities::of(MIN_PROTOCOL)),
         "{capabilities:?}"
     );
     assert_eq!(
@@ -5079,6 +5079,7 @@ async fn a_create_from_another_site_naming_another_machine_is_refused_before_it_
 async fn a_peer_on_a_link_at_the_floor_shows_online_and_a_call_it_cannot_take_is_503_saying_it_runs_an_older_foundry()
  {
     let daemon = Daemon::new(TURN).await;
+    daemon.secrets.set("gateway", "held here").unwrap();
     let peer = daemon.add_machine();
     let (mine, theirs) = Conn::pair();
     let peers = daemon.peers.clone();
@@ -5117,8 +5118,8 @@ async fn a_peer_on_a_link_at_the_floor_shows_online_and_a_call_it_cannot_take_is
 
     let reply = daemon
         .settings(
-            &format!("/api/machines/{peer}/github/default"),
-            r#"{"login":"octocat"}"#,
+            &format!("/api/machines/{peer}/secrets/clear"),
+            r#"{"name":"gateway"}"#,
             false,
         )
         .await;
@@ -5127,7 +5128,7 @@ async fn a_peer_on_a_link_at_the_floor_shows_online_and_a_call_it_cannot_take_is
         reply.json()["error"],
         "peer runs an older Foundry, which cannot take this call"
     );
-    assert_eq!(daemon.held("github-default"), None);
+    assert_eq!(daemon.held("gateway").as_deref(), Some("held here"));
     drop(mine);
 }
 

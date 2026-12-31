@@ -1295,10 +1295,9 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use foundry_proto::factory::{
-            FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun,
+            FactoryBody, FactoryRecord, ManualWorkspace, Power, RunEvent, RunId,
         };
-        use foundry_proto::ids::ProjectId;
-        use foundry_proto::messages::HOSTS_SINCE;
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
         use foundry_proto::settings::{Edit, EditId, Outcome, SharedSettings};
         use tokio::sync::mpsc;
 
@@ -1779,16 +1778,26 @@ mod tests {
             warned_while_left_behind(true).await;
         }
 
-        fn write_host_run(node: &Node, issue: u64) -> u64 {
+        fn write_host_workspace(node: &Node, name: &str) -> u64 {
             let mut store = node.store.lock().unwrap();
             let version = store.own_next_factory_version().unwrap();
             let record = FactoryRecord {
                 owner: node.id,
                 version,
-                body: FactoryBody::HostRun(HostRun {
-                    run: RunId::new("original-solutions/foundry", issue, 1).unwrap(),
-                    generation: 1,
-                    body: HostRunBody::Vims(VimsRun::default()),
+                body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                    workspace: WorkspaceId::random(),
+                    owner: node.id,
+                    vims_id: None,
+                    name: name.into(),
+                    project: ProjectId::random(),
+                    branch: "main".into(),
+                    source: "tpl_foundry@sha256:aa".into(),
+                    vcpu: None,
+                    power: Power::Unknown,
+                    created: None,
+                    setup_failed: false,
+                    removal_asked: false,
+                    removed: false,
                 }),
             };
             assert_eq!(
@@ -1879,7 +1888,7 @@ mod tests {
             let inner = &a.peers.inner;
             let open = Open {
                 peer: b.id,
-                speak: HOSTS_SINCE - 1,
+                speak: MIN_PROTOCOL,
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: None,
@@ -1891,7 +1900,7 @@ mod tests {
                     .filter(|line| line.contains("undelivered"))
                     .count()
             };
-            let mut newest = write_host_run(&a, 2303);
+            let mut newest = write_host_workspace(&a, "relay");
             let (send, mut recv) = mpsc::channel(BUFFER);
             let link = inner.opened(b.id, open.speak, send.clone());
             delivery::opened(inner, b.id, link.number, open.speak, 0, None);
@@ -1943,7 +1952,7 @@ mod tests {
             let held = write_events(&a, &["held".to_owned()])[0];
             let (send, _recv) = mpsc::channel(BUFFER);
             let mut links = Vec::new();
-            for (peer, speak) in [(older, HOSTS_SINCE - 1), (current, PROTOCOL)] {
+            for (peer, speak) in [(older, MIN_PROTOCOL), (current, PROTOCOL)] {
                 let link = inner.opened(peer, speak, send.clone());
                 delivery::opened(inner, peer, link.number, speak, held, None);
                 links.push(link);
@@ -1965,9 +1974,13 @@ mod tests {
                 (named(older), named(current))
             };
 
-            let host_run = write_host_run(&a, 2303);
-            assert_eq!(watched(host_run, 60).await, (0, 0), "under a minute");
-            assert_eq!(watched(host_run, 1).await, (0, 1), "a minute of a host run");
+            let workspace = write_host_workspace(&a, "relay");
+            assert_eq!(watched(workspace, 60).await, (0, 0), "under a minute");
+            assert_eq!(
+                watched(workspace, 1).await,
+                (0, 1),
+                "a minute of a workspace"
+            );
 
             let event = write_events(&a, &["carried".to_owned()])[0];
             assert_eq!(
@@ -2037,9 +2050,8 @@ mod tests {
         async fn a_catch_up_of_newer_kinds_waits_for_its_last_message_to_leave_the_queue() {
             let (a, b) = pair();
             let inner = &a.peers.inner;
-            let versions: Vec<u64> = (1..)
-                .take(BATCH + 1)
-                .map(|issue| write_host_run(&a, issue))
+            let versions: Vec<u64> = (0..=BATCH)
+                .map(|n| write_host_workspace(&a, &format!("relay-{n}")))
                 .collect();
             let open = Open {
                 peer: b.id,
@@ -2047,7 +2059,7 @@ mod tests {
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE - 1,
+                    done: MIN_PROTOCOL,
                     held: versions[BATCH],
                 }),
             };
@@ -2085,7 +2097,7 @@ mod tests {
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE - 1,
+                    done: MIN_PROTOCOL,
                     held: 0,
                 }),
             };
@@ -2126,7 +2138,7 @@ mod tests {
                 versions: std::collections::BTreeMap::new(),
                 factory_versions: std::collections::BTreeMap::new(),
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE,
+                    done: MIN_PROTOCOL,
                     held: newest,
                 }),
             })
@@ -2170,8 +2182,8 @@ mod tests {
         async fn named_while_a_catch_up_is_held_up(takes_all: bool, missing: bool) {
             let logged = Logged::default();
             let _capture = logged.capture();
-            let (a, b) = pair_caught_up_in(HOSTS_SINCE - 1);
-            let missed = missing.then(|| write_host_run(&a, 2303));
+            let (a, b) = pair_caught_up_in(MIN_PROTOCOL);
+            let missed = missing.then(|| write_host_workspace(&a, "relay"));
             let newest = write_events(&a, &[OUTPUT.to_owned()])[0];
             let holds = |node: &Node, version: u64| {
                 node.store

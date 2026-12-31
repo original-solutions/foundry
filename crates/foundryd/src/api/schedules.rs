@@ -979,8 +979,6 @@ mod tests {
         let peer = MachineId::random();
         let p = project("foundry");
         let id = p.id;
-        // This machine acts, and the one other machine it lists speaks protocol 8, as its last
-        // copy said, so the create is refused.
         let served = Served::new(move |me, s| {
             s.machines = vec![Machine {
                 id: peer,
@@ -988,19 +986,27 @@ mod tests {
                 address: "100.64.0.2".into(),
                 key: Hex::default(),
             }];
-            s.priority = vec![me, peer];
+            s.priority = vec![peer, me];
             s.projects = vec![p];
         })
         .await;
-        let copy = served.settings();
         served
-            .coordinator
-            .take_settings(peer, 8, copy)
-            .await
-            .unwrap();
+            .answering(
+                peer,
+                Outcome::Refused {
+                    reason: format!("{peer} holds a schedule of that name"),
+                    conflict: true,
+                    field: None,
+                    runs: Vec::new(),
+                },
+            )
+            .await;
         let (status, body) = served.post("/api/schedules", Some(request(id))).await;
         assert_eq!(status, 409, "{body}");
-        assert!(error_of(&body).contains("protocol 8"), "{body}");
+        assert!(
+            error_of(&body).contains("holds a schedule of that name"),
+            "{body}"
+        );
         assert!(served.settings().schedules.is_empty());
     }
 

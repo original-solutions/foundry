@@ -14,12 +14,10 @@
 //! workspace it made, finds what it made already here.
 //!
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
-//! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
-//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login (a
-//! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
-//! report that host's token flag, which a build that refuses the name never writes),
-//! [`HOSTS_SINCE`] for a project's host setting, [`FACTORY_CONFIG_SINCE`] for its factory config,
-//! [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
+//! an open record link that speaks the protocol its route needs ([`needs`]). For a host's token
+//! the machine's own record must also
+//! report that host's token flag, which a build that refuses the name never writes.
+//! Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -43,10 +41,9 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
     DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, HOSTS_SINCE,
-    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE,
-    PeerMessage, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE,
-    RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
+    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -101,24 +98,19 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
     }
 }
 
-/// The protocol a link must speak for a call to `path` with `body`: [`UPDATES_SINCE`] for a
-/// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
-/// which an older machine does not serve, except that a secret that may be a host's token
-/// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
-/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`MIN_PROTOCOL`] for
-/// every other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// The protocol a link must speak for a call to `path` with `body`. A secret that may be a host's
+/// token ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]).
+/// A secret's body that does not read as `{name}` fails closed: it needs the
 /// highest protocol any host's token needs. A machine at that protocol may still be a build that
 /// refuses the name, so [`Peers::call`] also asks its own record whether it holds the token's flag.
 fn needs(path: &str, body: &[u8]) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
-        ["", "api", "machines", _, "update"] => UPDATES_SINCE,
         ["", "api", "machines", _, "cli-update"] => CLI_UPDATE_SINCE,
         ["", "api", "machines", _, "secrets"] => tokens_in(path, body)
             .into_iter()
             .map(HostKind::since)
-            .fold(MACHINE_SETTINGS_SINCE, u16::max),
-        ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+            .fold(MIN_PROTOCOL, u16::max),
         ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
@@ -126,8 +118,6 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         ["", "api", "machines", _, "accounts", "key"] => AGENT_PROVIDERS_SINCE,
         ["", "api", "machines", _, "accounts", _, "remove"] => GROK_SINCE,
-        // A project's host setting, which only a build at the hosts' protocol serves.
-        ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
@@ -628,7 +618,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::ids::{TerminalId, WorkspaceId};
-    use foundry_proto::messages::UPDATES_SINCE;
     use foundry_proto::settings::{Machine, SharedSettings};
     use futures::future::BoxFuture;
     use tokio::sync::mpsc;
@@ -700,24 +689,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_default_login_is_never_sent_on_a_link_at_the_floor_and_a_workspace_call_still_is() {
+    async fn a_storage_read_is_never_sent_on_a_link_at_the_floor_and_a_workspace_call_still_is() {
         let (me, old) = (MachineId::random(), MachineId::random());
         let (_dir, peers, dialed) = listing(me, old);
         peers.inner.heard_from(old);
         let (link, _unread) = mpsc::channel(4);
         let _open = peers.inner.opened(old, MIN_PROTOCOL, link);
 
-        let default = format!("/api/machines/{old}/github/default");
-        assert!(needs(&default, b"") > MIN_PROTOCOL);
-        let body = br#"{"login":"octo"}"#;
-        match peers
-            .call(old, &default, Some("application/json"), body)
-            .await
-        {
+        let storage = format!("/api/machines/{old}/storage");
+        assert!(needs(&storage, b"") > MIN_PROTOCOL);
+        match peers.call(old, &storage, None, b"").await {
             Err(CallError::Older(name)) => assert_eq!(name, "peer"),
             other => panic!("not refused as older: {other:?}"),
         }
-        assert!(lock(&dialed).is_empty(), "the default login was sent");
+        assert!(lock(&dialed).is_empty(), "the storage read was sent");
 
         let shells = format!("/api/workspaces/{}/shells", WorkspaceId::random());
         let calling = tokio::spawn({
@@ -749,13 +734,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_install_needs_updates_since_and_every_other_route_the_floor() {
+    fn a_route_no_later_protocol_brought_needs_only_the_floor() {
         let id = uuid::Uuid::new_v4();
-        assert_eq!(
-            needs(&format!("/api/machines/{id}/update"), b""),
-            UPDATES_SINCE
-        );
         for other in [
+            format!("/api/machines/{id}/update"),
+            format!("/api/machines/{id}/github/default"),
+            format!("/api/projects/{id}/host"),
+            format!("/api/projects/{id}/factory"),
             "/api/workspaces".to_owned(),
             format!("/api/workspaces/{id}/sessions"),
             format!("/api/terminals/{id}/close"),
@@ -767,32 +752,6 @@ mod tests {
                 "{other}"
             );
         }
-    }
-
-    #[test]
-    fn a_machines_secret_and_default_login_need_machine_settings_since() {
-        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
-        let id = uuid::Uuid::new_v4();
-        for path in [
-            format!("/api/machines/{id}/secrets"),
-            format!("/api/machines/{id}/github/default"),
-        ] {
-            assert_eq!(
-                needs(&path, br#"{"name":"gateway","value":"k"}"#),
-                MACHINE_SETTINGS_SINCE,
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_projects_host_setting_needs_hosts_since() {
-        let id = uuid::Uuid::new_v4();
-        assert_eq!(needs(&format!("/api/projects/{id}/host"), b""), HOSTS_SINCE);
-        assert_eq!(
-            needs(&format!("/api/projects/{id}/factory"), b""),
-            MIN_PROTOCOL
-        );
     }
 
     #[test]
@@ -1168,33 +1127,16 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_token_needs_hosts_since_and_every_other_secret_machine_settings_since() {
-        use foundry_proto::messages::{HOSTS_SINCE, MACHINE_SETTINGS_SINCE};
+    fn a_secret_needs_only_the_floor_whether_or_not_it_is_a_hosts_token() {
         let path = format!("/api/machines/{}/secrets", uuid::Uuid::new_v4());
-        let vims = br#"{"name":"vims","value":"tok"}"#;
-        assert_eq!(needs(&path, vims), HOSTS_SINCE);
-        assert_eq!(HOSTS_SINCE, 8);
-        // The order of the fields does not matter.
-        assert_eq!(
-            needs(&path, br#"{"value":"tok","name":"vims"}"#),
-            HOSTS_SINCE
-        );
         for body in [
-            br#"{"name":"gateway","value":"tok"}"#.as_slice(),
+            br#"{"name":"vims","value":"tok"}"#.as_slice(),
+            br#"{"value":"tok","name":"vims"}"#,
+            br#"{"name":"gateway","value":"tok"}"#,
             br#"{"name":"gateway-management","value":"tok"}"#,
             br#"{"name":"github:octocat","value":"tok"}"#,
             br#"{"name":"Vims","value":"tok"}"#,
-        ] {
-            assert_eq!(
-                needs(&path, body),
-                MACHINE_SETTINGS_SINCE,
-                "{}",
-                String::from_utf8_lossy(body)
-            );
-        }
-        // A body that does not read as a name fails closed: it needs what any token needs.
-        for body in [
-            br#"{"name":7}"#.as_slice(),
+            br#"{"name":7}"#,
             br#"{"value":"tok"}"#,
             br#"{"name":"gateway","name":"vims","value":"tok"}"#,
             b"not json",
@@ -1202,28 +1144,11 @@ mod tests {
         ] {
             assert_eq!(
                 needs(&path, body),
-                HOSTS_SINCE,
+                MIN_PROTOCOL,
                 "{}",
                 String::from_utf8_lossy(body)
             );
         }
-    }
-
-    #[tokio::test]
-    async fn a_store_of_the_vims_token_for_a_protocol_7_peer_is_refused_and_never_dialled() {
-        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
-        let (me, old) = (MachineId::random(), MachineId::random());
-        let (_dir, peers, dialed) = listing(me, old);
-        peers.inner.heard_from(old);
-        let (link, _unread) = mpsc::channel(4);
-        let _open = peers.inner.opened(old, MACHINE_SETTINGS_SINCE, link);
-        let path = format!("/api/machines/{old}/secrets");
-        let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
-        match peers.call(old, &path, Some("application/json"), body).await {
-            Err(CallError::Older(name)) => assert_eq!(name, "peer"),
-            other => panic!("not refused as older: {other:?}"),
-        }
-        assert!(lock(&dialed).is_empty(), "the store was sent");
     }
 
     /// Records `held` as the one `owner` wrote, in `peers`' store.
@@ -1241,10 +1166,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_of_the_vims_token_for_a_protocol_8_peer_that_does_not_hold_the_flag_is_refused_and_never_dialled()
+    async fn a_store_of_the_vims_token_for_a_peer_at_the_floor_that_does_not_hold_the_flag_is_refused_and_never_dialled()
      {
         use foundry_proto::factory::MachineHeld;
-        use foundry_proto::messages::HOSTS_SINCE;
         for held in [
             None,
             Some(MachineHeld {
@@ -1257,7 +1181,7 @@ mod tests {
             holds(&peers, old, held.clone());
             peers.inner.heard_from(old);
             let (link, _unread) = mpsc::channel(4);
-            let _open = peers.inner.opened(old, HOSTS_SINCE, link);
+            let _open = peers.inner.opened(old, MIN_PROTOCOL, link);
             let path = format!("/api/machines/{old}/secrets");
             let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
             match peers.call(old, &path, Some("application/json"), body).await {
@@ -1278,9 +1202,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_of_the_vims_token_for_a_protocol_8_peer_that_holds_the_flag_is_carried() {
+    async fn a_store_of_the_vims_token_for_a_peer_at_the_floor_that_holds_the_flag_is_carried() {
         use foundry_proto::factory::MachineHeld;
-        use foundry_proto::messages::HOSTS_SINCE;
         let (me, new) = (MachineId::random(), MachineId::random());
         let (_dir, peers, dialed) = listing(me, new);
         holds(
@@ -1293,7 +1216,7 @@ mod tests {
         );
         peers.inner.heard_from(new);
         let (link, _unread) = mpsc::channel(4);
-        let _open = peers.inner.opened(new, HOSTS_SINCE, link);
+        let _open = peers.inner.opened(new, MIN_PROTOCOL, link);
         let path = format!("/api/machines/{new}/secrets");
         let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
         let sent = tokio::time::timeout(
@@ -1303,30 +1226,6 @@ mod tests {
         .await;
         assert!(sent.is_err(), "refused: {sent:?}");
         assert_eq!(lock(&dialed).len(), 1, "the store was not sent");
-    }
-
-    #[tokio::test]
-    async fn a_secret_for_a_machine_below_machine_settings_since_is_refused_and_never_dialled() {
-        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
-        let (me, old) = (MachineId::random(), MachineId::random());
-        let (_dir, peers, dialed) = listing(me, old);
-        peers.inner.heard_from(old);
-        let (link, _unread) = mpsc::channel(4);
-        let _open = peers.inner.opened(old, MACHINE_SETTINGS_SINCE - 1, link);
-
-        for path in [
-            format!("/api/machines/{old}/secrets"),
-            format!("/api/machines/{old}/github/default"),
-        ] {
-            match peers
-                .call(old, &path, Some("application/json"), b"{}")
-                .await
-            {
-                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
-                other => panic!("{path}: not refused as older: {other:?}"),
-            }
-        }
-        assert!(lock(&dialed).is_empty(), "a call was sent");
     }
 
     #[test]
@@ -1819,7 +1718,7 @@ mod tests {
             assert_eq!(needs(&path, br#"{"provider":"codex"}"#), CLI_UPDATE_SINCE);
             assert_eq!(needs(&format!("{path}/more"), b""), MIN_PROTOCOL);
             let release = format!("/api/machines/{id}/update");
-            assert_eq!(needs(&release, b""), UPDATES_SINCE);
+            assert_eq!(needs(&release, b""), MIN_PROTOCOL);
         }
     }
 
