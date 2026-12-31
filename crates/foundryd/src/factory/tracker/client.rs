@@ -139,6 +139,7 @@ impl From<Uuid> for WriteKey {
 pub struct CallError {
     pub call: &'static str,
     pub kind: Kind,
+    pub wait: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -178,6 +179,8 @@ impl Kind {
     }
 }
 
+const UNKNOWN_CALL: Kind = Kind::Server { status: 501 };
+
 pub struct Client {
     agent: ureq::Agent,
     address: Address,
@@ -206,6 +209,7 @@ impl Call<'_> {
         CallError {
             call: self.name,
             kind,
+            wait: None,
         }
     }
 }
@@ -349,7 +353,7 @@ impl Client {
         ] {
             let key = WriteKey::new();
             match self.tell(&write(name, method, parts, &key), &press) {
-                Err(error) if error.kind == Kind::Unauthorized || error.kind.may_pass() => {
+                Err(error) if error.kind.may_pass() && error.kind != UNKNOWN_CALL => {
                     return Err(error);
                 }
                 _ => {}
@@ -440,7 +444,11 @@ impl Client {
             500..=599 => Kind::Server { status },
             _ => Kind::Refused { status },
         };
-        Err(call.failed(kind))
+        let wait = (kind == Kind::TooMany).then(|| seconds_to_wait(answer.headers()));
+        Err(CallError {
+            wait: wait.flatten(),
+            ..call.failed(kind)
+        })
     }
 }
 
@@ -467,6 +475,11 @@ fn write<'a>(
         query: &[],
         key: Some(key),
     }
+}
+
+fn seconds_to_wait(headers: &ureq::http::HeaderMap) -> Option<Duration> {
+    let seconds = headers.get("retry-after")?.to_str().ok()?;
+    seconds.trim().parse().ok().map(Duration::from_secs)
 }
 
 fn encoded(body: &impl Serialize) -> Vec<u8> {

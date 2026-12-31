@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::acts::{Act, Hands, plain};
+use super::acts::{Act, Hands, NOBODY, plain};
 use super::client::{Address, CallError, Client, Kind, Token, WriteKey};
 use super::contract::{
     Claim, ClaimAsk, Comment, Connection, Person, Release, Report as Progress, RunState, Take,
@@ -26,7 +26,9 @@ pub struct Pace {
     pub shortest: Duration,
     pub longest: Duration,
     pub person: Duration,
-    pub tries: u32,
+    pub retry: Duration,
+    pub away: Duration,
+    pub leave: Duration,
 }
 
 impl Default for Pace {
@@ -35,10 +37,14 @@ impl Default for Pace {
             shortest: Duration::from_millis(50),
             longest: Duration::from_secs(2),
             person: Duration::from_secs(15 * 60),
-            tries: 4,
+            retry: Duration::from_secs(20),
+            away: Duration::from_secs(2 * 60),
+            leave: Duration::from_secs(2 * 60),
         }
     }
 }
+
+const LAST_CALL: Duration = Duration::from_secs(10);
 
 struct Halt(String);
 
@@ -55,6 +61,14 @@ struct Held {
     claim: Claim,
     ask: ClaimAsk,
     key: WriteKey,
+    title: Text,
+    body: Text,
+}
+
+impl Held {
+    fn has_its_text(&self, claim: &Claim) -> bool {
+        claim.title == self.title && claim.body == self.body
+    }
 }
 
 struct Suite<'a> {
@@ -63,6 +77,7 @@ struct Suite<'a> {
     stop: &'a AtomicBool,
     hands: &'a mut dyn Hands,
     connections: [Client; 2],
+    taken: Vec<(String, usize)>,
     presses: BTreeSet<String>,
     posted: Option<String>,
     persons: Option<Comment>,
@@ -78,6 +93,7 @@ pub fn check(plan: &Plan, pace: Pace, stop: &AtomicBool, hands: &mut dyn Hands) 
         stop,
         hands,
         connections: [client(), client()],
+        taken: Vec::new(),
         presses: BTreeSet::new(),
         posted: None,
         persons: None,
@@ -121,7 +137,13 @@ impl Suite<'_> {
         if plan.first == plan.second {
             return Err(Halt("the two tickets must not be the same one".to_owned()));
         }
-        let me = self.send(|suite| suite.connections[0].hello())?.person;
+        let me = match self.connections[0].hello() {
+            Ok(hello) => hello.person,
+            Err(error) if matches!(error.kind, Kind::Unreachable { .. }) => {
+                return Err(error.into());
+            }
+            Err(_) => self.send(|suite| suite.connections[0].hello())?.person,
+        };
         let scopes = self.send(|suite| suite.connections[0].scopes())?;
         let Some(scope) = scopes.into_iter().find(|scope| scope.id == plan.scope) else {
             return Err(Halt("the tracker has no scope with that id".to_owned()));
@@ -196,16 +218,21 @@ impl Suite<'_> {
         let plan = self.plan;
         let first = &plan.first;
         let old = self.press(first)?;
-        let act = Act::Edit {
+        let title = Act::EditTitle {
             ticket: first.clone(),
         };
-        let edited = self.person(&act, first, |ticket| all_new(&old, ticket))?;
-        self.report.saw(
-            2,
-            edited.ready.is_none(),
-            "an edit cleared it",
-            "it stayed after an edit",
-        );
+        let retitled = self.person(&title, first, |ticket| {
+            ticket.title != old.title && ticket.body == old.body
+        })?;
+        self.an_edit_was_seen(&old, &retitled, "title");
+        let pressed = self.press(first)?;
+        let body = Act::EditBody {
+            ticket: first.clone(),
+        };
+        let rewritten = self.person(&body, first, |ticket| {
+            ticket.body != pressed.body && ticket.title == pressed.title
+        })?;
+        self.an_edit_was_seen(&pressed, &rewritten, "body");
         let read = self.press(first)?;
         let moved = self.assign(first, Some(other))?;
         self.report.saw(
@@ -215,6 +242,21 @@ impl Suite<'_> {
             "it stayed after a change of the assigned person",
         );
         Ok([old, read])
+    }
+
+    fn an_edit_was_seen(&mut self, before: &Ticket, after: &Ticket, part: &str) {
+        self.report.saw(
+            2,
+            after.ready.is_none(),
+            &format!("an edit of the {part} cleared it"),
+            format!("it stayed after an edit of the {part}"),
+        );
+        self.report.saw(
+            2,
+            after.revision != before.revision,
+            &format!("an edit of the {part} made a new revision"),
+            format!("the revision stayed after an edit of the {part}"),
+        );
     }
 
     fn stale_claims_are_refused(
@@ -273,12 +315,20 @@ impl Suite<'_> {
         let keys = [WriteKey::new(), WriteKey::new()];
         self.going()?;
         let [one, two] = &self.connections;
-        let pace = self.pace;
+        let (pace, stop) = (self.pace, Some(self.stop));
+        let until = Instant::now() + pace.away;
         let answers = std::thread::scope(|scope| {
-            let late = scope.spawn(|| persist(pace, || two.claim(first, &sent, &keys[1])));
-            let early = persist(pace, || one.claim(first, &sent, &keys[0]));
+            let late =
+                scope.spawn(|| persist(pace, until, stop, || two.claim(first, &sent, &keys[1])));
+            let early = persist(pace, until, stop, || one.claim(first, &sent, &keys[0]));
             [Some(early), late.join().ok()]
         });
+        for (by, answer) in answers.iter().enumerate() {
+            if let Some(Ok(claim)) = answer {
+                self.taken.push((claim.id.clone(), by));
+            }
+        }
+        self.going()?;
         let taken = answers
             .iter()
             .flatten()
@@ -292,14 +342,14 @@ impl Suite<'_> {
             "of two claims at once, one was taken",
             format!("of two claims at once, {taken} were taken and {refused} answered 409"),
         );
-        let ticket = self.read(first)?;
+        let now = self.read(first)?;
         let by = |claim: &Claim| {
             self.connections
                 .iter()
                 .position(|client| client.connection() == claim.connection)
         };
-        let holder = ticket.claim.as_ref().and_then(by);
-        let Some((claim, by)) = ticket.claim.clone().zip(holder) else {
+        let holder = now.claim.as_ref().and_then(by);
+        let Some((claim, by)) = now.claim.zip(holder) else {
             return Err(Halt(format!("{} could not be claimed", plain(first))));
         };
         Ok(Held {
@@ -307,6 +357,8 @@ impl Suite<'_> {
             claim,
             ask: sent,
             key: keys[by],
+            title: ticket.title,
+            body: ticket.body,
         })
     }
 
@@ -362,7 +414,7 @@ impl Suite<'_> {
         let same = ticket
             .claim
             .as_ref()
-            .is_some_and(|claim| claim.title == held.claim.title && claim.body == held.claim.body);
+            .is_some_and(|claim| held.has_its_text(claim) && held.has_its_text(&held.claim));
         let bad = "the claim did not keep the title and the body that were claimed";
         self.report.saw(4, same, good, bad);
     }
@@ -499,6 +551,7 @@ impl Suite<'_> {
             "the claim stood when the ticket changed hands",
             "the claim did not stand when the ticket changed hands",
         );
+        self.a_comment_of_another_person(&moved)?;
         for (what, result) in self.writes(held, held.by, Some(&other.id))? {
             self.report.saw(
                 5,
@@ -536,18 +589,77 @@ impl Suite<'_> {
                 ),
             );
         }
+        self.release_from_a_second_connection(held)
+    }
+
+    fn a_comment_of_another_person(&mut self, before: &Ticket) -> Step {
+        let plan = self.plan;
+        let first = &plan.first;
+        let known: BTreeSet<&str> = before.comments.iter().map(|c| c.id.as_str()).collect();
+        let presser = self.persons.as_ref().map(|comment| comment.by.id.clone());
+        let theirs = |ticket: &Ticket| {
+            let mut new = ticket.comments.iter();
+            new.find(|comment| {
+                !known.contains(comment.id.as_str())
+                    && (is_nobody(comment) || Some(&comment.by.id) != presser.as_ref())
+            })
+            .cloned()
+        };
+        let act = Act::CommentAsAnother {
+            ticket: first.clone(),
+        };
+        let after = self.person(&act, first, |ticket| theirs(ticket).is_some())?;
+        let Some(comment) = theirs(&after) else {
+            return Ok(());
+        };
+        if is_nobody(&comment) {
+            self.report.skip(
+                "whether the comment of a person who may not press Ready instructs, because \
+                 everybody may press it"
+                    .to_owned(),
+            );
+            return Ok(());
+        }
+        self.report.saw(
+            6,
+            !comment.instructs,
+            "the comment of a person who may not press Ready does not instruct",
+            "the comment of a person who may not press Ready instructs",
+        );
+        Ok(())
+    }
+
+    fn release_from_a_second_connection(&mut self, held: &Held) -> Step {
+        let plan = self.plan;
+        let first = &plan.first;
+        let release = release(&held.claim);
+        let key = WriteKey::new();
+        let result =
+            self.answer(|suite| suite.connections[1 - held.by].release(first, &release, &key))?;
+        let stands = holds(&self.read(first)?, &held.claim);
+        self.report.saw(
+            5,
+            result.is_err() && stands,
+            "a release of a second connection was refused",
+            if stands {
+                "a release of a second connection was taken"
+            } else {
+                "the claim was gone after a release of a second connection"
+            },
+        );
         Ok(())
     }
 
     fn release_while_going(&mut self, held: &Held) -> Step {
         let plan = self.plan;
         let first = &plan.first;
-        let act = Act::Release {
-            ticket: first.clone(),
-        };
-        let released = self.person(&act, first, |ticket| {
-            ticket.claim.as_ref().map(|claim| &claim.id) != Some(&held.claim.id)
-        })?;
+        let mut released = self.read(first)?;
+        if holds(&released, &held.claim) {
+            let act = Act::Release {
+                ticket: first.clone(),
+            };
+            released = self.person(&act, first, |ticket| !holds(ticket, &held.claim))?;
+        }
         let assignee = released.assignee_id().map(str::to_owned);
         let mut results = self.writes(held, held.by, assignee.as_deref())?;
         let release = release(&held.claim);
@@ -571,6 +683,9 @@ impl Suite<'_> {
             "a claim repeated after its release did not claim the ticket again",
             "a claim repeated after its release claimed the ticket again",
         );
+        if let Some(claim) = &ticket.claim {
+            self.give_back(first, claim, held.by)?;
+        }
         Ok(())
     }
 
@@ -585,6 +700,12 @@ impl Suite<'_> {
             Some(is) == was.checked_add(1),
             "the next claim had the next attempt number",
             format!("attempt {was} was followed by attempt {is}"),
+        );
+        let ticket = self.read(first)?;
+        self.kept_text(
+            &ticket,
+            &held,
+            "the next claim has the text of its own time",
         );
         Ok(held)
     }
@@ -670,6 +791,7 @@ impl Suite<'_> {
             format!("{what} {}", outcome(&result, "was taken")),
         );
         if let Ok(claim) = result {
+            self.taken.push((claim.id.clone(), 0));
             return self.give_back(key, &claim, 0);
         }
         let mut after = self.read(key)?;
@@ -689,11 +811,14 @@ impl Suite<'_> {
         let claim = self
             .answer(|suite| suite.connections[by].claim(key, &sent, &write))?
             .map_err(|kind| Halt(format!("{} could not be claimed: {kind}", plain(key))))?;
+        self.taken.push((claim.id.clone(), by));
         Ok(Held {
             by,
             claim,
             ask: sent,
             key: write,
+            title: ticket.title.clone(),
+            body: ticket.body.clone(),
         })
     }
 
@@ -854,17 +979,13 @@ impl Suite<'_> {
         &mut self,
         call: impl Fn(&Self) -> Result<T, CallError>,
     ) -> Step<Result<T, CallError>> {
-        let mut pause = self.pace.shortest;
-        for _ in 1..self.pace.tries {
-            self.going()?;
-            match call(self) {
-                Err(error) if error.kind.may_pass() => self.rest(pause)?,
-                answer => return Ok(answer),
-            }
-            pause = (pause * 4).min(self.pace.longest);
-        }
         self.going()?;
-        Ok(call(self))
+        let until = Instant::now() + self.pace.away;
+        let answer = persist(self.pace, until, Some(self.stop), || call(self));
+        if answer.as_ref().is_err_and(|error| error.kind.may_pass()) {
+            self.going()?;
+        }
+        Ok(answer)
     }
 
     fn going(&self) -> Step {
@@ -875,16 +996,8 @@ impl Suite<'_> {
     }
 
     fn rest(&self, pause: Duration) -> Step {
-        const TICK: Duration = Duration::from_millis(100);
-        let until = Instant::now() + pause;
-        loop {
-            self.going()?;
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(());
-            }
-            std::thread::sleep(left.min(TICK));
-        }
+        slept(pause, Some(self.stop));
+        self.going()
     }
 
     fn leave_as_found(&mut self) {
@@ -892,61 +1005,125 @@ impl Suite<'_> {
             return;
         }
         let plan = self.plan;
-        for key in [&plan.first, &plan.second] {
-            if let Err(kind) = self.let_go(key) {
+        let end = Instant::now() + self.pace.leave;
+        let share = |steps: u32| {
+            let now = Instant::now();
+            now + end.saturating_duration_since(now) / steps
+        };
+        for (steps, key) in [(4, &plan.first), (3, &plan.second)] {
+            if let Err(why) = self.let_go(key, share(steps)) {
                 self.report.leave(format!(
-                    "{} may still be claimed ({kind}). A person who may press Ready on it can \
+                    "{} may still be claimed ({why}). A person who may press Ready on it can \
                      release it in the tracker.",
                     plain(key)
                 ));
             }
         }
-        for client in &self.connections {
+        for (steps, by) in [(2, 0), (1, 1)] {
             let write = WriteKey::new();
-            if let Err(error) = persist(self.pace, || client.disconnect(&write)) {
+            let gone = self.last(by, share(steps), |client| client.disconnect(&write));
+            if let Err(error) = gone {
                 self.report.leave(format!(
                     "the tracker still counts connection {} ({}).",
-                    client.connection(),
+                    self.connections[by].connection(),
                     error.kind
                 ));
             }
         }
     }
 
-    fn let_go(&self, key: &str) -> Result<(), Kind> {
-        let claimed = || -> Result<Option<(Claim, &Client)>, Kind> {
-            let read = || self.connections[0].ticket(key);
-            let claim = persist(self.pace, read).map_err(|error| error.kind)?.claim;
-            Ok(claim.and_then(|claim| {
-                let of = |client: &&Client| client.connection() == claim.connection;
-                let client = self.connections.iter().find(of)?;
-                Some((claim, client))
-            }))
+    fn last<T>(
+        &self,
+        by: usize,
+        until: Instant,
+        call: impl Fn(&Client) -> Result<T, CallError>,
+    ) -> Result<T, CallError> {
+        persist(self.pace, until, None, || {
+            let left = until.saturating_duration_since(Instant::now());
+            let client = Client::with_timeout(
+                self.plan.address.clone(),
+                self.plan.token.clone(),
+                self.connections[by].connection(),
+                left.clamp(Duration::from_millis(1), LAST_CALL),
+            );
+            call(&client)
+        })
+    }
+
+    fn let_go(&self, key: &str, until: Instant) -> Result<(), String> {
+        let claimed = || {
+            self.last(0, until, |client| client.ticket(key))
+                .map(|ticket| ticket.claim)
+                .map_err(|error| error.kind.to_string())
         };
-        let Some((claim, client)) = claimed()? else {
+        let Some(claim) = claimed()? else {
             return Ok(());
+        };
+        let Some(by) = self.holder(&claim) else {
+            return Err("claimed by a connection that is not this check's".to_owned());
         };
         let release = release(&claim);
         let write = WriteKey::new();
-        let result = persist(self.pace, || client.release(key, &release, &write));
+        let result = self.last(by, until, |client| client.release(key, &release, &write));
         match (claimed()?, result) {
             (None, _) => Ok(()),
-            (Some(_), Err(error)) => Err(error.kind),
-            (Some(_), Ok(())) => Err(Kind::Conflict),
+            (Some(_), Err(error)) => Err(error.kind.to_string()),
+            (Some(_), Ok(())) => Err("the tracker took a release and kept the claim".to_owned()),
         }
+    }
+
+    fn holder(&self, claim: &Claim) -> Option<usize> {
+        let taken = self.taken.iter().find(|(id, _)| *id == claim.id);
+        taken.map(|(_, by)| *by).or_else(|| {
+            self.connections
+                .iter()
+                .position(|client| client.connection() == claim.connection)
+        })
     }
 }
 
-fn persist<T>(pace: Pace, call: impl Fn() -> Result<T, CallError>) -> Result<T, CallError> {
+fn persist<T>(
+    pace: Pace,
+    until: Instant,
+    stop: Option<&AtomicBool>,
+    call: impl Fn() -> Result<T, CallError>,
+) -> Result<T, CallError> {
     let mut pause = pace.shortest;
-    for _ in 1..pace.tries {
-        match call() {
-            Err(error) if error.kind.may_pass() => std::thread::sleep(pause),
+    loop {
+        let error = match call() {
+            Err(error) if error.kind.may_pass() => error,
             answer => return answer,
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        let asked = error.wait.unwrap_or_default();
+        if left.is_zero() || asked > left || !slept(pause.max(asked).min(left), stop) {
+            return Err(error);
         }
-        pause = (pause * 4).min(pace.longest);
+        pause = (pause * 4).min(pace.retry);
     }
-    call()
+}
+
+fn slept(pause: Duration, stop: Option<&AtomicBool>) -> bool {
+    const TICK: Duration = Duration::from_millis(100);
+    let until = Instant::now() + pause;
+    loop {
+        if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(TICK));
+    }
+}
+
+fn holds(ticket: &Ticket, claim: &Claim) -> bool {
+    ticket.claim.as_ref().map(|now| &now.id) == Some(&claim.id)
+}
+
+fn is_nobody(comment: &Comment) -> bool {
+    comment.body.as_str().trim() == NOBODY
 }
 
 fn ask(ticket: &Ticket) -> ClaimAsk {

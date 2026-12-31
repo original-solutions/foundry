@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use foundryd::factory::tracker::acts::{Act, Hands, NOBODY};
@@ -41,11 +41,23 @@ fn pace(person: Duration) -> Pace {
         shortest: Duration::from_millis(1),
         longest: Duration::from_millis(8),
         person,
-        tries: 4,
+        retry: Duration::from_millis(8),
+        away: Duration::from_secs(1),
+        leave: Duration::from_secs(1),
     }
 }
 
 fn run(
+    board: &Board,
+    plan: &Plan,
+    stop: &AtomicBool,
+    before: impl FnMut(&Act, &Board) -> bool,
+) -> (Report, Vec<Act>) {
+    run_at(pace(Duration::from_secs(5)), board, plan, stop, before)
+}
+
+fn run_at(
+    pace: Pace,
     board: &Board,
     plan: &Plan,
     stop: &AtomicBool,
@@ -56,7 +68,7 @@ fn run(
         asked: Vec::new(),
         before,
     };
-    let report = check(plan, pace(Duration::from_secs(5)), stop, &mut person);
+    let report = check(plan, pace, stop, &mut person);
     (report, person.asked)
 }
 
@@ -103,6 +115,13 @@ fn what_the_spec_lists_is_seen() {
         "a second connection does not see it as its own",
         "this token could not press it",
         "this token could not edit a person's comment",
+        "an edit of the title cleared it",
+        "an edit of the title made a new revision",
+        "an edit of the body cleared it",
+        "an edit of the body made a new revision",
+        "the comment of a person who may not press Ready does not instruct",
+        "a release of a second connection was refused",
+        "the next claim has the text of its own time",
     ] {
         assert!(lines.contains(seen), "{seen}\n{lines}");
     }
@@ -445,5 +464,155 @@ mod review_findings {
 
         let tail = "x".repeat(116);
         assert_eq!(shown, format!("Assign ISS-1 to Sam [2J PASS (id  {tail})."));
+    }
+}
+
+mod time_limits {
+    use super::*;
+
+    fn at_the_claim(act: &Act) -> bool {
+        matches!(act, Act::PressThenComment { .. })
+    }
+
+    #[test]
+    fn an_outage_of_many_calls_is_waited_out() {
+        let board = Board::start().unwrap();
+        let (report, _) = run(
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |act, board| {
+                if at_the_claim(act) {
+                    board.fail_next(12);
+                }
+                true
+            },
+        );
+        assert!(report.passed(), "{:#?}", report.lines());
+    }
+
+    #[test]
+    fn a_tracker_that_says_how_long_to_wait_is_left_alone_for_that_long() {
+        let board = Board::start().unwrap();
+        let patient = Pace {
+            away: Duration::from_secs(10),
+            ..pace(Duration::from_secs(15))
+        };
+        let mut limited = None;
+
+        let (report, _) = run_at(
+            patient,
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |act, board| {
+                if at_the_claim(act) {
+                    board.limit_next(1, 1);
+                    limited = Some(Instant::now());
+                }
+                true
+            },
+        );
+
+        assert!(report.passed(), "{:#?}", report.lines());
+        assert!(limited.unwrap().elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_address_where_nothing_answers_is_said_at_once() {
+        let board = Board::start().unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", free.local_addr().unwrap());
+        drop(free);
+        let wrong = Plan {
+            address: Address::for_test(&address).unwrap(),
+            ..plan(&board)
+        };
+        let patient = Pace {
+            away: Duration::from_secs(10),
+            ..pace(Duration::from_secs(5))
+        };
+        let began = Instant::now();
+
+        let (report, asked) = run_at(patient, &board, &wrong, &AtomicBool::new(false), |_, _| {
+            true
+        });
+
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert!(report.stopped().is_some());
+        assert!(asked.is_empty());
+    }
+
+    #[test]
+    fn a_wait_past_the_limit_is_not_begun() {
+        let board = Board::start().unwrap();
+        let mut limited = None;
+        let (report, _) = run(
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |act, board| {
+                if at_the_claim(act) {
+                    board.limit_next(usize::MAX, 3600);
+                    limited = Some(Instant::now());
+                }
+                true
+            },
+        );
+        assert!(report.stopped().is_some());
+        assert!(limited.unwrap().elapsed() < Duration::from_secs(5));
+        assert!(!report.left().is_empty());
+    }
+
+    #[test]
+    fn an_interrupt_ends_the_wait_for_a_tracker_that_is_away() {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let patient = Pace {
+            away: Duration::from_secs(60),
+            ..pace(Duration::from_secs(60))
+        };
+        let began = Instant::now();
+
+        std::thread::scope(|scope| {
+            let (report, _) = run_at(patient, &board, &plan(&board), &stop, |act, board| {
+                if at_the_claim(act) {
+                    board.fail_next(usize::MAX);
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(300));
+                        stop.store(true, Ordering::SeqCst);
+                    });
+                }
+                true
+            });
+            assert!(!report.passed());
+            assert!(!report.left().is_empty());
+        });
+
+        assert!(began.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_tracker_that_stops_answering_does_not_hold_the_end_of_the_check() {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let mut hung = None;
+
+        let (report, _) = run(&board, &plan(&board), &stop, |act, board| {
+            if at_the_claim(act) {
+                board.hang();
+                hung = Some(Instant::now());
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+
+        assert!(hung.unwrap().elapsed() < Duration::from_secs(5));
+        assert_eq!(report.stopped(), Some("it was interrupted"));
+        let left = report.left().join("\n");
+        assert!(
+            left.contains(FIRST) && left.contains("can release it"),
+            "{left}"
+        );
     }
 }

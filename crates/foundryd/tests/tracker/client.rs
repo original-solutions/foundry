@@ -452,3 +452,17 @@ fn neither_the_token_nor_a_tickets_text_is_logged() {
         assert!(!logged.contains(hidden), "{hidden}\n{logged}");
     }
 }
+
+#[test]
+fn how_long_a_tracker_asks_to_wait_is_read_from_its_answer() {
+    let wait = |headers: &str| {
+        let raw = serve(vec![answer("429 Too Many Requests", headers, "")]);
+        to(&raw.address).hello().unwrap_err().wait
+    };
+    assert_eq!(
+        wait("retry-after: 7\r\n"),
+        Some(std::time::Duration::from_secs(7))
+    );
+    assert_eq!(wait(""), None);
+    assert_eq!(wait("retry-after: Fri, 01 Jan 2100 00:00:00 GMT\r\n"), None);
+}

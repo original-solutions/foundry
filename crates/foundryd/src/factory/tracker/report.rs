@@ -17,6 +17,7 @@ struct Seen {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     promises: [Seen; 7],
+    unchecked: Vec<String>,
     stopped: Option<String>,
     left: Vec<String>,
 }
@@ -37,6 +38,10 @@ impl Report {
         if !list.contains(&what) {
             list.push(what);
         }
+    }
+
+    pub(super) fn skip(&mut self, what: String) {
+        self.unchecked.push(what);
     }
 
     pub(super) fn stop(&mut self, why: String) {
@@ -88,6 +93,11 @@ impl Report {
                 format!("{verdict}  {promise}. {name}: {what}")
             })
             .collect();
+        lines.extend(
+            self.unchecked
+                .iter()
+                .map(|what| format!("Not checked: {what}")),
+        );
         if let Some(why) = &self.stopped {
             lines.push(format!("The check stopped: {why}"));
         }

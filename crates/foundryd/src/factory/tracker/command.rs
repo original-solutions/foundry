@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::signal::unix::{SignalKind, signal};
 
-use super::acts::{Act, Hands};
+use super::acts::{Act, Hands, plain};
 use super::check::{Pace, Plan, check};
 use super::client::{Address, Token};
 
@@ -20,9 +20,13 @@ This check reads and changes a real tracker. It needs:
   - a person signed in to the tracker who may press Ready on both tickets, because a token cannot.
     The check says what to do and waits up to 15 minutes for each.
   - a second person in the scope, for the first ticket to be assigned to for a while
-It releases its claims and removes its two connections when it ends, on a failure too.
+  - a comment on the first ticket by a person who may not press Ready on it. If everybody may
+    press it, the check says what to write in its place, and it does not check that part.
+It releases its claims and removes its two connections when it ends, on a failure and on Ctrl-C
+too. It takes up to 2 minutes for that. A second Ctrl-C ends it at once and may leave a claim.
 ";
 const LONGEST_TOKEN_LINE: u64 = 64 * 1024;
+const FAILED: u8 = 1;
 const USAGE: u8 = 2;
 
 pub struct Ask {
@@ -50,7 +54,7 @@ pub fn command(ask: Ask) -> ExitCode {
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
-    if let Err(error) = stop_on_a_signal(Arc::clone(&stop)) {
+    if let Err(error) = stop_on_a_signal(Arc::clone(&stop), left_at_once(&plan)) {
         let _ = writeln!(
             std::io::stderr(),
             "foundryd tracker check: signals cannot be watched: {error}"
@@ -104,7 +108,16 @@ fn first_line(from: impl BufRead) -> Result<String, String> {
     Ok(line)
 }
 
-fn stop_on_a_signal(stop: Arc<AtomicBool>) -> std::io::Result<()> {
+fn left_at_once(plan: &Plan) -> String {
+    format!(
+        "Stopped at once. {} and {} may still be claimed: a person who may press Ready on them can \
+         release them in the tracker. The tracker may still count the two connections of this check.",
+        plain(&plan.first),
+        plain(&plan.second)
+    )
+}
+
+fn stop_on_a_signal(stop: Arc<AtomicBool>, left: String) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -123,9 +136,14 @@ fn stop_on_a_signal(stop: Arc<AtomicBool>) -> std::io::Result<()> {
                         _ = terminate.recv() => {}
                         _ = hangup.recv() => {}
                     }
-                    if !stop.swap(true, Ordering::SeqCst) {
-                        say("Stopping. The check releases its claims first.");
+                    if stop.swap(true, Ordering::SeqCst) {
+                        say(&left);
+                        std::process::exit(i32::from(FAILED));
                     }
+                    say(
+                        "Stopping. The check releases its claims first, for up to 2 minutes. \
+                         A second Ctrl-C stops it at once.",
+                    );
                 }
             });
         })?;

@@ -270,3 +270,29 @@ fn a_signal_releases_the_claim_and_exits_non_zero() {
         assert!(board.connections().is_empty(), "{signal}");
     }
 }
+
+#[test]
+fn a_second_signal_ends_a_release_that_hangs_and_says_what_may_be_left() {
+    let board = Board::start().unwrap();
+    let began = std::time::Instant::now();
+
+    let ran = run(&board, &NAMED, TOKEN, |act, child| {
+        if matches!(act, Act::PressThenComment { .. }) {
+            board.hang();
+            let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
+            for _ in 0..2 {
+                kill(pid, Signal::SIGINT).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+    });
+
+    assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    let said = format!("{}{}", ran.out, ran.err);
+    assert_eq!(ran.code, Some(1), "{said}");
+    assert!(said.contains("Stopped at once."), "{said}");
+    assert!(
+        said.contains(FIRST) && said.contains("may still be claimed"),
+        "{said}"
+    );
+}
