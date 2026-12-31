@@ -298,6 +298,7 @@ struct Inner {
     loses_answers: bool,
     hides_holder: bool,
     hangs: bool,
+    hangs_ticket_reads: bool,
     made: u64,
 }
 
@@ -527,6 +528,10 @@ impl Board {
         self.lock().hangs = true;
     }
 
+    pub fn hang_ticket_reads(&self) {
+        self.lock().hangs_ticket_reads = true;
+    }
+
     pub fn add(&self, key: &str) {
         let issue = Issue::new(key, "Another ticket", "- [ ] It works as well.");
         self.lock().issues.push(issue);
@@ -582,6 +587,7 @@ impl Inner {
             loses_answers: false,
             hides_holder: false,
             hangs: false,
+            hangs_ticket_reads: false,
             made: 0,
         }
     }
@@ -715,7 +721,7 @@ impl Inner {
         if releases {
             self.release_keys.extend(call.key.clone());
         }
-        let reads_a_ticket = call.method == Method::GET && call.parts.len() == 2;
+        let reads_a_ticket = call.reads_a_ticket();
         if (releases && self.release_outage > 0) || (reads_a_ticket && self.hides_tickets) {
             self.release_outage -= usize::from(releases);
             return Answer::status(StatusCode::SERVICE_UNAVAILABLE);
@@ -1083,6 +1089,10 @@ impl Call {
         }
     }
 
+    fn reads_a_ticket(&self) -> bool {
+        self.method == Method::GET && self.parts.len() == 2
+    }
+
     fn asks(&self, name: &str, value: &str) -> bool {
         self.query
             .iter()
@@ -1112,7 +1122,10 @@ async fn answer(
     let call = Call::new(method, &uri, &headers, bytes);
     let (hangs, slowness) = {
         let inner = lock(&inner);
-        (inner.hangs, inner.slowness)
+        (
+            inner.hangs || (inner.hangs_ticket_reads && call.reads_a_ticket()),
+            inner.slowness,
+        )
     };
     if hangs {
         std::future::pending::<()>().await;

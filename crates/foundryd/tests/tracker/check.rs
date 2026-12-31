@@ -897,9 +897,21 @@ mod time_limits {
             board.answer_after(Duration::from_millis(1050));
         });
 
-        let left = report.left().join("\n");
-        assert!(!left.contains("may still be claimed"), "{left}");
-        assert_eq!(board.ticket(FIRST).unwrap().claim, None);
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "a slow tracker at the end");
+    }
+
+    #[test]
+    fn the_connections_go_when_a_ticket_read_hangs() {
+        let (board, report) = interrupted_with(Duration::from_secs(8), Board::hang_ticket_reads);
+
+        assert!(board.connections().is_empty(), "{:?}", report.left());
+        let left = report.left();
+        assert_eq!(left.len(), 2, "{left:?}");
+        for key in [FIRST, SECOND] {
+            let says = format!("{key} may still be claimed");
+            assert!(left.iter().any(|line| line.contains(&says)), "{left:?}");
+        }
     }
 
     #[test]
@@ -914,6 +926,17 @@ mod time_limits {
             assert_eq!(last_call(left, 1), left.min(Duration::from_secs(30)));
         }
         assert!(!last_call(Duration::ZERO, 4).is_zero());
+    }
+
+    #[test]
+    fn the_end_has_time_for_two_claims_on_the_slowest_tracker_that_is_allowed() {
+        let slowest = Duration::from_secs(30);
+        let mut left = Pace::default().leave;
+        for call in 1..=6 {
+            assert_eq!(last_call(left - left / 4, 1), slowest, "ticket call {call}");
+            left -= slowest;
+        }
+        assert_eq!(last_call(left, 1), slowest);
     }
 
     #[test]
