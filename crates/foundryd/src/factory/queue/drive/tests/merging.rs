@@ -549,12 +549,7 @@ fn every_condition_is_read_again_before_the_message_and_the_tip_and_nothing_is_b
             let last = reads.iter().rposition(|read| *read == op);
             assert!(last.is_some_and(|last| last < message), "{what}: {reads:?}");
         }
-        let builds = [
-            Op::CreateQueueRef,
-            Op::MergeIntoQueueRef,
-            Op::CommitTree,
-            Op::DeleteQueueRef,
-        ];
+        let builds = [Op::DeleteQueueRef];
         assert!(!reads.iter().any(|op| builds.contains(op)), "{reads:?}");
     }
 }

@@ -57,6 +57,7 @@ use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
 use state::{Event, Hook, next_state};
 
+pub mod account_choice;
 pub mod antigravity;
 pub mod antigravity_events;
 pub mod brief;
@@ -308,7 +309,7 @@ struct Inner {
     factory: Mutex<factory::FactoryState>,
     identities: factory::Identities,
     config: Config,
-    login: Arc<claude::Login>,
+    login: Arc<account_choice::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     walking: Arc<tokio::sync::Mutex<()>>,
@@ -410,7 +411,7 @@ impl Sessions {
                 limit: limit::LimitState::default(),
                 factory: Mutex::default(),
                 identities: factory::Identities::default(),
-                login: Arc::new(claude::Login::new(
+                login: Arc::new(account_choice::Login::new(
                     config.claude.clone(),
                     config.gateway_url.clone(),
                 )),
@@ -451,7 +452,7 @@ impl Sessions {
         self.inner.round_keys()
     }
 
-    pub fn login(&self) -> Arc<claude::Login> {
+    pub fn login(&self) -> Arc<account_choice::Login> {
         self.inner.login.clone()
     }
 

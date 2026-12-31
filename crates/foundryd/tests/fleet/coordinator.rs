@@ -12,8 +12,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::messages::{
-    HOST_SESSIONS_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage, REFUSED_FIELDS_SINCE,
-    RELAY_TURNS_SINCE,
+    HOST_SESSIONS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, RELAY_TURNS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
@@ -1915,8 +1914,8 @@ async fn refused_host_edit_answered_to(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_protocol_10() {
-    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE, true).await;
+async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_the_floor() {
+    let (outcome, wire) = refused_host_edit_answered_to(MIN_PROTOCOL, true).await;
     let Outcome::Refused {
         conflict, field, ..
     } = outcome
@@ -1930,7 +1929,7 @@ async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_protocol_10
 
 #[tokio::test(start_paused = true)]
 async fn a_host_edit_for_a_repo_not_on_github_is_refused_with_the_reason_and_no_field() {
-    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE, false).await;
+    let (outcome, wire) = refused_host_edit_answered_to(MIN_PROTOCOL, false).await;
     let Outcome::Refused {
         reason,
         conflict,
@@ -1947,21 +1946,6 @@ async fn a_host_edit_for_a_repo_not_on_github_is_refused_with_the_reason_and_no_
     );
     assert_eq!(field, None);
     assert!(wire.get("field").is_none(), "{wire}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_edit_refused_is_answered_as_the_sentence_alone_to_a_peer_before_protocol_10() {
-    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE - 1, true).await;
-    let Outcome::Refused {
-        conflict, field, ..
-    } = outcome
-    else {
-        panic!("not refused: {outcome:?}");
-    };
-    assert!(conflict);
-    assert_eq!(field, None);
-    assert!(wire.get("field").is_none(), "{wire}");
-    assert!(wire["reason"].is_string(), "{wire}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -3128,9 +3112,6 @@ async fn a_factory_setting_edited_on_one_machine_reaches_the_others() {
 
 // --- host settings and host_run records ---
 
-/// The protocol before host settings and `host_run` records.
-const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
-
 fn set_host(vcpu_limit: u32) -> Edit {
     Edit::SetHost {
         settings: HostSettings::Vims(VimsSettings {
@@ -3345,19 +3326,16 @@ fn factory_records_said(said: &Mutex<Vec<serde_json::Value>>) -> Vec<FactoryReco
         .collect()
 }
 
-/// A peer on protocol 7 is sent no host setting and no `host_run` record, while a peer on 8
-/// is sent both; both are sent a Vims run's status. The copies the protocol 7 peer sends back,
-/// one with an edit of its own, leave the host settings as they are and do not raise the number.
 #[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_vims_runs_status() {
+async fn a_peer_at_the_floor_is_sent_every_host_key_the_host_run_and_a_vims_runs_status() {
     let (older, newer) = (MachineId::random(), MachineId::random());
     let fleet = Fleet::start_coordinated_with(1, &[older, newer]);
     let daemon = &fleet.daemons[0];
     let (send, said) = echoing(
-        raw_link_speaking(daemon, older, BEFORE_HOSTS).await,
-        BEFORE_HOSTS,
+        raw_link_speaking(daemon, older, MIN_PROTOCOL).await,
+        MIN_PROTOCOL,
     );
-    say(&send, &settings_speaking(&daemon.settings(), BEFORE_HOSTS)).await;
+    say(&send, &settings_speaking(&daemon.settings(), MIN_PROTOCOL)).await;
     let _beating = beating(send.clone());
     let (newer_send, newer_said) = echoing(raw_link(daemon, newer).await, PROTOCOL);
     say(&newer_send, &settings_message(daemon.settings())).await;
@@ -3396,9 +3374,7 @@ async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_
         project_stamp
     );
 
-    // The older machine numbers an edit of its own; its copy, which holds no host setting,
-    // brings the edit and leaves the host settings as they are.
-    let mut theirs = held.for_protocol(BEFORE_HOSTS);
+    let mut theirs = held.for_protocol(MIN_PROTOCOL);
     theirs.seq += 1;
     theirs.projects.push(project(9, "from the older machine"));
     theirs.stamps.insert(
@@ -3409,7 +3385,7 @@ async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_
         },
     );
     theirs.seen.insert(older, theirs.seq);
-    say(&send, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    say(&send, &settings_speaking(&theirs, MIN_PROTOCOL)).await;
     let after = holds_project(daemon, 9, Duration::from_secs(2)).await;
     assert_eq!(vcpu_limit(&after), Some(12));
     assert_eq!(after.project_host, held.project_host);
@@ -3421,122 +3397,55 @@ async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_
     assert!(after.overwritten.is_empty(), "{:?}", after.overwritten);
     tokio::time::sleep(Duration::from_secs(5)).await;
 
-    // What the protocol 7 peer was sent: settings with the factory and no host, and every
-    // factory record but the `host_run` one, the Vims run's status among them.
     {
         let said = lock(&said);
         let settings: Vec<_> = said.iter().filter(|m| m["type"] == "settings").collect();
-        assert!(!settings.is_empty(), "no settings were sent");
-        for message in &settings {
-            assert_eq!(message["protocol"], BEFORE_HOSTS, "{message}");
-            assert!(!names_a_host(message), "{message}");
-        }
+        assert!(
+            settings.iter().all(|m| m["protocol"] == MIN_PROTOCOL),
+            "{settings:?}"
+        );
         assert!(
             settings
                 .iter()
                 .any(|m| m["settings"]["factory"]["max_runs"] == 5),
-            "the factory settings never reached the protocol 7 peer"
+            "the factory settings never reached the peer at the floor"
         );
     }
-    let records = factory_records_said(&said);
-    assert!(
-        records.iter().all(|r| r.body.kind() != "host_run"),
-        "{records:?}"
-    );
-    let sent_status = records
-        .iter()
-        .find(|r| r.version == status.version)
-        .expect("the status reached the protocol 7 peer");
-    assert_eq!(sent_status, &status);
-    let FactoryBody::Status(sent) = &sent_status.body else {
-        panic!("{sent_status:?}");
-    };
-    assert!(sent.runs[0].host.is_some(), "{sent:?}");
-
-    // What the protocol 8 peer was sent: the host settings and the `host_run` record.
-    {
-        let newer_said = lock(&newer_said);
+    for said in [&said, &newer_said] {
         assert!(
-            newer_said
+            lock(said)
                 .iter()
                 .any(|m| m["type"] == "settings" && names_a_host(m)),
-            "the host settings never reached the protocol 8 peer"
+            "the host settings never reached the peer"
         );
+        let records = factory_records_said(said);
+        assert!(
+            records.iter().any(|r| r.body.kind() == "host_run"),
+            "{records:?}"
+        );
+        assert!(records.contains(&status), "{records:?}");
     }
-    let records = factory_records_said(&newer_said);
-    assert!(
-        records.iter().any(|r| r.body.kind() == "host_run"),
-        "{records:?}"
-    );
-    assert!(records.contains(&status), "{records:?}");
-}
-
-/// A host edit is not sent to an acting machine whose link speaks protocol 7, and fails with
-/// the reason, while a factory edit still goes to it.
-#[tokio::test(start_paused = true)]
-async fn a_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_7() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
-    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
-    say(&conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
-    let _beat = beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    for edit in [
-        set_host(4),
-        set_project_host(7, "portal"),
-        Edit::Dismiss {
-            setting: SettingKey::Host(HostKind::Vims),
-        },
-    ] {
-        let error = tokio::time::timeout(Duration::from_secs(2), daemon.coordinator().edit(edit))
-            .await
-            .expect("the edit waited for an answer the older machine cannot give")
-            .unwrap_err();
-        let text = error.to_string();
-        assert!(text.contains(&older.to_string()), "{text}");
-        assert!(text.contains("protocol 7"), "{text}");
-        assert!(text.contains("host setting"), "{text}");
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
-    assert!(daemon.settings().host.is_empty());
-
-    // A factory setting still goes to it.
-    let factory = tokio::spawn({
-        let coordinator = daemon.coordinator();
-        async move { coordinator.edit(set_factory(5)).await }
-    });
-    until(Duration::from_secs(2), "the factory edit is sent", || {
-        edits_sent(&said)
-            .iter()
-            .any(|(_, edit)| matches!(edit, Edit::SetFactory { .. }))
-    })
-    .await;
-    factory.abort();
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_host_edit_goes_to_an_acting_machine_once_its_copy_on_a_newer_link_is_taken() {
+async fn a_relay_edit_goes_to_an_acting_machine_once_its_copy_on_a_newer_link_is_taken() {
     let older = MachineId::random();
     let fleet = Fleet::start_coordinated_with(1, &[older]);
     let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
+    let (conn, said) = recorded(raw_link_speaking(daemon, older, MIN_PROTOCOL).await);
     let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
-    say(&conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    say(&conn, &settings_speaking(&theirs, MIN_PROTOCOL)).await;
     let beat = beating(conn.clone());
     acting_becomes(&daemon.coordinator(), older, WAIT).await;
     let error = tokio::time::timeout(
         Duration::from_secs(2),
-        daemon.coordinator().edit(set_host(4)),
+        daemon.coordinator().edit(set_relay_on()),
     )
     .await
     .expect("the edit waited for an answer the older machine cannot give")
     .unwrap_err();
     let text = error.to_string();
-    assert!(text.contains(&format!("protocol {BEFORE_HOSTS}")), "{text}");
+    assert!(text.contains(&format!("protocol {MIN_PROTOCOL}")), "{text}");
     assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
 
     beat.abort();
@@ -3558,52 +3467,18 @@ async fn a_host_edit_goes_to_an_acting_machine_once_its_copy_on_a_newer_link_is_
     say(&conn, &settings_message(updated)).await;
     let _beating = beating(conn.clone());
     holds_project(daemon, 9, Duration::from_secs(2)).await;
-    let host = tokio::spawn({
+    let relay = tokio::spawn({
         let coordinator = daemon.coordinator();
-        async move { coordinator.edit(set_host(4)).await }
+        async move { coordinator.edit(set_relay_on()).await }
     });
-    until(Duration::from_secs(2), "the host edit is sent", || {
+    until(Duration::from_secs(2), "the relay edit is sent", || {
         edits_sent(&said)
             .iter()
             .any(|(_, edit)| matches!(edit, Edit::SetHost { .. }))
     })
     .await;
-    assert!(!host.is_finished(), "{:?}", host.await);
-    host.abort();
-}
-
-/// A host edit a protocol 8 peer forwards is refused with the reason while the acting machine
-/// speaks protocol 7, and never sent to it.
-#[tokio::test(start_paused = true)]
-async fn a_forwarded_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_7()
- {
-    let (older, peer) = (MachineId::random(), MachineId::random());
-    let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
-    let daemon = &fleet.daemons[0];
-    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id, peer]);
-    let (older_conn, older_said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
-    say(&older_conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
-    let _older_beat = beating(older_conn);
-    let (conn, said) = recorded(raw_link(daemon, peer).await);
-    say(&conn, &settings_message(theirs)).await;
-    let _beat = beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    let id = EditId::random();
-    say(&conn, &edit_with(id, set_host(4))).await;
-    let (answered, outcome) = the_answer(&said).await;
-    assert_eq!(answered, id);
-    let Outcome::Refused { reason, .. } = outcome else {
-        panic!("{outcome:?}");
-    };
-    assert!(reason.contains(&older.to_string()), "{reason}");
-    assert!(reason.contains("protocol 7"), "{reason}");
-    assert!(reason.contains("host setting"), "{reason}");
-    assert!(
-        reason.contains(&format!("protocol {HOSTS_SINCE}")),
-        "{reason}"
-    );
-    assert!(edits_sent(&older_said).is_empty());
+    assert!(!relay.is_finished(), "{:?}", relay.await);
+    relay.abort();
 }
 
 fn set_relay_on() -> Edit {
@@ -3902,19 +3777,8 @@ async fn settings_sent_to_a_peer_speaking(protocol: u16) -> serde_json::Value {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_peer_before_logins_is_sent_settings_whose_project_factory_carries_the_legacy_login() {
-    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE - 1).await;
-    assert_eq!(factory["login"], "rawphp", "{factory}");
-    assert_eq!(
-        factory["logins"],
-        serde_json::json!(["rawphp"]),
-        "{factory}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_at_logins_is_sent_settings_whose_project_factory_has_no_legacy_login() {
-    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE).await;
+async fn a_peer_at_the_floor_is_sent_settings_whose_project_factory_has_no_legacy_login() {
+    let factory = settings_sent_to_a_peer_speaking(MIN_PROTOCOL).await;
     assert!(factory.get("login").is_none(), "{factory}");
     assert_eq!(
         factory["logins"],
@@ -3939,19 +3803,8 @@ async fn edit_forwarded_to_an_acting_peer_speaking(protocol: u16) -> serde_json:
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_edit_forwarded_to_an_acting_peer_before_logins_carries_the_legacy_login() {
-    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE - 1).await;
-    assert_eq!(factory["login"], "rawphp", "{factory}");
-    assert_eq!(
-        factory["logins"],
-        serde_json::json!(["rawphp"]),
-        "{factory}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_edit_forwarded_to_an_acting_peer_at_logins_has_no_legacy_login() {
-    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE).await;
+async fn an_edit_forwarded_to_an_acting_peer_at_the_floor_has_no_legacy_login() {
+    let factory = edit_forwarded_to_an_acting_peer_speaking(MIN_PROTOCOL).await;
     assert!(factory.get("login").is_none(), "{factory}");
     assert_eq!(
         factory["logins"],

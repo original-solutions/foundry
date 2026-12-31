@@ -55,9 +55,6 @@ fn asks(queue: &Queue, run: &RunId) -> usize {
 }
 
 fn makes_nothing(queue: &Queue) {
-    for op in [Op::MergeIntoQueueRef, Op::CreateQueueRef, Op::CommitTree] {
-        assert_eq!(queue.calls(op), Vec::<String>::new());
-    }
     assert_eq!(queue.refs(), Vec::<String>::new());
 }
 

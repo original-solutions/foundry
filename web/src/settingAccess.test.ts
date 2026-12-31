@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
 
 const PEER = "machine-2";
@@ -8,9 +8,9 @@ const HERE = "machine-1";
 
 const since: Record<Family, number> = {
   factory: MIN_PROTOCOL,
-  host: HOSTS_SINCE,
-  schedule: SCHEDULES_SINCE,
-  skill: SKILLS_SINCE,
+  host: MIN_PROTOCOL,
+  schedule: MIN_PROTOCOL,
+  skill: MIN_PROTOCOL,
   lesson: LESSONS_SINCE,
   account: ACCOUNTS_SINCE,
   director: DIRECTOR_SETTINGS_SINCE,
@@ -25,9 +25,9 @@ const since: Record<Family, number> = {
 
 const reason: Record<Family, string> = {
   factory: `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`,
-  host: `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`,
-  schedule: `A schedule can be edited once the acting coordinator speaks protocol ${SCHEDULES_SINCE}`,
-  skill: `A skill can be edited once the acting coordinator speaks protocol ${SKILLS_SINCE}`,
+  host: `A host setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`,
+  schedule: `A schedule can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`,
+  skill: `A skill can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`,
   lesson: `A lesson can be edited once the acting coordinator speaks protocol ${LESSONS_SINCE}`,
   account: `An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`,
   director: `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`,

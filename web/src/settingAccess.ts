@@ -1,5 +1,5 @@
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 
 export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "away" | "project_model" | "project_defaults" | "fleet_limits";
 
@@ -12,9 +12,9 @@ export interface Acting {
 
 const families: Record<Family, { since: number; noun: string }> = {
   factory: { since: MIN_PROTOCOL, noun: "A factory setting" },
-  host: { since: HOSTS_SINCE, noun: "A host setting" },
-  schedule: { since: SCHEDULES_SINCE, noun: "A schedule" },
-  skill: { since: SKILLS_SINCE, noun: "A skill" },
+  host: { since: MIN_PROTOCOL, noun: "A host setting" },
+  schedule: { since: MIN_PROTOCOL, noun: "A schedule" },
+  skill: { since: MIN_PROTOCOL, noun: "A skill" },
   lesson: { since: LESSONS_SINCE, noun: "A lesson" },
   account: { since: ACCOUNTS_SINCE, noun: "An account setting" },
   director: { since: DIRECTOR_SETTINGS_SINCE, noun: "A Director setting" },

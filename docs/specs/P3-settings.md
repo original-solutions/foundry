@@ -193,6 +193,8 @@ A machine's page reads its state from the events state, and locks what it can't 
 
 The machine serving the page is always "online, protocol 7".
 
+The third row is replaced by the protocol floor ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)): a machine whose link speaks below `MIN_PROTOCOL` is refused at the hello, so it reads as offline and locks as the second row says.
+
 A store answers as other carried calls do:
 
 - `503` (offline, link down, protocol 6 or earlier): nothing was sent. The row says why.

@@ -1137,18 +1137,6 @@ impl SharedSettings {
                 copy.clear_family(family);
             }
         }
-        if protocol < crate::messages::LOGINS_SINCE {
-            for factory in copy.project_factory.values_mut() {
-                factory.legacy_login = true;
-            }
-            for entry in copy.overwritten.values_mut() {
-                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
-                    if let SettingValue::ProjectFactory(factory) = value {
-                        factory.legacy_login = true;
-                    }
-                }
-            }
-        }
         if protocol < crate::messages::POOL_SINCE {
             copy.pool_stamp = Stamp::NONE;
             if let Some(factory) = copy.factory.as_mut() {
@@ -1346,14 +1334,6 @@ impl Outcome {
                 }
             }
             Outcome::Refused {
-                reason, conflict, ..
-            } if protocol < crate::messages::REFUSED_FIELDS_SINCE => Outcome::Refused {
-                reason,
-                conflict,
-                field: None,
-                runs: Vec::new(),
-            },
-            Outcome::Refused {
                 reason,
                 conflict,
                 field,
@@ -1447,10 +1427,9 @@ impl Family {
 
     pub fn since(self) -> u16 {
         match self {
-            Family::Factory => crate::messages::MIN_PROTOCOL,
-            Family::Host => crate::messages::HOSTS_SINCE,
-            Family::Schedule => crate::messages::SCHEDULES_SINCE,
-            Family::Skill => crate::messages::SKILLS_SINCE,
+            Family::Factory | Family::Host | Family::Schedule | Family::Skill => {
+                crate::messages::MIN_PROTOCOL
+            }
             Family::Lesson => crate::messages::LESSONS_SINCE,
             Family::Account => crate::messages::ACCOUNTS_SINCE,
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
@@ -1979,26 +1958,6 @@ pub enum Edit {
 }
 
 impl Edit {
-    pub fn for_protocol(self, protocol: u16) -> Edit {
-        match self {
-            Self::SetProjectFactory {
-                project,
-                mut factory,
-                fields,
-                keeps,
-            } if protocol < crate::messages::LOGINS_SINCE => {
-                factory.legacy_login = true;
-                Self::SetProjectFactory {
-                    project,
-                    factory,
-                    fields,
-                    keeps,
-                }
-            }
-            other => other,
-        }
-    }
-
     pub fn key(&self) -> StampKey {
         let setting = match self {
             Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
@@ -2631,7 +2590,7 @@ pub(crate) mod tests {
 
     mod behind {
         use super::*;
-        use crate::messages::{HOSTS_SINCE, SCHEDULES_SINCE};
+        use crate::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
 
         fn id(n: u128) -> MachineId {
             MachineId(uuid::Uuid::from_u128(n))
@@ -2660,47 +2619,66 @@ pub(crate) mod tests {
         fn names_behind_lists_every_listed_peer_below_the_protocol_or_not_known() {
             let held = listing(&[1, 5, 6, 7]);
             let me = id(1);
-            let below = HOSTS_SINCE - 1;
-            let some = speaking(&[(1, below), (5, below), (6, HOSTS_SINCE), (9, below)]);
-            assert_eq!(held.names_behind(me, &some, HOSTS_SINCE), ["m5", "m7"]);
-            let all = speaking(&[(5, HOSTS_SINCE), (6, SCHEDULES_SINCE), (7, HOSTS_SINCE)]);
-            assert!(held.names_behind(me, &all, HOSTS_SINCE).is_empty());
+            let below = HOST_SESSIONS_SINCE - 1;
+            let some = speaking(&[(1, below), (5, below), (6, HOST_SESSIONS_SINCE), (9, below)]);
+            assert_eq!(
+                held.names_behind(me, &some, HOST_SESSIONS_SINCE),
+                ["m5", "m7"]
+            );
+            let all = speaking(&[
+                (5, HOST_SESSIONS_SINCE),
+                (6, RELAY_TURNS_SINCE),
+                (7, HOST_SESSIONS_SINCE),
+            ]);
+            assert!(held.names_behind(me, &all, HOST_SESSIONS_SINCE).is_empty());
         }
 
         #[test]
         fn behind_names_the_first_listed_peer_below_the_protocol_or_not_known() {
             let held = listing(&[1, 5, 6]);
             let me = id(1);
-            let below = HOSTS_SINCE - 1;
+            let below = HOST_SESSIONS_SINCE - 1;
             assert_eq!(
                 held.behind(
                     me,
-                    &speaking(&[(5, HOSTS_SINCE), (6, SCHEDULES_SINCE)]),
-                    HOSTS_SINCE
+                    &speaking(&[(5, HOST_SESSIONS_SINCE), (6, RELAY_TURNS_SINCE)]),
+                    HOST_SESSIONS_SINCE
                 ),
                 None
             );
             assert_eq!(
-                held.behind(me, &speaking(&[(5, below), (6, HOSTS_SINCE)]), HOSTS_SINCE),
+                held.behind(
+                    me,
+                    &speaking(&[(5, below), (6, HOST_SESSIONS_SINCE)]),
+                    HOST_SESSIONS_SINCE
+                ),
                 Some((id(5), Some(below)))
             );
             assert_eq!(
-                held.behind(me, &speaking(&[(5, HOSTS_SINCE)]), HOSTS_SINCE),
+                held.behind(
+                    me,
+                    &speaking(&[(5, HOST_SESSIONS_SINCE)]),
+                    HOST_SESSIONS_SINCE
+                ),
                 Some((id(6), None))
             );
             assert_eq!(
                 held.behind(
                     me,
-                    &speaking(&[(5, HOSTS_SINCE), (6, HOSTS_SINCE)]),
-                    HOSTS_SINCE
+                    &speaking(&[(5, HOST_SESSIONS_SINCE), (6, HOST_SESSIONS_SINCE)]),
+                    HOST_SESSIONS_SINCE
                 ),
                 None
             );
             assert_eq!(
                 held.behind(
                     me,
-                    &speaking(&[(1, below), (5, HOSTS_SINCE), (6, HOSTS_SINCE)]),
-                    HOSTS_SINCE
+                    &speaking(&[
+                        (1, below),
+                        (5, HOST_SESSIONS_SINCE),
+                        (6, HOST_SESSIONS_SINCE)
+                    ]),
+                    HOST_SESSIONS_SINCE
                 ),
                 None
             );
@@ -2745,9 +2723,8 @@ pub(crate) mod tests {
         use super::*;
         use crate::messages::{
             ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-            DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, HOSTS_SINCE,
-            LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL,
-            QUEUE_RECORD_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+            DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE,
+            LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -2979,9 +2956,9 @@ pub(crate) mod tests {
                 Family::ALL.map(Family::since),
                 [
                     MIN_PROTOCOL,
-                    HOSTS_SINCE,
-                    SCHEDULES_SINCE,
-                    SKILLS_SINCE,
+                    MIN_PROTOCOL,
+                    MIN_PROTOCOL,
+                    MIN_PROTOCOL,
                     LESSONS_SINCE,
                     ACCOUNTS_SINCE,
                     DIRECTOR_SETTINGS_SINCE,
@@ -3020,7 +2997,7 @@ pub(crate) mod tests {
                 assert!(family.since() >= MIN_PROTOCOL, "{family:?}");
             }
             for pair in Family::ALL.windows(2) {
-                assert!(pair[0].since() < pair[1].since(), "{pair:?}");
+                assert!(pair[0].since() <= pair[1].since(), "{pair:?}");
             }
         }
 
@@ -3714,15 +3691,6 @@ pub(crate) mod tests {
                 runs: Vec::new(),
             }
         );
-        assert_eq!(
-            refused.for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1),
-            Outcome::Refused {
-                reason: "no".into(),
-                conflict: true,
-                field: None,
-                runs: Vec::new(),
-            }
-        );
     }
 
     #[test]
@@ -3740,7 +3708,10 @@ pub(crate) mod tests {
                     .for_protocol(crate::messages::AGENT_PROVIDERS_SINCE),
                 refused
             );
-            for protocol in [0, crate::messages::AGENT_PROVIDERS_SINCE - 1] {
+            for protocol in [
+                crate::messages::MIN_PROTOCOL,
+                crate::messages::AGENT_PROVIDERS_SINCE - 1,
+            ] {
                 assert_eq!(
                     refused.clone().for_protocol(protocol),
                     Outcome::Refused {
@@ -3755,7 +3726,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refusal_names_its_field_only_on_a_link_at_protocol_10_or_later() {
+    fn a_refusal_names_its_field_on_a_link_at_the_floor_or_later() {
         let refused = Outcome::Refused {
             reason: "no".into(),
             conflict: false,
@@ -3763,31 +3734,23 @@ pub(crate) mod tests {
             runs: Vec::new(),
         };
         assert_eq!(
-            refused
-                .clone()
-                .for_protocol(crate::messages::REFUSED_FIELDS_SINCE),
+            refused.clone().for_protocol(crate::messages::MIN_PROTOCOL),
             refused
         );
         assert_eq!(refused.clone().for_protocol(u16::MAX), refused);
-        let older = refused
-            .clone()
-            .for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1);
+        let unnamed = Outcome::Refused {
+            reason: "no".into(),
+            conflict: false,
+            field: None,
+            runs: Vec::new(),
+        };
         assert_eq!(
-            older,
-            Outcome::Refused {
-                reason: "no".into(),
-                conflict: false,
-                field: None,
-                runs: Vec::new(),
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&older).unwrap(),
+            serde_json::to_string(&unnamed).unwrap(),
             r#"{"kind":"refused","reason":"no"}"#
         );
         assert_eq!(
             serde_json::from_str::<Outcome>(r#"{"kind":"refused","reason":"no"}"#).unwrap(),
-            older
+            unnamed
         );
         let numbered = Outcome::Numbered {
             stamp: Stamp {
@@ -4215,15 +4178,6 @@ pub(crate) mod tests {
         assert_round_trip(&named);
         let json = serde_json::to_value(&named).unwrap();
         assert_eq!(json["fields"], serde_json::json!(["merge_queue"]));
-        for speaks in [
-            crate::messages::MIN_PROTOCOL,
-            crate::messages::LOGINS_SINCE - 1,
-        ] {
-            let Edit::SetProjectFactory { fields, .. } = named.clone().for_protocol(speaks) else {
-                panic!("{speaks}");
-            };
-            assert_eq!(fields, ["merge_queue"], "{speaks}");
-        }
         assert!(
             serde_json::to_value(edit(&[]))
                 .unwrap()
@@ -4261,10 +4215,7 @@ pub(crate) mod tests {
             settings.for_protocol(crate::messages::MIN_PROTOCOL),
             settings
         );
-        assert_eq!(
-            settings.for_protocol(crate::messages::LOGINS_SINCE),
-            settings
-        );
+        assert_eq!(settings.for_protocol(crate::messages::PROTOCOL), settings);
     }
 
     fn settings_with_factory_seen() -> SharedSettings {
@@ -4488,7 +4439,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_key_needs_the_protocol_that_first_carries_it() {
-        use crate::messages::{HOSTS_SINCE, MIN_PROTOCOL};
+        use crate::messages::MIN_PROTOCOL;
         let project = ProjectId::random();
         let machine = MachineId::random();
         for key in [
@@ -4506,7 +4457,7 @@ pub(crate) mod tests {
             SettingKey::Host(HostKind::Vims),
             SettingKey::ProjectHost(project),
         ] {
-            assert_eq!(key.since(), HOSTS_SINCE, "{key}");
+            assert_eq!(key.since(), MIN_PROTOCOL, "{key}");
         }
     }
 
@@ -4598,61 +4549,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_for_protocol_8_is_the_whole_copy() {
+    fn a_copy_with_hosts_at_the_floor_is_the_whole_copy() {
         let settings = settings_with_hosts();
-        assert_eq!(settings.for_protocol(8), settings);
-        assert_eq!(settings.for_protocol(9), settings);
-    }
-
-    #[test]
-    fn a_copy_before_protocol_8_drops_the_host_keys_their_stamps_their_items_and_their_seen() {
-        let settings = settings_with_hosts();
-        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::HOSTS_SINCE {
-            let copy = settings.for_protocol(protocol);
-            assert!(copy.host.is_empty(), "protocol {protocol}");
-            assert!(copy.project_host.is_empty(), "protocol {protocol}");
-            assert!(copy.host_seen.is_empty(), "protocol {protocol}");
-            assert!(copy.stamps.keys().all(|key| !key.setting().is_host()));
-            assert!(copy.overwritten.keys().all(|key| !key.is_host()));
-            assert_eq!(
-                copy,
-                settings_with_factory_and(&settings),
-                "protocol {protocol}"
-            );
-        }
-        fn settings_with_factory_and(settings: &SharedSettings) -> SharedSettings {
-            let mut settings = settings.clone();
-            settings.host.clear();
-            settings.project_host.clear();
-            settings.host_seen.clear();
-            settings.stamps.retain(|key, _| {
-                !matches!(
-                    key,
-                    StampKey::Setting(SettingKey::Host(_) | SettingKey::ProjectHost(_))
-                        | StampKey::Overwritten(SettingKey::Host(_) | SettingKey::ProjectHost(_))
-                )
-            });
+        assert_eq!(
+            settings.for_protocol(crate::messages::MIN_PROTOCOL),
             settings
-                .overwritten
-                .retain(|key, _| !matches!(key, SettingKey::Host(_) | SettingKey::ProjectHost(_)));
-            settings
-        }
-    }
-
-    #[test]
-    fn a_copy_for_protocol_7_parses_with_the_protocol_7_settings_parser() {
-        let settings = settings_with_hosts();
-        let whole = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<v7::SharedSettings>(&whole).is_err());
-
-        let copy = serde_json::to_string(&settings.for_protocol(7)).unwrap();
-        let read: v7::SharedSettings = serde_json::from_str(&copy).expect(&copy);
-        assert_eq!(read.seq, settings.seq);
-        assert_eq!(read.factory, settings.factory);
-        assert_eq!(read.project_factory, settings.project_factory);
-        assert_eq!(read.seen, settings.seen);
-        assert_eq!(read.stamps.len(), 7);
-        assert_eq!(read.overwritten.len(), 3);
+        );
     }
 
     pub(crate) fn schedule(project: ProjectId) -> Schedule {
@@ -4858,12 +4760,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_schedule_key_needs_protocol_9() {
+    fn a_schedule_key_needs_only_the_floor() {
         assert_eq!(
             SettingKey::Schedule(ScheduleId::random()).since(),
-            crate::messages::SCHEDULES_SINCE
+            crate::messages::MIN_PROTOCOL
         );
-        assert_eq!(crate::messages::SCHEDULES_SINCE, 9);
     }
 
     #[test]
@@ -5030,86 +4931,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_for_protocol_9_is_the_whole_copy() {
+    fn a_copy_with_schedules_at_the_floor_is_the_whole_copy() {
         let settings = settings_with_schedules();
-        assert_eq!(settings.for_protocol(9), settings);
-        assert_eq!(settings.for_protocol(10), settings);
-    }
-
-    #[test]
-    fn a_copy_before_protocol_9_drops_the_schedules_their_stamps_their_items_and_their_seen() {
-        let settings = settings_with_schedules();
-        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::SCHEDULES_SINCE {
-            let copy = settings.for_protocol(protocol);
-            assert!(copy.schedules.is_empty(), "protocol {protocol}");
-            assert!(copy.schedule_seen.is_empty(), "protocol {protocol}");
-            assert!(
-                copy.stamps.keys().all(|key| !key.setting().is_schedule()),
-                "protocol {protocol}"
-            );
-            assert!(
-                copy.overwritten.keys().all(|key| !key.is_schedule()),
-                "protocol {protocol}"
-            );
-        }
-        let mut bare = settings.clone();
-        bare.schedules.clear();
-        bare.schedule_seen.clear();
-        bare.stamps.retain(|key, _| !key.setting().is_schedule());
-        bare.overwritten.retain(|key, _| !key.is_schedule());
-        assert_eq!(settings.for_protocol(8), bare);
-    }
-
-    #[test]
-    fn a_copy_for_protocol_8_parses_with_the_protocol_8_settings_parser() {
-        let settings = settings_with_schedules();
-        let whole = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<v8::SharedSettings>(&whole).is_err());
-
-        let copy = serde_json::to_string(&settings.for_protocol(8)).unwrap();
-        let read: v8::SharedSettings = serde_json::from_str(&copy).expect(&copy);
-        assert_eq!(read.seq, settings.seq);
-        assert_eq!(read.host, settings.host);
-        assert_eq!(read.project_host, settings.project_host);
-        assert_eq!(read.host_seen, *settings.host_seen);
-        assert_eq!(read.seen, settings.seen);
-        assert_eq!(read.stamps.len(), 11);
-        assert_eq!(read.overwritten.len(), 5);
-    }
-
-    #[derive(Debug, Default, Deserialize)]
-    #[serde(transparent)]
-    pub struct Frozen<T>(pub T);
-
-    impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-        fn eq(&self, today: &U) -> bool {
-            serde_json::to_value(today)
-                .and_then(|json| T::deserialize(json))
-                .is_ok_and(|read| read == self.0)
-        }
-    }
-
-    #[test]
-    fn a_frozen_value_equals_only_a_today_value_it_reads_as_the_same() {
-        let today = Limits {
-            max_sessions: 6,
-            max_load_per_core: 1.5,
-            min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
-        };
-        let frozen = Frozen(v8::Limits {
-            max_sessions: 6,
-            max_load_per_core: 1.5,
-            min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
-        });
-        assert_eq!(frozen, today);
-
-        let changed = Limits {
-            max_sessions: 7,
-            ..today.clone()
-        };
-        assert_ne!(frozen, changed);
-
-        assert_ne!(frozen, "six sessions");
+        assert_eq!(
+            settings.for_protocol(crate::messages::MIN_PROTOCOL),
+            settings
+        );
     }
 
     mod no_limit_values {
@@ -5123,7 +4950,7 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn limits_at_their_no_limit_values_round_trip_and_read_the_same_in_an_older_build() {
+        fn limits_at_their_no_limit_values_round_trip() {
             let today = Limits {
                 max_sessions: Limits::NO_MAX_SESSIONS,
                 max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
@@ -5132,327 +4959,6 @@ pub(crate) mod tests {
             let read: Limits =
                 serde_json::from_str(&serde_json::to_string(&today).unwrap()).unwrap();
             assert_eq!(read, today);
-            let frozen = Frozen(v8::Limits {
-                max_sessions: u32::MAX,
-                max_load_per_core: f64::MAX,
-                min_free_disk: Bytes(0),
-            });
-            assert_eq!(frozen, today);
-        }
-    }
-
-    mod v8 {
-        #![allow(dead_code)]
-
-        use std::collections::BTreeMap;
-        use std::str::FromStr;
-
-        use serde::{Deserialize, Deserializer};
-
-        use super::Frozen;
-        use crate::hex::Hex;
-        use crate::ids::{MachineId, ProjectId};
-        use crate::units::Bytes;
-
-        #[derive(Debug, Deserialize)]
-        pub struct SharedSettings {
-            pub seq: u64,
-            pub machines: Frozen<Vec<Machine>>,
-            pub priority: Vec<MachineId>,
-            pub projects: Frozen<Vec<Project>>,
-            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
-            #[serde(default)]
-            pub stamps: BTreeMap<StampKey, Stamp>,
-            #[serde(default)]
-            pub seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub overwritten: BTreeMap<SettingKey, Overwritten>,
-            #[serde(default)]
-            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
-            #[serde(default)]
-            pub factory: Frozen<Option<FactorySettings>>,
-            #[serde(default)]
-            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
-            #[serde(default)]
-            pub factory_seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
-            #[serde(default)]
-            pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
-            #[serde(default)]
-            pub host_seen: BTreeMap<MachineId, u64>,
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum SettingKey {
-            Machine(MachineId),
-            Priority,
-            Project(ProjectId),
-            Limits(MachineId),
-            Factory,
-            ProjectFactory(ProjectId),
-            Host(HostKind),
-            ProjectHost(ProjectId),
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum StampKey {
-            Setting(SettingKey),
-            Overwritten(SettingKey),
-        }
-
-        impl FromStr for SettingKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                let refused = || format!("`{text}` names no setting");
-                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
-                match text {
-                    "priority" => return Ok(Self::Priority),
-                    "factory" => return Ok(Self::Factory),
-                    _ => {}
-                }
-                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
-                match kind {
-                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
-                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
-                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
-                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
-                    "host" => match rest.parse::<HostKind>() {
-                        Ok(kind) => Ok(Self::Host(kind)),
-                        Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
-                    },
-                    _ => Err(refused()),
-                }
-            }
-        }
-
-        impl FromStr for StampKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text.strip_prefix("overwritten:") {
-                    Some(rest) => rest.parse().map(Self::Overwritten),
-                    None => text.parse().map(Self::Setting),
-                }
-            }
-        }
-
-        macro_rules! from_text {
-            ($key:ty) => {
-                impl<'de> Deserialize<'de> for $key {
-                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                        String::deserialize(d)?
-                            .parse()
-                            .map_err(serde::de::Error::custom)
-                    }
-                }
-            };
-        }
-
-        from_text!(SettingKey);
-        from_text!(StampKey);
-
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
-        pub enum SettingValue {
-            Machine(Machine),
-            Priority(Vec<MachineId>),
-            Project(Project),
-            Limits(Limits),
-            Factory(FactorySettings),
-            ProjectFactory(ProjectFactory),
-            Host(HostSettings),
-            ProjectHost(ProjectHost),
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct Overwritten {
-            pub kept: Option<SettingValue>,
-            pub lost: Option<SettingValue>,
-            pub lost_stamp: Stamp,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-        pub struct Stamp {
-            pub seq: u64,
-            pub by: MachineId,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-        #[serde(transparent)]
-        pub struct EditId(pub uuid::Uuid);
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Machine {
-            pub id: MachineId,
-            pub name: String,
-            pub address: String,
-            #[serde(default)]
-            pub key: Hex,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Project {
-            pub id: ProjectId,
-            pub name: String,
-            pub repo: String,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Limits {
-            pub max_sessions: u32,
-            pub max_load_per_core: f64,
-            pub min_free_disk: Bytes,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct FactorySettings {
-            pub paused: bool,
-            #[serde(deserialize_with = "read_poll_seconds")]
-            pub poll_seconds: u32,
-            pub feedback_seconds: u64,
-            pub max_runs: u32,
-            pub max_gates: u32,
-            pub model: String,
-            pub effort: String,
-        }
-
-        impl Default for FactorySettings {
-            fn default() -> Self {
-                Self {
-                    paused: false,
-                    poll_seconds: 30,
-                    feedback_seconds: 600,
-                    max_runs: 3,
-                    max_gates: 2,
-                    model: "opus".into(),
-                    effort: "high".into(),
-                }
-            }
-        }
-
-        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-            let seconds = u64::deserialize(d)?;
-            u32::try_from(seconds)
-                .ok()
-                .filter(|s| (10..=60).contains(s))
-                .ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        "poll_seconds is {seconds}: it must be from 10 to 60"
-                    ))
-                })
-        }
-
-        #[derive(Debug, Default, PartialEq, Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        pub enum Priority {
-            High,
-            #[default]
-            Normal,
-            Low,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(from = "ProjectFactoryRead")]
-        pub struct ProjectFactory {
-            pub on: bool,
-            pub logins: Vec<String>,
-            pub paused: bool,
-            pub priority: Priority,
-        }
-
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct ProjectFactoryRead {
-            on: bool,
-            login: Option<String>,
-            logins: Option<Vec<String>>,
-            paused: bool,
-            priority: Priority,
-        }
-
-        impl From<ProjectFactoryRead> for ProjectFactory {
-            fn from(read: ProjectFactoryRead) -> Self {
-                let logins = match (read.logins, read.login) {
-                    (Some(logins), _) => logins,
-                    (None, Some(login)) if !login.is_empty() => vec![login],
-                    (None, _) => Vec::new(),
-                };
-                Self {
-                    on: read.on,
-                    logins,
-                    paused: read.paused,
-                    priority: read.priority,
-                }
-            }
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-        pub enum HostKind {
-            #[serde(rename = "vims")]
-            Vims,
-        }
-
-        impl FromStr for HostKind {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text {
-                    "vims" => Ok(Self::Vims),
-                    _ => Err(format!("{text:?} is not a host kind this build knows")),
-                }
-            }
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "kind", rename_all = "lowercase")]
-        pub enum HostSettings {
-            Vims(VimsSettings),
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct VimsSettings {
-            pub owners: Vec<String>,
-            pub login: String,
-            pub vcpu_limit: u32,
-        }
-
-        impl Default for VimsSettings {
-            fn default() -> Self {
-                Self {
-                    owners: vec!["Trilogy-Care".into()],
-                    login: "tomkaczocha".into(),
-                    vcpu_limit: 8,
-                }
-            }
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct ProjectHost {
-            #[serde(default)]
-            pub on: bool,
-            #[serde(default)]
-            pub paused: bool,
-            #[serde(default)]
-            pub login: String,
-            #[serde(flatten)]
-            pub options: HostOptions,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "kind", rename_all = "lowercase")]
-        pub enum HostOptions {
-            Vims(VimsOptions),
-        }
-
-        #[derive(Debug, Default, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct VimsOptions {
-            pub template: String,
-            pub gate_template: String,
         }
     }
 
@@ -5546,12 +5052,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_skill_key_needs_protocol_12() {
+    fn a_skill_key_needs_only_the_floor() {
         assert_eq!(
             SettingKey::Skill(SkillId::random()).since(),
-            crate::messages::SKILLS_SINCE
+            crate::messages::MIN_PROTOCOL
         );
-        assert_eq!(crate::messages::SKILLS_SINCE, 12);
     }
 
     #[test]
@@ -5667,682 +5172,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_for_protocol_12_is_the_whole_copy() {
+    fn a_copy_with_skills_at_the_floor_is_the_whole_copy() {
         let settings = settings_with_skills();
-        assert_eq!(settings.for_protocol(12), settings);
-        assert_eq!(settings.for_protocol(13), settings);
-    }
-
-    #[test]
-    fn a_copy_before_protocol_12_drops_the_skills_their_stamps_their_items_and_their_seen() {
-        let settings = settings_with_skills();
-        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::SKILLS_SINCE {
-            let copy = settings.for_protocol(protocol);
-            assert!(copy.skills.is_empty(), "protocol {protocol}");
-            assert!(copy.skill_seen.is_empty(), "protocol {protocol}");
-            assert!(
-                copy.stamps.keys().all(|key| !key.setting().is_skill()),
-                "protocol {protocol}"
-            );
-            assert!(
-                copy.overwritten.keys().all(|key| !key.is_skill()),
-                "protocol {protocol}"
-            );
-        }
-        let mut bare = settings.clone();
-        bare.skills.clear();
-        bare.skill_seen.clear();
-        bare.stamps.retain(|key, _| !key.setting().is_skill());
-        bare.overwritten.retain(|key, _| !key.is_skill());
-        assert_eq!(settings.for_protocol(11), bare);
-        assert_eq!(settings.for_protocol(9).schedules, settings.schedules);
-        assert_eq!(settings.for_protocol(8).schedules.len(), 0);
-    }
-
-    #[test]
-    fn a_copy_for_protocol_11_parses_with_the_protocol_11_settings_parser() {
-        let settings = settings_with_skills();
-        let copy = serde_json::to_string(&settings.for_protocol(11)).unwrap();
-        let read: v11::SharedSettings = serde_json::from_str(&copy).expect(&copy);
-        assert_eq!(read.seq, settings.seq);
-        assert_eq!(read.host, settings.host);
-        assert_eq!(read.schedules, settings.schedules);
-        assert_eq!(read.schedule_seen, *settings.schedule_seen);
-        assert_eq!(read.seen, settings.seen);
-        assert_eq!(read.stamps.len(), 13);
-        assert_eq!(read.overwritten.len(), 6);
-
-        let whole = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<v11::SharedSettings>(&whole).is_err());
-    }
-
-    mod v11 {
-        #![allow(dead_code)]
-
-        use std::collections::BTreeMap;
-        use std::str::FromStr;
-
-        use serde::{Deserialize, Deserializer};
-
-        use super::Frozen;
-        use crate::hex::Hex;
-        use crate::ids::{MachineId, ProjectId, ScheduleId};
-        use crate::units::{Bytes, EpochMs};
-
-        #[derive(Debug, Deserialize)]
-        pub struct SharedSettings {
-            pub seq: u64,
-            pub machines: Frozen<Vec<Machine>>,
-            pub priority: Vec<MachineId>,
-            pub projects: Frozen<Vec<Project>>,
-            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
-            #[serde(default)]
-            pub stamps: BTreeMap<StampKey, Stamp>,
-            #[serde(default)]
-            pub seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub overwritten: BTreeMap<SettingKey, Overwritten>,
-            #[serde(default)]
-            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
-            #[serde(default)]
-            pub factory: Frozen<Option<FactorySettings>>,
-            #[serde(default)]
-            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
-            #[serde(default)]
-            pub factory_seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
-            #[serde(default)]
-            pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
-            #[serde(default)]
-            pub host_seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub schedules: Frozen<BTreeMap<ScheduleId, Schedule>>,
-            #[serde(default)]
-            pub schedule_seen: BTreeMap<MachineId, u64>,
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum SettingKey {
-            Machine(MachineId),
-            Priority,
-            Project(ProjectId),
-            Limits(MachineId),
-            Factory,
-            ProjectFactory(ProjectId),
-            Host(HostKind),
-            ProjectHost(ProjectId),
-            Schedule(ScheduleId),
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum StampKey {
-            Setting(SettingKey),
-            Overwritten(SettingKey),
-        }
-
-        impl FromStr for SettingKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                let refused = || format!("`{text}` names no setting");
-                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
-                match text {
-                    "priority" => return Ok(Self::Priority),
-                    "factory" => return Ok(Self::Factory),
-                    _ => {}
-                }
-                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
-                match kind {
-                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
-                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
-                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
-                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
-                    "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
-                    "host" => match rest.parse::<HostKind>() {
-                        Ok(kind) => Ok(Self::Host(kind)),
-                        Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
-                    },
-                    _ => Err(refused()),
-                }
-            }
-        }
-
-        impl FromStr for StampKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text.strip_prefix("overwritten:") {
-                    Some(rest) => rest.parse().map(Self::Overwritten),
-                    None => text.parse().map(Self::Setting),
-                }
-            }
-        }
-
-        macro_rules! from_text {
-            ($key:ty) => {
-                impl<'de> Deserialize<'de> for $key {
-                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                        String::deserialize(d)?
-                            .parse()
-                            .map_err(serde::de::Error::custom)
-                    }
-                }
-            };
-        }
-
-        from_text!(SettingKey);
-        from_text!(StampKey);
-
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
-        pub enum SettingValue {
-            Machine(Machine),
-            Priority(Vec<MachineId>),
-            Project(Project),
-            Limits(Limits),
-            Factory(FactorySettings),
-            ProjectFactory(ProjectFactory),
-            Host(HostSettings),
-            ProjectHost(ProjectHost),
-            Schedule(Schedule),
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct Overwritten {
-            pub kept: Option<SettingValue>,
-            pub lost: Option<SettingValue>,
-            pub lost_stamp: Stamp,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-        pub struct Stamp {
-            pub seq: u64,
-            pub by: MachineId,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-        #[serde(transparent)]
-        pub struct EditId(pub uuid::Uuid);
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Machine {
-            pub id: MachineId,
-            pub name: String,
-            pub address: String,
-            #[serde(default)]
-            pub key: Hex,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Project {
-            pub id: ProjectId,
-            pub name: String,
-            pub repo: String,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Limits {
-            pub max_sessions: u32,
-            pub max_load_per_core: f64,
-            pub min_free_disk: Bytes,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct FactorySettings {
-            pub paused: bool,
-            #[serde(deserialize_with = "read_poll_seconds")]
-            pub poll_seconds: u32,
-            pub feedback_seconds: u64,
-            pub max_runs: u32,
-            pub max_gates: u32,
-            pub model: String,
-            pub effort: String,
-        }
-
-        impl Default for FactorySettings {
-            fn default() -> Self {
-                Self {
-                    paused: false,
-                    poll_seconds: 30,
-                    feedback_seconds: 600,
-                    max_runs: 3,
-                    max_gates: 2,
-                    model: "opus".into(),
-                    effort: "high".into(),
-                }
-            }
-        }
-
-        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-            let seconds = u64::deserialize(d)?;
-            u32::try_from(seconds)
-                .ok()
-                .filter(|s| (10..=60).contains(s))
-                .ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        "poll_seconds is {seconds}: it must be from 10 to 60"
-                    ))
-                })
-        }
-
-        #[derive(Debug, Default, PartialEq, Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        pub enum Priority {
-            High,
-            #[default]
-            Normal,
-            Low,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(from = "ProjectFactoryRead")]
-        pub struct ProjectFactory {
-            pub on: bool,
-            pub logins: Vec<String>,
-            pub paused: bool,
-            pub priority: Priority,
-        }
-
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct ProjectFactoryRead {
-            on: bool,
-            login: Option<String>,
-            logins: Option<Vec<String>>,
-            paused: bool,
-            priority: Priority,
-        }
-
-        impl From<ProjectFactoryRead> for ProjectFactory {
-            fn from(read: ProjectFactoryRead) -> Self {
-                let logins = match (read.logins, read.login) {
-                    (Some(logins), _) => logins,
-                    (None, Some(login)) if !login.is_empty() => vec![login],
-                    (None, _) => Vec::new(),
-                };
-                Self {
-                    on: read.on,
-                    logins,
-                    paused: read.paused,
-                    priority: read.priority,
-                }
-            }
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-        pub enum HostKind {
-            #[serde(rename = "vims")]
-            Vims,
-        }
-
-        impl FromStr for HostKind {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text {
-                    "vims" => Ok(Self::Vims),
-                    _ => Err(format!("{text:?} is not a host kind this build knows")),
-                }
-            }
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "kind", rename_all = "lowercase")]
-        pub enum HostSettings {
-            Vims(VimsSettings),
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct VimsSettings {
-            pub owners: Vec<String>,
-            pub login: String,
-            pub vcpu_limit: u32,
-        }
-
-        impl Default for VimsSettings {
-            fn default() -> Self {
-                Self {
-                    owners: vec!["Trilogy-Care".into()],
-                    login: "tomkaczocha".into(),
-                    vcpu_limit: 8,
-                }
-            }
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct ProjectHost {
-            #[serde(default)]
-            pub on: bool,
-            #[serde(default)]
-            pub paused: bool,
-            #[serde(default)]
-            pub login: String,
-            #[serde(flatten)]
-            pub options: HostOptions,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "kind", rename_all = "lowercase")]
-        pub enum HostOptions {
-            Vims(VimsOptions),
-        }
-
-        #[derive(Debug, Default, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct VimsOptions {
-            pub template: String,
-            pub gate_template: String,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Schedule {
-            pub id: ScheduleId,
-            pub project: ProjectId,
-            #[serde(deserialize_with = "empty_is_none")]
-            pub base: Option<String>,
-            pub name: String,
-            pub model: String,
-            pub prompt: String,
-            pub when: When,
-            pub zone: String,
-            pub paused: bool,
-            pub armed: EpochMs,
-            pub fired: Option<EpochMs>,
-        }
-
-        fn empty_is_none<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-            let text = String::deserialize(input)?;
-            Ok((!text.is_empty()).then_some(text))
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "every", rename_all = "lowercase")]
-        pub enum When {
-            Day {
-                hour: Hour,
-                minute: Minute,
-            },
-            Weekday {
-                hour: Hour,
-                minute: Minute,
-            },
-            Week {
-                day: Day,
-                hour: Hour,
-                minute: Minute,
-            },
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        pub enum Day {
-            Mon,
-            Tue,
-            Wed,
-            Thu,
-            Fri,
-            Sat,
-            Sun,
-        }
-
-        macro_rules! clock_unit {
-            ($name:ident, $noun:literal, $last:literal) => {
-                #[derive(Debug, PartialEq, Deserialize)]
-                #[serde(try_from = "u8")]
-                pub struct $name(u8);
-
-                impl TryFrom<u8> for $name {
-                    type Error = String;
-
-                    fn try_from(value: u8) -> Result<Self, Self::Error> {
-                        (value <= $last)
-                            .then_some(Self(value))
-                            .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, $last))
-                    }
-                }
-            };
-        }
-
-        clock_unit!(Hour, "an hour", 23);
-        clock_unit!(Minute, "a minute", 59);
-    }
-
-    mod v7 {
-        #![allow(dead_code)]
-
-        use std::collections::BTreeMap;
-        use std::str::FromStr;
-
-        use serde::{Deserialize, Deserializer};
-
-        use super::Frozen;
-        use crate::hex::Hex;
-        use crate::ids::{MachineId, ProjectId};
-        use crate::units::Bytes;
-
-        #[derive(Debug, Deserialize)]
-        pub struct SharedSettings {
-            pub seq: u64,
-            pub machines: Frozen<Vec<Machine>>,
-            pub priority: Vec<MachineId>,
-            pub projects: Frozen<Vec<Project>>,
-            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
-            #[serde(default)]
-            pub stamps: BTreeMap<StampKey, Stamp>,
-            #[serde(default)]
-            pub seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub overwritten: BTreeMap<SettingKey, Overwritten>,
-            #[serde(default)]
-            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
-            #[serde(default)]
-            pub factory: Frozen<Option<FactorySettings>>,
-            #[serde(default)]
-            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
-            #[serde(default)]
-            pub factory_seen: BTreeMap<MachineId, u64>,
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum SettingKey {
-            Machine(MachineId),
-            Priority,
-            Project(ProjectId),
-            Limits(MachineId),
-            Factory,
-            ProjectFactory(ProjectId),
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum StampKey {
-            Setting(SettingKey),
-            Overwritten(SettingKey),
-        }
-
-        impl FromStr for SettingKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                let refused = || format!("`{text}` names no setting");
-                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
-                match text {
-                    "priority" => return Ok(Self::Priority),
-                    "factory" => return Ok(Self::Factory),
-                    _ => {}
-                }
-                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
-                match kind {
-                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
-                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
-                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
-                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
-                    _ => Err(refused()),
-                }
-            }
-        }
-
-        impl FromStr for StampKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text.strip_prefix("overwritten:") {
-                    Some(rest) => rest.parse().map(Self::Overwritten),
-                    None => text.parse().map(Self::Setting),
-                }
-            }
-        }
-
-        macro_rules! from_text {
-            ($key:ty) => {
-                impl<'de> Deserialize<'de> for $key {
-                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                        String::deserialize(d)?
-                            .parse()
-                            .map_err(serde::de::Error::custom)
-                    }
-                }
-            };
-        }
-
-        from_text!(SettingKey);
-        from_text!(StampKey);
-
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
-        pub enum SettingValue {
-            Machine(Machine),
-            Priority(Vec<MachineId>),
-            Project(Project),
-            Limits(Limits),
-            Factory(FactorySettings),
-            ProjectFactory(ProjectFactory),
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct Overwritten {
-            pub kept: Option<SettingValue>,
-            pub lost: Option<SettingValue>,
-            pub lost_stamp: Stamp,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-        pub struct Stamp {
-            pub seq: u64,
-            pub by: MachineId,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-        #[serde(transparent)]
-        pub struct EditId(pub uuid::Uuid);
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Machine {
-            pub id: MachineId,
-            pub name: String,
-            pub address: String,
-            #[serde(default)]
-            pub key: Hex,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Project {
-            pub id: ProjectId,
-            pub name: String,
-            pub repo: String,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Limits {
-            pub max_sessions: u32,
-            pub max_load_per_core: f64,
-            pub min_free_disk: Bytes,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(default)]
-        pub struct FactorySettings {
-            pub paused: bool,
-            #[serde(deserialize_with = "read_poll_seconds")]
-            pub poll_seconds: u32,
-            pub feedback_seconds: u64,
-            pub max_runs: u32,
-            pub max_gates: u32,
-            pub model: String,
-            pub effort: String,
-        }
-
-        impl Default for FactorySettings {
-            fn default() -> Self {
-                Self {
-                    paused: false,
-                    poll_seconds: 30,
-                    feedback_seconds: 600,
-                    max_runs: 3,
-                    max_gates: 2,
-                    model: "opus".into(),
-                    effort: "high".into(),
-                }
-            }
-        }
-
-        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-            let seconds = u64::deserialize(d)?;
-            u32::try_from(seconds)
-                .ok()
-                .filter(|s| (10..=60).contains(s))
-                .ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        "poll_seconds is {seconds}: it must be from 10 to 60"
-                    ))
-                })
-        }
-
-        #[derive(Debug, Default, PartialEq, Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        pub enum Priority {
-            High,
-            #[default]
-            Normal,
-            Low,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(from = "ProjectFactoryRead")]
-        pub struct ProjectFactory {
-            pub on: bool,
-            pub logins: Vec<String>,
-            pub paused: bool,
-            pub priority: Priority,
-        }
-
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct ProjectFactoryRead {
-            on: bool,
-            login: Option<String>,
-            logins: Option<Vec<String>>,
-            paused: bool,
-            priority: Priority,
-        }
-
-        impl From<ProjectFactoryRead> for ProjectFactory {
-            fn from(read: ProjectFactoryRead) -> Self {
-                let logins = match (read.logins, read.login) {
-                    (Some(logins), _) => logins,
-                    (None, Some(login)) if !login.is_empty() => vec![login],
-                    (None, _) => Vec::new(),
-                };
-                Self {
-                    on: read.on,
-                    logins,
-                    paused: read.paused,
-                    priority: read.priority,
-                }
-            }
-        }
+        assert_eq!(
+            settings.for_protocol(crate::messages::MIN_PROTOCOL),
+            settings
+        );
     }
 
     fn machine_json(key: &str) -> String {
@@ -7158,20 +5993,6 @@ pub(crate) mod tests {
             assert_eq!(
                 settings.for_protocol(ACCOUNTS_SINCE - 1).lessons,
                 settings.lessons
-            );
-        }
-
-        #[test]
-        fn a_copy_for_protocol_12_parses_with_the_protocol_12_settings_parser() {
-            let settings = settings_with_accounts();
-            let copy = serde_json::to_string(&settings.for_protocol(12)).unwrap();
-            let read: super::lesson_setting::v12::SharedSettings =
-                serde_json::from_str(&copy).expect(&copy);
-            assert_eq!(read.seq, settings.seq);
-            assert_eq!(read.skills, settings.skills);
-            let whole = serde_json::to_string(&settings).unwrap();
-            assert!(
-                serde_json::from_str::<super::lesson_setting::v12::SharedSettings>(&whole).is_err()
             );
         }
 
@@ -9713,29 +8534,6 @@ pub(crate) mod tests {
         use super::*;
 
         #[test]
-        fn a_project_setting_naming_an_arbiter_reads_in_a_protocol_12_build_with_its_other_fields()
-        {
-            let mut settings = settings_with_factory();
-            let project = settings.projects[0].id;
-            settings.project_factory.insert(
-                project,
-                ProjectFactory {
-                    arbiter: "foundry-arbiter".into(),
-                    ..project_factory()
-                },
-            );
-            let copy = serde_json::to_string(&settings.for_protocol(12)).unwrap();
-            assert!(copy.contains("\"arbiter\":\"foundry-arbiter\""), "{copy}");
-            let read: super::lesson_setting::v12::SharedSettings =
-                serde_json::from_str(&copy).expect(&copy);
-            assert_eq!(read.project_factory, settings.project_factory);
-            assert_eq!(
-                read.project_factory.0[&project].logins,
-                vec!["rawphp".to_owned()]
-            );
-        }
-
-        #[test]
         fn a_settings_copy_from_before_the_arbiter_reads_each_project_with_none() {
             let settings = settings_with_factory();
             let mut json = serde_json::to_value(&settings).unwrap();
@@ -9950,468 +8748,12 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_copy_for_protocol_13_is_the_whole_copy() {
+        fn a_copy_with_lessons_at_the_floor_is_the_whole_copy() {
             let settings = settings_with_lessons();
-            assert_eq!(settings.for_protocol(13), settings);
-            assert_eq!(settings.for_protocol(14), settings);
-        }
-
-        #[test]
-        fn a_copy_before_protocol_13_drops_the_lessons_their_stamps_their_items_and_their_seen() {
-            let settings = settings_with_lessons();
-            for protocol in crate::messages::MIN_PROTOCOL..crate::messages::LESSONS_SINCE {
-                let copy = settings.for_protocol(protocol);
-                assert!(copy.lessons.is_empty(), "protocol {protocol}");
-                assert!(copy.lesson_seen.is_empty(), "protocol {protocol}");
-                assert!(
-                    copy.stamps.keys().all(|key| !key.setting().is_lesson()),
-                    "protocol {protocol}"
-                );
-                assert!(
-                    copy.overwritten.keys().all(|key| !key.is_lesson()),
-                    "protocol {protocol}"
-                );
-            }
-            let mut bare = settings.clone();
-            bare.lessons.clear();
-            bare.lesson_seen.clear();
-            bare.stamps.retain(|key, _| !key.setting().is_lesson());
-            bare.overwritten.retain(|key, _| !key.is_lesson());
-            assert_eq!(settings.for_protocol(12), bare);
-            assert_eq!(settings.for_protocol(12).skills, settings.skills);
-            assert_eq!(settings.for_protocol(11).skills.len(), 0);
-        }
-
-        #[test]
-        fn a_copy_for_protocol_12_parses_with_the_protocol_12_settings_parser() {
-            let settings = settings_with_lessons();
-            let copy = serde_json::to_string(&settings.for_protocol(12)).unwrap();
-            let read: v12::SharedSettings = serde_json::from_str(&copy).expect(&copy);
-            let skills = settings_with_skills();
-            assert_eq!(read.seq, settings.seq);
-            assert_eq!(read.host, settings.host);
-            assert_eq!(read.schedules, settings.schedules);
-            assert_eq!(read.skills, settings.skills);
-            assert_eq!(read.skill_seen, *settings.skill_seen);
-            assert_eq!(read.seen, settings.seen);
-            assert_eq!(read.stamps.len(), skills.stamps.len());
-            assert_eq!(read.overwritten.len(), skills.overwritten.len());
-
-            let whole = serde_json::to_string(&settings).unwrap();
-            assert!(serde_json::from_str::<v12::SharedSettings>(&whole).is_err());
-        }
-
-        pub(super) mod v12 {
-            #![allow(dead_code)]
-
-            use std::collections::BTreeMap;
-            use std::str::FromStr;
-
-            use serde::{Deserialize, Deserializer};
-
-            use super::super::Frozen;
-            use crate::hex::Hex;
-            use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
-            use crate::units::{Bytes, EpochMs};
-
-            #[derive(Debug, Deserialize)]
-            pub struct SharedSettings {
-                pub seq: u64,
-                pub machines: Frozen<Vec<Machine>>,
-                pub priority: Vec<MachineId>,
-                pub projects: Frozen<Vec<Project>>,
-                pub limits: Frozen<BTreeMap<MachineId, Limits>>,
-                #[serde(default)]
-                pub stamps: BTreeMap<StampKey, Stamp>,
-                #[serde(default)]
-                pub seen: BTreeMap<MachineId, u64>,
-                #[serde(default)]
-                pub overwritten: BTreeMap<SettingKey, Overwritten>,
-                #[serde(default)]
-                pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
-                #[serde(default)]
-                pub factory: Frozen<Option<FactorySettings>>,
-                #[serde(default)]
-                pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
-                #[serde(default)]
-                pub factory_seen: BTreeMap<MachineId, u64>,
-                #[serde(default)]
-                pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
-                #[serde(default)]
-                pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
-                #[serde(default)]
-                pub host_seen: BTreeMap<MachineId, u64>,
-                #[serde(default)]
-                pub schedules: Frozen<BTreeMap<ScheduleId, Schedule>>,
-                #[serde(default)]
-                pub schedule_seen: BTreeMap<MachineId, u64>,
-                #[serde(default)]
-                pub skills: Frozen<BTreeMap<SkillId, Skill>>,
-                #[serde(default)]
-                pub skill_seen: BTreeMap<MachineId, u64>,
-            }
-
-            #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-            pub enum SettingKey {
-                Machine(MachineId),
-                Priority,
-                Project(ProjectId),
-                Limits(MachineId),
-                Factory,
-                ProjectFactory(ProjectId),
-                Host(HostKind),
-                ProjectHost(ProjectId),
-                Schedule(ScheduleId),
-                Skill(SkillId),
-            }
-
-            #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-            pub enum StampKey {
-                Setting(SettingKey),
-                Overwritten(SettingKey),
-            }
-
-            impl FromStr for SettingKey {
-                type Err = String;
-
-                fn from_str(text: &str) -> Result<Self, Self::Err> {
-                    let refused = || format!("`{text}` names no setting");
-                    let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
-                    match text {
-                        "priority" => return Ok(Self::Priority),
-                        "factory" => return Ok(Self::Factory),
-                        _ => {}
-                    }
-                    let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
-                    match kind {
-                        "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
-                        "project" => Ok(Self::Project(ProjectId(id(rest)?))),
-                        "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
-                        "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
-                        "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
-                        "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
-                        "host" => match rest.parse::<HostKind>() {
-                            Ok(kind) => Ok(Self::Host(kind)),
-                            Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
-                        },
-                        _ => Err(refused()),
-                    }
-                }
-            }
-
-            impl FromStr for StampKey {
-                type Err = String;
-
-                fn from_str(text: &str) -> Result<Self, Self::Err> {
-                    match text.strip_prefix("overwritten:") {
-                        Some(rest) => rest.parse().map(Self::Overwritten),
-                        None => text.parse().map(Self::Setting),
-                    }
-                }
-            }
-
-            macro_rules! from_text {
-                ($key:ty) => {
-                    impl<'de> Deserialize<'de> for $key {
-                        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                            String::deserialize(d)?
-                                .parse()
-                                .map_err(serde::de::Error::custom)
-                        }
-                    }
-                };
-            }
-
-            from_text!(SettingKey);
-            from_text!(StampKey);
-
-            #[derive(Debug, Deserialize)]
-            #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
-            pub enum SettingValue {
-                Machine(Machine),
-                Priority(Vec<MachineId>),
-                Project(Project),
-                Limits(Limits),
-                Factory(FactorySettings),
-                ProjectFactory(ProjectFactory),
-                Host(HostSettings),
-                ProjectHost(ProjectHost),
-                Schedule(Schedule),
-                Skill(Skill),
-            }
-
-            #[derive(Debug, Deserialize)]
-            pub struct Overwritten {
-                pub kept: Option<SettingValue>,
-                pub lost: Option<SettingValue>,
-                pub lost_stamp: Stamp,
-            }
-
-            #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-            pub struct Stamp {
-                pub seq: u64,
-                pub by: MachineId,
-            }
-
-            #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-            #[serde(transparent)]
-            pub struct EditId(pub uuid::Uuid);
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct Machine {
-                pub id: MachineId,
-                pub name: String,
-                pub address: String,
-                #[serde(default)]
-                pub key: Hex,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct Project {
-                pub id: ProjectId,
-                pub name: String,
-                pub repo: String,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct Limits {
-                pub max_sessions: u32,
-                pub max_load_per_core: f64,
-                pub min_free_disk: Bytes,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(default)]
-            pub struct FactorySettings {
-                pub paused: bool,
-                #[serde(deserialize_with = "read_poll_seconds")]
-                pub poll_seconds: u32,
-                pub feedback_seconds: u64,
-                pub max_runs: u32,
-                pub max_gates: u32,
-                pub model: String,
-                pub effort: String,
-            }
-
-            impl Default for FactorySettings {
-                fn default() -> Self {
-                    Self {
-                        paused: false,
-                        poll_seconds: 30,
-                        feedback_seconds: 600,
-                        max_runs: 3,
-                        max_gates: 2,
-                        model: "opus".into(),
-                        effort: "high".into(),
-                    }
-                }
-            }
-
-            fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-                let seconds = u64::deserialize(d)?;
-                u32::try_from(seconds)
-                    .ok()
-                    .filter(|s| (10..=60).contains(s))
-                    .ok_or_else(|| {
-                        serde::de::Error::custom(format!(
-                            "poll_seconds is {seconds}: it must be from 10 to 60"
-                        ))
-                    })
-            }
-
-            #[derive(Debug, Default, PartialEq, Deserialize)]
-            #[serde(rename_all = "lowercase")]
-            pub enum Priority {
-                High,
-                #[default]
-                Normal,
-                Low,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(from = "ProjectFactoryRead")]
-            pub struct ProjectFactory {
-                pub on: bool,
-                pub logins: Vec<String>,
-                pub paused: bool,
-                pub priority: Priority,
-            }
-
-            #[derive(Default, Deserialize)]
-            #[serde(default)]
-            struct ProjectFactoryRead {
-                on: bool,
-                login: Option<String>,
-                logins: Option<Vec<String>>,
-                paused: bool,
-                priority: Priority,
-            }
-
-            impl From<ProjectFactoryRead> for ProjectFactory {
-                fn from(read: ProjectFactoryRead) -> Self {
-                    let logins = match (read.logins, read.login) {
-                        (Some(logins), _) => logins,
-                        (None, Some(login)) if !login.is_empty() => vec![login],
-                        (None, _) => Vec::new(),
-                    };
-                    Self {
-                        on: read.on,
-                        logins,
-                        paused: read.paused,
-                        priority: read.priority,
-                    }
-                }
-            }
-
-            #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-            pub enum HostKind {
-                #[serde(rename = "vims")]
-                Vims,
-            }
-
-            impl FromStr for HostKind {
-                type Err = String;
-
-                fn from_str(text: &str) -> Result<Self, Self::Err> {
-                    match text {
-                        "vims" => Ok(Self::Vims),
-                        _ => Err(format!("{text:?} is not a host kind this build knows")),
-                    }
-                }
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(tag = "kind", rename_all = "lowercase")]
-            pub enum HostSettings {
-                Vims(VimsSettings),
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(default)]
-            pub struct VimsSettings {
-                pub owners: Vec<String>,
-                pub login: String,
-                pub vcpu_limit: u32,
-            }
-
-            impl Default for VimsSettings {
-                fn default() -> Self {
-                    Self {
-                        owners: vec!["Trilogy-Care".into()],
-                        login: "tomkaczocha".into(),
-                        vcpu_limit: 8,
-                    }
-                }
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct ProjectHost {
-                #[serde(default)]
-                pub on: bool,
-                #[serde(default)]
-                pub paused: bool,
-                #[serde(default)]
-                pub login: String,
-                #[serde(flatten)]
-                pub options: HostOptions,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(tag = "kind", rename_all = "lowercase")]
-            pub enum HostOptions {
-                Vims(VimsOptions),
-            }
-
-            #[derive(Debug, Default, PartialEq, Deserialize)]
-            #[serde(default)]
-            pub struct VimsOptions {
-                pub template: String,
-                pub gate_template: String,
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct Schedule {
-                pub id: ScheduleId,
-                pub project: ProjectId,
-                #[serde(deserialize_with = "empty_is_none")]
-                pub base: Option<String>,
-                pub name: String,
-                pub model: String,
-                pub prompt: String,
-                pub when: When,
-                pub zone: String,
-                pub paused: bool,
-                pub armed: EpochMs,
-                pub fired: Option<EpochMs>,
-            }
-
-            fn empty_is_none<'de, D: Deserializer<'de>>(
-                input: D,
-            ) -> Result<Option<String>, D::Error> {
-                let text = String::deserialize(input)?;
-                Ok((!text.is_empty()).then_some(text))
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(tag = "every", rename_all = "lowercase")]
-            pub enum When {
-                Day {
-                    hour: Hour,
-                    minute: Minute,
-                },
-                Weekday {
-                    hour: Hour,
-                    minute: Minute,
-                },
-                Week {
-                    day: Day,
-                    hour: Hour,
-                    minute: Minute,
-                },
-            }
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            #[serde(rename_all = "lowercase")]
-            pub enum Day {
-                Mon,
-                Tue,
-                Wed,
-                Thu,
-                Fri,
-                Sat,
-                Sun,
-            }
-
-            macro_rules! clock_unit {
-                ($name:ident, $noun:literal, $last:literal) => {
-                    #[derive(Debug, PartialEq, Deserialize)]
-                    #[serde(try_from = "u8")]
-                    pub struct $name(u8);
-
-                    impl TryFrom<u8> for $name {
-                        type Error = String;
-
-                        fn try_from(value: u8) -> Result<Self, Self::Error> {
-                            (value <= $last)
-                                .then_some(Self(value))
-                                .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, $last))
-                        }
-                    }
-                };
-            }
-
-            clock_unit!(Hour, "an hour", 23);
-            clock_unit!(Minute, "a minute", 59);
-
-            #[derive(Debug, PartialEq, Deserialize)]
-            pub struct Skill {
-                pub id: SkillId,
-                pub name: String,
-                pub description: String,
-                pub digest: String,
-                pub size: u64,
-                pub files: u32,
-            }
+            assert_eq!(
+                settings.for_protocol(crate::messages::MIN_PROTOCOL),
+                settings
+            );
         }
     }
 

@@ -15,9 +15,8 @@ use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
-    COMMIT_ROW, FactoryIdentity, branch_tip, commit_row, commit_shape, encode_segment, full_id,
-    gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
-    is_safe_branch_name, plain_owner_and_name, pull_request,
+    FactoryIdentity, encode_segment, gh_json, gh_pages, held_pull_label, is_branch_path,
+    is_plain_file_path, is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::decision;
@@ -1177,30 +1176,9 @@ pub fn open_pull_request<G: Gh + ?Sized>(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QueueRef {
-    Made,
-    Exists,
-    Refused { message: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueRefGone {
     Deleted,
     Missing,
-    Refused { message: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QueueMerge {
-    Made { sha: String, tree: String },
-    Conflict,
-    Nothing,
-    Refused { message: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TreeCommit {
-    Made { sha: String },
     Refused { message: String },
 }
 
@@ -1232,34 +1210,6 @@ fn refused_with(error: &TrackerError) -> Option<(u16, String)> {
     matches!(status, 403 | 409 | 422).then_some((status, words))
 }
 
-pub fn create_queue_ref<G: Gh + ?Sized>(
-    gh: &G,
-    repo: &str,
-    branch: &str,
-    sha: &str,
-) -> Result<QueueRef, TrackerError> {
-    queue_branch(branch)?;
-    full_id(sha)?;
-    let made = gh.gh(&[
-        "api".into(),
-        "-X".into(),
-        "POST".into(),
-        format!("repos/{repo}/git/refs"),
-        "-f".into(),
-        format!("ref=refs/heads/{branch}"),
-        "-f".into(),
-        format!("sha={sha}"),
-    ]);
-    match made {
-        Ok(_) => Ok(QueueRef::Made),
-        Err(error) => match refused_with(&error) {
-            Some((422, words)) if words == "Reference already exists" => Ok(QueueRef::Exists),
-            Some((_, message)) => Ok(QueueRef::Refused { message }),
-            None => Err(error),
-        },
-    }
-}
-
 pub fn delete_queue_ref<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -1280,109 +1230,6 @@ pub fn delete_queue_ref<G: Gh + ?Sized>(
             None => Err(error),
         },
     }
-}
-
-pub fn merge_into_queue_ref<G: Gh + ?Sized>(
-    gh: &G,
-    repo: &str,
-    branch: &str,
-    base: &str,
-    head: &str,
-) -> Result<QueueMerge, TrackerError> {
-    queue_branch(branch)?;
-    full_id(base)?;
-    full_id(head)?;
-    let base_tree = commit_shape(gh, repo, base)?.tree;
-    let args = vec![
-        "api".to_string(),
-        "-X".into(),
-        "POST".into(),
-        format!("repos/{repo}/merges"),
-        "-f".into(),
-        format!("base={branch}"),
-        "-f".into(),
-        format!("head={head}"),
-        "--jq".into(),
-        "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}".into(),
-    ];
-    let text = match gh.gh(&args) {
-        Ok(text) => text,
-        Err(error) => {
-            return match refused_with(&error) {
-                Some((409, words)) if words.to_ascii_lowercase().contains("merge conflict") => {
-                    Ok(QueueMerge::Conflict)
-                }
-                Some((_, message)) => Ok(QueueMerge::Refused { message }),
-                None => Err(error),
-            };
-        }
-    };
-    if text.trim().is_empty() {
-        if branch_tip(gh, repo, branch)?.eq_ignore_ascii_case(base) {
-            return Ok(QueueMerge::Nothing);
-        }
-        return Err(parse_error(&args, "a merge onto the base asked for"));
-    }
-    let row = commit_row(&args, &text)?;
-    let joins = |id: &str| {
-        row.parents
-            .iter()
-            .any(|parent| parent.eq_ignore_ascii_case(id))
-    };
-    if row.parents.len() != 2 || !joins(base) || !joins(head) {
-        return Err(parse_error(&args, "a merge of the two commits asked for"));
-    }
-    if row.tree.eq_ignore_ascii_case(&base_tree) {
-        return Ok(QueueMerge::Nothing);
-    }
-    Ok(QueueMerge::Made {
-        sha: row.sha,
-        tree: row.tree,
-    })
-}
-
-pub fn commit_tree<G: Gh + ?Sized>(
-    gh: &G,
-    repo: &str,
-    tree: &str,
-    parent: &str,
-    message: &str,
-) -> Result<TreeCommit, TrackerError> {
-    full_id(tree)?;
-    full_id(parent)?;
-    let args = vec![
-        "api".to_string(),
-        "-X".into(),
-        "POST".into(),
-        format!("repos/{repo}/git/commits"),
-        "-f".into(),
-        format!("message={message}"),
-        "-f".into(),
-        format!("tree={tree}"),
-        "-f".into(),
-        format!("parents[]={parent}"),
-        "--jq".into(),
-        COMMIT_ROW.into(),
-    ];
-    let text = match gh.gh(&args) {
-        Ok(text) => text,
-        Err(error) => {
-            return match refused_with(&error) {
-                Some((_, message)) => Ok(TreeCommit::Refused { message }),
-                None => Err(error),
-            };
-        }
-    };
-    let row = commit_row(&args, &text)?;
-    let asked = row.tree.eq_ignore_ascii_case(tree)
-        && matches!(row.parents.as_slice(), [only] if only.eq_ignore_ascii_case(parent));
-    if !asked {
-        return Err(parse_error(
-            &args,
-            "a commit of the tree and parent asked for",
-        ));
-    }
-    Ok(TreeCommit::Made { sha: row.sha })
 }
 
 pub fn set_pull_label<G: Gh + ?Sized>(
@@ -4742,28 +4589,9 @@ mod merge_queue {
     const REPO: &str = "rawphp/softfac";
     const BUILD: &str = "foundry-queue-build/2256-1";
     const QUEUE: &str = "foundry-queue/2256-1";
-    const BASE: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
-    const HEAD: &str = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead";
-    const MADE: &str = "3ade3ade3ade3ade3ade3ade3ade3ade3ade3ade";
-    const BASE_TREE: &str = "7ba57ba57ba57ba57ba57ba57ba57ba57ba57ba5";
-    const TREE: &str = "7ee07ee07ee07ee07ee07ee07ee07ee07ee07ee0";
 
     fn scripted(answers: impl IntoIterator<Item = Answer>) -> FakeTracker {
         FakeTracker::answering(answers)
-    }
-
-    fn base_read() -> Answer {
-        Answer::ok(format!(
-            r#"{{"sha":"{BASE}","tree":"{BASE_TREE}","parents":[]}}"#
-        ))
-    }
-
-    fn merged(tree: &str, parents: &[&str]) -> Answer {
-        Answer::ok(serde_json::json!({"sha": MADE, "tree": tree, "parents": parents}).to_string())
-    }
-
-    fn ref_at(sha: &str) -> Answer {
-        Answer::ok(serde_json::json!({"object": {"type": "commit", "sha": sha}}).to_string())
     }
 
     fn refused(said: &str) -> Answer {
@@ -4778,57 +4606,6 @@ mod merge_queue {
                 ..
             })
         )
-    }
-
-    fn is_parse<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> bool {
-        matches!(
-            answer,
-            Err(TrackerError::Other {
-                kind: OtherKind::Parse,
-                ..
-            })
-        )
-    }
-
-    #[test]
-    fn a_ref_is_made_with_one_exact_call() {
-        let gh = scripted([Answer::ok("{}")]);
-        assert_eq!(gh.create_queue_ref(REPO, BUILD, BASE), Ok(QueueRef::Made));
-        assert_eq!(
-            gh.calls(),
-            [[
-                "api",
-                "-X",
-                "POST",
-                "repos/rawphp/softfac/git/refs",
-                "-f",
-                "ref=refs/heads/foundry-queue-build/2256-1",
-                "-f",
-                &format!("sha={BASE}"),
-            ]]
-        );
-    }
-
-    #[test]
-    fn a_ref_that_exists_is_told_from_one_github_refuses() {
-        for (said, answer) in [
-            ("Reference already exists (HTTP 422)", QueueRef::Exists),
-            (
-                "Object does not exist (HTTP 422)",
-                QueueRef::Refused {
-                    message: "Object does not exist".into(),
-                },
-            ),
-            (
-                "Resource not accessible by personal access token (HTTP 403)",
-                QueueRef::Refused {
-                    message: "Resource not accessible by personal access token".into(),
-                },
-            ),
-        ] {
-            let gh = scripted([refused(said)]);
-            assert_eq!(gh.create_queue_ref(REPO, QUEUE, BASE), Ok(answer), "{said}");
-        }
     }
 
     #[test]
@@ -4863,202 +4640,6 @@ mod merge_queue {
     }
 
     #[test]
-    fn a_merge_reads_the_bases_tree_and_then_makes_one_exact_call() {
-        let gh = scripted([base_read(), merged(TREE, &[BASE, HEAD])]);
-        assert_eq!(
-            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
-            Ok(QueueMerge::Made {
-                sha: MADE.into(),
-                tree: TREE.into()
-            })
-        );
-        let calls = gh.calls();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(
-            calls[0][..2],
-            [
-                "api".to_owned(),
-                format!("repos/rawphp/softfac/git/commits/{BASE}")
-            ]
-        );
-        assert_eq!(
-            calls[1],
-            [
-                "api",
-                "-X",
-                "POST",
-                "repos/rawphp/softfac/merges",
-                "-f",
-                "base=foundry-queue-build/2256-1",
-                "-f",
-                &format!("head={HEAD}"),
-                "--jq",
-                "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}",
-            ]
-        );
-    }
-
-    #[test]
-    fn nothing_to_merge_is_a_204_or_a_merge_with_the_bases_own_tree() {
-        for answers in [
-            vec![base_read(), Answer::ok(""), ref_at(BASE)],
-            vec![base_read(), merged(BASE_TREE, &[BASE, HEAD])],
-        ] {
-            let read = answers.len();
-            let gh = scripted(answers);
-            assert_eq!(
-                gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
-                Ok(QueueMerge::Nothing)
-            );
-            assert_eq!(gh.calls().len(), read);
-        }
-    }
-
-    #[test]
-    fn a_204_is_nothing_to_merge_only_while_the_branch_is_still_at_the_base() {
-        let gh = scripted([base_read(), Answer::ok(""), ref_at(MADE)]);
-        assert!(is_parse(gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)));
-        assert_eq!(
-            gh.calls()[2],
-            [
-                "api",
-                "repos/rawphp/softfac/git/ref/heads/foundry-queue-build/2256-1",
-            ]
-        );
-        for unread in [refused("Server Error (HTTP 502)"), Answer::TimedOut] {
-            let gh = scripted([base_read(), Answer::ok(""), unread]);
-            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
-                .unwrap_err();
-        }
-    }
-
-    #[test]
-    fn a_conflict_is_told_from_every_other_refusal_and_from_no_answer() {
-        for (said, answer) in [
-            ("Merge conflict (HTTP 409)", QueueMerge::Conflict),
-            (
-                "Git Repository is empty. (HTTP 409)",
-                QueueMerge::Refused {
-                    message: "Git Repository is empty.".into(),
-                },
-            ),
-            (
-                "Resource not accessible by integration (HTTP 403)",
-                QueueMerge::Refused {
-                    message: "Resource not accessible by integration".into(),
-                },
-            ),
-            (
-                "Merge conflict (HTTP 422)",
-                QueueMerge::Refused {
-                    message: "Merge conflict".into(),
-                },
-            ),
-        ] {
-            let gh = scripted([base_read(), refused(said)]);
-            assert_eq!(
-                gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
-                Ok(answer),
-                "{said}"
-            );
-        }
-        for said in [
-            "Server Error (HTTP 502)",
-            "Head does not exist (HTTP 404)",
-            "You have exceeded a secondary rate limit (HTTP 403)",
-        ] {
-            let gh = scripted([base_read(), refused(said)]);
-            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
-                .unwrap_err();
-        }
-    }
-
-    #[test]
-    fn a_merge_onto_another_commit_or_without_full_ids_is_no_merge() {
-        for answer in [
-            merged(TREE, &[MADE, HEAD]),
-            merged(TREE, &[BASE]),
-            merged("7ee0", &[BASE, HEAD]),
-            Answer::ok(r#"{"sha":null,"tree":null,"parents":[]}"#),
-        ] {
-            let gh = scripted([base_read(), answer]);
-            assert!(is_parse(gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)));
-        }
-    }
-
-    #[test]
-    fn a_base_whose_tree_cannot_be_read_is_never_merged_into() {
-        let gh = scripted([refused("Server Error (HTTP 502)")]);
-        gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
-            .unwrap_err();
-        assert_eq!(gh.calls().len(), 1);
-    }
-
-    #[test]
-    fn a_commit_is_made_from_a_tree_with_one_parent_in_one_exact_call() {
-        let gh = scripted([merged(TREE, &[BASE])]);
-        assert_eq!(
-            gh.commit_tree(REPO, TREE, BASE, QUEUE),
-            Ok(TreeCommit::Made { sha: MADE.into() })
-        );
-        assert_eq!(
-            gh.calls(),
-            [[
-                "api",
-                "-X",
-                "POST",
-                "repos/rawphp/softfac/git/commits",
-                "-f",
-                "message=foundry-queue/2256-1",
-                "-f",
-                &format!("tree={TREE}"),
-                "-f",
-                &format!("parents[]={BASE}"),
-                "--jq",
-                "{sha, tree: .tree.sha, parents: [.parents[].sha]}",
-            ]]
-        );
-    }
-
-    #[test]
-    fn a_commit_github_refuses_keeps_its_words_and_one_of_another_shape_is_an_error() {
-        let gh = scripted([refused("Tree SHA does not exist (HTTP 422)")]);
-        assert_eq!(
-            gh.commit_tree(REPO, TREE, BASE, QUEUE),
-            Ok(TreeCommit::Refused {
-                message: "Tree SHA does not exist".into()
-            })
-        );
-        for answer in [
-            merged(BASE_TREE, &[BASE]),
-            merged(TREE, &[HEAD]),
-            merged(TREE, &[BASE, HEAD]),
-            merged(TREE, &[]),
-        ] {
-            assert!(is_parse(
-                scripted([answer]).commit_tree(REPO, TREE, BASE, QUEUE)
-            ));
-        }
-    }
-
-    #[test]
-    fn a_commit_message_that_quotes_a_refusal_is_not_read_as_one() {
-        let quoted = "* fix: ` exited with status 1: gh: nope (HTTP 422)\ngh: nope (HTTP 422)";
-        for said in ["Server Error (HTTP 500)", "HTTP 502"] {
-            scripted([refused(said)])
-                .commit_tree(REPO, TREE, BASE, quoted)
-                .unwrap_err();
-        }
-        assert_eq!(
-            scripted([refused("Tree SHA does not exist (HTTP 422)")])
-                .commit_tree(REPO, TREE, BASE, quoted),
-            Ok(TreeCommit::Refused {
-                message: "Tree SHA does not exist".into()
-            })
-        );
-    }
-
-    #[test]
     fn a_refusal_keeps_the_words_of_every_line_up_to_its_status_and_none_after() {
         for (said, message) in [
             (
@@ -5068,8 +4649,8 @@ mod merge_queue {
             ("HTTP 403", "HTTP 403"),
         ] {
             assert_eq!(
-                scripted([refused(said)]).create_queue_ref(REPO, QUEUE, BASE),
-                Ok(QueueRef::Refused {
+                scripted([refused(said)]).delete_queue_ref(REPO, QUEUE),
+                Ok(QueueRefGone::Refused {
                     message: message.into()
                 }),
                 "{said}"
@@ -5100,42 +4681,8 @@ mod merge_queue {
             "",
         ] {
             let gh = scripted([]);
-            assert!(
-                is_invalid(gh.create_queue_ref(REPO, branch, BASE)),
-                "{branch}"
-            );
             assert!(is_invalid(gh.delete_queue_ref(REPO, branch)), "{branch}");
-            assert!(
-                is_invalid(gh.merge_into_queue_ref(REPO, branch, BASE, HEAD)),
-                "{branch}"
-            );
             assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{branch}");
-        }
-    }
-
-    #[test]
-    fn an_id_that_is_not_a_full_commit_id_is_refused_before_any_call() {
-        for id in [
-            "",
-            "main",
-            "HEAD",
-            "ba5eba5",
-            &format!("{BASE}0"),
-            &"g".repeat(40),
-        ] {
-            let gh = scripted([]);
-            assert!(is_invalid(gh.create_queue_ref(REPO, BUILD, id)), "{id}");
-            assert!(
-                is_invalid(gh.merge_into_queue_ref(REPO, BUILD, id, HEAD)),
-                "{id}"
-            );
-            assert!(
-                is_invalid(gh.merge_into_queue_ref(REPO, BUILD, BASE, id)),
-                "{id}"
-            );
-            assert!(is_invalid(gh.commit_tree(REPO, id, BASE, QUEUE)), "{id}");
-            assert!(is_invalid(gh.commit_tree(REPO, TREE, id, QUEUE)), "{id}");
-            assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{id}");
         }
     }
 

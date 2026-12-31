@@ -4,7 +4,7 @@ Status: accepted, 2026-12-05
 
 ## Context
 
-The acting coordinator gates a lesson, a skill, a host turn-on and a schedule create on the protocol of every listed machine (`behind`). It knew a machine's protocol only from the copies of the settings taken since its daemon started, so after a restart a listed machine asleep through it was "not known" and every such edit was refused until that machine linked again (#982). For lessons this lost the final adds of sessions that ended in that window.
+The acting coordinator gates an edit that every machine must be able to read, such as a lesson or turning Vims on, on the protocol of every listed machine (`behind`). It knew a machine's protocol only from the copies of the settings taken since its daemon started, so after a restart a listed machine asleep through it was "not known" and every such edit was refused until that machine linked again (#982). For lessons this lost the final adds of sessions that ended in that window.
 
 ## Decision
 

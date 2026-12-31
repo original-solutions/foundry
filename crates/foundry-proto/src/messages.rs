@@ -12,7 +12,7 @@ use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 pub const PROTOCOL: u16 = FLEET_LIMITS_SINCE;
 
-pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
+pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -249,8 +249,8 @@ pub struct Capabilities {
 impl Capabilities {
     pub fn of(protocol: u16) -> Self {
         Self {
-            machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
-            hosts: protocol >= HOSTS_SINCE,
+            machine_settings: true,
+            hosts: true,
             start_choices: protocol >= ACCOUNTS_SINCE,
             council_settle: protocol >= COUNCIL_SETTLE_SINCE,
         }
@@ -1363,16 +1363,20 @@ mod tests {
             settings: SharedSettings::default(),
             online: None,
             held: [(a, MachineHeld::default())].into(),
-            protocols: [(a, 6), (b, 5)].into(),
+            protocols: [(a, PROTOCOL), (b, MIN_PROTOCOL)].into(),
             status: BTreeMap::new(),
             acting: None,
-            capabilities: [(a, Capabilities::of(6)), (b, Capabilities::of(5))].into(),
+            capabilities: [
+                (a, Capabilities::of(PROTOCOL)),
+                (b, Capabilities::of(MIN_PROTOCOL)),
+            ]
+            .into(),
             accounts: Vec::new(),
             hosts_withheld: false,
         };
         assert_round_trip(&state);
         let json = serde_json::to_value(&state).unwrap();
-        assert_eq!(json["protocols"][b.to_string()], 5, "{json}");
+        assert_eq!(json["protocols"][b.to_string()], MIN_PROTOCOL, "{json}");
         assert!(json["held"][a.to_string()].is_object(), "{json}");
 
         let mut without = json.clone();
@@ -1411,13 +1415,7 @@ mod tests {
             start_choices: false,
             council_settle: false,
         };
-        assert_eq!(Capabilities::of(6), both(false, false));
-        assert_eq!(
-            Capabilities::of(MACHINE_SETTINGS_SINCE - 1),
-            both(false, false)
-        );
-        assert_eq!(Capabilities::of(7), both(true, false));
-        assert_eq!(Capabilities::of(8), both(true, true));
+        assert_eq!(Capabilities::of(MIN_PROTOCOL), both(true, true));
         assert_eq!(
             Capabilities::of(PROTOCOL),
             Capabilities {
@@ -1438,8 +1436,18 @@ mod tests {
             settings: SharedSettings::default(),
             online: None,
             held: BTreeMap::new(),
-            protocols: [(a, 7), (b, 5)].into(),
-            capabilities: [(a, Capabilities::of(7)), (b, Capabilities::of(5))].into(),
+            protocols: [(a, MIN_PROTOCOL), (b, MIN_PROTOCOL)].into(),
+            capabilities: [
+                (
+                    a,
+                    Capabilities {
+                        hosts: false,
+                        ..Capabilities::of(MIN_PROTOCOL)
+                    },
+                ),
+                (b, Capabilities::default()),
+            ]
+            .into(),
             status: BTreeMap::new(),
             accounts: Vec::new(),
             hosts_withheld: false,
@@ -1901,34 +1909,7 @@ mod legacy_login_tests {
                 factory: factory.clone(),
                 fields: Vec::new(),
                 keeps: KeptFactory::default(),
-            }
-            .for_protocol(protocol),
-        }
-    }
-
-    fn logins_read_back(message: &PeerMessage) -> Vec<Vec<String>> {
-        let json = serde_json::to_string(message).unwrap();
-        match serde_json::from_str::<PeerMessage>(&json).unwrap() {
-            PeerMessage::Settings { settings, .. } => {
-                let mut read: Vec<Vec<String>> = settings
-                    .project_factory
-                    .values()
-                    .map(|factory| factory.logins.clone())
-                    .collect();
-                for entry in settings.overwritten.values() {
-                    for value in [&entry.kept, &entry.lost].into_iter().flatten() {
-                        if let SettingValue::ProjectFactory(factory) = value {
-                            read.push(factory.logins.clone());
-                        }
-                    }
-                }
-                read
-            }
-            PeerMessage::Edit {
-                edit: Edit::SetProjectFactory { factory, .. },
-                ..
-            } => vec![factory.logins],
-            other => panic!("not a settings or edit message: {other:?}"),
+            },
         }
     }
 
@@ -1957,31 +1938,9 @@ mod legacy_login_tests {
     }
 
     #[test]
-    fn a_peer_message_below_logins_since_carries_the_first_login_of_a_project_factory() {
-        for (factory, first) in [
-            (factory_of(&["rawphp", "other"]), "rawphp"),
-            (factory_of(&[]), ""),
-        ] {
-            for message in [
-                settings_carrying(&factory, LOGINS_SINCE - 1),
-                edit_carrying(&factory, LOGINS_SINCE - 1),
-            ] {
-                let written = logins_written_by(&message);
-                assert!(written.iter().all(|login| login == first), "{written:?}");
-                let read = logins_read_back(&message);
-                assert!(!read.is_empty());
-                assert!(
-                    read.iter().all(|logins| *logins == factory.logins),
-                    "{read:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_peer_message_from_logins_since_carries_no_login_of_a_project_factory() {
+    fn a_peer_message_carries_no_login_of_a_project_factory() {
         let factory = factory_of(&["rawphp"]);
-        for protocol in [LOGINS_SINCE, PROTOCOL] {
+        for protocol in [MIN_PROTOCOL, PROTOCOL] {
             for message in [
                 settings_carrying(&factory, protocol),
                 edit_carrying(&factory, protocol),
@@ -2014,7 +1973,7 @@ mod legacy_login_tests {
         );
 
         let ui = UiMessage::Settings {
-            protocol: LOGINS_SINCE - 1,
+            protocol: MIN_PROTOCOL,
             settings: shared,
             acting: None,
         };
@@ -2024,61 +1983,6 @@ mod legacy_login_tests {
                 .get("login")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn a_peer_message_built_by_hand_below_logins_since_carries_no_login() {
-        let factory = factory_of(&["rawphp"]);
-        let project = ProjectId::random();
-        let mut shared = SharedSettings::default();
-        shared.project_factory.insert(project, factory.clone());
-        let settings = serde_json::to_value(PeerMessage::Settings {
-            protocol: LOGINS_SINCE - 1,
-            settings: Box::new(shared),
-        })
-        .unwrap();
-        assert!(
-            settings["settings"]["project_factory"][project.to_string()]
-                .get("login")
-                .is_none()
-        );
-        let edit = serde_json::to_value(PeerMessage::Edit {
-            protocol: LOGINS_SINCE - 1,
-            id: None,
-            edit: Edit::SetProjectFactory {
-                project,
-                factory,
-                fields: Vec::new(),
-                keeps: KeptFactory::default(),
-            },
-        })
-        .unwrap();
-        assert!(edit["edit"]["factory"].get("login").is_none());
-    }
-
-    #[test]
-    fn the_copy_for_an_older_peer_leaves_the_held_settings_and_edit_without_the_login() {
-        let factory = factory_of(&["rawphp"]);
-        let project = ProjectId::random();
-        let mut shared = SharedSettings::default();
-        shared.project_factory.insert(project, factory.clone());
-        let copy = shared.for_protocol(LOGINS_SINCE - 1);
-        assert!(copy.project_factory[&project].legacy_login);
-        assert!(!shared.project_factory[&project].legacy_login);
-        let edit = Edit::SetProjectFactory {
-            project,
-            factory,
-            fields: Vec::new(),
-            keeps: KeptFactory::default(),
-        };
-        let marked = |edit: Edit| match edit {
-            Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
-            other => panic!("not a project factory edit: {other:?}"),
-        };
-        assert!(marked(edit.clone().for_protocol(LOGINS_SINCE - 1)));
-        assert!(!marked(edit.clone().for_protocol(LOGINS_SINCE)));
-        assert!(!marked(edit.clone().for_protocol(PROTOCOL)));
-        assert!(!marked(edit));
     }
 
     #[test]

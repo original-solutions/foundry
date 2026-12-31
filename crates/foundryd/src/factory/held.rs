@@ -39,7 +39,8 @@ use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
-use crate::sessions::claude::{self, ClaudeVersion};
+use crate::sessions::account_choice;
+use crate::sessions::claude::ClaudeVersion;
 use crate::sessions::factory::{BuildSources, ReadBuildSources};
 use crate::sessions::grok;
 use crate::sessions::links::LinkCheck;
@@ -1168,11 +1169,11 @@ fn no_grok_seat(
     version: &str,
     bwrap: bool,
 ) -> Option<String> {
-    let machine = claude::machine_name(settings, me);
+    let machine = account_choice::machine_name(settings, me);
     if let Some(why) = crate::grok_auth::too_old(version, &machine) {
         return Some(why);
     }
-    if let Err((refusal, email)) = claude::grok_seat_account(accounts, settings, me) {
+    if let Err((refusal, email)) = account_choice::grok_seat_account(accounts, settings, me) {
         return Some(refusal.sentence(&email, &machine));
     }
     (!bwrap).then(|| format!("A Grok seat needs `bwrap` on {machine}, and it is not installed."))
@@ -2414,7 +2415,7 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON};
-        use crate::sessions::claude::Login;
+        use crate::sessions::account_choice::Login;
 
         struct Home {
             dir: tempfile::TempDir,
