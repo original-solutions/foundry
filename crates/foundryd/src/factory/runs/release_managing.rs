@@ -472,6 +472,7 @@ mod tests {
         free: Cell<u32>,
         machine: RefCell<Result<MachineId, Refused>>,
         named: RefCell<Vec<String>>,
+        needs: RefCell<Vec<Need>>,
     }
 
     impl Room for FakeRoom {
@@ -490,9 +491,10 @@ mod tests {
             _: &dyn FleetView,
             _: &SharedSettings,
             _: &str,
-            _: Need,
+            need: Need,
             name: &str,
         ) -> Result<MachineId, Refused> {
+            self.needs.borrow_mut().push(need);
             self.named.borrow_mut().push(name.to_owned());
             self.machine.borrow().clone()
         }
@@ -546,6 +548,7 @@ mod tests {
                     free: Cell::new(1),
                     machine: RefCell::new(Ok(machine)),
                     named: RefCell::default(),
+                    needs: RefCell::default(),
                 },
                 asked: Mutex::new(None),
                 machine,
@@ -1242,6 +1245,15 @@ mod tests {
             let starts = desk.worker.release_manager_starts();
             assert_eq!(starts.len(), 1);
             assert_eq!(starts[0].note.as_deref(), Some("#9 first"));
+        }
+
+        #[test]
+        fn only_a_request_with_a_note_needs_a_machine_that_reads_notes() {
+            let noted = Desk::new();
+            asks(&noted, vec![candidate(12)], true);
+            assert_eq!(*noted.room.needs.borrow(), [Need::NotedReleaseManager]);
+            let plain = Desk::started();
+            assert_eq!(*plain.room.needs.borrow(), [Need::ReleaseManager]);
         }
 
         #[test]
