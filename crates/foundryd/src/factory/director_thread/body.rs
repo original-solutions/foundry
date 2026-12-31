@@ -771,6 +771,30 @@ mod tests {
             }
 
             #[test]
+            fn a_label_action_names_its_issue_by_its_key() {
+                for (issue, named) in [("12", "acme/app#12"), ("ISS-6", "acme/app ISS-6")] {
+                    let (mut reply, results) = acted(1, 2);
+                    let label = DirectorAct::Label {
+                        repo: "acme/app".into(),
+                        issue: issue.parse().unwrap(),
+                        label: "factory:ready".into(),
+                    };
+                    let FactoryBody::DirectorReply(asked) = &mut reply else {
+                        unreachable!()
+                    };
+                    asked.actions[0] = label;
+                    let thread = [said(1, "Unblock both."), reply];
+                    let message = message(9, ASKED);
+                    let body = files(&Turn {
+                        results: &results,
+                        ..turn(&message, &thread, &[], &[])
+                    })
+                    .body;
+                    at(&body, &format!("1. label {named} factory:ready: done"));
+                }
+            }
+
+            #[test]
             fn an_earlier_replys_actions_are_given_with_their_results() {
                 let (reply, results) = acted(1, 2);
                 let thread = [said(1, "Unblock both."), reply];

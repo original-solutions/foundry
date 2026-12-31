@@ -4858,7 +4858,20 @@ mod merge_queue {
 
         let (made, calls) = make(vec![Answer::ok(r#"[{"name":"bug"}]"#), Answer::ok("")]);
         assert!(made.unwrap());
-        assert_eq!(calls[1][..3], ["label", "create", "queue:out"]);
+        assert_eq!(
+            calls[1],
+            [
+                "label",
+                "create",
+                "queue:out",
+                "--repo",
+                REPO,
+                "--color",
+                "ededed",
+                "--description",
+                "Left out"
+            ]
+        );
 
         let refused = || Answer::fail(1, "HTTP 422: Validation Failed");
         let (made, _) = make(vec![
