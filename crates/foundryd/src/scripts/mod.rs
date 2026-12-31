@@ -11,6 +11,7 @@ pub(crate) mod sample;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod standing;
+pub(crate) mod starts;
 pub mod trial;
 
 pub(crate) type ScriptWatch =

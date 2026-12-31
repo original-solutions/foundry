@@ -428,7 +428,7 @@ fn rfc3339(at: EpochMs) -> String {
         .to_string()
 }
 
-fn host(address: &str) -> String {
+pub(crate) fn host(address: &str) -> String {
     if let Some((inside, _)) = address
         .strip_prefix('[')
         .and_then(|rest| rest.split_once(']'))

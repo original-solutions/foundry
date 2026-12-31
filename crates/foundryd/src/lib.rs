@@ -44,6 +44,7 @@ pub mod redraw;
 pub mod removal;
 pub mod sandbox;
 pub mod schedule;
+pub mod script_runs;
 pub mod scripts;
 pub mod secrets;
 pub mod service;
