@@ -1,4 +1,4 @@
-# 193. The Director acts by pressing the card's own buttons
+# 194. The Director acts by pressing the card's own buttons
 
 Status: accepted, 2026-12-31.
 
