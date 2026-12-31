@@ -6759,24 +6759,12 @@ impl Setup {
             version: store.own_next_version().unwrap(),
             deleted: false,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: id,
                 terminal,
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -8216,24 +8204,13 @@ mod tidy_workspaces {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,
                     model: "claude-opus-5-5".into(),
-                    ran_model: None,
                     state,
-                    name: None,
-                    since: None,
-                    folder: None,
                     conversation: conversation.map(str::to_owned),
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8994,12 +8971,10 @@ mod settled_expiry {
 
         fn settled(&self, id: WorkspaceId, terminal: TerminalId) -> Session {
             Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: id,
                 terminal,
                 model: "claude-opus-5-5".into(),
-                ran_model: None,
                 state: SessionState::Finished,
                 name: Some("a name".into()),
                 since: Some(T),
@@ -9007,11 +8982,7 @@ mod settled_expiry {
                 conversation: Some("conversation-1".into()),
                 transcript: Some("/work/transcript.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             }
         }
 
@@ -9332,24 +9303,12 @@ mod widened_archive {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,
                     model: "claude-opus-5-5".into(),
-                    ran_model: None,
                     state,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -9925,24 +9884,12 @@ mod widened_archive {
                 version: store.own_next_version().unwrap(),
                 deleted: true,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,
                     model: "claude-opus-5-5".into(),
-                    ran_model: None,
                     state: SessionState::Finished,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();

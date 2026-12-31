@@ -124,19 +124,11 @@ impl Machine {
                 workspace: self.id,
                 terminal: TerminalId::random(),
                 model: "gpt-5.5".into(),
-                ran_model: None,
                 state: SessionState::Finished,
-                name: None,
                 since: Some(now()),
-                folder: None,
                 conversation: Some("conv-a".into()),
-                transcript: None,
-                resumed_from: None,
-                account: None,
                 run: Some(RUN.parse().unwrap()),
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         });
         store.apply(&record, me).unwrap();

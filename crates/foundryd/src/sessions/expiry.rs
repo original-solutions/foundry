@@ -277,24 +277,15 @@ mod tests {
                         version,
                         deleted: false,
                         body: Session {
-                            provider: foundry_proto::factory::Provider::Claude,
                             id,
                             workspace,
                             terminal,
                             model: "claude-opus-5-5".into(),
-                            ran_model: None,
                             state: SessionState::Finished,
-                            name: None,
                             since,
                             folder: Some("/work/folder".into()),
                             conversation: Some("conversation-1".into()),
-                            transcript: None,
-                            resumed_from: None,
-                            account: None,
-                            run: None,
-                            origin: None,
-                            director_thread: false,
-                            cut_off: false,
+                            ..Session::fixture()
                         },
                     })
                 })

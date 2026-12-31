@@ -629,12 +629,10 @@ mod forget {
         fn settled_body(&self) -> Session {
             let workspace = WorkspaceId::random();
             Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal: self.closed_terminal(workspace),
                 model: "old-model".into(),
-                ran_model: None,
                 state: SessionState::Finished,
                 name: Some("kept".into()),
                 since: Some(NOW - HOUR_MS),
@@ -642,11 +640,7 @@ mod forget {
                 conversation: Some("conv-a".into()),
                 transcript: Some("/work/conv-a.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             }
         }
 
