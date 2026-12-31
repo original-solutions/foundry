@@ -1,16 +1,17 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { get, post, refused as refusedBy, type Project, type ProjectFactory } from "./api";
 import { PrLink } from "./FactoryMark";
 import { DIRECTOR_MODEL } from "./generated/limits";
-import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
+import type { ConfigGate, ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, ReviewMode } from "./generated/rest";
 import type { FactorySettings } from "./generated/wire";
+import { projectSpot, readProjectPart, useLanding } from "./landing";
 import { field, primaryButton } from "./Modal";
 
 const configPath = (project: string) => `/api/projects/${project}/factory-config`;
 
-const problemLine = (problem: ConfigProblem) => (problem.field ? `${problem.field}: ${problem.message}` : problem.message);
+export const problemLine = (problem: ConfigProblem) => (problem.field ? `${problem.field}: ${problem.message}` : problem.message);
 
 const isProblem = (value: unknown): value is ConfigProblem => typeof value === "object" && value !== null && typeof (value as ConfigProblem).message === "string";
 
@@ -19,6 +20,12 @@ const isLimit = (value: unknown): value is ConfigLimit => {
   const limit = value as ConfigLimit;
   return typeof limit.key === "string" && typeof limit.value === "number" && typeof limit.default === "boolean";
 };
+
+const isGate = (value: unknown): value is ConfigGate => typeof value === "object" && value !== null && typeof (value as ConfigGate).commands === "number" && typeof (value as ConfigGate).in_ci === "boolean";
+
+const REVIEW_MODES: Record<ReviewMode, true> = { off: true, "review-gate": true, council: true, shadow: true };
+
+const isReview = (value: unknown): value is ReviewMode => typeof value === "string" && Object.hasOwn(REVIEW_MODES, value);
 
 const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
 
@@ -58,6 +65,8 @@ async function readFactoryConfig(project: string): Promise<FactoryConfig> {
     ...(json.arbiter_set === true ? { arbiter_set: true } : {}),
     ...(Array.isArray(json.limits) ? { limits: json.limits.filter(isLimit) } : {}),
     ...(Array.isArray(json.merge_notes) ? { merge_notes: json.merge_notes.filter((note: unknown): note is string => typeof note === "string") } : {}),
+    ...(isGate(json.gate) ? { gate: json.gate } : {}),
+    ...(isReview(json.review) ? { review: json.review } : {}),
   };
 }
 
@@ -78,10 +87,11 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
   throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);
 }
 
-export function FactoryConfigBlock({ project, own, fleet }: { project: Project; own: ProjectFactory | undefined; fleet: FactorySettings }) {
-  const read = useQuery({
-    queryKey: ["factory-config", project.id],
-    queryFn: () => readFactoryConfig(project.id),
+export const useFactoryConfig = (project: string, enabled = true) =>
+  useQuery({
+    queryKey: ["factory-config", project],
+    queryFn: () => readFactoryConfig(project),
+    enabled,
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
@@ -89,10 +99,15 @@ export function FactoryConfigBlock({ project, own, fleet }: { project: Project; 
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+
+export function FactoryConfigBlock({ project, own, fleet }: { project: Project; own: ProjectFactory | undefined; fleet: FactorySettings }) {
+  const read = useFactoryConfig(project.id);
+  const block = useRef<HTMLDivElement>(null);
+  useLanding(block, "factory-config", readProjectPart);
   return (
-    <>
+    <div ref={block}>
       <InEffect project={project} own={own} fleet={fleet} loaded={read.data} />
-      <div data-testid="factory-config-block" className="mt-3 border-t border-(--set-border) pt-3">
+      <div data-testid="factory-config-block" data-land={read.isPending ? undefined : projectSpot(project.id, "factory-config")} className="mt-3 border-t border-(--set-border) pt-3">
         <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Factory config</h4>
         {read.isError && (
           <p role="alert" className="mt-2 text-xs text-(--set-err)">
@@ -105,7 +120,7 @@ export function FactoryConfigBlock({ project, own, fleet }: { project: Project; 
           read.isPending && <p className="mt-2 text-xs text-(--set-dim)">Loading…</p>
         )}
       </div>
-    </>
+    </div>
   );
 }
 
