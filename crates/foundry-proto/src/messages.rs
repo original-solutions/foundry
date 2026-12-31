@@ -1561,6 +1561,8 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
+                checks: Vec::new(),
+                checks_unable: None,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

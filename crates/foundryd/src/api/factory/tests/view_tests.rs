@@ -2871,6 +2871,8 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         skipped: Vec::new(),
                         unheard: Vec::new(),
                         cli_updates: Vec::new(),
+                        checks: Vec::new(),
+                        checks_unable: None,
                         notify_webhook: None,
                     }),
                 },

@@ -943,6 +943,8 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         skipped: Vec::new(),
         unheard: Vec::new(),
         cli_updates: Vec::new(),
+        checks: Vec::new(),
+        checks_unable: None,
     }
 }
 
