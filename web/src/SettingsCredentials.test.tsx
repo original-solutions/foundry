@@ -821,8 +821,10 @@ describe("the login's spelling", () => {
       expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
       expect(screen.getByText("0 saved · 1 failed")).toBeTruthy();
       expectNoToken(client);
-      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
-      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      for (const only of ["fm_bot", "FM_BOT"]) {
+        await report({ [ME]: holding([only], "FM_BOT") });
+        expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      }
       press("Retry studio");
       await send();
       expect(calls.map((c) => c.body)).toEqual([...both, ...both]);
