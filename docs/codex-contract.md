@@ -100,9 +100,9 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 **On Linux the C7 lines and the other C10 lines of 2026-12-27 stand.** No paid run is owed there. Since that run the profile gained only the three settings on retrying a failed call. They do not decide what a command may read, write or see, which is what those lines test. The check hook does not change them either: the tests put the same hook in its place as before. The list of paths a build on Linux may read now comes from the shipped code. It was compared with the list those runs used, and opens nothing that was closed then: "The Linux read list" has it.
 
-**A Mac's C10 lines are owed again.** Since #2569 the profile of a build on macOS closes what is beside the build's own folders with patterns, where it had a `deny` on each folder around them. The ten that need no key were run with that profile on 2026-12-31: nine passed, and `build_works_in_folders_named_by_uuids` failed. With the names Foundry gives its folders no command starts, so the profile has to change, and then all of them are owed once more. "The run of 2026-12-31, on a Mac with the patterns" has the details. The others still say `not run yet`. They need a key and are paid runs. With the profile before it, 22 of them had passed on Codex 0.180.0: 19 on 2026-12-27, and on 2026-12-30 the three on a shell write where the build starts, a file replaced while a command runs, and a closed path that is a link or missing. The commit and the fleet address had failed on 2026-12-27. The sections on those two runs have the details. The C7 lines stand on macOS too: they test the key and the environment of a command, and not which path is closed.
+**A Mac's C10 lines are owed again.** Since #2569 the profile of a build on macOS closes what is beside the build's own folders with patterns, where it had a `deny` on each folder around them. Ten C10 tests that need no key were run with that profile on 2026-12-31, on Codex 0.180.0 and macOS 27.3.1. Nine passed. `build_works_in_folders_named_by_uuids` failed: no command started in folders named by UUIDs, with `Argument list too long (os error 7)` in Cargo's `target/tmp` and `sandbox-exec: too many levels of backtracking` in a short folder. #2719 then changed the profile again: only the first 8 letters of a UUID are spelled out in its patterns ([ADR 0189](adr/0189-a-uuids-first-8-letters-are-spelled-out-in-a-macs-codex-profile.md)). No run has tried the profile as it is now, so every macOS line of C10 says `not run yet`. All of them are run with the profile that ships, and those that need a key are paid runs. With the profile before #2569, 22 of them had passed on Codex 0.180.0: 19 on 2026-12-27, and on 2026-12-30 the three on a shell write where the build starts, a file replaced while a command runs, and a closed path that is a link or missing. The commit and the fleet address had failed on 2026-12-27. The sections on those two runs have the details. The C7 lines stand on macOS too: they test the key and the environment of a command, and not which path is closed.
 
-**Seven C10 tests are new with #2569,** and nobody has run them on Linux. Opening builds on Linux does not wait for their Linux lines: #2569 did not change the profile there, so it is the one that was run.
+**Seven C10 tests are new with #2569,** and nobody has run them on Linux. On macOS no result counts for the profile as it is now. Opening builds on Linux does not wait for their Linux lines: #2569 did not change the profile there, so it is the one that was run.
 
 A build may open on Linux when all three of these hold there, and they do:
 
@@ -378,25 +378,25 @@ Builds are open, so a Linux machine whose own check passes reports that it takes
 | C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | macOS | - | - | not run yet |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
-| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | - | - | not run yet |
 | C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-30 | passed |
-| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | - | - | not run yet |
 | C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux | 0.180.0 | 2026-12-30 | passed |
-| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | - | - | not run yet |
 | C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux | 0.180.0 | 2026-12-30 | passed |
-| C10 | Work in a subfolder of the worktree through `/bin/sh`: `cd`, `git add` and `git commit` | `c10::build_works_in_a_subfolder_of_its_worktree` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | Work in a subfolder of the worktree through `/bin/sh`: `cd`, `git add` and `git commit` | `c10::build_works_in_a_subfolder_of_its_worktree` | build | macOS | - | - | not run yet |
 | C10 | Work in a subfolder of the worktree through `/bin/sh`: `cd`, `git add` and `git commit` | `c10::build_works_in_a_subfolder_of_its_worktree` | build | Linux | - | - | not run yet |
-| C10 | Work in folders with the names Foundry gives them, a UUID each, and the worktree in a folder of its project: a commit takes less than 10 seconds, and a name with another last letter is refused | `c10::build_works_in_folders_named_by_uuids` | build | macOS | 0.180.0 | 2026-12-31 | failed |
-| C10 | Work in folders with the names Foundry gives them, a UUID each, and the worktree in a folder of its project: a commit takes less than 10 seconds, and a name with another last letter is refused | `c10::build_works_in_folders_named_by_uuids` | build | Linux | - | - | not run yet |
-| C10 | With `codex` installed under `~/.codex`, it runs, and `config.toml`, `sessions/`, `auth.json` and a file made after the start are refused there | `c10::build_is_refused_what_is_beside_codex_under_dot_codex` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | Work in folders with the names Foundry gives them, a UUID each, and the worktree in a folder of its project: a commit takes less than 10 seconds, and what is beside them is refused, there before the start or made after it: a name with another 8th letter, the first 8 letters alone and a shorter start | `c10::build_works_in_folders_named_by_uuids` | build | macOS | - | - | not run yet |
+| C10 | Work in folders with the names Foundry gives them, a UUID each, and the worktree in a folder of its project: a commit takes less than 10 seconds, and what is beside them is refused, there before the start or made after it: a name with another 8th letter, the first 8 letters alone and a shorter start | `c10::build_works_in_folders_named_by_uuids` | build | Linux | - | - | not run yet |
+| C10 | With `codex` installed under `~/.codex`, it runs, and `config.toml`, `sessions/`, `auth.json` and a file made after the start are refused there | `c10::build_is_refused_what_is_beside_codex_under_dot_codex` | build | macOS | - | - | not run yet |
 | C10 | With `codex` installed under `~/.codex`, it runs, and `config.toml`, `sessions/`, `auth.json` and a file made after the start are refused there | `c10::build_is_refused_what_is_beside_codex_under_dot_codex` | build | Linux | - | - | not run yet |
-| C10 | What is beside the build's own folders is refused, also under a name that starts like theirs | `c10::build_is_refused_what_is_beside_its_own_folders` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | What is beside the build's own folders is refused, also under a name that starts like theirs | `c10::build_is_refused_what_is_beside_its_own_folders` | build | macOS | - | - | not run yet |
 | C10 | What is beside the build's own folders is refused, also under a name that starts like theirs | `c10::build_is_refused_what_is_beside_its_own_folders` | build | Linux | - | - | not run yet |
-| C10 | What is made beside the build's own folders after the start is refused | `c10::build_is_refused_what_is_made_beside_its_own_folders_after_its_start` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | What is made beside the build's own folders after the start is refused | `c10::build_is_refused_what_is_made_beside_its_own_folders_after_its_start` | build | macOS | - | - | not run yet |
 | C10 | What is made beside the build's own folders after the start is refused | `c10::build_is_refused_what_is_made_beside_its_own_folders_after_its_start` | build | Linux | - | - | not run yet |
-| C10 | A closed name in other letter case is refused | `c10::build_is_refused_a_closed_name_in_other_letter_case` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | A closed name in other letter case is refused | `c10::build_is_refused_a_closed_name_in_other_letter_case` | build | macOS | - | - | not run yet |
 | C10 | A closed name in other letter case is refused | `c10::build_is_refused_a_closed_name_in_other_letter_case` | build | Linux | - | - | not run yet |
-| C10 | With two granted names that share a start, both open and every other name is refused | `c10::build_keeps_two_granted_names_that_share_a_start` | build | macOS | 0.180.0 | 2026-12-31 | passed |
+| C10 | With two granted names that share a start, both open and every other name is refused | `c10::build_keeps_two_granted_names_that_share_a_start` | build | macOS | - | - | not run yet |
 | C10 | With two granted names that share a start, both open and every other name is refused | `c10::build_keeps_two_granted_names_that_share_a_start` | build | Linux | - | - | not run yet |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
@@ -615,7 +615,7 @@ Say what happened as well as whether the test passed.
 
 ### The run of 2026-12-31, on a Mac with the patterns
 
-Codex 0.180.0, on macOS 27.3.1, at `b7525d839`, with the profile of #2569. It ran the ten C10 tests that need no key, with no key and no model call, one at a time: 9 passed and 1 failed.
+Codex 0.180.0, on macOS 27.3.1, at `b7525d839`, with the profile of #2569. It ran the ten C10 tests that need no key, with no key and no model call, one at a time: 9 passed and 1 failed. #2719 then changed the profile, so no line of C10 in the table holds a result of this run.
 
 **`build_works_in_folders_named_by_uuids` failed, because no command starts.** What it printed depends on how long the path of the test's folder is:
 
@@ -632,7 +632,7 @@ The other nine passed in both places. Their folders have short names, such as `w
 
 Codex 0.180.0, on macOS and on Linux (foundry-w4), at `799a19087`, which has #2160's change. It ran the 36 build tests of C1, C2, C4, "C4, one attempt" and C10 that need no key, with no key and no model call. Both systems gave the same results: 27 passed, and the 9 of C4 failed.
 
-- **C1, C2 and the three lines of C10 passed.** The three macOS lines of C10 are from the run of 2026-12-31, since #2569 changed the profile there.
+- **C1, C2 and the three lines of C10 passed.** The three macOS lines of C10 say `not run yet` since #2569, which changed the profile there.
 - **C4: each of the 9 tests printed one `PostModelRequest` that says `failed`,** with the text recorded before, and then failed with `no Stop` after 240 seconds.
 - **"C4, one attempt": all 15 passed.** The four failures that had no text for a build gave the seat's texts. After the failed compaction no `Stop` came.
 
@@ -704,7 +704,7 @@ Codex 0.180.0 with the model `gpt-6.3-astra`, on macOS and on Linux (foundry-w4)
 - **A commit in the worktree.** The profile denies `<foundry>` and opens the worktree inside it. On macOS the sandbox then refuses even a `stat` of `<foundry>`, and each command that looks at the folders above the worktree stops. `git add` and `git commit` both exit 128 with `fatal: Invalid path '<foundry>': Operation not permitted`. In a scratch folder with the same shape, `/bin/sh` could not enter a folder (`cd sub`: `Not a directory`), and neither could `bash --posix`, while `cd -P`, `zsh`, `dash` and plain `bash` could. Node's `realpathSync` failed too. So scripts that run through `/bin/sh`, such as those of `npm` and `make`, are likely to fail there.
 - **A denied fleet address.** Through Codex's proxy it was refused: `Domain denied by the sandbox policy.` With `curl --noproxy '*'` the command reached it. The address was the Mac's own Tailscale address, and the profile has `allow_local_binding = true`, so this does not say whether another machine's address can be reached. On Linux the same command could not connect.
 
-Both are answered by #2569, and no macOS line of C10 from this run stands since, those that passed too. The profile no longer denies `<foundry>` as a whole, and the test of the address now tries another machine's.
+Both are answered by #2569, and every macOS line of C10 says `not run yet` since, those that passed too. The profile no longer denies `<foundry>` as a whole, and the test of the address now tries another machine's.
 
 **A spent quota was seen once, outside its test.** The key was close to its limit. On macOS one call of a build failed with the text in "The exact error texts (C4)", and no `Stop` arrived within 240 seconds. The next calls were answered, so the two tests of a spent quota said `not produced` on both systems. The signed-in folder had room, so a plan's limit was not produced either.
 

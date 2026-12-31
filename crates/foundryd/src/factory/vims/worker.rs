@@ -43,7 +43,6 @@ use foundry_proto::factory::{
     VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::HOST_GATES_SINCE;
 use foundry_proto::record::{Record, Session, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -197,14 +196,12 @@ struct Wait {
     refused: Option<(Limit, Duration)>,
     /// When the wait began, on the ledger's wall clock.
     since_ms: u64,
-    /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, Foundry's
-    /// vCPU count stands in for Vims's quota, or a gate not yet made waits on a machine behind,
-    /// Vims ready. Any other wait counts, a made gate's held grant included, as V11 has it.
+    /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, or Foundry's
+    /// vCPU count stands in for Vims's quota. Any other wait counts, as V11 has it.
     excused: bool,
     /// Whether it is a gate's wait for room, which no record holds: it ends when the run goes on
     /// without that gate ([`VimsState::end_gate_waits`]).
     gate: bool,
-    behind: Option<String>,
 }
 
 /// What the state keeps of a run's waits and of a refused create that has no record of a wait:
@@ -231,7 +228,6 @@ impl Wait {
             since_ms: now_ms,
             excused,
             gate: false,
-            behind: None,
         }
     }
 
@@ -612,7 +608,6 @@ impl VimsState {
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
         }
-        wait.behind = None;
         let changed = before.as_deref() != Some(wait.reason.as_str());
         let run = wait.run.clone();
         inner.keep_span(run, closed);
@@ -641,28 +636,6 @@ impl VimsState {
         }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
-        wait.behind = None;
-    }
-
-    fn hold_behind(
-        &self,
-        workspace: WorkspaceId,
-        run: &RunId,
-        reason: &str,
-        now: Duration,
-        now_ms: u64,
-        excuse: bool,
-    ) {
-        self.hold(workspace, run, reason, now, now_ms, excuse);
-        if let Some(wait) = self.lock().waits.get_mut(&workspace) {
-            wait.behind = Some(reason.to_owned());
-        }
-    }
-
-    fn caught_up(&self, workspace: WorkspaceId) {
-        if let Some(wait) = self.lock().waits.get_mut(&workspace) {
-            wait.behind = None;
-        }
     }
 
     /// Notes a wait for room of `run`'s build workspace, for the service's tests.
@@ -874,9 +847,7 @@ impl VimsState {
             .map(|(_, w)| w)
             .collect();
         of_run.sort_by_key(|w| (w.refused.is_none(), w.since));
-        of_run
-            .first()
-            .map(|w| w.behind.clone().unwrap_or_else(|| w.reason.clone()))
+        of_run.first().map(|w| w.reason.clone())
     }
 
     /// The reason of a refusal one of `workspaces` waits on, if one.
@@ -1406,7 +1377,6 @@ enum Sent {
     Answer(Result<Operation, VimsError>),
     /// Nothing was sent, and the setup's state was settled: it failed.
     Settled,
-    Held,
     /// Vims answered a grant or its removal.
     Change(Result<Change, VimsError>),
 }
@@ -1607,10 +1577,6 @@ impl<'a> VimsWorker<'a> {
     /// Now on the ledger's wall clock.
     fn now_ms(&self) -> u64 {
         (self.wall)()
-    }
-
-    fn excusing(&self) -> bool {
-        self.paced.as_ref().is_some_and(|room| room.ready.is_ok())
     }
 
     /// [`new`](Self::new) with the records read from `store` now, the lock let go after.
@@ -2023,17 +1989,6 @@ impl<'a> VimsWorker<'a> {
         step: &Step,
         attempt: u32,
     ) -> Result<Sent, WorkerError> {
-        if is_gate(entry.role) && *step == Step::Create {
-            let workspace = workspace_id(run, entry.role);
-            if self.held_for_fleet(workspace, run, false).is_some() {
-                return Ok(Sent::Held);
-            }
-            if self.state.has_refusal(workspace) {
-                self.state.caught_up(workspace);
-            } else {
-                self.state.clear_wait(workspace, self.now_ms());
-            }
-        }
         let key = key(run, entry.role, step, attempt);
         self.sending(&key);
         if *step == Step::Create {
@@ -2129,7 +2084,7 @@ impl<'a> VimsWorker<'a> {
                 self.grant_sent(workspace, entry.role, step, attempt, run, answer);
                 return Ok(());
             }
-            Sent::Settled | Sent::Held => return Ok(()),
+            Sent::Settled => return Ok(()),
         };
         match answer {
             Ok(operation) => {
@@ -2198,12 +2153,6 @@ impl<'a> VimsWorker<'a> {
             self.state.set_setup(workspace, SetupState::Done);
             return Ok(());
         };
-        if is_gate(entry.role) && *next == Step::Grant {
-            if self.held_for_fleet(workspace, run, true).is_some() {
-                return Ok(());
-            }
-            self.state.clear_wait(workspace, self.now_ms());
-        }
         let name = next.to_string();
         let before = entry
             .attempts
@@ -2626,37 +2575,6 @@ impl<'a> VimsWorker<'a> {
             }
         }
         Ok(id)
-    }
-
-    fn fleet_behind_gates(&self) -> Option<String> {
-        let store = lock(self.store);
-        let behind = store.fleet_behind(self.scope.me, HOST_GATES_SINCE);
-        match behind {
-            Ok(None) => None,
-            Ok(Some((machine, Some(speaks)))) => Some(format!(
-                "no gate is made while machine {machine} speaks protocol {speaks}, below \
-                 {HOST_GATES_SINCE}"
-            )),
-            Ok(Some((machine, None))) => Some(format!(
-                "no gate is made while the protocol of machine {machine} is not known"
-            )),
-            Err(error) => Some(format!(
-                "no gate is made while the protocols of the machine list cannot be read: {error}"
-            )),
-        }
-    }
-
-    fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId, made: bool) -> Option<String> {
-        let why = self.fleet_behind_gates()?;
-        self.state.hold_behind(
-            workspace,
-            run,
-            &why,
-            self.now(),
-            self.now_ms(),
-            !made && self.excusing(),
-        );
-        Some(why)
     }
 
     /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
@@ -3591,12 +3509,6 @@ impl HostWorker for VimsWorker<'_> {
 
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
         let workspace = workspace_id(run, Role::Gate(k));
-        if let Some(why) = self.held_for_fleet(workspace, run, false) {
-            self.state
-                .end_gate_waits(run, Some(workspace), self.now_ms());
-            self.state.mark_gate(workspace);
-            return Err(why);
-        }
         let unknown = self.scope.options.gate_template().is_some()
             && self
                 .snapshot()

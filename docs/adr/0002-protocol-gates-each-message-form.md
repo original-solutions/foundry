@@ -8,9 +8,9 @@ A fleet updates one machine at a time, so a link can join two builds. A peer ref
 
 ## Decision
 
-Each of these has a `*_SINCE` constant, and a sender checks the link's protocol against it before sending. A link below `MIN_PROTOCOL` is refused at the hello (ADR 0114), so no gate at or below it is checked: every link gets settings, edits and calls, and an edit with no id still goes on any link. Below `REFUSED_FIELDS_SINCE`, `Outcome::for_protocol` sends a refusal as its sentence alone, which the older peer reads as a refusal that names no field.
+Each of these has a `*_SINCE` constant, and a sender checks the link's protocol against it before sending. A link below `MIN_PROTOCOL` is refused at the hello (ADR 0114), so no gate at or below it is checked: every link gets settings, edits and calls, and an edit with no id still goes on any link.
 
-`logins` arrived during protocol 7 without a bump, so `LOGINS_SINCE` is 8, and a project's factory setting carries the legacy `login` only in a message to a link below it: `SharedSettings::for_protocol` and `Edit::for_protocol` mark each project factory in the copy they make for that link. The project-factory HTTP answers keep `login` too (`ProjectFactory::with_legacy_login`), since a carried call's answer can reach a UI older than `logins`; the UI messages and stored settings do not carry it.
+`logins` arrived during protocol 7 without a bump, so `LOGINS_SINCE` is 8. The project-factory HTTP answers carry the legacy `login` (`ProjectFactory::with_legacy_login`), since a carried call's answer can reach a UI older than `logins`; no message to a peer, UI message or stored setting carries it.
 
 The specs state the constants from `FACTORY_SINCE` (5) to `SCHEDULES_SINCE` (9).
 
@@ -22,4 +22,3 @@ The specs state the constants from `FACTORY_SINCE` (5) to `SCHEDULES_SINCE` (9).
 - `crates/foundry-proto/src/messages.rs`: `REFUSED_FIELDS_SINCE`
 - `crates/foundry-proto/src/messages.rs`: `LOGINS_SINCE`
 - `crates/foundry-proto/src/settings.rs`: `Outcome::for_protocol`
-- `crates/foundry-proto/src/settings.rs`: `Edit::for_protocol`

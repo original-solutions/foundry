@@ -4,9 +4,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use foundry_proto::factory::{
-    ANTIGRAVITY_SEATS_OPEN, AgentModel, CODEX_OPEN, CODEX_SHUT, GROK_SEATS_OPEN, Provider,
-};
+use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, Provider};
 use foundry_proto::settings::{
     CouncilLens, CouncilSeat, CouncilSettings, Edit, LensSeat, SeatAgent, is_effort,
 };
@@ -37,22 +35,16 @@ pub(crate) struct CouncilSaved {
 
 #[derive(Clone, Copy)]
 pub(super) struct SeatsOpen {
-    pub(super) codex: bool,
-    pub(super) grok: bool,
     pub(super) antigravity: bool,
 }
 
 impl SeatsOpen {
     pub(super) const BUILT: Self = Self {
-        codex: CODEX_OPEN.seats,
-        grok: GROK_SEATS_OPEN,
         antigravity: ANTIGRAVITY_SEATS_OPEN,
     };
 
     pub(super) fn shut(self, provider: Provider) -> Option<&'static str> {
         match provider {
-            Provider::Codex if !self.codex => Some(CODEX_SHUT),
-            Provider::Grok if !self.grok => Some("This build cannot run Grok seats yet."),
             Provider::Antigravity if !self.antigravity => {
                 Some("This build cannot run Antigravity seats yet.")
             }
@@ -216,7 +208,6 @@ fn on_one_agent(
         stored.codex.as_ref(),
         "Choose a Codex model and an effort for this seat.",
         &format!("{name}_codex"),
-        open.codex,
     )?;
     let kept = !names_codex && !seat.contains_key("agent");
     Ok((stored.agent.clone().filter(|_| kept), codex))
@@ -469,15 +460,7 @@ mod tests {
         }
     }
 
-    const SHUT: SeatsOpen = SeatsOpen {
-        codex: false,
-        grok: false,
-        antigravity: false,
-    };
-
-    fn codex_open(codex: bool) -> SeatsOpen {
-        SeatsOpen { codex, ..SHUT }
-    }
+    const SHUT: SeatsOpen = SeatsOpen { antigravity: false };
 
     fn whole() -> Value {
         serde_json::json!({
@@ -672,11 +655,11 @@ mod tests {
         }
 
         #[test]
-        fn a_seats_codex_needs_a_model_and_an_effort_and_is_taken_once_seats_are_open() {
+        fn a_seats_codex_needs_a_model_and_an_effort() {
             let stored = CouncilSeat::default();
-            let read = |codex: Value, open: bool| {
+            let read = |codex: Value| {
                 let sent = serde_json::json!({ "effort": "low", "codex": codex });
-                read_seat("intent", &sent, &stored, codex_open(open))
+                read_seat("intent", &sent, &stored, SHUT)
             };
             for codex in [
                 serde_json::json!({}),
@@ -686,7 +669,7 @@ mod tests {
                 serde_json::json!({ "model": "gpt-5.5", "effort": "" }),
                 serde_json::json!("gpt-5.5"),
             ] {
-                match read(codex.clone(), true) {
+                match read(codex.clone()) {
                     Err(ApiError::Refused { message, field, .. }) => {
                         assert_eq!(message, "Choose a Codex model and an effort for this seat.");
                         assert_eq!(field.as_deref(), Some("intent_codex"));
@@ -694,12 +677,9 @@ mod tests {
                     _ => panic!("{codex} is not refused with its field"),
                 }
             }
-            let taken = read(
-                serde_json::json!({ "model": "gpt-5.5", "effort": "high" }),
-                true,
-            )
-            .ok()
-            .unwrap();
+            let taken = read(serde_json::json!({ "model": "gpt-5.5", "effort": "high" }))
+                .ok()
+                .unwrap();
             assert_eq!(
                 taken,
                 CouncilSeat {
@@ -980,27 +960,35 @@ mod tests {
 
         #[test]
         fn a_stored_seat_on_a_shut_agent_is_kept_once_and_not_copied_to_a_second() {
+            let antigravity = || CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider: Provider::Antigravity,
+                    model: "gemini-3.6-flash-high".into(),
+                    effort: None,
+                }),
+                ..CouncilSeat::default()
+            };
             let stored = CouncilSettings::of(vec![
                 seat(CouncilLens::Correctness, CouncilSeat::default()),
-                seat(CouncilLens::Correctness, grok()),
+                seat(CouncilLens::Correctness, antigravity()),
             ]);
-            let on_grok = serde_json::json!({
+            let on_antigravity = serde_json::json!({
                 "lens": "correctness",
-                "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" },
+                "agent": { "provider": "antigravity", "model": "gemini-3.6-flash-high" },
             });
             let plain = serde_json::json!({ "lens": "correctness" });
 
-            let moved = serde_json::json!([on_grok, plain]);
+            let moved = serde_json::json!([on_antigravity, plain]);
             let read = read_list(&moved, &stored, SHUT).ok().unwrap();
-            assert_eq!(read.seats()[0].seat, grok());
+            assert_eq!(read.seats()[0].seat, antigravity());
             assert_eq!(read.seats()[1].seat, CouncilSeat::default());
 
-            let copied = serde_json::json!([on_grok, on_grok]);
+            let copied = serde_json::json!([on_antigravity, on_antigravity]);
             match read_list(&copied, &stored, SHUT) {
                 Err(ApiError::Refused { field, .. }) => {
                     assert_eq!(field.as_deref(), Some("seats_1_agent"));
                 }
-                _ => panic!("a second Grok seat was taken"),
+                _ => panic!("a second Antigravity seat was taken"),
             }
         }
 
@@ -1022,11 +1010,7 @@ mod tests {
     mod seat_agent {
         use super::*;
 
-        const OPEN: SeatsOpen = SeatsOpen {
-            codex: true,
-            grok: true,
-            antigravity: true,
-        };
+        const OPEN: SeatsOpen = SeatsOpen { antigravity: true };
 
         fn on(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
             CouncilSeat {
@@ -1138,104 +1122,60 @@ mod tests {
         }
 
         #[test]
-        fn each_agent_is_shut_by_its_own_flag_only() {
+        fn only_an_antigravity_seat_is_shut_by_the_flag() {
             let stored = CouncilSeat::default();
-            for (agent, open, shut) in [
-                (
-                    grok(),
-                    SeatsOpen { grok: true, ..SHUT },
-                    SeatsOpen {
-                        grok: false,
-                        ..OPEN
-                    },
-                ),
-                (
-                    antigravity(),
-                    SeatsOpen {
-                        antigravity: true,
-                        ..SHUT
-                    },
-                    SeatsOpen {
-                        antigravity: false,
-                        ..OPEN
-                    },
-                ),
-                (
-                    codex(),
-                    codex_open(true),
-                    SeatsOpen {
-                        codex: false,
-                        ..OPEN
-                    },
-                ),
-            ] {
-                let sent = serde_json::json!({ "agent": agent });
-                read(&sent, &stored, open);
-                let (message, field) = refusal(&sent, &stored, shut);
-                assert!(
-                    message.starts_with("This build cannot run "),
-                    "{sent}: {message}"
-                );
-                assert_eq!(field, "intent_agent");
+            for agent in [grok(), codex()] {
+                read(&serde_json::json!({ "agent": agent }), &stored, SHUT);
             }
+            let sent = serde_json::json!({ "agent": antigravity() });
+            read(&sent, &stored, OPEN);
+            let (message, field) = refusal(&sent, &stored, SHUT);
+            assert!(
+                message.starts_with("This build cannot run "),
+                "{sent}: {message}"
+            );
+            assert_eq!(field, "intent_agent");
         }
 
         #[test]
         fn a_shut_agent_is_refused_as_shut_before_its_model_or_effort_is_asked_for() {
-            for (agent, why) in [
-                (
-                    serde_json::json!({ "provider": "grok", "model": "grok-4.5" }),
-                    "This build cannot run Grok seats yet.",
+            let agent = serde_json::json!({ "provider": "antigravity", "model": "two words" });
+            assert_eq!(
+                refusal(
+                    &serde_json::json!({ "agent": agent }),
+                    &CouncilSeat::default(),
+                    SHUT
                 ),
                 (
-                    serde_json::json!({ "provider": "grok" }),
-                    "This build cannot run Grok seats yet.",
-                ),
-                (
-                    serde_json::json!({ "provider": "antigravity", "model": "two words" }),
-                    "This build cannot run Antigravity seats yet.",
-                ),
-            ] {
-                assert_eq!(
-                    refusal(
-                        &serde_json::json!({ "agent": agent }),
-                        &CouncilSeat::default(),
-                        SHUT
-                    ),
-                    (why.to_owned(), "intent_agent".to_owned())
-                );
-            }
+                    "This build cannot run Antigravity seats yet.".to_owned(),
+                    "intent_agent".to_owned()
+                )
+            );
         }
 
         #[test]
         fn a_seat_already_on_a_shut_agent_keeps_it_unchanged_and_is_refused_any_change_to_it() {
-            for (stored, agent, why) in [
-                (on_grok(), grok(), "This build cannot run Grok seats yet."),
-                (
-                    on_antigravity(),
-                    antigravity(),
-                    "This build cannot run Antigravity seats yet.",
-                ),
-                (on_codex(), codex(), "This build cannot run Codex yet."),
-            ] {
+            let (stored, agent) = (on_antigravity(), antigravity());
+            assert_eq!(
+                read(&serde_json::json!({ "agent": agent }), &stored, SHUT),
+                stored
+            );
+            for (key, value) in [("model", "another-model"), ("effort", "low")] {
+                let mut changed = agent.clone();
+                changed[key] = value.into();
                 assert_eq!(
-                    read(&serde_json::json!({ "agent": agent }), &stored, SHUT),
-                    stored
+                    refusal(&serde_json::json!({ "agent": changed }), &stored, SHUT),
+                    (
+                        "This build cannot run Antigravity seats yet.".to_owned(),
+                        "intent_agent".to_owned()
+                    ),
+                    "{changed}"
                 );
-                for (key, value) in [("model", "another-model"), ("effort", "low")] {
-                    let mut changed = agent.clone();
-                    changed[key] = value.into();
-                    assert_eq!(
-                        refusal(&serde_json::json!({ "agent": changed }), &stored, SHUT),
-                        (why.to_owned(), "intent_agent".to_owned()),
-                        "{changed}"
-                    );
-                }
             }
         }
 
         #[test]
-        fn an_open_grok_seat_is_taken_with_its_effort_and_an_antigravity_seat_without_one() {
+        fn a_grok_seat_is_taken_with_its_effort_and_an_antigravity_seat_without_one() {
             let stored = CouncilSeat::default();
             assert_eq!(
                 read(&serde_json::json!({ "agent": grok() }), &stored, OPEN),

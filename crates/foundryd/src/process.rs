@@ -20,6 +20,8 @@ pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
+const OUTPUT_AT_MOST: usize = 128 << 20;
+
 #[derive(Debug)]
 pub enum Ran {
     Exit {
@@ -230,14 +232,14 @@ pub async fn output_within(
         Ok(child) => child,
         Err(error) => return Some(Err(error)),
     };
-    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let mut group = KillGroupOnDrop(child.id().and_then(|pid| i32::try_from(pid).ok()));
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let waited = tokio::time::timeout(limit, async {
         let (status, out, err) = tokio::join!(
             child.wait(),
-            read_all(stdout.as_mut()),
-            read_all(stderr.as_mut())
+            read_all(stdout.as_mut(), OUTPUT_AT_MOST),
+            read_all(stderr.as_mut(), OUTPUT_AT_MOST)
         );
         Ok(Output {
             status: status?,
@@ -247,9 +249,12 @@ pub async fn output_within(
     })
     .await;
     match waited {
-        Ok(output) => Some(output),
+        Ok(output) => {
+            group.0 = None;
+            Some(output)
+        }
         Err(_) => {
-            kill_all(child, group).await;
+            kill_all(child, group.0.take()).await;
             None
         }
     }
@@ -313,10 +318,18 @@ pub(crate) async fn exit_code_within(
 
 async fn read_all<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<&mut R>,
+    at_most: usize,
 ) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if let Some(pipe) = pipe {
-        tokio::io::AsyncReadExt::read_to_end(pipe, &mut bytes).await?;
+        let mut kept = tokio::io::AsyncReadExt::take(&mut *pipe, at_most as u64);
+        tokio::io::AsyncReadExt::read_to_end(&mut kept, &mut bytes).await?;
+        let dropped = tokio::io::copy(pipe, &mut tokio::io::sink()).await?;
+        if dropped > 0 {
+            return Err(std::io::Error::other(format!(
+                "the output is over {at_most} bytes"
+            )));
+        }
     }
     Ok(bytes)
 }
@@ -544,6 +557,114 @@ mod tests {
         let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
         assert!(given_up_on);
         assert!(gone, "the grandchild outlived the command");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_given_up_on_leaves_no_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4201 &\necho $! > '{}'\nwait",
+            gpid_file.display()
+        ));
+        let waiting =
+            tokio::spawn(async move { output_within(&mut command, Duration::from_secs(60)).await });
+        let gpid = tokio::task::spawn_blocking(move || pid_in(&gpid_file))
+            .await
+            .unwrap();
+
+        waiting.abort();
+        let given_up_on = waiting.await.unwrap_err().is_cancelled();
+
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(given_up_on);
+        assert!(gone, "the grandchild outlived the command");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_cut_short_by_an_outer_limit_leaves_no_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4203 &\necho $! > '{}'\nwait",
+            gpid_file.display()
+        ));
+        let outer = Duration::from_secs(30);
+        let waiting = tokio::spawn(async move {
+            tokio::time::timeout(outer, output_within(&mut command, outer * 2)).await
+        });
+        let gpid = tokio::task::spawn_blocking(move || pid_in(&gpid_file))
+            .await
+            .unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(outer).await;
+        let cut_short = waiting.await.unwrap().is_err();
+
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(cut_short);
+        assert!(gone, "the grandchild outlived the outer limit");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_at_its_own_limit_ends_the_group_and_reaps_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "echo $$ > '{}'\nsleep 61.4209 &\necho $! > '{}'\nwait",
+            pid_file.display(),
+            gpid_file.display()
+        ));
+        let limit = Duration::from_secs(30);
+        let waiting = tokio::spawn(async move { output_within(&mut command, limit).await });
+        let (leader, gpid) =
+            tokio::task::spawn_blocking(move || (pid_in(&pid_file), pid_in(&gpid_file)))
+                .await
+                .unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(limit).await;
+        let output = waiting.await.unwrap();
+
+        let reaped = kill(Pid::from_raw(leader), None).is_err();
+        let gone = goes_away(gpid);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(output.is_none(), "{output:?}");
+        assert!(reaped, "the command was not reaped");
+        assert!(gone, "the grandchild outlived the limit");
+    }
+
+    #[tokio::test]
+    async fn an_output_read_that_ends_by_itself_leaves_what_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid_file = dir.path().join("gpid");
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(format!(
+            "sleep 61.4207 > /dev/null 2>&1 &\necho $! > '{}'\nexit 0",
+            gpid_file.display()
+        ));
+
+        let output = output_within(&mut command, Duration::from_secs(60)).await;
+
+        let gpid = pid_in(&gpid_file);
+        let begun = Instant::now();
+        let mut alive = true;
+        while alive && begun.elapsed() < Duration::from_millis(500) {
+            alive = kill(Pid::from_raw(gpid), None).is_ok();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        assert!(
+            matches!(&output, Some(Ok(output)) if output.status.code() == Some(0)),
+            "{output:?}"
+        );
+        assert!(alive, "the group was killed after the command ended");
     }
 
     #[test]
@@ -876,5 +997,63 @@ mod tests {
             matches!(&ran, Ran::NotStarted(error) if error.kind() == std::io::ErrorKind::NotFound),
             "{ran:?}"
         );
+    }
+
+    mod a_pipe_kept_up_to_its_cap {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_pipe_that_holds_more_than_its_cap_is_an_error() {
+            let mut pipe: &[u8] = b"abcde";
+            let read = read_all(Some(&mut pipe), 4).await;
+            assert!(read.is_err(), "{read:?}");
+        }
+
+        #[tokio::test]
+        async fn a_pipe_that_holds_exactly_its_cap_is_kept_whole() {
+            let mut pipe: &[u8] = b"abcd";
+            assert_eq!(read_all(Some(&mut pipe), 4).await.unwrap(), b"abcd");
+        }
+
+        #[tokio::test]
+        async fn a_pipe_well_over_its_cap_is_read_to_its_end() {
+            let held = vec![b'x'; 200_000];
+            let mut pipe = held.as_slice();
+            let read = read_all(Some(&mut pipe), 1000).await;
+            assert!(read.is_err());
+            assert_eq!(pipe.len(), 0, "the pipe was left unread");
+        }
+
+        async fn printed(bytes: usize, to: &str) -> std::io::Result<Output> {
+            let mut command = tokio::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("head -c {bytes} /dev/zero {to}"));
+            output_within(&mut command, Duration::from_secs(60))
+                .await
+                .expect("the command was not left to end")
+        }
+
+        #[tokio::test]
+        async fn a_command_that_prints_over_the_cap_on_stdout_is_an_error() {
+            let whole = printed(OUTPUT_AT_MOST, "").await.unwrap();
+            assert_eq!(whole.stdout.len(), OUTPUT_AT_MOST);
+            drop(whole);
+            assert!(printed(OUTPUT_AT_MOST + 1, "").await.is_err());
+        }
+
+        #[tokio::test]
+        async fn a_command_that_prints_over_the_cap_on_stderr_is_an_error() {
+            let whole = printed(OUTPUT_AT_MOST, ">&2").await.unwrap();
+            assert_eq!(whole.stderr.len(), OUTPUT_AT_MOST);
+            drop(whole);
+            assert!(printed(OUTPUT_AT_MOST + 1, ">&2").await.is_err());
+        }
+
+        #[test]
+        fn the_cap_is_above_the_most_one_file_read_asks_for() {
+            assert_eq!(OUTPUT_AT_MOST, 128 << 20);
+            assert!(OUTPUT_AT_MOST as u64 > crate::factory::file_read::TEXTS_CAP);
+        }
     }
 }

@@ -57,6 +57,7 @@ use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
 use state::{Event, Hook, next_state};
 
+pub mod account_choice;
 pub mod antigravity;
 pub mod antigravity_events;
 pub mod brief;
@@ -308,7 +309,7 @@ struct Inner {
     factory: Mutex<factory::FactoryState>,
     identities: factory::Identities,
     config: Config,
-    login: Arc<claude::Login>,
+    login: Arc<account_choice::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     walking: Arc<tokio::sync::Mutex<()>>,
@@ -410,7 +411,7 @@ impl Sessions {
                 limit: limit::LimitState::default(),
                 factory: Mutex::default(),
                 identities: factory::Identities::default(),
-                login: Arc::new(claude::Login::new(
+                login: Arc::new(account_choice::Login::new(
                     config.claude.clone(),
                     config.gateway_url.clone(),
                 )),
@@ -451,7 +452,7 @@ impl Sessions {
         self.inner.round_keys()
     }
 
-    pub fn login(&self) -> Arc<claude::Login> {
+    pub fn login(&self) -> Arc<account_choice::Login> {
         self.inner.login.clone()
     }
 
@@ -4055,24 +4056,13 @@ mod adopt_tests {
             version: store.own_next_version().unwrap(),
             deleted: seed.deleted,
             body: Session {
-                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace,
                 terminal,
                 model: "test-model".into(),
-                ran_model: None,
                 state: seed.state,
                 name: seed.name.map(str::to_owned),
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         }));
         for record in &records {
@@ -4453,24 +4443,12 @@ mod adopt_tests {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
-                    provider: foundry_proto::factory::Provider::Claude,
                     id: unreadable,
                     workspace: WorkspaceId::random(),
                     terminal,
                     model: "test-model".into(),
-                    ran_model: None,
                     state: SessionState::Working,
-                    name: None,
-                    since: None,
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: None,
-                    origin: None,
-                    director_thread: false,
-                    cut_off: false,
+                    ..Session::fixture()
                 },
             });
             store.apply(&session, me).unwrap();

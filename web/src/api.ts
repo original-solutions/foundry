@@ -62,9 +62,11 @@ import type {
   DirectorWorkShown,
   FactoryOverview,
   FileChange,
+  FleetSettingsSaved,
   Digest,
   FoundIssue,
   FoundState,
+  HostSettingsSaved,
   IssueSearch,
   MachineChoice,
   MachineList,
@@ -77,8 +79,10 @@ import type {
   ProjectFactoryAsk,
   ProjectFactorySaved,
   ProjectHostAsk,
+  ProjectHostSaved,
   PullRequest,
   Room,
+  RunEvents,
   RunFinding,
   RunFindings,
   SessionStartAsk,
@@ -87,6 +91,7 @@ import type {
   Shipping,
   SkippedProject,
   Step,
+  StopRecorded,
   Written,
 } from "./generated/rest";
 
@@ -498,22 +503,18 @@ export async function factoryOverview(): Promise<FactoryOverview> {
   return (await get("/api/factory")) as FactoryOverview;
 }
 
-export interface RunEvent {
-  event: string;
-  generation: number;
-  ms: number;
-  data: Record<string, unknown>;
-}
+export type RunEvent = Pick<RunEvents["events"][number], "event" | "generation" | "ms" | "data">;
 
 export async function runEvents(run: string): Promise<RunEvent[]> {
-  const json = await get(`/api/factory/runs/${encodeURIComponent(run)}`);
-  return Array.isArray(json.events) ? (json.events as RunEvent[]) : [];
+  const { events } = (await get(`/api/factory/runs/${encodeURIComponent(run)}`)) as Partial<RunEvents>;
+  return Array.isArray(events) ? events : [];
 }
 
 export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
-  return typeof json.message === "string" && !unreadable(json) ? json.message : "Stop recorded.";
+  const { message } = json as Partial<Written<StopRecorded>>;
+  return typeof message === "string" && !unreadable(json) ? message : "Stop recorded.";
 }
 
 const findingsOf = (json: Record<string, unknown>): RunFindings => ({
@@ -582,8 +583,9 @@ export type FactorySave = Omit<FactorySettings, "codex"> & { codex?: AgentModel 
 export async function saveFactorySettings(settings: FactorySave, codexRead?: AgentModel, defaultsRead?: FactorySettings["project_defaults"]): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
-  if (!unreadable(json)) return json.settings as FactorySettings;
-  const { project_defaults: hidden, ...answered } = json.settings as FactorySettings;
+  const { settings: saved } = json as Written<FleetSettingsSaved>;
+  if (!unreadable(json)) return saved;
+  const { project_defaults: hidden, ...answered } = saved;
   const defaults = hidden && (settings.project_defaults ?? defaultsRead);
   const codex = answered.codex && (settings.codex ?? codexRead ?? answered.codex);
   return { ...answered, model: settings.model, effort: settings.effort, ...(codex && { codex }), ...(defaults && { project_defaults: defaults }) };
@@ -603,7 +605,8 @@ export async function setProjectFactory(project: string, factory: Omit<ProjectFa
 export async function saveVimsHost(host: { login: string; vcpu_limit: number; relay: boolean }): Promise<VimsHost> {
   const { status, json } = await post("/api/factory/hosts/vims", host);
   if (status !== 200) throw refused(status, json);
-  return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };
+  const { settings }: { settings: Omit<VimsHost, "kind"> } = json as Written<HostSettingsSaved>;
+  return { kind: "vims", ...settings };
 }
 
 export type ProjectHostEdit = Omit<ProjectHostAsk, "kind" | "login">;
@@ -611,7 +614,8 @@ export type ProjectHostEdit = Omit<ProjectHostAsk, "kind" | "login">;
 export async function setProjectHost(project: string, host: ProjectHostEdit): Promise<ProjectHost> {
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
-  return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
+  const { host: saved }: { host: Omit<ProjectHost, "kind"> } = json as Written<ProjectHostSaved>;
+  return { kind: "vims", ...saved };
 }
 
 export async function directorThread(): Promise<DirectorThreadList> {

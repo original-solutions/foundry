@@ -2611,6 +2611,26 @@ factory:
         const SETUP: &str = include_str!("../../../../.github/actions/setup/action.yml");
         const NEXTEST_INSTALL: &str = "cargo install cargo-nextest";
 
+        #[test]
+        fn only_a_run_on_main_saves_the_cargo_cache() {
+            let tree: Value = serde_yaml_ng::from_str(SETUP).unwrap();
+            let caches: Vec<&Value> = tree["runs"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter(|step| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with("Swatinem/rust-cache@"))
+                })
+                .collect();
+            assert_eq!(caches.len(), 1, "steps that use rust-cache");
+            assert_eq!(
+                caches[0]["with"]["save-if"].as_str(),
+                Some("${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/main' }}")
+            );
+        }
+
         fn check_steps() -> Vec<Value> {
             let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
             tree["jobs"]
@@ -2879,9 +2899,49 @@ factory:
         const LEFT_OUT: &str = concat!("not(macos_", "check)");
         const SETS_IT: &str = "--cfg macos_check";
         const LINT_BUILDS: &str = "cargo check -p foundryd --lib --profile test --locked";
+        const COMPILED_EVERYWHERE: [(&str, &str); 2] = [
+            ("factory/ledger/mod.rs", "testing"),
+            ("factory/vims/rules.rs", "testing"),
+        ];
 
         fn leaves_out(text: &str) -> bool {
             text.contains(LEFT_OUT)
+        }
+
+        fn module_named_by(item: &str) -> Option<&str> {
+            let item = match item.strip_prefix("pub") {
+                Some(rest) if rest.starts_with('(') => rest.split_once(')')?.1,
+                Some(rest) => rest,
+                None => item,
+            };
+            item.trim_start()
+                .strip_prefix("mod ")?
+                .split([' ', ';', '{'])
+                .next()
+        }
+
+        fn test_modules_macos_check_compiles(text: &str) -> Vec<&str> {
+            let line_that_leaves_out = format!("#[cfg({LEFT_OUT})]");
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            let mut compiled = Vec::new();
+            for (at, _) in lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| **line == "#[cfg(test)]")
+            {
+                let mut in_attribute = false;
+                let mut left_out = false;
+                for line in &lines[at + 1..] {
+                    left_out |= *line == line_that_leaves_out;
+                    if in_attribute || line.starts_with("#[") {
+                        in_attribute = !line.ends_with(']');
+                    } else if !line.is_empty() && !line.starts_with("//") {
+                        compiled.extend(module_named_by(line).filter(|_| !left_out));
+                        break;
+                    }
+                }
+            }
+            compiled
         }
 
         pub(super) fn macos_modules() -> BTreeSet<String> {
@@ -2922,6 +2982,90 @@ factory:
                      {files:?}: take the cfg({LEFT_OUT}) attributes out of them"
                 );
             }
+        }
+
+        #[test]
+        fn each_test_module_in_api_and_factory_is_left_out() {
+            let src = crate_dir().join("src");
+            let mut compiled = Vec::new();
+            for folder in ["api", "factory"] {
+                for file in rs_files_with(&src.join(folder), |_| true) {
+                    let text = std::fs::read_to_string(&file).unwrap();
+                    let path = file.strip_prefix(&src).unwrap().to_str().unwrap();
+                    for module in test_modules_macos_check_compiles(&text) {
+                        compiled.push((path.to_string(), module.to_string()));
+                    }
+                }
+            }
+            for (path, module) in COMPILED_EVERYWHERE {
+                let at = compiled
+                    .iter()
+                    .position(|(p, m)| p == path && m == module)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "COMPILED_EVERYWHERE names {module} in {path}, which is not there or \
+                             has the cfg({LEFT_OUT}) line: take the entry out"
+                        )
+                    });
+                compiled.remove(at);
+            }
+            compiled.sort();
+            assert!(
+                compiled.is_empty(),
+                "macos-check compiles these test modules and runs none of them: {compiled:?}. Put \
+                 #[cfg({LEFT_OUT})] on a line of its own under #[cfg(test)]"
+            );
+        }
+
+        #[test]
+        fn the_scan_sees_each_way_a_test_module_is_written() {
+            let line = format!("#[cfg({LEFT_OUT})]\n");
+            for (item, compiled) in [
+                ("mod plain {\n}", Some("plain")),
+                ("pub mod public {\n}", Some("public")),
+                ("pub(crate) mod in_crate {\n}", Some("in_crate")),
+                ("pub(super) mod in_parent {\n}", Some("in_parent")),
+                ("mod in_a_file;", Some("in_a_file")),
+                ("#[path = \"a/b.rs\"]\nmod at_a_path;", Some("at_a_path")),
+                (
+                    "#[cfg_attr(macos_check, allow(dead_code))]\nmod allowed {\n}",
+                    Some("allowed"),
+                ),
+                (
+                    "#[cfg_attr(\n    macos_check,\n    allow(dead_code)\n)]\nmod long {\n}",
+                    Some("long"),
+                ),
+                ("/// Doubles.\n\nmod described {\n}", Some("described")),
+                ("use super::*;\nmod after_a_use {\n}", None),
+                ("fn helper() {}\nmod after_a_fn {\n}", None),
+                ("pub(crate) seen: usize,", None),
+                ("modules: usize,", None),
+            ] {
+                for indent in ["", "    "] {
+                    let written = |text: &str| {
+                        text.lines()
+                            .map(|line| format!("{indent}{line}\n"))
+                            .collect::<String>()
+                    };
+                    let without = written(&format!("#[cfg(test)]\n{item}"));
+                    assert_eq!(
+                        test_modules_macos_check_compiles(&without),
+                        Vec::from_iter(compiled),
+                        "{without}"
+                    );
+                    let with = written(&format!("#[cfg(test)]\n{line}{item}"));
+                    assert!(
+                        test_modules_macos_check_compiles(&with).is_empty(),
+                        "{with}"
+                    );
+                }
+            }
+
+            let two = format!("#[cfg(test)]\n{line}mod first {{\n}}\n#[cfg(test)]\nmod second;\n");
+            assert_eq!(test_modules_macos_check_compiles(&two), ["second"]);
+            let below = format!("#[cfg(test)]\n#[path = \"a.rs\"]\n{line}mod below;\n");
+            assert!(test_modules_macos_check_compiles(&below).is_empty());
+            assert!(test_modules_macos_check_compiles("mod untested {\n}\n").is_empty());
         }
 
         fn lint_steps_that_run(command: &str) -> Vec<Value> {
@@ -3655,7 +3799,12 @@ factory:
                 format!("crates/foundryd/{}", inside.display())
             })
             .collect();
-            for known in ["accounts", "secrets", "storage", "test_env"] {
+            for known in [
+                "accounts/tests/antigravity_sign_in",
+                "secrets",
+                "storage",
+                "test_env",
+            ] {
                 let known = format!("crates/foundryd/src/{known}.rs");
                 assert!(files.contains(&known), "{known} is not in {files:?}");
             }

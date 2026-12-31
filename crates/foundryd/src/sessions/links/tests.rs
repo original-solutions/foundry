@@ -6,7 +6,7 @@ use foundry_proto::ids::MachineId;
 
 use super::*;
 use crate::sandbox::CREDENTIALS_REASON;
-use crate::sessions::claude::Login;
+use crate::sessions::account_choice::Login;
 use crate::store::Store;
 
 const FOLDERS: [&str; 7] = [

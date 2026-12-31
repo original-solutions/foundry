@@ -26,8 +26,7 @@ use super::read::{
     judge_merged_hold, plain_label, text_changes_since, timeline_reaches,
 };
 use super::write::{
-    CANDIDATES, IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
-    TreeCommit, queue_branch,
+    CANDIDATES, IssueComment, OwnComment, QueueRefGone, Retried, SquashMerge, queue_branch,
 };
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
@@ -189,7 +188,8 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+    forward_tracker!(fake_ref => ALL except text_check, default_branch, branch_tip, file_at);
+    forward_tracker!(fake_ref => retry_stuck);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -292,10 +292,7 @@ pub enum Op {
     DirectorMoveLabel,
     CouncilPost,
     CouncilMarked,
-    CreateQueueRef,
     DeleteQueueRef,
-    MergeIntoQueueRef,
-    CommitTree,
     SetPullLabel,
     CancelPullRuns,
     RerunCancelledPullRuns,
@@ -334,10 +331,7 @@ impl Op {
             | Op::DirectorPost
             | Op::DirectorMoveLabel
             | Op::CouncilPost
-            | Op::CreateQueueRef
             | Op::DeleteQueueRef
-            | Op::MergeIntoQueueRef
-            | Op::CommitTree
             | Op::SetPullLabel
             | Op::CancelPullRuns
             | Op::RerunCancelledPullRuns
@@ -541,15 +535,12 @@ struct Repo {
     merges: BTreeMap<u64, (Actor, String)>,
     merged_at: BTreeMap<u64, String>,
     refusals: BTreeMap<u64, String>,
-    commit_refusal: Option<String>,
-    queue_ref_refusal: Option<String>,
     labels: Vec<String>,
     label_writes: u64,
     commits: BTreeMap<String, CommitShape>,
     links: BTreeMap<String, Option<BTreeSet<String>>>,
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
-    stacked: BTreeMap<String, String>,
     comparisons: BTreeMap<(String, String), Option<Comparison>>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
@@ -723,7 +714,6 @@ pub enum FakeMerge {
 struct Contents {
     root: String,
     heads: BTreeSet<String>,
-    reverts: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -751,7 +741,6 @@ impl Repo {
         let contents = Contents {
             root: sha.to_owned(),
             heads: BTreeSet::new(),
-            reverts: BTreeSet::new(),
         };
         let shape = CommitShape {
             tree: self.keep_tree(contents),
@@ -773,12 +762,6 @@ impl Repo {
             &["tree", &contents.root]
                 .into_iter()
                 .chain(contents.heads.iter().map(String::as_str))
-                .chain(
-                    contents
-                        .reverts
-                        .iter()
-                        .flat_map(|head| ["part reverted by", head.as_str()]),
-                )
                 .collect::<Vec<_>>(),
         );
         self.trees.insert(id.clone(), contents);
@@ -817,17 +800,6 @@ impl Repo {
         let base = self.learn(onto).tree;
         let mut contents = self.trees[&base].clone();
         let fresh = contents.heads.insert(head.to_owned());
-        if let Some(below) = self.stacked.get(head)
-            && (self.holds(onto, below) || !contents.heads.contains(below))
-        {
-            contents.reverts.insert(head.to_owned());
-        }
-        if fresh {
-            let stacked = &self.stacked;
-            contents
-                .reverts
-                .retain(|above| stacked.get(above).is_none_or(|below| below != head));
-        }
         match tree {
             Some(id) => {
                 self.trees.entry(id.clone()).or_insert(contents);
@@ -953,49 +925,6 @@ impl Repo {
         self.merges.insert(pr, (by, sha.clone()));
         self.move_tip(&pull.base_ref, &sha);
         Ok(SquashMerge::Merged { sha })
-    }
-
-    fn merge_into_ref(
-        &mut self,
-        branch: &str,
-        base: &str,
-        head: &str,
-    ) -> Result<QueueMerge, TrackerError> {
-        let base_tree = self.known(base).ok_or_else(not_found)?.tree;
-        let tip = self.tips.get(branch).cloned().ok_or_else(not_found)?;
-        self.known(head).ok_or_else(not_found)?;
-        self.learn(&tip);
-        let moved = || TrackerError::Other {
-            kind: OtherKind::Parse,
-            message: "the merge is not of the two commits asked for".into(),
-        };
-        if self.holds(&tip, head) {
-            return if tip == base {
-                Ok(QueueMerge::Nothing)
-            } else {
-                Err(moved())
-            };
-        }
-        let tree = match self.join(branch, &tip, head) {
-            FakeMerge::Tree(tree) => tree,
-            FakeMerge::Conflict => return Ok(QueueMerge::Conflict),
-            FakeMerge::Refused(message) => return Ok(QueueMerge::Refused { message }),
-            FakeMerge::NoAnswer => return Err(no_answer()),
-        };
-        let sha = self.fresh_id("merge");
-        let shape = CommitShape {
-            tree: tree.clone(),
-            parents: vec![tip.clone(), head.to_owned()],
-        };
-        self.commits.insert(sha.clone(), shape);
-        self.move_tip(branch, &sha);
-        if tip != base {
-            return Err(moved());
-        }
-        if tree == base_tree {
-            return Ok(QueueMerge::Nothing);
-        }
-        Ok(QueueMerge::Made { sha, tree })
     }
 
     fn compare(&mut self, base: &str, head: &str) -> Result<Comparison, TrackerError> {
@@ -1541,12 +1470,6 @@ impl FakeGitHub {
         });
     }
 
-    pub fn stack_reverting_part(&self, repo: &str, above: &str, below: &str) {
-        self.edit(repo, |at| {
-            at.stacked.insert(above.to_owned(), below.to_owned());
-        });
-    }
-
     pub fn forget_merges(&self, repo: &str) {
         self.edit(repo, |at| at.scripted_merges.clear());
     }
@@ -1662,14 +1585,6 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.refusals.remove(&pr);
         });
-    }
-
-    pub fn refuse_queue_ref(&self, repo: &str, message: &str) {
-        self.edit(repo, |at| at.queue_ref_refusal = Some(message.to_owned()));
-    }
-
-    pub fn refuse_commit_tree(&self, repo: &str, message: &str) {
-        self.edit(repo, |at| at.commit_refusal = Some(message.to_owned()));
     }
 
     pub fn merge_at(&self, repo: &str, pr: u64, branch: &str, at: &str) {
@@ -2951,31 +2866,6 @@ impl Tracker for FakeGitHub {
         )
     }
 
-    fn create_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        sha: &str,
-    ) -> Result<QueueRef, TrackerError> {
-        queue_branch(branch)?;
-        full_id(sha)?;
-        self.write(Op::CreateQueueRef, format!("{branch} {sha}"), repo, |at| {
-            if let Some(message) = at.queue_ref_refusal.take() {
-                return Ok(QueueRef::Refused { message });
-            }
-            if at.tips.contains_key(branch) {
-                return Ok(QueueRef::Exists);
-            }
-            if at.known(sha).is_none() {
-                return Ok(QueueRef::Refused {
-                    message: "Object does not exist".into(),
-                });
-            }
-            at.tips.insert(branch.to_owned(), sha.to_owned());
-            Ok(QueueRef::Made)
-        })
-    }
-
     fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         full_id(sha)?;
         self.write(Op::CancelPullRuns, sha.to_owned(), repo, |at| {
@@ -3008,56 +2898,6 @@ impl Tracker for FakeGitHub {
             };
             at.learn(&old);
             Ok(QueueRefGone::Deleted)
-        })
-    }
-
-    fn merge_into_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        base: &str,
-        head: &str,
-    ) -> Result<QueueMerge, TrackerError> {
-        queue_branch(branch)?;
-        full_id(base)?;
-        full_id(head)?;
-        let line = format!("{branch} {base} {head}");
-        self.write(Op::MergeIntoQueueRef, line, repo, |at| {
-            at.merge_into_ref(branch, base, head)
-        })
-    }
-
-    fn commit_tree(
-        &self,
-        repo: &str,
-        tree: &str,
-        parent: &str,
-        message: &str,
-    ) -> Result<TreeCommit, TrackerError> {
-        full_id(tree)?;
-        full_id(parent)?;
-        let line = format!("{tree} {parent} {message}");
-        self.write(Op::CommitTree, line, repo, |at| {
-            if let Some(message) = at.commit_refusal.take() {
-                return Ok(TreeCommit::Refused { message });
-            }
-            if !at.trees.contains_key(tree) {
-                return Ok(TreeCommit::Refused {
-                    message: "Tree SHA does not exist".into(),
-                });
-            }
-            if at.known(parent).is_none() {
-                return Ok(TreeCommit::Refused {
-                    message: "Parent SHA does not exist or is not a commit object".into(),
-                });
-            }
-            let sha = at.fresh_id("commit");
-            let shape = CommitShape {
-                tree: tree.to_owned(),
-                parents: vec![parent.to_owned()],
-            };
-            at.commits.insert(sha.clone(), shape);
-            Ok(TreeCommit::Made { sha })
         })
     }
 
@@ -3425,7 +3265,8 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        crate::factory::github::forward_tracker!(fake => ALL except label_names);
+        crate::factory::github::forward_tracker!(fake => retry_stuck);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4339,7 +4180,7 @@ mod fake_github_typed_calls {
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
-                CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel,
+                DeleteQueueRef, SetPullLabel,
                 CancelPullRuns, RerunCancelledPullRuns, CancelQueueRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
@@ -5013,7 +4854,7 @@ mod merge_queue {
     use super::super::read::{
         CommitShape, ComparedFile, Comparison, RefCheck, RefCheckState, RefJob, RefRun,
     };
-    use super::super::write::{QueueMerge, QueueRef, QueueRefGone, TreeCommit};
+    use super::super::write::QueueRefGone;
     use super::*;
 
     const REPO: &str = "o/r";
@@ -5025,7 +4866,6 @@ mod merge_queue {
     const MADE: &str = "7777777777777777777777777777777777777777";
     const BUILD: &str = "foundry-queue-build/1-1";
     const CANDIDATE: &str = "foundry-queue/1-1";
-    const LANDING: &str = "foundry-queue-build/1-1-tip";
     const LABEL: &str = "queue:out";
 
     fn changed(name: &str, before: Option<&str>) -> ChangedFile {
@@ -5054,36 +4894,6 @@ mod merge_queue {
         hub
     }
 
-    fn merged(hub: &FakeGitHub, branch: &str, base: &str, head: &str) -> (String, String) {
-        assert_eq!(
-            hub.create_queue_ref(REPO, branch, base).unwrap(),
-            QueueRef::Made
-        );
-        match hub.merge_into_queue_ref(REPO, branch, base, head).unwrap() {
-            QueueMerge::Made { sha, tree } => (sha, tree),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn candidate(hub: &FakeGitHub, name: &str, base: &str, head: &str) -> (String, String) {
-        let build = format!("foundry-queue-build/{name}");
-        let (_, tree) = merged(hub, &build, base, head);
-        let made = hub.commit_tree(REPO, &tree, base, name).unwrap();
-        let TreeCommit::Made { sha } = made else {
-            panic!("{made:?}")
-        };
-        let queue = format!("foundry-queue/{name}");
-        assert_eq!(
-            hub.create_queue_ref(REPO, &queue, &sha).unwrap(),
-            QueueRef::Made
-        );
-        assert_eq!(
-            hub.delete_queue_ref(REPO, &build).unwrap(),
-            QueueRefGone::Deleted
-        );
-        (sha, tree)
-    }
-
     fn squashed(hub: &FakeGitHub, pr: u64, head: &str) -> String {
         match hub.squash_merge(REPO, pr, head, "m").unwrap() {
             SquashMerge::Merged { sha } => sha,
@@ -5102,13 +4912,14 @@ mod merge_queue {
     #[test]
     fn a_candidate_has_one_parent_and_the_tree_of_its_landing_and_of_its_squash() {
         let hub = hub();
-        let (first, first_tree) = candidate(&hub, "1-1", TIP, HEAD);
-        let (second, second_tree) = candidate(&hub, "2-1", &first, SECOND);
+        hub.put_head_on(REPO, HEAD, TIP);
+        hub.put_head_on(REPO, SECOND, HEAD);
+        let (first_tree, second_tree) = (tree_of(&hub, HEAD), tree_of(&hub, SECOND));
         assert_eq!(
-            hub.commit_shape(REPO, &second).unwrap(),
+            hub.commit_shape(REPO, SECOND).unwrap(),
             CommitShape {
                 tree: second_tree.clone(),
-                parents: vec![first.clone()],
+                parents: vec![HEAD.into()],
             }
         );
         assert_ne!(first_tree, second_tree);
@@ -5122,8 +4933,8 @@ mod merge_queue {
             }
         );
         assert_eq!(tip(&hub, "main"), landed);
-        let (_, landing) = merged(&hub, "foundry-queue-build/2-1-tip", &landed, SECOND);
-        assert_eq!(landing, second_tree);
+        hub.put_head_on(REPO, SECOND, &landed);
+        assert_eq!(tree_of(&hub, SECOND), second_tree);
         let last = squashed(&hub, 13, SECOND);
         assert_ne!(last, landed);
         assert_eq!(tip(&hub, "main"), last);
@@ -5131,68 +4942,17 @@ mod merge_queue {
     }
 
     #[test]
-    fn a_stacked_branch_takes_part_of_the_one_below_out_only_where_its_history_holds_it() {
-        let trees = |stacked: bool| {
-            let hub = hub();
-            if stacked {
-                hub.stack_reverting_part(REPO, SECOND, HEAD);
-            }
-            let (below, _) = candidate(&hub, "1-1", TIP, HEAD);
-            let (_, after_a_squash) = candidate(&hub, "2-1", &below, SECOND);
-            let (two_parents, _) = merged(&hub, BUILD, TIP, HEAD);
-            let build = "foundry-queue-build/2-2";
-            let (_, after_a_merge) = merged(&hub, build, &two_parents, SECOND);
-            (after_a_squash, after_a_merge)
-        };
-        let (plain_squash, plain_merge) = trees(false);
-        assert_eq!(plain_squash, plain_merge);
-        let (after_a_squash, after_a_merge) = trees(true);
-        assert_eq!(after_a_squash, plain_squash);
-        assert_ne!(after_a_merge, plain_merge);
-    }
-
-    #[test]
-    fn a_merge_moves_its_queue_ref_and_no_other_and_a_deleted_ref_is_gone() {
+    fn a_deleted_queue_ref_is_gone_and_no_other_moves() {
         let hub = hub();
-        let (sha, _) = merged(&hub, BUILD, TIP, HEAD);
-        assert_eq!(tip(&hub, BUILD), sha);
+        hub.set_tip(REPO, BUILD, HEAD);
+        assert_eq!(tip(&hub, BUILD), HEAD);
         assert_eq!(tip(&hub, "main"), TIP);
-        assert_eq!(
-            hub.commit_shape(REPO, &sha).unwrap().parents,
-            [TIP.to_owned(), HEAD.to_owned()]
-        );
         hub.delete_queue_ref(REPO, BUILD).unwrap();
         assert!(matches!(
             hub.branch_tip(REPO, BUILD).unwrap_err(),
             TrackerError::NotFound { .. }
         ));
         assert_eq!(tip(&hub, "main"), TIP);
-    }
-
-    #[test]
-    fn a_merge_onto_the_tip_differs_conflicts_or_gives_no_answer_when_told_to() {
-        let hub = hub();
-        let (_, tested) = candidate(&hub, "1-1", TIP, HEAD);
-        hub.set_tip(REPO, "main", LATER);
-        hub.put_merge(REPO, LATER, HEAD, FakeMerge::Tree(TREE.into()));
-        let (_, landing) = merged(&hub, LANDING, LATER, HEAD);
-        assert_eq!(landing, TREE);
-        assert_ne!(landing, tested);
-        hub.delete_queue_ref(REPO, LANDING).unwrap();
-
-        hub.put_merge(REPO, LANDING, HEAD, FakeMerge::Conflict);
-        hub.create_queue_ref(REPO, LANDING, LATER).unwrap();
-        let ask = || hub.merge_into_queue_ref(REPO, LANDING, LATER, HEAD);
-        assert_eq!(ask().unwrap(), QueueMerge::Conflict);
-        hub.put_merge(REPO, LANDING, HEAD, FakeMerge::NoAnswer);
-        assert!(matches!(
-            ask().unwrap_err(),
-            TrackerError::Other {
-                kind: OtherKind::NoAnswer,
-                ..
-            }
-        ));
-        assert_eq!(tip(&hub, LANDING), LATER);
     }
 
     #[test]
@@ -5226,8 +4986,8 @@ mod merge_queue {
         let after = hub.pull_to_merge(REPO, 13).unwrap();
         assert_eq!(after, before);
         assert_eq!(after.mergeable, Mergeable::Mergeable);
-        let (_, landing) = merged(&hub, LANDING, SQUASHED_AS, SECOND);
-        assert_ne!(landing, shape.tree);
+        hub.put_head_on(REPO, SECOND, SQUASHED_AS);
+        assert_ne!(tree_of(&hub, SECOND), shape.tree);
         hub.put_pull(REPO, ready(13, MADE, Vec::new()));
         let pushed = hub.pull_to_merge(REPO, 13).unwrap().merge_commit_sha;
         assert_eq!(
@@ -5261,7 +5021,8 @@ mod merge_queue {
     #[test]
     fn a_tip_moved_just_before_a_send_is_the_parent_of_the_squash() {
         let hub = hub();
-        let (_, tested) = candidate(&hub, "1-1", TIP, HEAD);
+        hub.put_head_on(REPO, HEAD, TIP);
+        let tested = tree_of(&hub, HEAD);
         hub.move_tip_before_send(REPO, "main", LATER);
         assert_eq!(tip(&hub, "main"), TIP);
         let landed = squashed(&hub, 12, HEAD);
@@ -5275,16 +5036,7 @@ mod merge_queue {
     #[test]
     fn an_answer_lost_after_the_write_leaves_the_write_done() {
         let hub = hub();
-        hub.lose(Op::CreateQueueRef, 1);
-        hub.create_queue_ref(REPO, BUILD, TIP).unwrap_err();
-        assert_eq!(
-            hub.create_queue_ref(REPO, BUILD, TIP).unwrap(),
-            QueueRef::Exists
-        );
-        hub.lose(Op::MergeIntoQueueRef, 1);
-        hub.merge_into_queue_ref(REPO, BUILD, TIP, HEAD)
-            .unwrap_err();
-        assert_ne!(tip(&hub, BUILD), TIP);
+        hub.set_tip(REPO, BUILD, TIP);
         hub.lose(Op::DeleteQueueRef, 1);
         hub.delete_queue_ref(REPO, BUILD).unwrap_err();
         assert_eq!(
@@ -5316,9 +5068,9 @@ mod merge_queue {
     #[test]
     fn a_comparison_lists_the_files_of_the_pulls_between_and_a_scripted_one_wins() {
         let hub = hub();
-        let (first, _) = candidate(&hub, "1-1", TIP, HEAD);
-        let (second, _) = candidate(&hub, "2-1", &first, SECOND);
-        let one = hub.compare_commits(REPO, &first, &second).unwrap();
+        hub.put_head_on(REPO, HEAD, TIP);
+        hub.put_head_on(REPO, SECOND, HEAD);
+        let one = hub.compare_commits(REPO, HEAD, SECOND).unwrap();
         assert_eq!(
             one,
             Comparison {
@@ -5330,36 +5082,36 @@ mod merge_queue {
                 holds_base: true,
             }
         );
-        let both = hub.compare_commits(REPO, TIP, &second).unwrap();
+        let both = hub.compare_commits(REPO, TIP, SECOND).unwrap();
         assert_eq!(both.files.len(), 2);
         assert!(both.holds_base);
-        let back = hub.compare_commits(REPO, &second, TIP).unwrap();
+        let back = hub.compare_commits(REPO, SECOND, TIP).unwrap();
         assert!(!back.holds_base);
         let part = Comparison {
             files: Vec::new(),
             holds_base: false,
         };
-        hub.put_comparison(REPO, &first, &second, part.clone());
-        assert_eq!(hub.compare_commits(REPO, &first, &second).unwrap(), part);
+        hub.put_comparison(REPO, HEAD, SECOND, part.clone());
+        assert_eq!(hub.compare_commits(REPO, HEAD, SECOND).unwrap(), part);
     }
 
     #[test]
     fn a_comparison_says_whether_the_head_holds_the_base_until_it_is_lost() {
         let hub = hub();
-        let (first, _) = candidate(&hub, "1-1", TIP, HEAD);
-        let (second, _) = candidate(&hub, "2-1", &first, SECOND);
+        hub.put_head_on(REPO, HEAD, TIP);
+        hub.put_head_on(REPO, SECOND, HEAD);
         let holds = |base: &str, head: &str| {
             let read = hub.compare_commits(REPO, base, head);
             read.map(|read| read.holds_base)
         };
-        assert_eq!(holds(&first, &second), Ok(true));
-        assert_eq!(holds(TIP, &second), Ok(true));
+        assert_eq!(holds(HEAD, SECOND), Ok(true));
+        assert_eq!(holds(TIP, SECOND), Ok(true));
         assert_eq!(holds(TIP, TIP), Ok(true));
-        assert_eq!(holds(&second, TIP), Ok(false));
+        assert_eq!(holds(SECOND, TIP), Ok(false));
         assert_eq!(holds(TIP, MADE), Err(not_found()));
-        hub.lose_comparison(REPO, &first, &second);
-        assert_eq!(holds(&first, &second), Err(not_found()));
-        assert_eq!(holds(TIP, &second), Ok(true));
+        hub.lose_comparison(REPO, HEAD, SECOND);
+        assert_eq!(holds(HEAD, SECOND), Err(not_found()));
+        assert_eq!(holds(TIP, SECOND), Ok(true));
     }
 
     #[test]
@@ -5383,24 +5135,8 @@ mod merge_queue {
             "foundry-queue/a/b",
             "foundry-queue",
         ] {
-            refused(hub.create_queue_ref(REPO, branch, TIP).unwrap_err());
             refused(hub.delete_queue_ref(REPO, branch).unwrap_err());
-            refused(
-                hub.merge_into_queue_ref(REPO, branch, TIP, HEAD)
-                    .unwrap_err(),
-            );
         }
-        refused(hub.create_queue_ref(REPO, BUILD, "1111111").unwrap_err());
-        refused(
-            hub.merge_into_queue_ref(REPO, BUILD, "main", HEAD)
-                .unwrap_err(),
-        );
-        refused(
-            hub.merge_into_queue_ref(REPO, BUILD, TIP, "feat")
-                .unwrap_err(),
-        );
-        refused(hub.commit_tree(REPO, "main", TIP, "m").unwrap_err());
-        refused(hub.commit_tree(REPO, TREE, "main", "m").unwrap_err());
         refused(hub.commit_shape(REPO, "main").unwrap_err());
         refused(hub.compare_commits(REPO, "main", HEAD).unwrap_err());
         refused(hub.compare_commits(REPO, TIP, "feat").unwrap_err());
@@ -5539,13 +5275,7 @@ mod merge_queue {
 
     fn shown<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> String {
         match answer {
-            Ok(answer) => {
-                let text = format!("{answer:?}");
-                match text.strip_prefix("Made {") {
-                    Some(_) => "Made".into(),
-                    None => text,
-                }
-            }
+            Ok(answer) => format!("{answer:?}"),
             Err(TrackerError::NotFound { .. }) => "Err(NotFound)".into(),
             Err(TrackerError::Other { kind, .. }) => format!("Err({kind:?})"),
             Err(other) => format!("Err({other:?})"),
@@ -5586,65 +5316,12 @@ mod merge_queue {
         Answer::ok(serde_json::json!({ "sha": sha, "tree": tree, "parents": parents }).to_string())
     }
 
-    fn create_call(branch: &str, sha: &str) -> Vec<String> {
-        args(&[
-            "api",
-            "-X",
-            "POST",
-            &format!("repos/{REPO}/git/refs"),
-            "-f",
-            &format!("ref=refs/heads/{branch}"),
-            "-f",
-            &format!("sha={sha}"),
-        ])
-    }
-
     fn delete_call(branch: &str) -> Vec<String> {
         args(&[
             "api",
             "-X",
             "DELETE",
             &format!("repos/{REPO}/git/refs/heads/{branch}"),
-        ])
-    }
-
-    fn tip_call(branch: &str) -> Vec<String> {
-        args(&["api", &format!("repos/{REPO}/git/ref/heads/{branch}")])
-    }
-
-    fn tip_answer(sha: &str) -> Answer {
-        Answer::ok(serde_json::json!({"object": {"type": "commit", "sha": sha}}).to_string())
-    }
-
-    fn merge_call(head: &str) -> Vec<String> {
-        args(&[
-            "api",
-            "-X",
-            "POST",
-            &format!("repos/{REPO}/merges"),
-            "-f",
-            &format!("base={BUILD}"),
-            "-f",
-            &format!("head={head}"),
-            "--jq",
-            "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}",
-        ])
-    }
-
-    fn commit_call(tree: &str) -> Vec<String> {
-        args(&[
-            "api",
-            "-X",
-            "POST",
-            &format!("repos/{REPO}/git/commits"),
-            "-f",
-            "message=m",
-            "-f",
-            &format!("tree={tree}"),
-            "-f",
-            &format!("parents[]={TIP}"),
-            "--jq",
-            SHAPE,
         ])
     }
 
@@ -5689,67 +5366,16 @@ mod merge_queue {
         ])
     }
 
-    fn create(branch: &'static str, sha: &'static str) -> Ask {
-        Box::new(move |on| shown(on.create_queue_ref(REPO, branch, sha)))
-    }
-
     fn delete(branch: &'static str) -> Ask {
         Box::new(move |on| shown(on.delete_queue_ref(REPO, branch)))
-    }
-
-    fn merge(base: &'static str, head: &'static str) -> Ask {
-        Box::new(move |on| shown(on.merge_into_queue_ref(REPO, BUILD, base, head)))
-    }
-
-    fn built(script: Option<FakeMerge>) -> Box<dyn Fn(&FakeGitHub)> {
-        Box::new(move |hub| {
-            hub.create_queue_ref(REPO, BUILD, TIP).unwrap();
-            if let Some(merge) = &script {
-                hub.put_merge(REPO, TIP, HEAD, merge.clone());
-            }
-        })
     }
 
     fn ref_cases() -> Vec<Case> {
         vec![
             Case {
-                name: "a ref is made",
-                gh: vec![(create_call(BUILD, TIP), Answer::ok("{}"))],
-                fake: Box::new(|_| {}),
-                ask: create(BUILD, TIP),
-                says: "Made",
-            },
-            Case {
-                name: "a ref that is there",
-                gh: vec![(
-                    create_call(BUILD, TIP),
-                    Answer::fail(1, "gh: Reference already exists (HTTP 422)"),
-                )],
-                fake: built(None),
-                ask: create(BUILD, TIP),
-                says: "Exists",
-            },
-            Case {
-                name: "a ref at no commit",
-                gh: vec![(
-                    create_call(BUILD, MADE),
-                    Answer::fail(1, "gh: Object does not exist (HTTP 422)"),
-                )],
-                fake: Box::new(|_| {}),
-                ask: create(BUILD, MADE),
-                says: r#"Refused { message: "Object does not exist" }"#,
-            },
-            Case {
-                name: "a ref out of bounds",
-                gh: Vec::new(),
-                fake: Box::new(|_| {}),
-                ask: create("main", TIP),
-                says: "Err(InvalidArgument)",
-            },
-            Case {
                 name: "a ref is deleted",
                 gh: vec![(delete_call(BUILD), Answer::ok(""))],
-                fake: built(None),
+                fake: Box::new(|hub| hub.set_tip(REPO, BUILD, TIP)),
                 ask: delete(BUILD),
                 says: "Deleted",
             },
@@ -5766,140 +5392,14 @@ mod merge_queue {
         ]
     }
 
-    fn merge_cases() -> Vec<Case> {
-        let base = || (shape_call(TIP), shape_answer(TIP, TREE, &[]));
-        let landed = || {
-            (
-                shape_call(SQUASHED_AS),
-                shape_answer(SQUASHED_AS, TREE, &[TIP]),
-            )
-        };
-        vec![
-            Case {
-                name: "a merge is made",
-                gh: vec![
-                    base(),
-                    (merge_call(HEAD), shape_answer(MADE, LATER, &[TIP, HEAD])),
-                ],
-                fake: built(None),
-                ask: merge(TIP, HEAD),
-                says: "Made",
-            },
-            Case {
-                name: "a merge conflicts",
-                gh: vec![
-                    base(),
-                    (
-                        merge_call(HEAD),
-                        Answer::fail(1, "gh: Merge conflict (HTTP 409)"),
-                    ),
-                ],
-                fake: built(Some(FakeMerge::Conflict)),
-                ask: merge(TIP, HEAD),
-                says: "Conflict",
-            },
-            Case {
-                name: "a head that is in the base",
-                gh: vec![
-                    base(),
-                    (merge_call(TIP), Answer::ok("")),
-                    (tip_call(BUILD), tip_answer(TIP)),
-                ],
-                fake: built(None),
-                ask: merge(TIP, TIP),
-                says: "Nothing",
-            },
-            Case {
-                name: "a merge sent again after its answer was lost",
-                gh: vec![
-                    base(),
-                    (merge_call(HEAD), Answer::ok("")),
-                    (tip_call(BUILD), tip_answer(MADE)),
-                ],
-                fake: Box::new(|hub| {
-                    hub.create_queue_ref(REPO, BUILD, TIP).unwrap();
-                    hub.lose(Op::MergeIntoQueueRef, 1);
-                    hub.merge_into_queue_ref(REPO, BUILD, TIP, HEAD)
-                        .unwrap_err();
-                }),
-                ask: merge(TIP, HEAD),
-                says: "Err(Parse)",
-            },
-            Case {
-                name: "a head whose squash is in the base",
-                gh: vec![
-                    landed(),
-                    (
-                        merge_call(HEAD),
-                        shape_answer(MADE, TREE, &[SQUASHED_AS, HEAD]),
-                    ),
-                ],
-                fake: Box::new(|hub| {
-                    squashed(hub, 12, HEAD);
-                    hub.create_queue_ref(REPO, BUILD, SQUASHED_AS).unwrap();
-                }),
-                ask: merge(SQUASHED_AS, HEAD),
-                says: "Nothing",
-            },
-            Case {
-                name: "a merge with no answer",
-                gh: vec![base(), (merge_call(HEAD), Answer::signal_killed())],
-                fake: built(Some(FakeMerge::NoAnswer)),
-                ask: merge(TIP, HEAD),
-                says: "Err(NoAnswer)",
-            },
-            Case {
-                name: "a merge into a ref that is not there",
-                gh: vec![
-                    base(),
-                    (
-                        merge_call(HEAD),
-                        Answer::fail(1, "gh: Base does not exist (HTTP 404)"),
-                    ),
-                ],
-                fake: Box::new(|_| {}),
-                ask: merge(TIP, HEAD),
-                says: "Err(NotFound)",
-            },
-            Case {
-                name: "a merge onto a ref that is not at the base",
-                gh: vec![
-                    base(),
-                    (merge_call(HEAD), shape_answer(MADE, LATER, &[SECOND, HEAD])),
-                ],
-                fake: Box::new(|hub| {
-                    hub.create_queue_ref(REPO, BUILD, SECOND).unwrap();
-                }),
-                ask: merge(TIP, HEAD),
-                says: "Err(Parse)",
-            },
-        ]
-    }
-
     fn commit_cases() -> Vec<Case> {
         vec![
             Case {
-                name: "a commit is made",
-                gh: vec![
-                    (shape_call(TIP), shape_answer(TIP, TREE, &[])),
-                    (commit_call(TREE), shape_answer(MADE, TREE, &[TIP])),
-                ],
+                name: "the shape of a commit",
+                gh: vec![(shape_call(TIP), shape_answer(TIP, TREE, &[]))],
                 fake: Box::new(|_| {}),
-                ask: Box::new(|on| {
-                    let tree = on.commit_shape(REPO, TIP).unwrap().tree;
-                    shown(on.commit_tree(REPO, &tree, TIP, "m"))
-                }),
-                says: "Made",
-            },
-            Case {
-                name: "a commit of no tree",
-                gh: vec![(
-                    commit_call(TREE),
-                    Answer::fail(1, "gh: Tree SHA does not exist (HTTP 422)"),
-                )],
-                fake: Box::new(|_| {}),
-                ask: Box::new(|on| shown(on.commit_tree(REPO, TREE, TIP, "m"))),
-                says: r#"Refused { message: "Tree SHA does not exist" }"#,
+                ask: Box::new(|on| shown(on.commit_shape(REPO, TIP).map(|shape| shape.parents))),
+                says: "[]",
             },
             Case {
                 name: "the shape of no commit",
@@ -5949,8 +5449,8 @@ mod merge_queue {
             Box::new(move |hub| {
                 let files = (0..count).map(|n| changed(&format!("f{n}"), None));
                 hub.put_pull(REPO, ready(14, LATER, files.collect()));
-                let (sha, _) = merged(hub, BUILD, TIP, LATER);
-                let whole = hub.compare_commits(REPO, TIP, &sha).unwrap();
+                hub.put_head_on(REPO, LATER, TIP);
+                let whole = hub.compare_commits(REPO, TIP, LATER).unwrap();
                 hub.put_comparison(REPO, TIP, HEAD, whole);
             })
         };
@@ -6191,7 +5691,6 @@ mod merge_queue {
     fn the_real_client_and_the_fake_give_the_same_variant_for_each_case() {
         let cases = [
             ref_cases(),
-            merge_cases(),
             commit_cases(),
             compare_cases(),
             label_cases(),
@@ -6214,13 +5713,7 @@ mod merge_queue {
         const TOKEN: &str = "ghs_queueSecretQueueSecretQueueSecret";
         let names = ["check".to_owned()];
         let asks: Vec<(&str, Ask)> = vec![
-            ("create", create(BUILD, TIP)),
             ("delete", delete(BUILD)),
-            ("merge", merge(TIP, HEAD)),
-            (
-                "commit",
-                Box::new(|on| whole(on.commit_tree(REPO, TREE, TIP, "m"))),
-            ),
             ("shape", Box::new(|on| whole(on.commit_shape(REPO, TIP)))),
             ("links", Box::new(|on| whole(on.tree_links(REPO, TIP)))),
             (

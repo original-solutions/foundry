@@ -5,8 +5,7 @@ use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd}
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
-    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE,
-    RULING_UNSEEN_SINCE,
+    RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNNAMED_SINCE, RULING_UNSEEN_SINCE,
 };
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
@@ -24,18 +23,16 @@ use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster, newest_opening};
 use crate::factory::job_failure::JobFailure;
-use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, cause_label, causes, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepared};
 use crate::factory::placing::{self, Floor, Reach, Slots};
 use crate::factory::receipt;
-use crate::factory::worker::{
-    CreateWorkspace, RulingStart, RulingState, RulingStop, Target, WorkerError,
-};
+use crate::factory::worker::{RulingStart, RulingState, RulingStop, Target, WorkerError};
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSettle, Setup};
+use crate::workspaces::ReviewSettle;
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
 pub(super) const NO_SETTLES_READER: &str = "the project names no Director login, and no machine that can \
@@ -237,22 +234,11 @@ pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
     Log::read(events).token_wait_listed(now_ms)
 }
 
-const QUEUED_LABEL: &str = "ruling";
-const ABSENT_LABEL: &str = "out of view";
-pub(super) const PART_LABEL: &str = "part";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
-fn cause_label(event: &RunEvent) -> Option<&str> {
-    event
-        .cause
-        .as_ref()
-        .and_then(|cause| cause.get("label"))
-        .and_then(serde_json::Value::as_str)
-}
-
 fn asked_turn(event: &RunEvent) -> Option<u64> {
-    cause_label(event)?.strip_prefix("turn ")?.parse().ok()
+    causes::turn_of(cause_label(event)?)
 }
 
 impl Log {
@@ -329,7 +315,7 @@ impl Log {
                     comment,
                     rulings,
                 } => {
-                    if cause_label(event) == Some(PART_LABEL) {
+                    if cause_label(event) == Some(causes::RULING_PART) {
                         log.part.insert(k);
                     }
                     log.saved.insert(k, (comment, rulings));
@@ -337,12 +323,14 @@ impl Log {
                     log.waiting = None;
                 }
                 Step::GateQueued { attempt, ms, .. }
-                    if cause_label(event) == Some(QUEUED_LABEL) =>
+                    if cause_label(event) == Some(causes::RULING_QUEUED) =>
                 {
                     log.queued = Some((attempt, ms));
                     log.last_queued = Some((attempt, ms));
                 }
-                Step::RulingUnseen { k } if cause_label(event) == Some(ABSENT_LABEL) => {
+                Step::RulingUnseen { k }
+                    if cause_label(event) == Some(causes::RULING_OUT_OF_VIEW) =>
+                {
                     *log.absent.entry(k).or_default() += 1;
                 }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
@@ -865,7 +853,7 @@ impl Arbiter<'_, '_> {
                 },
                 &self
                     .cause("gate-queued")
-                    .label(QUEUED_LABEL)
+                    .label(causes::RULING_QUEUED)
                     .attempt(attempt),
             )?;
         }
@@ -1167,7 +1155,7 @@ impl Arbiter<'_, '_> {
             },
             &self
                 .cause("ruling-requested")
-                .label(&format!("turn {}", self.turn)),
+                .label(&causes::turn_label(self.turn)),
             self.happened(DirectorEventKind::RulingAsked, findings.join("\n"), None),
         )?;
         let director = &self.ctx.settings.project.director;
@@ -1268,7 +1256,7 @@ impl Arbiter<'_, '_> {
             },
             &self
                 .cause("ruling-requested")
-                .label(&format!("turn {}", self.turn)),
+                .label(&causes::turn_label(self.turn)),
         )?;
         let cause = self.cause("ruling-saved");
         self.ctx.write_step(
@@ -1278,7 +1266,11 @@ impl Arbiter<'_, '_> {
                 comment: Some(comment.to_owned()),
                 rulings: rulings.iter().map(to_step).collect(),
             },
-            &if part { cause.label(PART_LABEL) } else { cause },
+            &if part {
+                cause.label(causes::RULING_PART)
+            } else {
+                cause
+            },
         )?;
         Ok(found)
     }
@@ -1300,25 +1292,13 @@ impl Arbiter<'_, '_> {
             Err(step) => return Ok(step),
         };
         let base = self.recorded_or_tip(seen, base)?;
-        let request = CreateWorkspace {
-            project: self.ctx.project.id,
-            name: gate::arbiter_name(self.run, k),
-            checkout: Checkout::Commit {
-                sha: head.to_owned(),
-            },
-            setup: Setup::None,
-            tag: FactoryTag {
-                project: self.ctx.project.id,
-                run: self.run.to_string(),
-            },
-            turn_mode: Default::default(),
-            login: self
-                .ctx
-                .view
-                .protocol(target)
-                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                .then(|| self.ctx.project.fleet_login.clone()),
-        };
+        let request = self.ctx.project.read_only_workspace(
+            self.ctx.view,
+            target,
+            gate::arbiter_name(self.run, k),
+            head,
+            self.run.to_string(),
+        );
         let workspace = match self.ctx.create(target, request) {
             Ok(workspace) => workspace,
             Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(GateStep::Running),
@@ -1444,7 +1424,7 @@ impl Arbiter<'_, '_> {
         }
         let cause = self
             .cause("ruling-secret-posted")
-            .label(&format!("turn {}", self.turn));
+            .label(&causes::turn_label(self.turn));
         let intended = log
             .commenting
             .filter(|(at, _)| *at == k)
@@ -1487,7 +1467,7 @@ impl Arbiter<'_, '_> {
                         &Step::RulingSecretHeld { k },
                         &self
                             .cause("ruling-secret-held")
-                            .label(&format!("turn {}", self.turn)),
+                            .label(&causes::turn_label(self.turn)),
                     )?;
                 }
                 Ok(Ok(poster))
@@ -1499,7 +1479,7 @@ impl Arbiter<'_, '_> {
                         &Step::RulingSecretWaiting { k },
                         &self
                             .cause("ruling-secret-waiting")
-                            .label(&format!("turn {}", self.turn)),
+                            .label(&causes::turn_label(self.turn)),
                     )?;
                 }
                 Ok(Err(waits))
@@ -1724,7 +1704,9 @@ impl Arbiter<'_, '_> {
         self.ctx.write_step(
             self.run,
             &Step::RulingUnseen { k: ask.k },
-            &self.cause("ruling-unseen").label(ABSENT_LABEL),
+            &self
+                .cause("ruling-unseen")
+                .label(causes::RULING_OUT_OF_VIEW),
         )?;
         let absent = log.absent.get(&ask.k).copied().unwrap_or(0) + 1;
         if absent < UNSEEN_PASSES {
@@ -2281,8 +2263,8 @@ mod director_token_missing {
 mod refused_start {
     use foundry_proto::factory::{RunEvent, RunId};
 
-    use super::{ABSENT_LABEL, Log};
-    use crate::factory::ledger::events::Event;
+    use super::Log;
+    use crate::factory::ledger::events::{Event, causes};
     use crate::factory::ledger::steps::Step;
 
     fn step(ms: u64, step: &Step, label: Option<&str>) -> RunEvent {
@@ -2304,9 +2286,21 @@ mod refused_start {
     #[test]
     fn a_start_refused_as_stopped_restarts_the_out_of_view_count_and_spends_no_state_read() {
         let events = [
-            step(10, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
-            step(20, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
-            step(30, &Step::RulingUnseen { k: 2 }, Some(ABSENT_LABEL)),
+            step(
+                10,
+                &Step::RulingUnseen { k: 1 },
+                Some(causes::RULING_OUT_OF_VIEW),
+            ),
+            step(
+                20,
+                &Step::RulingUnseen { k: 1 },
+                Some(causes::RULING_OUT_OF_VIEW),
+            ),
+            step(
+                30,
+                &Step::RulingUnseen { k: 2 },
+                Some(causes::RULING_OUT_OF_VIEW),
+            ),
             step(40, &Step::RulingRefused { k: 1 }, None),
         ];
         let log = Log::read(&events);

@@ -7,17 +7,7 @@ import type { AgentHeld, Provider } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { json, mockFetch } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ antigravity: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  GROK_OPEN: false,
-  get ANTIGRAVITY_OPEN() {
-    return opened.antigravity;
-  },
-}));
-
 afterEach(() => {
-  opened.antigravity = true;
   vi.unstubAllGlobals();
 });
 
@@ -31,6 +21,7 @@ const fleet = (over: Partial<AgentFleet> = {}): AgentFleet => ({
   held: { m1: holds([codex, agy]), m2: holds([codex]) },
   ...over,
 });
+const OLDER_FOR_GROK = "studio runs an older Foundry, which cannot run Grok. Update it first.";
 const OLDER = "studio runs an older Foundry, which cannot run Antigravity. Update it first.";
 
 describe("antigravityOn", () => {
@@ -62,24 +53,18 @@ describe("antigravityOn", () => {
     expect(antigravityOn(m1(["antigravity"], [agy]), "m1", "m1")).toBe(agy);
     expect(antigravityOn({ ...m1(["antigravity"]), protocol: ANTIGRAVITY_SINCE - 1 }, "m1", "m1")).toBe("older");
   });
-
-  it("knows nothing while Antigravity is closed", () => {
-    opened.antigravity = false;
-    for (const id of ["m1", "m2"]) expect(antigravityOn(fleet(), "m1", id)).toBeUndefined();
-    expect(antigravityOn(fleet({ protocols: { m2: 1 } }), "m1", "m2")).toBeUndefined();
-  });
 });
 
 describe("agentsOn", () => {
   it("offers Claude first, then each agent the machine reports", () => {
-    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex, antigravity: agy }, offered: ["claude", "codex", "antigravity"], missing: [] });
+    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex, antigravity: agy }, offered: ["claude", "codex", "antigravity"], missing: [OLDER_FOR_GROK] });
   });
 
   it("offers an agy that has not been read yet, and calls it nothing else", () => {
     expect(agentsOn(fleet({ held: { m1: holds([codex], ["antigravity"]) } }), "m1", "m1", "studio")).toEqual({
       agents: { codex, antigravity: { provider: "antigravity" } },
       offered: ["claude", "codex", "antigravity"],
-      missing: [],
+      missing: [OLDER_FOR_GROK],
     });
   });
 
@@ -87,18 +72,12 @@ describe("agentsOn", () => {
     expect(agentsOn(fleet({ held: { m1: holds([]) } }), "m1", "m1", "studio")).toEqual({
       agents: {},
       offered: [],
-      missing: ["Codex is not installed on studio.", "Antigravity is not installed on studio."],
+      missing: ["Codex is not installed on studio.", "Antigravity is not installed on studio.", OLDER_FOR_GROK],
     });
   });
 
   it("offers Codex on a machine too old for Antigravity, and says it is older", () => {
-    expect(agentsOn(fleet({ protocol: AGENT_PROVIDERS_SINCE }), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: [OLDER] });
-  });
-
-  it("answers what it did before Antigravity while it is closed", () => {
-    opened.antigravity = false;
-    expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: [] });
-    expect(agentsOn(fleet({ held: { m1: holds([]) } }), "m1", "m1", "studio")).toEqual({ agents: {}, offered: [], missing: ["Codex is not installed on studio."] });
+    expect(agentsOn(fleet({ protocol: AGENT_PROVIDERS_SINCE }), "m1", "m1", "studio")).toEqual({ agents: { codex }, offered: ["claude", "codex"], missing: [OLDER, OLDER_FOR_GROK] });
   });
 });
 
@@ -112,6 +91,14 @@ describe("antigravityRefusal", () => {
 
   it("takes 1.6.4 and later", () => {
     for (const v of ["1.6.4", "1.6.10", "1.10.0", "2.0.0", "2"]) expect(version(v, true)).toBeUndefined();
+  });
+
+  it("refuses an early build of 1.6.4", () => {
+    for (const v of ["1.6.4-rc.1", "1.6.4-rc.1+build.7"]) expect(version(v, true)).toEqual(tooOld(v));
+  });
+
+  it("takes a rebuild of 1.6.4 and an early build of a later version", () => {
+    for (const v of ["1.6.4+build.7", "1.6.4+build-7", "1.6.5-rc.1", "1.10.0"]) expect(version(v, true)).toBeUndefined();
   });
 
   it("names the version before the sign-in", () => {

@@ -1583,20 +1583,8 @@ mod director_thread {
                 workspace,
                 terminal: TerminalId::random(),
                 model: "fable".to_owned(),
-                ran_model: None,
-                provider: foundry_proto::factory::Provider::Claude,
                 state: SessionState::Working,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-                run: None,
-                origin: None,
-                director_thread: false,
-                cut_off: false,
+                ..Session::fixture()
             },
         };
         assert_eq!(

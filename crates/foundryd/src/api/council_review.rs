@@ -129,11 +129,7 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
-    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
-
-    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
-
-    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>>;
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
@@ -257,33 +253,16 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            sessions
-                .codex_factory_ready()
-                .await
-                .map_err(|error| refused(Failed::Session(error), Provider::Codex))
-        })
-    }
-
-    fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            sessions
-                .grok_seat_ready()
-                .await
-                .map_err(|error| refused(Failed::Session(error), Provider::Grok))
-        })
-    }
-
-    fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            sessions
-                .antigravity_factory_ready()
-                .await
-                .map_err(|error| refused(Failed::Session(error), Provider::Antigravity))
+            match provider {
+                Provider::Codex => sessions.codex_factory_ready().await,
+                Provider::Grok => sessions.grok_seat_ready().await,
+                Provider::Antigravity => sessions.antigravity_factory_ready().await,
+                Provider::Claude | Provider::Unknown => Ok(()),
+            }
+            .map_err(|error| refused(Failed::Session(error), provider))
         })
     }
 
@@ -901,11 +880,7 @@ impl Job {
             if !asked.iter().any(|seat| seat.provider == provider) {
                 continue;
             }
-            let ready = match provider {
-                Provider::Grok => self.host.grok_ready(),
-                _ => self.host.codex_ready(),
-            };
-            match ready.await {
+            match self.host.provider_ready(provider).await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
@@ -933,7 +908,7 @@ impl Job {
                 }
                 Err(why) => return could(CouncilNoRun::Unprepared, why, None),
             }
-            match self.host.antigravity_ready().await {
+            match self.host.provider_ready(Provider::Antigravity).await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
@@ -1324,15 +1299,7 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
-        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(&self, _provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -1381,16 +1348,8 @@ pub(crate) mod test_hosts {
             Unfound.start(workspace, start, first)
         }
 
-        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.codex_ready()
-        }
-
-        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.grok_ready()
-        }
-
-        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.antigravity_ready()
+        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.provider_ready(provider)
         }
 
         fn look(
@@ -1772,7 +1731,7 @@ mod live_codex_account {
 
         async fn ready(&self) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .codex_ready()
+                .provider_ready(Provider::Codex)
                 .await
         }
     }
@@ -1836,7 +1795,7 @@ mod live_antigravity {
         )
         .unwrap();
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .antigravity_ready()
+            .provider_ready(Provider::Antigravity)
             .await
     }
 
@@ -2145,18 +2104,13 @@ mod tests {
             })
         }
 
-        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            let refused = self.0.codex.clone();
-            Box::pin(async move { refused.map_or(Ok(()), Err) })
-        }
-
-        fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            let refused = self.0.grok.clone();
-            Box::pin(async move { refused.map_or(Ok(()), Err) })
-        }
-
-        fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-            let refused = self.0.antigravity.clone();
+        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = match provider {
+                Provider::Codex => self.0.codex.clone(),
+                Provider::Grok => self.0.grok.clone(),
+                Provider::Antigravity => self.0.antigravity.clone(),
+                Provider::Claude | Provider::Unknown => None,
+            };
             Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
@@ -4781,7 +4735,7 @@ mod tests {
 
     mod refusals {
         use super::*;
-        use crate::sessions::claude::Refusal;
+        use crate::sessions::account_choice::Refusal;
 
         #[test]
         fn an_account_refusal_waits_and_every_other_failure_is_another_refusal() {
@@ -4819,6 +4773,32 @@ mod tests {
                     "Codex factory work needs an OpenAI API key or an endpoint on box.".to_owned()
                 )
             );
+        }
+    }
+
+    mod provider_readiness {
+        use super::*;
+
+        #[tokio::test]
+        async fn each_provider_is_asked_its_own_question() {
+            let refusal = |provider: &str| Refused::Other(format!("{provider} is not ready"));
+            let host = Scripted::of(
+                &repo(),
+                Vec::new(),
+                FACTS_LIMIT,
+                Some(refusal("codex")),
+                Some(refusal("grok")),
+                Some(refusal("antigravity")),
+            );
+
+            for (provider, answer) in [
+                (Provider::Codex, Err(refusal("codex"))),
+                (Provider::Grok, Err(refusal("grok"))),
+                (Provider::Antigravity, Err(refusal("antigravity"))),
+                (Provider::Claude, Ok(())),
+            ] {
+                assert_eq!(host.provider_ready(provider).await, answer, "{provider:?}");
+            }
         }
     }
 
@@ -4940,16 +4920,11 @@ mod tests {
                 })
             }
 
-            fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.codex_ready()
-            }
-
-            fn grok_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.grok_ready()
-            }
-
-            fn antigravity_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.antigravity_ready()
+            fn provider_ready(
+                &self,
+                provider: Provider,
+            ) -> BoxFuture<'static, Result<(), Refused>> {
+                self.scripted.provider_ready(provider)
             }
 
             fn look(
@@ -5486,7 +5461,7 @@ mod live_grok_account {
             account(gate, gate.me, status);
         }
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .grok_ready()
+            .provider_ready(Provider::Grok)
             .await
     }
 

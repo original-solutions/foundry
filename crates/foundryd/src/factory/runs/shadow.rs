@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use super::binding;
@@ -25,9 +24,8 @@ use crate::factory::ledger::steps::{CouncilKind, CouncilSeatEnd, Step};
 use crate::factory::placing::{self, GateRoom};
 use crate::factory::worker::{
     CouncilDone, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, CouncilSeatStart,
-    CreateWorkspace, Target, WorkerError,
+    Target, WorkerError,
 };
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 const TURNS: usize = 2;
 const SEATS_OF_AN_OLD_RECORD: usize = CouncilLens::ALL.len();
@@ -719,24 +717,13 @@ impl Driver<'_, '_> {
         }
         self.keep(&shadow.name, kept.clone());
         let target = Target::Machine(machine);
-        let request = CreateWorkspace {
-            project: ctx.project.id,
-            name: shadow.name.clone(),
-            checkout: Checkout::Commit {
-                sha: shadow.head.clone(),
-            },
-            setup: Setup::None,
-            tag: FactoryTag {
-                project: ctx.project.id,
-                run: shadow.run.to_string(),
-            },
-            turn_mode: Default::default(),
-            login: ctx
-                .view
-                .protocol(target)
-                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                .then(|| ctx.project.fleet_login.clone()),
-        };
+        let request = ctx.project.read_only_workspace(
+            ctx.view,
+            target,
+            shadow.name.clone(),
+            &shadow.head,
+            shadow.run.to_string(),
+        );
         match ctx.create(target, request) {
             Ok(workspace) => self.send(shadow, workspace, kept)?,
             Err(RunError::Worker(WorkerError::Unreachable(_))) => {}

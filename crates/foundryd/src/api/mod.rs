@@ -140,7 +140,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::Provider;
-use foundry_proto::ids::{MachineId, SessionId};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::{Machine, SettingValue, SharedSettings};
 
 use crate::factory::vims::relay::Relay;
@@ -330,6 +330,14 @@ impl Api {
 
     pub fn shares(&self) -> shares::Shares {
         shares::Shares::new(self.uploads.clone())
+    }
+
+    fn stop_jobs(&self, workspace: WorkspaceId) {
+        self.rounds.stop(workspace);
+        self.arbiters.stop(workspace);
+        self.councils.stop(workspace);
+        self.directors.stop(workspace);
+        self.release_managers.stop(workspace);
     }
 }
 

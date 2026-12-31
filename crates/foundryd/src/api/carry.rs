@@ -17,12 +17,9 @@
 //!   and `POST /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An
 //!   owner on a build from before the trail was carried answers it `400`.
 //! - `POST /api/machines/{id}/update` for another machine: it installs that machine's ready
-//!   release ([`super::machine_update`]), and goes only on a link that speaks
-//!   [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) or later.
+//!   release ([`super::machine_update`]).
 //! - `POST /api/machines/{id}/secrets` and `/github/default` for another machine: it stores a
-//!   secret or a default login there ([`super::machine_settings`]), and goes only on a link that
-//!   speaks [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) or
-//!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
+//!   secret or a default login there ([`super::machine_settings`]). Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
 //! - `POST /api/machines/{id}/accounts/sign-in` and `.../sign-in/{sign_in}` for another machine: a
 //!   Claude sign-in there and how it ended ([`super::accounts`]), only on a link that speaks
 //!   [`ACCOUNTS_SINCE`](foundry_proto::messages::ACCOUNTS_SINCE) or later.
@@ -689,7 +686,7 @@ async fn machine_name(api: &Api, machine: MachineId) -> String {
     on_store(&api.store, |store| store.settings())
         .await
         .ok()
-        .and_then(|settings| crate::sessions::claude::listed_name(&settings, machine))
+        .and_then(|settings| crate::sessions::account_choice::listed_name(&settings, machine))
         .unwrap_or_else(|| machine.to_string())
 }
 
@@ -2684,20 +2681,10 @@ mod tests {
                             workspace: WorkspaceId::random(),
                             terminal: TerminalId::random(),
                             model: "m".into(),
-                            ran_model: None,
                             state: SessionState::Finished,
-                            name: None,
-                            since: None,
-                            folder: None,
                             conversation: Some("conv-a".into()),
-                            transcript: None,
-                            resumed_from: None,
-                            account: None,
-                            run: None,
-                            origin: None,
                             provider,
-                            director_thread: false,
-                            cut_off: false,
+                            ..Session::fixture()
                         },
                     });
                     calling.store.lock().unwrap().apply(&record, owner).unwrap();

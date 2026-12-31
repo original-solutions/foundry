@@ -7,14 +7,6 @@ import type { AgentHeld, Provider } from "./generated/wire";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ antigravity: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: { builds: false, seats: false, sessions: true },
-  get ANTIGRAVITY_OPEN() {
-    return opened.antigravity;
-  },
-}));
 vi.mock("./TerminalPane", () => ({ TerminalPane: ({ id, machine }: { id: string; machine: string }) => <span>{`terminal ${id} on ${machine}`}</span> }));
 
 beforeEach(() => {
@@ -22,7 +14,6 @@ beforeEach(() => {
   FakeSocket.install();
 });
 afterEach(() => {
-  opened.antigravity = true;
   vi.unstubAllGlobals();
 });
 
@@ -80,19 +71,6 @@ async function pick(provider: string, model?: string) {
 const effort = () => screen.queryByRole<HTMLSelectElement>("combobox", { name: "Effort" });
 const start = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
 const sessions = (calls: { url: string; body?: unknown }[]) => calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body);
-
-describe("the composer before Antigravity opens", () => {
-  it("shows nothing of it, on any machine", async () => {
-    opened.antigravity = false;
-    daemon();
-    await show();
-    for (const id of ["m1", "m2", "m3"]) {
-      await on(id);
-      await openPicker();
-      expect(document.body.textContent).not.toMatch(/antigravity/i);
-    }
-  });
-});
 
 describe("the composer on Antigravity", () => {
   it("starts it on a named machine with a reported model and says what pays", async () => {

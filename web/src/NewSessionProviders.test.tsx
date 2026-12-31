@@ -6,22 +6,8 @@ import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, MachineHeld, Provider } from "./generated/wire";
 import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
-const codexOpen = vi.hoisted(() => ({ sessions: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  ANTIGRAVITY_OPEN: false,
-  GROK_OPEN: false,
-  CODEX_OPEN: {
-    builds: false,
-    seats: false,
-    get sessions() {
-      return codexOpen.sessions;
-    },
-  },
-}));
 
 afterEach(() => {
-  codexOpen.sessions = true;
   vi.unstubAllGlobals();
 });
 
@@ -116,58 +102,8 @@ const efforts = (popover: Menu) => [...effortOf(popover).options].map((o) => o.v
 const startButton = (dialog: HTMLElement) => within(dialog).getByRole<HTMLButtonElement>("button", { name: "Start session" });
 const UNSURE = "This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise Billing (API key). Pick an account to be sure.";
 
-describe("New Session before Codex opens", () => {
-  it("offers Claude alone and names no payer, whatever the machine reports", async () => {
-    codexOpen.sessions = false;
-    const dialog = await dialogOf({ hub: HUB });
-
-    expect(triggerOf(dialog).textContent).toBe("Claude · opus · high");
-    expect(accountTrigger(dialog).textContent).toBe("Accountalex@acme.dev (automatic)");
-    const popover = await picker(dialog);
-    expect(popover.getByTestId("provider").textContent).toBe("Claude");
-    expect(popover.queryByRole("group", { name: "Provider" })).toBeNull();
-    expect(document.body.textContent).not.toMatch(/Codex|Subscription/);
-  });
-
-  it("says nothing of a machine without Codex", async () => {
-    codexOpen.sessions = false;
-    const dialog = await dialogOf({ agents: [] });
-    await picker(dialog);
-    expect(document.body.textContent).not.toMatch(/Codex|Subscription/);
-  });
-
-  it("reads a refusal it has no words for as any other failure", async () => {
-    codexOpen.sessions = false;
-    mockFetch(json(503, { error: "Work has completed no turn.", reason: "account_turn_failed" }));
-    const dialog = await dialogOf();
-    fireEvent.click(startButton(dialog));
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("Could not start a session in acme-web");
-    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
-  });
-
-  it("still takes another account while a start is pending", async () => {
-    codexOpen.sessions = false;
-    fakeDaemon({}, new Promise<Response>(() => {}));
-    const dialog = await dialogOf({ accounts: [login, account("claude", "org/b", "sam@acme.dev")] });
-    fireEvent.click(startButton(dialog));
-    await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
-    fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /sam@acme\.dev/ }));
-    expect(accountTrigger(dialog).textContent).toBe("Accountsam@acme.dev");
-    await waitFor(() => expect(startButton(dialog).disabled).toBe(false));
-  });
-
-  it("leaves the accounts enabled while a start is pending", async () => {
-    codexOpen.sessions = false;
-    fakeDaemon({}, new Promise<Response>(() => {}));
-    const dialog = await dialogOf();
-    fireEvent.click(startButton(dialog));
-    await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
-    expect((accountTrigger(dialog) as HTMLButtonElement).disabled).toBe(false);
-    expect((await accountMenu(dialog)).getAllByRole("menuitemradio").map((item) => item.getAttribute("aria-disabled"))).not.toContain("true");
-  });
-
+describe("New Session on Claude", () => {
   it("shows the default model name as stored, an empty one included", async () => {
-    codexOpen.sessions = false;
     const dialog = await dialogOf({ settings: { defaults: { provider: "claude", model: "", effort: "high" } } });
     expect(triggerOf(dialog).textContent).toBe("Claude ·  · high");
   });

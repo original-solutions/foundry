@@ -39,6 +39,6 @@ An API key is not a subscription. The vendor issues it to be put in a program, a
 - `crates/foundryd/src/antigravity.rs`: `agy_env`, `AgyEnv`
 - `crates/foundryd/src/grok_auth.rs`: `sign_in_file`, `signed_in`, `after_check`
 - `crates/foundryd/src/codex_auth.rs`: `HOME_VAR`, `CONFIG`, `login_argv`, `login_file`, `signed_in`
-- `crates/foundryd/src/sessions/claude.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`, `codex_answer`, `check_codex`, `check_grok`
+- `crates/foundryd/src/sessions/account_choice.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`, `codex_answer`, `check_codex`, `check_grok`
 - `crates/foundryd/src/sessions/hooks.rs`: `RATE_LIMIT`, `limit_by`
 - `web/src/MachineGateway.tsx`: `WARNING`

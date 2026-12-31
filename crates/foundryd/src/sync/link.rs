@@ -622,6 +622,14 @@ async fn hello(
             "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
         ));
     }
+    let mut open = Open {
+        peer: machine,
+        speak,
+        sent: versions.get(&inner.me).copied().unwrap_or(0),
+        factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
+        newer_kinds,
+    };
+    raise_own_versions(inner, &mut open).await?;
     let asks = match asked {
         Some(asks) => asks,
         None => {
@@ -634,14 +642,68 @@ async fn hello(
         }
     };
     let catching = factory::Catching::new(&asks, speak, factory_versions.get(&machine).copied());
-    let open = Open {
-        peer: machine,
-        speak,
-        sent: versions.get(&inner.me).copied().unwrap_or(0),
-        factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
-        newer_kinds,
-    };
     Ok((open, catching))
+}
+
+const UNUSABLE_VERSION: u64 = 1 << 53;
+
+async fn raise_own_versions(inner: &Inner, open: &mut Open) -> Result<(), String> {
+    let peer = open.peer;
+    let mut unusable = [None, None];
+    let mut usable = |kind: usize, version: &mut u64| {
+        if *version >= UNUSABLE_VERSION {
+            unusable[kind] = unusable[kind].max(Some(*version));
+            *version = 0;
+        }
+        *version
+    };
+    let records = usable(0, &mut open.sent);
+    let factory = usable(1, &mut open.factory_sent).max(
+        open.newer_kinds
+            .as_mut()
+            .map_or(0, |newer| usable(1, &mut newer.held)),
+    );
+    for (kind, version) in ["records", "factory records"].into_iter().zip(unusable) {
+        if let Some(version) = version {
+            tracing::warn!(
+                "sync: {peer} says it holds this machine's {kind} up to version {version}, which is too high to use, so this link ignores that number"
+            );
+        }
+    }
+    let me = inner.me;
+    let raised = on_store(&inner.store, move |store| {
+        let left = store.own_left_below(me, records, factory)?;
+        let rose = store.raise_own_versions(records, factory)?;
+        Ok::<_, crate::store::StoreError>(rose.then_some(left))
+    })
+    .await;
+    match raised {
+        Ok(Some((left, factory_left))) => {
+            let named = |version: u64, unusable: Option<u64>| match (version, unusable) {
+                (0, Some(_)) => "(ignored)".to_owned(),
+                _ => version.to_string(),
+            };
+            let mut warning = format!(
+                "sync: {peer} says it holds this machine's records up to version {}, factory records up to {}, and at least one is above what this store wrote; new records now go above them",
+                named(records, unusable[0]),
+                named(factory, unusable[1]),
+            );
+            if left + factory_left > 0 {
+                warning.push_str(&format!(
+                    "; {left} records and {factory_left} factory records already in this store keep lower versions: {peer} may already hold some of them, and gets the others only when they are written again"
+                ));
+            }
+            tracing::warn!("{warning}");
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                "sync: cannot raise the versions this machine writes above those {peer} holds: {error}"
+            );
+            return Err("this machine cannot raise the versions it writes".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// This machine's hello in `protocol`: the P1 versions it holds, the factory versions, and what
@@ -1291,14 +1353,460 @@ mod tests {
         assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
 
+    mod lost_store {
+        use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
+
+        use super::*;
+        use crate::test_log::Logged;
+
+        const UNUSABLE: u64 = 1 << 53;
+
+        #[derive(Clone, Copy, Debug, Default)]
+        struct Held {
+            records: Option<u64>,
+            factory: Option<u64>,
+            newer_kinds: Option<u64>,
+        }
+
+        const HIGHER: Held = Held {
+            records: Some(500),
+            factory: Some(700),
+            newer_kinds: None,
+        };
+
+        fn hello_holding(peer: MachineId, protocol: u16, me: MachineId, held: Held) -> String {
+            let of_mine = |version: Option<u64>| version.map(|version| (me, version));
+            serde_json::to_string(&PeerMessage::Hello {
+                protocol,
+                machine: peer,
+                versions: of_mine(held.records).into_iter().collect(),
+                factory_versions: of_mine(held.factory).into_iter().collect(),
+                newer_kinds: held.newer_kinds.map(|held| NewerKinds { done: 0, held }),
+            })
+            .unwrap()
+        }
+
+        async fn opens(theirs: &mut Conn) {
+            for expected in ["hello", "first message after it"] {
+                timeout(WAIT, theirs.recv.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("no {expected}"))
+                    .unwrap_or_else(|| panic!("the link closed before the {expected}"));
+            }
+        }
+
+        async fn next_versions_after(held: Held) -> (MachineId, (u64, u64)) {
+            let (_data, me, store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accept = tokio::spawn(async move { peers.accept(ours).await });
+            let hello = hello_holding(peer, PROTOCOL, me, held);
+            theirs.send.send(hello).await.unwrap();
+            opens(&mut theirs).await;
+            let next = next_versions(&store);
+            accept.abort();
+            (peer, next)
+        }
+
+        fn next_versions(store: &Mutex<Store>) -> (u64, u64) {
+            let mut store = store.lock().unwrap();
+            (
+                store.own_next_version().unwrap(),
+                store.own_next_factory_version().unwrap(),
+            )
+        }
+
+        fn warnings_naming(logged: &Logged, peer: MachineId) -> Vec<String> {
+            let peer = peer.to_string();
+            let mut warnings = logged.warnings();
+            warnings.retain(|line| line.contains(&peer));
+            warnings
+        }
+
+        fn run_event() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: RunId::new("original-solutions/foundry", 2667, 1).unwrap(),
+                generation: 1,
+                ts: "2026-12-31T10:40:00.000Z".into(),
+                ms: 1_798_713_600_000,
+                event: "gate_failed".into(),
+                data: serde_json::json!({}),
+                cause: None,
+            })
+        }
+
+        fn list(store: &Mutex<Store>, machines: &[MachineId]) {
+            let mut store = store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.machines = machines
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| Machine {
+                    id,
+                    name: format!("machine-{i}"),
+                    address: format!("100.64.0.{}", i + 1),
+                    key: Hex::default(),
+                })
+                .collect();
+            store.apply_settings(held).unwrap();
+        }
+
+        async fn sent_of_both_kinds(theirs: &mut Conn) -> (Vec<u64>, Vec<u64>) {
+            let (mut records_sent, mut factory_sent) = (Vec::new(), Vec::new());
+            let deadline = Instant::now() + WAIT;
+            while records_sent.is_empty() || factory_sent.is_empty() {
+                let text = timeout_at(deadline, theirs.recv.recv())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("sent only records {records_sent:?}, factory {factory_sent:?}")
+                    })
+                    .expect("the link closed");
+                match serde_json::from_str(&text) {
+                    Ok(PeerMessage::Records { records, .. }) => {
+                        records_sent.extend(records.iter().map(AnyRecord::version));
+                    }
+                    Ok(PeerMessage::FactoryRecords { records, .. }) => {
+                        factory_sent.extend(records.iter().map(|record| record.version));
+                    }
+                    _ => {}
+                }
+            }
+            (records_sent, factory_sent)
+        }
+
+        #[tokio::test]
+        async fn an_accepting_end_has_raised_and_opened_the_link_once_its_hello_is_said() {
+            let (_data, me, store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            let hello = hello_holding(peer, PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+            let said = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            let linked = peers.linked();
+            assert!(said.contains(r#""type":"hello""#), "{said}");
+            assert!(linked.contains(&peer), "not linked after the hello");
+            assert_eq!(next_versions(&store), (501, 701));
+            accept.abort();
+        }
+
+        #[tokio::test]
+        async fn a_record_written_after_a_lost_store_reaches_a_peer_that_holds_higher_versions() {
+            let (_data, me, store, peers) = node();
+            let (ours, mut theirs) = Conn::pair();
+            let accept = tokio::spawn(async move { peers.accept(ours).await });
+            let hello = hello_holding(MachineId::random(), PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+            opens(&mut theirs).await;
+
+            let written = {
+                let mut store = store.lock().unwrap();
+                let record = workspace_record(&mut store, me);
+                let (factory, _) = store.write_own_factory(me, run_event()).unwrap();
+                (record.version(), factory)
+            };
+            assert_eq!(written, (501, 701));
+
+            assert_eq!(
+                sent_of_both_kinds(&mut theirs).await,
+                (vec![501], vec![701])
+            );
+            accept.abort();
+        }
+
+        #[tokio::test]
+        async fn a_link_this_machine_dialed_raises_its_versions_too() {
+            let (_data, me, store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let dial = tokio::spawn(async move { run(&peers.inner, ours, Some(peer), None).await });
+            let hello = hello_holding(peer, PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+            opens(&mut theirs).await;
+
+            assert_eq!(next_versions(&store), (501, 701));
+            dial.abort();
+        }
+
+        #[tokio::test]
+        async fn the_factory_version_is_raised_to_the_higher_of_the_two_numbers_a_hello_gives() {
+            let only_held = Held {
+                newer_kinds: Some(700),
+                ..Held::default()
+            };
+            assert_eq!(next_versions_after(only_held).await.1, (1, 701));
+            for (factory, newer_kinds) in [(700, 650), (650, 700)] {
+                let both = Held {
+                    factory: Some(factory),
+                    newer_kinds: Some(newer_kinds),
+                    ..Held::default()
+                };
+                assert_eq!(next_versions_after(both).await.1, (1, 701));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_hello_from_a_machine_that_is_not_a_peer_raises_nothing() {
+            for dialed in [None, Some(MachineId::random())] {
+                let (_data, me, store, peers) = node();
+                let listed = dialed.unwrap_or_else(MachineId::random);
+                list(&store, &[me, listed]);
+                let stranger = MachineId::random();
+                let (ours, theirs) = Conn::pair();
+                let hello = hello_holding(stranger, PROTOCOL, me, HIGHER);
+                theirs.send.send(hello).await.unwrap();
+
+                let why = timeout(WAIT, run(&peers.inner, ours, dialed, None))
+                    .await
+                    .expect("the link stayed open");
+
+                assert!(why.contains(&stranger.to_string()), "{why}");
+                assert_eq!(next_versions(&store), (1, 1));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_hello_in_a_protocol_this_build_refuses_raises_nothing() {
+            let (_data, me, store, peers) = node();
+            let (ours, theirs) = Conn::pair();
+            let hello = hello_holding(MachineId::random(), MIN_PROTOCOL - 1, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+
+            let why = timeout(WAIT, run(&peers.inner, ours, None, None))
+                .await
+                .expect("the link stayed open");
+
+            assert!(why.contains("it speaks protocol"), "{why}");
+            assert_eq!(next_versions(&store), (1, 1));
+        }
+
+        #[tokio::test]
+        async fn a_version_at_or_above_the_bound_is_warned_of_and_leaves_its_counter() {
+            let logged = Logged::everywhere();
+            for (held, next, warned) in [
+                (
+                    Held {
+                        records: Some(UNUSABLE),
+                        ..HIGHER
+                    },
+                    (1, 701),
+                    vec![UNUSABLE],
+                ),
+                (
+                    Held {
+                        factory: Some(UNUSABLE),
+                        ..HIGHER
+                    },
+                    (501, 1),
+                    vec![UNUSABLE],
+                ),
+                (
+                    Held {
+                        records: Some(u64::MAX),
+                        factory: None,
+                        newer_kinds: Some(u64::MAX - 1),
+                    },
+                    (1, 1),
+                    vec![u64::MAX, u64::MAX - 1],
+                ),
+                (
+                    Held {
+                        records: Some(UNUSABLE - 1),
+                        factory: Some(UNUSABLE - 1),
+                        newer_kinds: None,
+                    },
+                    (UNUSABLE, UNUSABLE),
+                    vec![],
+                ),
+            ] {
+                let (peer, versions) = next_versions_after(held).await;
+                assert_eq!(versions, next);
+                let warnings = warnings_naming(&logged, peer);
+                let raised = usize::from(next != (1, 1));
+                assert_eq!(warnings.len(), warned.len() + raised, "{warnings:?}");
+                for number in warned {
+                    let naming = |line: &&String| line.contains(&number.to_string());
+                    assert_eq!(warnings.iter().filter(naming).count(), 1, "{warnings:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_raise_is_warned_of_once_with_the_peer_and_both_numbers() {
+            let logged = Logged::everywhere();
+            let (_data, me, store, peers) = node();
+            let peer = MachineId::random();
+            for _ in 0..2 {
+                let (ours, mut theirs) = Conn::pair();
+                let accepting = peers.clone();
+                let accept = tokio::spawn(async move { accepting.accept(ours).await });
+                let hello = hello_holding(peer, PROTOCOL, me, HIGHER);
+                theirs.send.send(hello).await.unwrap();
+                opens(&mut theirs).await;
+                accept.abort();
+            }
+
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("500") && warnings[0].contains("700"),
+                "{warnings:?}"
+            );
+            assert_eq!(next_versions(&store), (501, 701));
+        }
+
+        #[tokio::test]
+        async fn a_raise_names_the_stored_records_it_leaves_below_what_the_peer_holds() {
+            let logged = Logged::everywhere();
+            let only_records = Held {
+                records: Some(500),
+                ..Held::default()
+            };
+            let only_factory = Held {
+                factory: Some(700),
+                ..Held::default()
+            };
+            for (held, left) in [
+                (HIGHER, "2 records and 1 factory records already"),
+                (only_records, "2 records and 0 factory records already"),
+                (only_factory, "0 records and 1 factory records already"),
+            ] {
+                let (_data, me, store, peers) = node();
+                {
+                    let mut store = store.lock().unwrap();
+                    workspace_record(&mut store, me);
+                    workspace_record(&mut store, me);
+                    store.write_own_factory(me, run_event()).unwrap();
+                }
+                let peer = MachineId::random();
+                let (ours, mut theirs) = Conn::pair();
+                let accept = tokio::spawn(async move { peers.accept(ours).await });
+                let hello = hello_holding(peer, PROTOCOL, me, held);
+                theirs.send.send(hello).await.unwrap();
+                opens(&mut theirs).await;
+                accept.abort();
+
+                let warnings = warnings_naming(&logged, peer);
+                assert_eq!(warnings.len(), 1, "{warnings:?}");
+                assert!(warnings[0].contains(left), "{warnings:?}");
+                assert!(
+                    warnings[0].contains("may already hold some of them"),
+                    "{warnings:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_raise_that_leaves_no_stored_record_below_names_none() {
+            let logged = Logged::everywhere();
+            let (peer, _) = next_versions_after(HIGHER).await;
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!warnings[0].contains("already"), "{warnings:?}");
+        }
+
+        #[tokio::test]
+        async fn a_raise_beside_an_unusable_number_says_that_number_is_ignored() {
+            let logged = Logged::everywhere();
+            let held = Held {
+                records: Some(UNUSABLE),
+                ..HIGHER
+            };
+            let (peer, _) = next_versions_after(held).await;
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[1].contains("records up to version (ignored)")
+                    && warnings[1].contains("factory records up to 700"),
+                "{warnings:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_peer_that_names_an_unusable_version_is_sent_every_record_of_that_kind() {
+            for held in [
+                Held {
+                    records: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    factory: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    newer_kinds: Some(UNUSABLE),
+                    ..Held::default()
+                },
+                Held {
+                    records: Some(u64::MAX),
+                    factory: Some(u64::MAX),
+                    newer_kinds: Some(u64::MAX),
+                },
+            ] {
+                let (_data, me, store, peers) = node();
+                {
+                    let mut store = store.lock().unwrap();
+                    workspace_record(&mut store, me);
+                    store.write_own_factory(me, run_event()).unwrap();
+                }
+                let (ours, mut theirs) = Conn::pair();
+                let accept = tokio::spawn(async move { peers.accept(ours).await });
+                let hello = hello_holding(MachineId::random(), PROTOCOL, me, held);
+                theirs.send.send(hello).await.unwrap();
+
+                assert_eq!(
+                    sent_of_both_kinds(&mut theirs).await,
+                    (vec![1], vec![1]),
+                    "{held:?}"
+                );
+                accept.abort();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_usable_factory_version_beside_an_unusable_one_still_raises() {
+            for (factory, newer_kinds) in [(UNUSABLE, 700), (700, UNUSABLE)] {
+                let held = Held {
+                    factory: Some(factory),
+                    newer_kinds: Some(newer_kinds),
+                    ..Held::default()
+                };
+                assert_eq!(next_versions_after(held).await.1, (1, 701));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_raise_the_store_cannot_make_ends_the_link_with_an_error() {
+            let logged = Logged::everywhere();
+            let (data, me, _store, peers) = node();
+            rusqlite::Connection::open(data.path().join("foundry.db"))
+                .unwrap()
+                .execute("DROP TABLE own_version", [])
+                .unwrap();
+            let peer = MachineId::random();
+            let (ours, theirs) = Conn::pair();
+            let hello = hello_holding(peer, PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+
+            let why = timeout(WAIT, run(&peers.inner, ours, None, None))
+                .await
+                .expect("the link stayed open");
+
+            assert_eq!(why, "this machine cannot raise the versions it writes");
+            let warnings = warnings_naming(&logged, peer);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+    }
+
     mod factory_delivery {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use foundry_proto::factory::{
-            FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun,
+            FactoryBody, FactoryRecord, ManualWorkspace, Power, RunEvent, RunId,
         };
-        use foundry_proto::ids::ProjectId;
-        use foundry_proto::messages::HOSTS_SINCE;
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
         use foundry_proto::settings::{Edit, EditId, Outcome, SharedSettings};
         use tokio::sync::mpsc;
 
@@ -1779,16 +2287,26 @@ mod tests {
             warned_while_left_behind(true).await;
         }
 
-        fn write_host_run(node: &Node, issue: u64) -> u64 {
+        fn write_host_workspace(node: &Node, name: &str) -> u64 {
             let mut store = node.store.lock().unwrap();
             let version = store.own_next_factory_version().unwrap();
             let record = FactoryRecord {
                 owner: node.id,
                 version,
-                body: FactoryBody::HostRun(HostRun {
-                    run: RunId::new("original-solutions/foundry", issue, 1).unwrap(),
-                    generation: 1,
-                    body: HostRunBody::Vims(VimsRun::default()),
+                body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                    workspace: WorkspaceId::random(),
+                    owner: node.id,
+                    vims_id: None,
+                    name: name.into(),
+                    project: ProjectId::random(),
+                    branch: "main".into(),
+                    source: "tpl_foundry@sha256:aa".into(),
+                    vcpu: None,
+                    power: Power::Unknown,
+                    created: None,
+                    setup_failed: false,
+                    removal_asked: false,
+                    removed: false,
                 }),
             };
             assert_eq!(
@@ -1879,7 +2397,7 @@ mod tests {
             let inner = &a.peers.inner;
             let open = Open {
                 peer: b.id,
-                speak: HOSTS_SINCE - 1,
+                speak: MIN_PROTOCOL,
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: None,
@@ -1891,7 +2409,7 @@ mod tests {
                     .filter(|line| line.contains("undelivered"))
                     .count()
             };
-            let mut newest = write_host_run(&a, 2303);
+            let mut newest = write_host_workspace(&a, "relay");
             let (send, mut recv) = mpsc::channel(BUFFER);
             let link = inner.opened(b.id, open.speak, send.clone());
             delivery::opened(inner, b.id, link.number, open.speak, 0, None);
@@ -1943,7 +2461,7 @@ mod tests {
             let held = write_events(&a, &["held".to_owned()])[0];
             let (send, _recv) = mpsc::channel(BUFFER);
             let mut links = Vec::new();
-            for (peer, speak) in [(older, HOSTS_SINCE - 1), (current, PROTOCOL)] {
+            for (peer, speak) in [(older, MIN_PROTOCOL), (current, PROTOCOL)] {
                 let link = inner.opened(peer, speak, send.clone());
                 delivery::opened(inner, peer, link.number, speak, held, None);
                 links.push(link);
@@ -1965,9 +2483,13 @@ mod tests {
                 (named(older), named(current))
             };
 
-            let host_run = write_host_run(&a, 2303);
-            assert_eq!(watched(host_run, 60).await, (0, 0), "under a minute");
-            assert_eq!(watched(host_run, 1).await, (0, 1), "a minute of a host run");
+            let workspace = write_host_workspace(&a, "relay");
+            assert_eq!(watched(workspace, 60).await, (0, 0), "under a minute");
+            assert_eq!(
+                watched(workspace, 1).await,
+                (0, 1),
+                "a minute of a workspace"
+            );
 
             let event = write_events(&a, &["carried".to_owned()])[0];
             assert_eq!(
@@ -2037,9 +2559,8 @@ mod tests {
         async fn a_catch_up_of_newer_kinds_waits_for_its_last_message_to_leave_the_queue() {
             let (a, b) = pair();
             let inner = &a.peers.inner;
-            let versions: Vec<u64> = (1..)
-                .take(BATCH + 1)
-                .map(|issue| write_host_run(&a, issue))
+            let versions: Vec<u64> = (0..=BATCH)
+                .map(|n| write_host_workspace(&a, &format!("relay-{n}")))
                 .collect();
             let open = Open {
                 peer: b.id,
@@ -2047,7 +2568,7 @@ mod tests {
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE - 1,
+                    done: MIN_PROTOCOL,
                     held: versions[BATCH],
                 }),
             };
@@ -2085,7 +2606,7 @@ mod tests {
                 sent: 0,
                 factory_sent: 0,
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE - 1,
+                    done: MIN_PROTOCOL,
                     held: 0,
                 }),
             };
@@ -2126,7 +2647,7 @@ mod tests {
                 versions: std::collections::BTreeMap::new(),
                 factory_versions: std::collections::BTreeMap::new(),
                 newer_kinds: Some(NewerKinds {
-                    done: HOSTS_SINCE,
+                    done: MIN_PROTOCOL,
                     held: newest,
                 }),
             })
@@ -2170,8 +2691,8 @@ mod tests {
         async fn named_while_a_catch_up_is_held_up(takes_all: bool, missing: bool) {
             let logged = Logged::default();
             let _capture = logged.capture();
-            let (a, b) = pair_caught_up_in(HOSTS_SINCE - 1);
-            let missed = missing.then(|| write_host_run(&a, 2303));
+            let (a, b) = pair_caught_up_in(MIN_PROTOCOL);
+            let missed = missing.then(|| write_host_workspace(&a, "relay"));
             let newest = write_events(&a, &[OUTPUT.to_owned()])[0];
             let holds = |node: &Node, version: u64| {
                 node.store

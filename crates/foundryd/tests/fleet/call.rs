@@ -820,8 +820,8 @@ async fn a_call_a_peer_at_the_floor_cannot_take_or_on_no_link_is_refused_before_
         peers.online().contains(&old)
     })
     .await;
-    let default = format!("/api/machines/{old}/github/default");
-    match peers.call(old, &default, None, b"{}").await {
+    let update = format!("/api/machines/{old}/cli-update");
+    match peers.call(old, &update, None, b"{}").await {
         Err(CallError::Older(name)) => assert_eq!(name, "machine-1"),
         other => panic!("not refused as older: {other:?}"),
     }
@@ -2597,24 +2597,12 @@ fn a_run_call_for_a_deleted_session_is_refused_as_not_here_yet_and_answered_by_n
                     version: 1 << 40,
                     deleted: true,
                     body: foundry_proto::record::Session {
-                        provider: foundry_proto::factory::Provider::Claude,
                         id: session,
                         workspace: WorkspaceId::random(),
                         terminal: TerminalId::random(),
                         model: "test-model".into(),
-                        ran_model: None,
                         state: SessionState::Working,
-                        name: None,
-                        since: None,
-                        folder: None,
-                        conversation: None,
-                        transcript: None,
-                        resumed_from: None,
-                        account: None,
-                        run: None,
-                        origin: None,
-                        director_thread: false,
-                        cut_off: false,
+                        ..foundry_proto::record::Session::fixture()
                     },
                 });
                 // As sync applies B's records on A, and as A keeps its own.

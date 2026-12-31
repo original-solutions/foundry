@@ -4321,6 +4321,21 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod read_only_workspace_tag {
+                    use super::*;
+
+                    #[test]
+                    fn the_arbiter_workspace_is_tagged_with_its_run() {
+                        let mut flow = arbitrated();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        let create = creates_of(&flow.rig)
+                            .into_iter()
+                            .find(|request| request.name == gate::arbiter_name(&flow.run, 1))
+                            .expect("the arbiter workspace is made");
+                        assert_eq!(create.tag.run, flow.run.to_string());
+                    }
+                }
+
                 #[test]
                 fn a_stop_naming_an_open_finding_asks_the_arbiter_with_the_token_only_in_the_start()
                 {
@@ -5391,7 +5406,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 },
                                 &if part {
                                     Cause::new(CauseStep::Gate, "ruling-saved")
-                                        .label(ruling::PART_LABEL)
+                                        .label(causes::RULING_PART)
                                 } else {
                                     Cause::new(CauseStep::Gate, "ruling-saved")
                                 },
@@ -5600,7 +5615,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn the_ask_marks_a_found_ruling_that_covers_part_of_the_turn_as_part() {
                         let events = cut_before_the_fresh_ask(Verdict::Stands);
-                        assert_eq!(saved_label(&events, 1).as_deref(), Some(ruling::PART_LABEL));
+                        assert_eq!(
+                            saved_label(&events, 1).as_deref(),
+                            Some(causes::RULING_PART)
+                        );
                     }
 
                     #[test]

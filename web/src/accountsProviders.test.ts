@@ -3,20 +3,8 @@ import { accountsSummary, addKey, fullOrder, groupAccounts, moved, providerLabel
 import type { AccountKind, AccountRecord, AccountSettings, Provider } from "./generated/wire";
 import { fakeDaemon, json } from "./test-utils";
 
-const open = vi.hoisted(() => ({ sessions: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: {
-    builds: false,
-    seats: false,
-    get sessions() {
-      return open.sessions;
-    },
-  },
-}));
 
 afterEach(() => {
-  open.sessions = true;
   vi.unstubAllGlobals();
 });
 
@@ -54,11 +42,6 @@ describe("accounts of each provider", () => {
     expect(names(records, { providers: { [provider]: { order } } }, provider)).toEqual(["key/first", "B/sign-in", "a/sign-in", "z/sign-in", "key/a", "key/b"]);
   });
 
-  it("keeps accounts outside the order as they arrive while Codex is not open", () => {
-    open.sessions = false;
-    expect(names([record("claude", "key/b", "api_key"), record("claude", "z"), record("claude", "a")], undefined)).toEqual(["key/b", "z", "a"]);
-  });
-
   it("carries each account's kind, a record without one being a sign-in", () => {
     const kinds = groupAccounts([...both, record("codex", "key/2", "endpoint")], undefined, undefined, "codex").enabled.map((i) => [i.identity, i.kind]);
     expect(kinds).toEqual([["chatgpt/Work", "subscription"], ["key/1", "api_key"], ["key/2", "endpoint"]]);
@@ -80,12 +63,6 @@ describe("accounts of each provider", () => {
   it("sums up only enabled accounts, by each provider's own Disabled", () => {
     expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1"] } } })).toBe("Codex · 1 account");
     expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1", "chatgpt/Work"] } } })).toBe("None");
-  });
-
-  it("sums up Claude alone while Codex is not open", () => {
-    open.sessions = false;
-    expect(accountsSummary([limited("codex", "chatgpt/Zed"), ...both], undefined)).toBe("Claude · 1 account");
-    expect(accountsSummary([record("codex", "chatgpt/Work")], undefined)).toBe("None");
   });
 
   it("names both providers", () => {

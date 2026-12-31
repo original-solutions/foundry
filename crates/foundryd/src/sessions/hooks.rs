@@ -17,10 +17,11 @@ use foundry_proto::state::SessionState;
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use super::account_choice::TurnEnd;
 use super::antigravity;
 use super::antigravity_events::{Followed, Reader};
 use super::brief::{Brief, acts_on};
-use super::claude::{self, TurnEnd};
+use super::claude;
 use super::grok;
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;

@@ -32,5 +32,5 @@ Placement knew a machine's logins, skills, load and disk, and nothing about what
 - `crates/foundryd/src/factory/runs/resume.rs`: `nowhere_to_move`, `CLAIM_BRANCH_KEPT`
 - `crates/foundryd/src/coordinator/edit_rules.rs`: `changes_machines`, `held_back_for_machines`, `keep_unnamed`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_in_factories`, `restore_machines`
-- `crates/foundryd/src/api/factory.rs`: `ProjectEdit`
+- `crates/foundryd/src/api/factory/settings.rs`: `ProjectEdit`
 - `web/src/SettingsProjects.tsx`: `AllowedMachines`

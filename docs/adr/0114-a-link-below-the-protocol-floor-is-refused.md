@@ -8,7 +8,7 @@ ADR 0002 gates each message form on the protocol that introduced it, and ADR 011
 
 ## Decision
 
-`MIN_PROTOCOL` in `foundry-proto` is the oldest protocol a peer link may speak. The first floor is `UPDATES_SINCE`.
+`MIN_PROTOCOL` in `foundry-proto` is the oldest protocol a peer link may speak. The first floor was `UPDATES_SINCE`. It was raised to `LESSONS_SINCE` on 2026-12-31.
 
 A link whose peer speaks below `MIN_PROTOCOL` is refused at the hello on both ends. The end that dialed ends the link after the peer's hello and notes the reason on its own dial, so the refused machine shows offline with a reason that says to update it. The end that accepted sends nothing and notes nothing: its own dial to that peer shows the reason. Listing a machine below the floor is not refused.
 

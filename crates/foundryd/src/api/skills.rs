@@ -44,12 +44,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, SkillId};
-    use foundry_proto::messages::PeerMessage;
-    use foundry_proto::settings::{
-        Machine, Outcome, SettingKey, SharedSettings, Skill, Stamp, StampKey,
-    };
+    use foundry_proto::settings::{Machine, SettingKey, SharedSettings, Skill, Stamp, StampKey};
     use futures::future::BoxFuture;
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -80,7 +76,6 @@ mod tests {
     struct Served {
         _data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
-        peers: Peers,
         addr: SocketAddr,
         tasks: Vec<tokio::task::JoinHandle<()>>,
     }
@@ -139,7 +134,6 @@ mod tests {
             Self {
                 _data: data,
                 store,
-                peers,
                 addr,
                 tasks,
             }
@@ -182,65 +176,6 @@ mod tests {
         fn settings(&self) -> SharedSettings {
             self.store.lock().unwrap().settings().unwrap()
         }
-
-        async fn linked(&self, peer: MachineId, protocol: u16) {
-            let (ours, theirs) = Conn::pair();
-            tokio::spawn({
-                let peers = self.peers.clone();
-                async move { peers.accept(ours).await }
-            });
-            let Conn { send, mut recv } = theirs;
-            let hello = PeerMessage::Hello {
-                protocol,
-                machine: peer,
-                versions: BTreeMap::new(),
-                factory_versions: BTreeMap::new(),
-                newer_kinds: None,
-            };
-            let nothing = PeerMessage::Records {
-                protocol,
-                records: Vec::new(),
-            };
-            let copy = PeerMessage::Settings {
-                protocol,
-                settings: Box::new(self.settings()),
-            };
-            for message in [hello, nothing, copy] {
-                send.send(serde_json::to_string(&message).unwrap())
-                    .await
-                    .unwrap();
-            }
-            tokio::spawn(async move {
-                while let Some(text) = recv.recv().await {
-                    let Ok(PeerMessage::Edit { id: Some(id), .. }) = serde_json::from_str(&text)
-                    else {
-                        continue;
-                    };
-                    let answer = PeerMessage::Answer {
-                        protocol,
-                        id,
-                        outcome: Outcome::Numbered {
-                            stamp: Stamp { seq: 1, by: peer },
-                        },
-                    };
-                    if send
-                        .send(serde_json::to_string(&answer).unwrap())
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            });
-            let deadline = tokio::time::Instant::now() + WAIT;
-            while !self.peers.online().contains(&peer) {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the peer was not heard"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
     }
 
     async fn answer_head(
@@ -267,45 +202,6 @@ mod tests {
             }
         }
         (status.expect("a status line"), headers)
-    }
-
-    #[tokio::test]
-    async fn a_remove_while_the_acting_machine_speaks_an_older_protocol_is_503_and_keeps_it() {
-        let peer = MachineId::random();
-        let held = SkillId::random();
-        let served = Served::new(move |me, s| {
-            s.machines = vec![Machine {
-                id: peer,
-                name: "trilogy-mac".into(),
-                address: "100.64.0.2".into(),
-                key: Hex::default(),
-            }];
-            s.priority = vec![peer, me];
-            s.skills.insert(
-                held,
-                Skill {
-                    id: held,
-                    name: "weekly-deps".into(),
-                    description: "d".into(),
-                    digest: "a".repeat(64),
-                    size: 1,
-                    files: 1,
-                },
-            );
-        })
-        .await;
-        served
-            .linked(peer, foundry_proto::messages::SKILLS_SINCE - 1)
-            .await;
-        let reply = served
-            .post(
-                &format!("/api/skills/{held}/remove"),
-                "application/json",
-                b"",
-            )
-            .await;
-        assert_eq!(reply.status, 503, "{}", reply.text());
-        assert!(served.settings().skills.contains_key(&held));
     }
 
     fn hold_skill(s: &mut SharedSettings, name: &str) -> SkillId {

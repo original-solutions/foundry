@@ -4,15 +4,8 @@ import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
-import { fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ grok: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  get GROK_OPEN() {
-    return opened.grok;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -20,9 +13,8 @@ vi.mock("./TerminalPane", () => ({
 }));
 
 beforeEach(() => FakeSocket.install());
-afterEach(() => {
-  opened.grok = true;
-  vi.unstubAllGlobals();
+afterEach(async () => {
+  await endTest();
 });
 
 const grokAccount = (label: string, extra: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${label}`, owner: "m1", provider: "grok", kind: "subscription", identity: `grok/${label}`, email: label, directory: `/h/${label}`, status: "ready", ...extra });
@@ -85,19 +77,6 @@ async function sent(dialog: HTMLElement, calls: { body?: unknown }[]) {
   await waitFor(() => expect(calls).toHaveLength(1));
   return calls[0]!.body;
 }
-
-describe("New Session before Grok opens", () => {
-  it("shows nothing of it, whatever the machine reports", async () => {
-    opened.grok = false;
-    for (const machine of [{ hub: HUB }, { agents: [] }, { protocol: GROK_SINCE - 1 }, { accounts: [grokAccount("home", { status: "failed" })] }]) {
-      const view = await renderApp(page(machine));
-      fireEvent.click(await screen.findByRole("button", { name: "New session" }));
-      await picker(await screen.findByRole("dialog"));
-      expect(document.body.textContent).not.toMatch(/grok/i);
-      view.unmount();
-    }
-  });
-});
 
 describe("New Session on Grok", () => {
   it("starts on Grok's own default model and the first account by label, named in the request", async () => {
@@ -168,7 +147,7 @@ describe("New Session where Grok cannot start", () => {
   });
 
   it("offers Add account where the machine has none, on that machine and on Grok", async () => {
-    const { reads } = fakeDaemon({ "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }) });
+    const { reads } = fakeDaemon({ "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }), "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}) });
     const { dialog } = await onGrok({ accounts: [grokAccount("gone", { removed: true }), grokAccount("elsewhere", { owner: "m2" })] });
     expect(within(dialog).getByRole("alert").textContent).toBe("No Grok account on studio.");
     expect(startButton(dialog).disabled).toBe(true);
@@ -222,6 +201,7 @@ describe("New Session when the daemon refuses the Grok account", () => {
     const { reads } = fakeDaemon({
       "POST /api/workspaces/w1/sessions": () => json(503, { error: "home is signed out on studio.", reason: "account_signed_out" }),
       "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+      "POST /api/machines/m1/accounts/sign-in/s1/cancel": () => json(200, {}),
       "POST /api/machines/m1/accounts/sign-in/s1": () => json(200, { state: "pending" }),
     });
     const { dialog } = await onGrok();

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentHeldModel, AgentModel,
-    CODEX_OPEN, FactoryBody, IdentityKey, Plan, Provider,
+    FactoryBody, IdentityKey, Plan, Provider,
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::{Record, Session};
@@ -59,7 +59,7 @@ pub fn held() -> AgentHeld {
         }],
         seat: AgentCan::default(),
         build: AgentCan {
-            can: CODEX_OPEN.builds,
+            can: true,
             why: None,
         },
         signed_in: None,

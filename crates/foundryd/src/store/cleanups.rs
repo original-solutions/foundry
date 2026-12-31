@@ -12,8 +12,21 @@ const FREED_OVER: i64 = 7 * DAY;
 const STUCK_TRIES: i64 = 3;
 const PAGE: i64 = 100;
 
-const COLUMNS: &str = "id, at, ended, project, workspace, name, kind, reason, folder, state, \
-                       bytes, tries, error";
+macro_rules! columns {
+    () => {
+        "id, at, ended, project, workspace, name, kind, reason, folder, state, bytes, tries, error"
+    };
+}
+
+pub(super) const OPEN_CLEANUP_OF_FOLDER: &str =
+    "SELECT id FROM cleanups WHERE folder = ?1 AND state <> 'done'";
+pub(super) const OPEN_CLEANUPS: &str = concat!(
+    "SELECT ",
+    columns!(),
+    " FROM cleanups WHERE state <> 'done' ORDER BY id DESC"
+);
+pub(super) const STUCK_CLEANUPS: &str =
+    "SELECT COUNT(*) FROM cleanups WHERE state <> 'done' AND tries >= ?1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cleaned {
@@ -60,7 +73,7 @@ impl Store {
         let folder = folder.to_string();
         self.db.write(Touched::Local, |tx| {
             let held = tx
-                .prepare_cached("SELECT id FROM cleanups WHERE folder = ?1 AND state <> 'done'")?
+                .prepare_cached(OPEN_CLEANUP_OF_FOLDER)?
                 .query_row(params![folder], |row| row.get(0))
                 .optional()?;
             if let Some(id) = held {
@@ -156,16 +169,16 @@ impl Store {
     }
 
     pub fn open_cleanups(&self) -> Result<Vec<Cleanup>, StoreError> {
-        let mut query = self.db.read(&format!(
-            "SELECT {COLUMNS} FROM cleanups WHERE state <> 'done' ORDER BY id DESC"
-        ))?;
+        let mut query = self.db.read(OPEN_CLEANUPS)?;
         let rows = query.query_map([], cleanup)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn done_cleanups(&self, before: Option<i64>) -> Result<Vec<Cleanup>, StoreError> {
-        let mut query = self.db.read(&format!(
-            "SELECT {COLUMNS} FROM cleanups WHERE state = 'done' AND (?1 IS NULL OR id < ?1)
+        let mut query = self.db.read(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM cleanups WHERE state = 'done' AND (?1 IS NULL OR id < ?1)
              ORDER BY id DESC LIMIT ?2"
         ))?;
         let rows = query.query_map(params![before, PAGE], cleanup)?;
@@ -181,9 +194,7 @@ impl Store {
     }
 
     pub fn stuck_cleanups(&self) -> Result<u32, StoreError> {
-        let mut query = self
-            .db
-            .read("SELECT COUNT(*) FROM cleanups WHERE state <> 'done' AND tries >= ?1")?;
+        let mut query = self.db.read(STUCK_CLEANUPS)?;
         Ok(query.query_row(params![STUCK_TRIES], |row| row.get(0))?)
     }
 }

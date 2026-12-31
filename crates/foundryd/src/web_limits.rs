@@ -1,15 +1,13 @@
 use std::path::PathBuf;
 
 use foundry_proto::factory::{
-    ANTIGRAVITY_OPEN, ANTIGRAVITY_SEATS_OPEN, CODEX_OPEN, FactorySettings, GROK_OPEN,
-    GROK_SEATS_OPEN, POLL_SECONDS_MAX, POLL_SECONDS_MIN,
+    ANTIGRAVITY_SEATS_OPEN, FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN,
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, HOSTS_SINCE, INSTALL_CLI_SINCE,
-    INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
-    MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
-    SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
+    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE,
+    LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -60,8 +58,6 @@ fn build() -> String {
             json!(Limits::NO_MAX_LOAD_PER_CORE),
         ),
         ("MIN_PROTOCOL", None, json!(MIN_PROTOCOL)),
-        ("HOSTS_SINCE", None, json!(HOSTS_SINCE)),
-        ("SCHEDULES_SINCE", None, json!(SCHEDULES_SINCE)),
         (
             "SCHEDULE_LIMIT_DEFAULT",
             None,
@@ -77,7 +73,6 @@ fn build() -> String {
             None,
             json!(Schedule::LIMIT_MINUTES.end()),
         ),
-        ("SKILLS_SINCE", None, json!(SKILLS_SINCE)),
         ("LESSONS_SINCE", None, json!(LESSONS_SINCE)),
         ("ACCOUNTS_SINCE", None, json!(ACCOUNTS_SINCE)),
         (
@@ -99,17 +94,23 @@ fn build() -> String {
         ("DISMISSED_SINCE", None, json!(DISMISSED_SINCE)),
         ("INSTALL_CLI_SINCE", None, json!(INSTALL_CLI_SINCE)),
         ("INSTALL_GROK_SINCE", None, json!(INSTALL_GROK_SINCE)),
-        ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("ANTIGRAVITY_SINCE", None, json!(ANTIGRAVITY_SINCE)),
-        ("ANTIGRAVITY_OPEN", None, json!(ANTIGRAVITY_OPEN)),
+        (
+            "ANTIGRAVITY_OLDEST_VERSION",
+            None,
+            json!(crate::antigravity::OLDEST_VERSION),
+        ),
         (
             "ANTIGRAVITY_SEATS_OPEN",
             None,
             json!(ANTIGRAVITY_SEATS_OPEN),
         ),
         ("GROK_SINCE", None, json!(GROK_SINCE)),
-        ("GROK_OPEN", None, json!(GROK_OPEN)),
-        ("GROK_SEATS_OPEN", None, json!(GROK_SEATS_OPEN)),
+        (
+            "GROK_OLDEST_VERSION",
+            None,
+            json!(crate::grok_auth::OLDEST_VERSION),
+        ),
         (
             "MULTI_PROVIDER_SEATS_SINCE",
             None,
@@ -439,10 +440,7 @@ mod setting_access {
 
     fn constant(family: Family) -> &'static str {
         match family {
-            Family::Factory => "MIN_PROTOCOL",
-            Family::Host => "HOSTS_SINCE",
-            Family::Schedule => "SCHEDULES_SINCE",
-            Family::Skill => "SKILLS_SINCE",
+            Family::Factory | Family::Host | Family::Schedule | Family::Skill => "MIN_PROTOCOL",
             Family::Lesson => "LESSONS_SINCE",
             Family::Account => "ACCOUNTS_SINCE",
             Family::Director => "DIRECTOR_SETTINGS_SINCE",
@@ -483,15 +481,10 @@ mod the_director_model {
 }
 
 #[test]
-fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
+fn the_web_reads_the_protocol_codex_needs() {
     let written = build();
-    for line in [
-        format!("export const AGENT_PROVIDERS_SINCE = {AGENT_PROVIDERS_SINCE};\n"),
-        "export const CODEX_OPEN = {\"builds\":true,\"seats\":true,\"sessions\":true};\n"
-            .to_owned(),
-    ] {
-        assert!(written.contains(&line), "{line} in {written}");
-    }
+    let line = format!("export const AGENT_PROVIDERS_SINCE = {AGENT_PROVIDERS_SINCE};\n");
+    assert!(written.contains(&line), "{line} in {written}");
 }
 
 mod install_cli {
@@ -520,14 +513,20 @@ mod grok {
     use super::*;
 
     #[test]
-    fn the_web_reads_whether_grok_is_open_and_the_protocol_it_needs() {
+    fn the_web_reads_the_protocol_grok_needs() {
         let written = build();
-        for line in [
-            format!("export const GROK_SINCE = {GROK_SINCE};\n"),
-            "export const GROK_OPEN = true;\n".to_owned(),
-        ] {
-            assert!(written.contains(&line), "{line} in {written}");
-        }
+        let line = format!("export const GROK_SINCE = {GROK_SINCE};\n");
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+
+    #[test]
+    fn the_web_reads_the_oldest_grok_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const GROK_OLDEST_VERSION = \"{}\";\n",
+            crate::grok_auth::OLDEST_VERSION
+        );
+        assert!(written.contains(&line), "{line} in {written}");
     }
 }
 
@@ -535,14 +534,20 @@ mod antigravity {
     use super::*;
 
     #[test]
-    fn the_web_reads_whether_antigravity_is_open_and_the_protocol_it_needs() {
+    fn the_web_reads_the_protocol_antigravity_needs() {
         let written = build();
-        for line in [
-            format!("export const ANTIGRAVITY_SINCE = {ANTIGRAVITY_SINCE};\n"),
-            "export const ANTIGRAVITY_OPEN = true;\n".to_owned(),
-        ] {
-            assert!(written.contains(&line), "{line} in {written}");
-        }
+        let line = format!("export const ANTIGRAVITY_SINCE = {ANTIGRAVITY_SINCE};\n");
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+
+    #[test]
+    fn the_web_reads_the_oldest_antigravity_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const ANTIGRAVITY_OLDEST_VERSION = \"{}\";\n",
+            crate::antigravity::OLDEST_VERSION
+        );
+        assert!(written.contains(&line), "{line} in {written}");
     }
 }
 
@@ -550,10 +555,9 @@ mod multi_provider_seats {
     use super::*;
 
     #[test]
-    fn the_web_reads_which_seats_are_open_and_the_protocol_they_need() {
+    fn the_web_reads_that_antigravity_seats_are_shut_and_the_protocol_seats_need() {
         let written = build();
         for line in [
-            "export const GROK_SEATS_OPEN = true;\n".to_owned(),
             "export const ANTIGRAVITY_SEATS_OPEN = false;\n".to_owned(),
             format!("export const MULTI_PROVIDER_SEATS_SINCE = {MULTI_PROVIDER_SEATS_SINCE};\n"),
         ] {
