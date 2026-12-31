@@ -186,3 +186,4 @@
 - [184. The daemon merges a base that changed a closed folder](0184-the-daemon-merges-a-base-that-changed-a-closed-folder.md)
 - [185. Text GitHub shows, hidden secrets and a host record have one owner](0185-text-github-shows-hidden-secrets-and-a-host-record-have-one-owner.md)
 - [186. The web app's files are compressed at build time](0186-the-web-apps-files-are-compressed-at-build-time.md)
+- [187. A word read back from a cause stays in the cause and is named once](0187-a-word-read-back-from-a-cause-stays-in-the-cause-and-is-named-once.md)

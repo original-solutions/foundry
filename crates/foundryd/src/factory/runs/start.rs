@@ -63,7 +63,7 @@ use crate::factory::github::{
     TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
+    Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, cause_reason, names,
 };
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck, refusal_reason};
@@ -1658,15 +1658,9 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
         }
     };
     let stuck_under = |code: &str| {
-        events.iter().any(|event| {
-            event.event == names::STUCK
-                && event
-                    .cause
-                    .as_ref()
-                    .and_then(|cause| cause.get("reason"))
-                    .and_then(|reason| reason.as_str())
-                    == Some(code)
-        })
+        events
+            .iter()
+            .any(|event| event.event == names::STUCK && cause_reason(event) == Some(code))
     };
     let stuck_after = if stuck_under(StuckCode::TimeLimit.as_str()) {
         Some(After::TimeLimit)

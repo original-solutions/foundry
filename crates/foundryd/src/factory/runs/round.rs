@@ -3,7 +3,6 @@ use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RUN_SINCE;
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
-use serde_json::Value;
 
 use super::base_merge::{self, Needed};
 use super::building::{SANDBOX_WAIT, sandbox_waiting_since};
@@ -11,7 +10,7 @@ use super::progress::{Seen, is_lost, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id, stuck};
 use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom,
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, cause_reason,
 };
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
@@ -31,13 +30,7 @@ pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String>
         step_text(event).is_some_and(|step| matches!(Step::parse(&step), Step::StuckStop { .. }))
     })?;
     let before = events.get(stop.checked_sub(1)?)?;
-    let same_cause = before
-        .cause
-        .as_ref()
-        .and_then(|cause| cause.get("reason"))
-        .and_then(Value::as_str)
-        == Some(code);
-    if !same_cause {
+    if cause_reason(before) != Some(code) {
         return None;
     }
     match Step::parse(&step_text(before)?) {

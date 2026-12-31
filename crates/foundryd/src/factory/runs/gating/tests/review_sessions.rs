@@ -5391,7 +5391,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 },
                                 &if part {
                                     Cause::new(CauseStep::Gate, "ruling-saved")
-                                        .label(ruling::PART_LABEL)
+                                        .label(causes::RULING_PART)
                                 } else {
                                     Cause::new(CauseStep::Gate, "ruling-saved")
                                 },
@@ -5600,7 +5600,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn the_ask_marks_a_found_ruling_that_covers_part_of_the_turn_as_part() {
                         let events = cut_before_the_fresh_ask(Verdict::Stands);
-                        assert_eq!(saved_label(&events, 1).as_deref(), Some(ruling::PART_LABEL));
+                        assert_eq!(
+                            saved_label(&events, 1).as_deref(),
+                            Some(causes::RULING_PART)
+                        );
                     }
 
                     #[test]
