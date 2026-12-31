@@ -1,8 +1,8 @@
 # Plugins, stages and trackers
 
-Product: Foundry. A person can add tools to the factory without changing Foundry: a service that hears what the factory does, a check that runs at a stage of a run, or a tracker other than GitHub that issues come from. tc-roadmap is the first such tracker.
+Product: Foundry. A person can add tools to the factory without changing Foundry: a service that hears what the factory does, a check that runs at a stage of a run, or a tracker other than GitHub that issues come from. tc-roadmap is the first such tracker. The Director, the Council and Vims are plugins too, built in.
 
-Status: draft 2026-12-31, version 1. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. Reviewed by the council over three rounds that day (claude, gemini, grok, codex and glmu). In the last, claude, grok and glmu were ready, and gemini and codex asked for four more points in the tracker contract: finding a lost claim, no Ready while claimed, removing the repo's tracker ref safely, and a true promise in criterion 13. All four are written in, and no seat has read them since. Awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
+Status: draft 2026-12-31, version 2. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. Reviewed by the council over three rounds that day (claude, gemini, grok, codex and glmu). In the last, claude, grok and glmu were ready, and gemini and codex asked for four more points in the tracker contract: finding a lost claim, no Ready while claimed, removing the repo's tracker ref safely, and a true promise in criterion 13. All four are written in, and no seat has read them since. Version 2 adds Tom's decision, after that review, that the Director, the Council and Vims are plugins (PL15). Awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -13,6 +13,8 @@ The factory has one way to do each thing, and each is compiled in.
 - The one outside channel, the notification webhook, posts what needs a person. A tool that wants to know a pull request merged has nothing to listen to.
 
 A general plugin system was put to a council of five models on 2026-12-31. All five said no to one plugin interface that the Director, the merge queue, Vims and the council would share: they are four different roles, and an interface wide enough for all of them would say nothing. All five named the case that would change the answer: other people want to extend one role, from outside, on their own release schedule. This spec is for that case. It opens three roles, each with a small contract of its own, and leaves the rest compiled in.
+
+Tom decided afterwards that the Director, the Council and Vims are plugins. They are the built-in ones: a person finds and sets them in the same place as the ones they add, and their code gets no shared interface, which is what the council advised against.
 
 ## Goal
 
@@ -30,6 +32,7 @@ Exit criterion:
 In:
 
 - The stages of a run and the order things run in, named once, for people and for plugins.
+- The Director, the Council and Vims as built-in plugins, listed and set under Plugins.
 - Events, sent to services a person adds.
 - The list of reviewers of a project, and the result every reviewer returns.
 - Checks, which review beside the project's gate.
@@ -39,14 +42,14 @@ In:
 
 Out:
 
-- A plugin that merges, labels, posts to GitHub or holds a GitHub token. Foundry does every write.
+- An added plugin that merges, labels, posts to GitHub or holds a GitHub token. Foundry does every write.
 - A check that blocks a pull request. One reviewer decides, and it is Review Gate or the council (PL4).
-- Plugins for Land and Recover. The merge queue, the Release Manager and the Director stay compiled in until someone asks to replace one.
+- Added plugins for Land and Recover. The merge queue and the Release Manager are not plugins. Nobody can replace the Director with their own.
 - Checks at Intake. `stage` in a check's file leaves room for them.
 - Checks on macOS, which has no supported sandbox for a plain program. A Mac runs everything else.
 - The Gate stage. A project already names its own commands under `factory.gate`.
 - The stages in another order, or a stage of a person's own.
-- Workspace hosts as plugins. Vims stays behind the traits of [P2c-vims-host.md](P2c-vims-host.md).
+- Workspace hosts that a person adds. Vims is a built-in plugin and stays behind the traits of [P2c-vims-host.md](P2c-vims-host.md).
 - A code host other than GitHub.
 - A marketplace, downloads by Foundry, and automatic updates of a plugin.
 - Linear and Jira. The contract is checked on paper against both (see "Checked against other trackers") and neither is built here.
@@ -57,6 +60,9 @@ Out:
 | Term | Meaning |
 |---|---|
 | Stage | One of the six fixed parts of a run: Intake, Build, Gate, Review, Land, Recover |
+| Plugin | A part of the factory listed under Plugins in Settings: built in or added |
+| Built-in plugin | The Director, the Council or Vims. It ships in Foundry's binary |
+| Added plugin | A listener, a check or a tracker that a person adds |
 | Listener | A service that receives events. It cannot affect a run |
 | Reviewer | What looks at a change at the Review stage: Review Gate, the council, or a check |
 | Check | A reviewer a person adds: a program that answers pass or findings |
@@ -133,8 +139,8 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 
 | # | Question | Decision |
 |---|---|---|
-| PL1 | One plugin interface or several | Three contracts: listener, check, tracker. They share a name, a version and a place in Settings, and nothing else. There is no `Plugin` trait |
-| PL2 | How Foundry reaches a plugin | A listener and a tracker are services that Foundry calls over HTTPS. A check is a program Foundry runs on the worker, since it needs the checkout. So checks are the only plugins that put someone else's code on a machine |
+| PL1 | One plugin interface or several | For added plugins, three contracts: listener, check, tracker. They share a name, a version and a place in Settings, and nothing else. There is no `Plugin` trait |
+| PL2 | How Foundry reaches an added plugin | A listener and a tracker are services that Foundry calls over HTTPS. A check is a program Foundry runs on the worker, since it needs the checkout. So checks are the only plugins that put someone else's code on a machine |
 | PL3 | Which way calls go | Always outward from Foundry. The daemon binds only to Tailscale and localhost, so no plugin calls it. A tracker is polled |
 | PL4 | What a check may do to a run | Advise. It never blocks, and its pass never stands in for the gate or for the reviewer that decides. Making a check the one that decides is left until someone wants it, and would replace the other, never join it |
 | PL5 | Where a person chooses | In Settings, never in the repo. A pull request then cannot change what reviews it. The reviewers move there from `.dw/config.yml` |
@@ -147,6 +153,20 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | PL12 | What a key looks like | An optional prefix and a number: `ISS-123`. A GitHub issue has no prefix |
 | PL13 | Who counts attempts on a ticket | The tracker. Two Foundries share no ledger, so only it can keep their runs and branches apart |
 | PL14 | One repo, two kinds of issue | Never. A repo's factory takes its issues from GitHub or from one tracker |
+| PL15 | Are the Director, the Council and Vims plugins | Yes, built in (Tom, 2026-12-31). "Built-in plugins" says what that changes and what it does not |
+
+## Built-in plugins
+
+| Plugin | What it does | Where it is turned on and off | Its rules |
+|---|---|---|---|
+| Director | Helps a stopped run, at Recover | **Run the Director**, for the fleet | [director.md](director.md) |
+| Council | Answers questions, and can review at Review | Its place in a project's list of reviewers, and its own page | [council.md](council.md), and `council-decisions.md` when it merges |
+| Vims | Extra machines for Build | **Overflow to Vims**, for each project | [P2f-overflow.md](P2f-overflow.md) |
+
+- Each is listed under Plugins, and its settings page sits there. It has no version of its own and cannot be installed or removed.
+- Nothing else about them changes: not their code, their switches, their stored settings, their secrets or what they may do. The limits on listeners, checks and trackers are for added plugins. The Director still answers, the Council may still be the reviewer that decides, and Vims still builds.
+- They share no interface with each other or with added plugins (PL1). Being built in is a fixed list of three in the web, not a setting or a wire type.
+- Review Gate, the merge queue and the Release Manager are not plugins.
 
 ## Events
 
@@ -464,7 +484,7 @@ Neither serves this contract, so each needs a small service between it and Found
 `council-decisions.md` is being written at the same time (#2766, draft). The two share the Review stage and agree on this:
 
 - One list of reviewers for a project, each `advises` or `decides`, with Review Gate and Council as the first two, and never two that decide.
-- The council is built in and is not a plugin. It returns the result this spec defines.
+- The council is a built-in plugin (PL15): its seats are Foundry sessions, and it uses none of the contracts for added plugins. #2766 still says it is not a plugin and changes to match. It returns the result this spec defines.
 - This spec moves the choice of reviewers to Settings. Until its issue E is built, CD5 of that spec stands: the file's key wins. After it, the council's state on its page and its entry in the list are one value, shown in two places.
 - CD6's rule, that the council may decide only after it has advised, holds for its entry in the list.
 - Asking the council a question belongs to no stage.
@@ -473,7 +493,7 @@ This spec adds one thing that one does not have: checks from outside, which only
 
 ## Settings
 
-- **Integrations → Plugins** lists listeners, checks and trackers. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
+- **Integrations → Plugins** lists the built-in plugins first, then checks, listeners and trackers. In the menu, Director, Council and Vims sit under Plugins, indented, and leave the places they have today. Their addresses do not change, so a saved link still opens. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
 - **Projects → a project → Workflow** shows the stages in order:
 
 ```
@@ -539,8 +559,9 @@ Each part ships by itself and is useful without the next. The file splits alread
 | | K | The brief carries the ticket, and `factory-build`, the receipt, review-gate and the council read it from there |
 | | L | Take tickets from, waiting tickets, and the settings page |
 | 4. Build workflow | M | `builder`, the held skills, and the guide page |
+| 5. Built-in plugins | N | Director, Council and Vims under Plugins in the menu, on the phone too, and on the Plugins page |
 
-Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
+Parts 1, 2, 4 and 5 do not depend on each other. Whichever of B and N is built first adds the Plugins page. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
 
 ## Testing
 
@@ -558,7 +579,7 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 3. A check's findings are on the pull request and the run's page, and the run moves as it would without them.
 4. A list with two reviewers that decide is refused, and so is one where a check decides.
 5. A pull request that edits `.dw/config.yml`, or adds a `plugin.json`, changes nothing about its own reviewers. A project with no list saved is reviewed exactly as its file says today.
-6. A project with no plugins behaves as before: the same steps in its ledger, the same comments and the same calls to GitHub.
+6. A project with no added plugins behaves as before: the same steps in its ledger, the same comments and the same calls to GitHub.
 7. Under Me, a ticket assigned to someone else is never written to, even when it is ready.
 8. Under People, the same holds for everyone not chosen.
 9. Under Everyone, a ticket assigned to Sam is built and stays Sam's, and one with nobody assigned is the connected person's after the claim.
@@ -569,6 +590,7 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 14. A run never merges after Foundry has read that its claim is gone, and none merges while the tracker does not answer.
 15. A ticket reassigned to someone the setting leaves out ends its run, and gets one last write, the release.
 16. A run that ended stuck starts again only after a new press of Ready.
+17. Director, Council and Vims are under Plugins in Settings, on a computer and on a phone. Their old addresses open the same pages, and their settings and what they do are as before.
 
 ## Open questions
 
