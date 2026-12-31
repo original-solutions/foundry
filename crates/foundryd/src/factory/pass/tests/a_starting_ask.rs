@@ -388,6 +388,27 @@ mod feedback_a_stuck_run_left {
     }
 
     #[test]
+    fn a_director_s_comment_the_resumed_session_had_is_not_owed_to_it_again() {
+        let mut rig = Rig::new();
+        let live = "director:4-a-0";
+        let run = stuck_with_left(
+            &rig,
+            &[],
+            vec![
+                Event::CommentForwarded {
+                    comment_id: live.into(),
+                },
+                Event::CommentForwarded {
+                    comment_id: "41".into(),
+                },
+            ],
+        );
+        let forwarded = read_progress(&resume(&mut rig, &run)).forwarded;
+        assert!(forwarded.contains(live), "{forwarded:?}");
+        assert!(!forwarded.contains("41"), "{forwarded:?}");
+    }
+
+    #[test]
     fn is_nothing_when_the_session_of_a_round_that_left_none_started() {
         let mut rig = Rig::new();
         let run = stuck_with_left(&rig, &[], vec![]);

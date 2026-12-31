@@ -7820,6 +7820,13 @@ mod director {
     }
 
     fn resumed_with(steps: &[(String, &str)]) -> (Rig, RunId, RunId) {
+        resumed_after(steps, |_, _| {})
+    }
+
+    fn resumed_after(
+        steps: &[(String, &str)],
+        before: impl FnOnce(&Rig, &RunId),
+    ) -> (Rig, RunId, RunId) {
         let mut rig = Rig::on_fake();
         rig.settings.machines = vec![named_machine(m1(), "foundry-w2")];
         let stopped = run_id(1);
@@ -7835,6 +7842,7 @@ mod director {
                 )
                 .unwrap();
         }
+        before(&rig, &run);
         never_written(&rig);
         rig.view = gone();
         rig.fake.set_tip(REPO, BRANCH, SHA);
@@ -7852,6 +7860,40 @@ mod director {
             ResumeStep::Started { .. }
         ));
         (rig, run, stopped)
+    }
+
+    mod a_comment_of_the_director_s {
+        use foundry_proto::director_thread::DirectorActionState as ActionState;
+
+        use super::*;
+
+        #[test]
+        fn is_in_the_new_session_s_launch_whether_or_not_the_last_one_had_it() {
+            let (rig, run, _) = resumed_after(&[], |rig, run| {
+                let director = rig.ctx().director;
+                let had = director.keep_comment(REPO, ISSUE, 1, "Had it.", ActionState::Done);
+                director.keep_comment(REPO, ISSUE, 2, "Not yet.", ActionState::Done);
+                rig.ledger
+                    .write(
+                        run,
+                        &Event::CommentForwarded { comment_id: had },
+                        &Cause::new(CauseStep::Forward, "comment-forwarded"),
+                    )
+                    .unwrap();
+            });
+            let body = first_message(&rig).body.unwrap();
+            assert!(body.contains("Had it."), "{body}");
+            assert!(body.contains("Not yet."), "{body}");
+            let given: Vec<String> = rig
+                .ledger
+                .read(&run)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.event == "comment_forwarded")
+                .map(|event| event.data["comment_id"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(given.len(), 2, "{given:?}");
+        }
     }
 
     #[test]

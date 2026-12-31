@@ -3610,6 +3610,8 @@ mod found_feedback_is_owed_a_round {
 
 mod feedback_recovery_gaps;
 
+mod a_directors_comment;
+
 mod feedback_round_after_gate_send_back {
     use foundry_proto::factory::SessionTurn;
 

@@ -444,6 +444,47 @@ pub fn newest_decided(
 }
 
 #[cfg(test)]
+impl DirectorRecords {
+    pub fn keep_act(
+        &self,
+        seq: u64,
+        act: foundry_proto::director_thread::DirectorAct,
+        state: foundry_proto::director_thread::DirectorActionState,
+    ) {
+        let action = foundry_proto::director_thread::DirectorAction {
+            message: foundry_proto::director_thread::DirectorMessageId(uuid::Uuid::from_u128(1)),
+            reply: Stamp { seq, by: self.me },
+            index: 0,
+            at: String::new(),
+            act,
+            before: None,
+            releases: Vec::new(),
+            state,
+        };
+        self.lock()
+            .write_own_factory(self.me, FactoryBody::DirectorAction(action))
+            .unwrap();
+    }
+
+    pub fn keep_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        seq: u64,
+        text: &str,
+        state: foundry_proto::director_thread::DirectorActionState,
+    ) -> String {
+        let act = foundry_proto::director_thread::DirectorAct::Comment {
+            repo: repo.to_owned(),
+            issue,
+            text: text.to_owned(),
+        };
+        self.keep_act(seq, act, state);
+        format!("director:{seq}-{}-0", self.me)
+    }
+}
+
+#[cfg(test)]
 #[cfg(not(macos_check))]
 mod tests {
     use std::sync::{Arc, Mutex};

@@ -6713,6 +6713,19 @@ fn a_decision_comment_is_the_factorys_own_and_answers_nothing() {
 }
 
 #[test]
+fn a_comment_the_director_wrote_for_a_person_is_the_factorys_own_and_is_never_an_instructors() {
+    let marker = crate::factory::director_comments::marker("1-a-0").unwrap();
+    let body = format!("Leave it.\n\n{marker}");
+    assert!(is_factory_comment(&body));
+    assert!(!is_instructor_comment(
+        "rawphp",
+        "User",
+        &body,
+        &["rawphp".to_owned()]
+    ));
+}
+
+#[test]
 fn the_merge_comment_is_the_factorys_own() {
     let marker = crate::factory::council::merged_marker(
         &foundry_proto::factory::RunId::new("rawphp/softfac", 8, 1).unwrap(),
