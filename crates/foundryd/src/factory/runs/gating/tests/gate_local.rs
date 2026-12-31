@@ -1533,6 +1533,49 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         );
     }
 
+    fn merge_codes(rig: &Rig, run: &RunId) -> Vec<i64> {
+        rig.events(run)
+            .iter()
+            .filter(|event| event.event == "gate_command" && event.data["command"] == MERGE_COMMAND)
+            .map(|event| event.data["exit_code"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_conflict_of_a_queued_attempt_is_recorded_gone_and_recorded_again_when_it_returns() {
+        let (mut rig, run, hub) = built();
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_codes(&rig, &run), [1]);
+
+        show(&mut rig, &run, SessionState::Idle, 1, &[]);
+        hub.set_mergeable("UNKNOWN");
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+        assert_eq!(merge_codes(&rig, &run), [1]);
+
+        hub.set_mergeable("MERGEABLE");
+        for _ in 0..2 {
+            assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
+            assert_eq!(merge_codes(&rig, &run), [1, 0]);
+        }
+        let queued = |rig: &Rig| {
+            rig.steps(&run)
+                .iter()
+                .filter(|step| step.starts_with("gate-queued "))
+                .count()
+        };
+        assert_eq!(queued(&rig), 1);
+
+        hub.set_mergeable("CONFLICTING");
+        show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
+        assert_eq!(go_without_a_slot(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_codes(&rig, &run), [1, 0, 1]);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+    }
+
     #[test]
     fn a_mergeable_answer_runs_the_gates_own_checkout_and_merge() {
         let (rig, run, _hub) = built();

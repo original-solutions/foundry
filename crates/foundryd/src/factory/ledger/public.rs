@@ -6,11 +6,11 @@ use serde::{Serialize, Serializer};
 use super::events::{Event, Outcome, cause_reason, causes};
 use super::format_ts;
 use super::steps::{CouncilEnd, CouncilKind, Step};
-use crate::factory::council::all_answered;
+use crate::factory::council;
 use crate::factory::lifecycle::State;
 use crate::factory::pull_url;
 use crate::factory::runs::StuckStop;
-use crate::factory::runs::directing::REVIEW_KIND;
+use crate::factory::runs::gating::failure::Kind;
 use crate::factory::text::is_commit_id;
 use crate::factory::worker::CouncilSeatStart;
 
@@ -256,7 +256,7 @@ fn gate_passed(now: &Moment<'_>) -> Option<Given> {
 
 fn gate_failing(now: &Moment<'_>) -> Option<Given> {
     match &now.step {
-        Some(Step::GateFailing { attempt, kind }) if is_gate_kind(kind) => {
+        Some(Step::GateFailing { attempt, kind }) if fails_the_gate(kind) => {
             Some(Given::at(now.before.heads.get(attempt).cloned()))
         }
         _ => None,
@@ -282,7 +282,7 @@ fn given_by_the_stop(now: &Moment<'_>, public: PublicEvent) -> Option<Given> {
 
 fn review_failing(now: &Moment<'_>) -> Option<Given> {
     match &now.step {
-        Some(Step::GateFailing { attempt, kind }) if kind == REVIEW_KIND => {
+        Some(Step::GateFailing { attempt, kind }) if Kind::of(kind) == Some(Kind::Review) => {
             Some(Given::at(now.before.heads.get(attempt).cloned()))
         }
         _ => None,
@@ -320,10 +320,8 @@ fn ready(now: &Moment<'_>) -> Option<Given> {
         .then(|| Given::at(now.before.passed.clone()))
 }
 
-const CONFLICT_COMMAND: &str = "merge";
-
-fn is_gate_kind(kind: &str) -> bool {
-    matches!(kind, "command" | "conflict" | "checks" | "receipt")
+fn fails_the_gate(kind: &str) -> bool {
+    Kind::of(kind).is_some_and(Kind::fails_the_gate)
 }
 
 fn fixed_code(code: &str) -> Option<StuckCode> {
@@ -393,11 +391,11 @@ struct Council {
 
 impl Council {
     fn passed(&self) -> bool {
-        self.open.as_ref().is_some_and(Vec::is_empty)
-            && self.end.as_ref().is_some_and(|end| {
-                end.seats.iter().all(|seat| seat.ready)
-                    && all_answered(self.seats.as_deref(), &end.seats)
-            })
+        council::is_clean(
+            self.seats.as_deref(),
+            self.end.as_ref(),
+            self.open.as_deref(),
+        )
     }
 }
 
@@ -430,12 +428,6 @@ impl Before {
             self.latest.commands.clear();
             self.latest.suite = None;
             self.latest.receipt_failed = false;
-        }
-    }
-
-    fn conflict_is_gone(&mut self, attempt: u32) {
-        if attempt == self.attempt {
-            self.latest.commands.remove(CONFLICT_COMMAND);
         }
     }
 
@@ -517,11 +509,7 @@ impl Before {
                 self.gate_begins(attempt);
             }
             Step::GateEnded { k, code } => self.latest.suite_ended(k, code != 0),
-            Step::GateCouldNotRun { attempt, k, .. } => {
-                self.latest.suite_ended(k, false);
-                self.conflict_is_gone(attempt);
-            }
-            Step::GateQueued { attempt, .. } => self.conflict_is_gone(attempt),
+            Step::GateCouldNotRun { k, .. } => self.latest.suite_ended(k, false),
             Step::ReviewRequested {
                 attempt, k, head, ..
             }
@@ -602,7 +590,7 @@ impl Before {
             Step::GateFailing { attempt, kind } => {
                 self.reach(attempt);
                 self.sent_back = Some(attempt);
-                if is_gate_kind(&kind) {
+                if fails_the_gate(&kind) {
                     self.passed = None;
                 }
             }

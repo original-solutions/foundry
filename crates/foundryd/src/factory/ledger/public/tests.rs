@@ -958,17 +958,7 @@ mod a_gate {
 
     #[test]
     fn conflict_gone_before_the_gate_was_asked_for_is_not_given_by_the_stop() {
-        for asked in [
-            gate_asked(2, 2, B),
-            suite_asked(2, 2, B),
-            ci_waiting(2, B),
-            Step::GateQueued {
-                attempt: 2,
-                kind: QueuedKind::Gate,
-                ms: T0,
-            },
-            could_not_run(2, 2),
-        ] {
+        for asked in [gate_asked(2, 2, B), suite_asked(2, 2, B), ci_waiting(2, B)] {
             let run = Recorded::new(8);
             run.step(gate_asked(1, 1, A))
                 .step(failing(1, "command"))
@@ -976,6 +966,31 @@ mod a_gate {
                 .step(asked)
                 .step(stop(StuckCode::SessionStuck));
             assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
+        }
+    }
+
+    #[test]
+    fn conflict_of_a_queued_attempt_is_given_by_the_stop_only_while_it_stands() {
+        let sent_back = at("gate.failed", Some(A));
+        let stopped = at("gate.failed", None);
+        for (codes, given) in [
+            (vec![1, 0], vec![sent_back.clone()]),
+            (vec![1], vec![sent_back.clone(), stopped.clone()]),
+            (vec![1, 0, 1], vec![sent_back, stopped]),
+        ] {
+            let run = Recorded::new(8);
+            run.step(gate_asked(1, 1, A))
+                .step(failing(1, "command"))
+                .step(Step::GateQueued {
+                    attempt: 2,
+                    kind: QueuedKind::Gate,
+                    ms: T0,
+                });
+            for code in &codes {
+                run.event(line(2, "merge", *code));
+            }
+            run.step(stop(StuckCode::SessionGone));
+            assert_eq!(run.heads(), given, "{codes:?}");
         }
     }
 
