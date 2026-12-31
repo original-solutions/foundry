@@ -9,6 +9,7 @@ use axum::Router;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::api;
+use crate::interfaces::interface_addresses;
 use crate::store::Store;
 use crate::tailscale::{AskError, Entry, tailscale_ips};
 
@@ -25,21 +26,6 @@ fn listen_on(
         }
     }
     addrs
-}
-
-fn interface_addresses() -> Option<BTreeSet<IpAddr>> {
-    match sysinfo::Networks::new_with_refreshed_list() {
-        Ok(networks) => Some(
-            networks
-                .values()
-                .flat_map(|network| network.ip_networks().iter().map(|ip| ip.addr))
-                .collect(),
-        ),
-        Err(error) => {
-            tracing::warn!("cannot list this machine's addresses: {error}");
-            None
-        }
-    }
 }
 
 fn new_addresses(
