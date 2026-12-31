@@ -73,7 +73,7 @@ pub(super) struct Eyes {
     reader: Arc<Reader>,
 }
 
-struct KeptAccount {
+struct KeptReading {
     settings: Arc<SharedSettings>,
     at: Duration,
     reading: Result<Reading, String>,
@@ -84,7 +84,7 @@ struct Reader {
     github: GitHub,
     clock: Arc<dyn Clock>,
     issues: Mutex<HashMap<Key, Kept>>,
-    accounts: Mutex<HashMap<String, KeptAccount>>,
+    readings: Mutex<HashMap<String, KeptReading>>,
     busy: Arc<()>,
 }
 
@@ -115,12 +115,12 @@ struct Wanted {
 }
 
 enum Job {
-    Account,
+    Reading,
     Issue(Arc<Reading>),
 }
 
 enum Found {
-    Account(String, Result<Reading, String>),
+    Reading(String, Result<Reading, String>),
     Issue(usize, Seen),
 }
 
@@ -199,7 +199,7 @@ impl Eyes {
                 github,
                 clock,
                 issues: Mutex::default(),
-                accounts: Mutex::default(),
+                readings: Mutex::default(),
                 busy: Arc::default(),
             }),
             hide,
@@ -639,9 +639,9 @@ impl Reader {
         let mut heard = Vec::new();
         for (repo, issues) in &of_repo {
             match self.known(&settings, repo) {
-                Some(known) => heard.push(Found::Account((*repo).to_owned(), known)),
+                Some(known) => heard.push(Found::Reading((*repo).to_owned(), known)),
                 None => {
-                    jobs.insert(issues[0], Job::Account);
+                    jobs.insert(issues[0], Job::Reading);
                 }
             }
         }
@@ -653,7 +653,7 @@ impl Reader {
                     Found::Issue(at, one) => {
                         seen.insert(at, one);
                     }
-                    Found::Account(repo, reading) => {
+                    Found::Reading(repo, reading) => {
                         let reading = reading.map(Arc::new);
                         for at in of_repo.remove(repo.as_str()).unwrap_or_default() {
                             match &reading {
@@ -705,9 +705,9 @@ impl Reader {
         std::thread::spawn(move || {
             let one = &wanted[at];
             let found = match job {
-                Job::Account => Found::Account(
+                Job::Reading => Found::Reading(
                     one.watched.repo.clone(),
-                    reader.account(&settings, &one.watched),
+                    reader.keep_reading(&settings, &one.watched),
                 ),
                 Job::Issue(reading) => Found::Issue(at, reader.issue(&settings, &reading, one)),
             };
@@ -722,7 +722,7 @@ impl Reader {
 
     fn known(&self, settings: &SharedSettings, repo: &str) -> Option<Result<Reading, String>> {
         let now = self.clock.now();
-        lock(&self.accounts)
+        lock(&self.readings)
             .get(repo)
             .filter(|kept| {
                 *kept.settings == *settings
@@ -731,18 +731,18 @@ impl Reader {
             .map(|kept| kept.reading.clone())
     }
 
-    fn account(
+    fn keep_reading(
         &self,
         settings: &Arc<SharedSettings>,
         watched: &Watched,
     ) -> Result<Reading, String> {
         let at = self.clock.now();
         let reading = self.reading(settings, watched);
-        let mut all = lock(&self.accounts);
+        let mut all = lock(&self.readings);
         if all.get(&watched.repo).is_none_or(|kept| kept.at <= at) {
             all.insert(
                 watched.repo.clone(),
-                KeptAccount {
+                KeptReading {
                     settings: settings.clone(),
                     at,
                     reading: reading.clone(),
@@ -753,14 +753,14 @@ impl Reader {
     }
 
     fn reading(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
-        let (tracker, identity) = self.found(settings, watched)?;
+        let (tracker, identity) = self.account(settings, watched)?;
         let instructors = config::instructors(&*tracker, &watched.repo)
             .unwrap_or_else(|error| Err(error.to_string()))
             .map_err(|why| format!("the project's instructors were not read: {why}"))?;
         Ok((identity, instructors))
     }
 
-    fn found(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
+    fn account(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
         (self.github)(watched, settings)
             .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())
     }
@@ -786,13 +786,18 @@ impl Reader {
         one: &Wanted,
     ) -> Seen {
         let at = self.clock.now();
-        let seen = self
-            .found(settings, &one.watched)
-            .and_then(|(tracker, _)| {
-                self.read(&*tracker, identity, instructors, one)
-                    .map_err(|error| error.to_string())
-            })
-            .unwrap_or_else(Seen::NotRead);
+        let (seen, identity) = match self.account(settings, &one.watched) {
+            Ok((tracker, now)) => {
+                if now != *identity {
+                    self.drop_reading(&one.watched.repo, &now, at);
+                }
+                let seen = self
+                    .read(&*tracker, &now, instructors, one)
+                    .unwrap_or_else(|error| Seen::NotRead(error.to_string()));
+                (seen, now)
+            }
+            Err(why) => (Seen::NotRead(why), identity.clone()),
+        };
         let mut all = lock(&self.issues);
         if all.get(&one.key()).is_none_or(|kept| kept.at <= at) {
             all.insert(
@@ -800,13 +805,20 @@ impl Reader {
                 Kept {
                     updated_at: one.issue.updated_at.clone(),
                     instructors: instructors.clone(),
-                    identity: identity.clone(),
+                    identity,
                     at,
                     seen: seen.clone(),
                 },
             );
         }
         seen
+    }
+
+    fn drop_reading(&self, repo: &str, identity: &FactoryIdentity, at: Duration) {
+        lock(&self.readings).retain(|kept_repo, kept| {
+            let same = matches!(&kept.reading, Ok((known, _)) if known == identity);
+            kept_repo != repo || same || kept.at > at
+        });
     }
 
     fn read(

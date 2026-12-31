@@ -4871,6 +4871,55 @@ mod tests {
             assert_eq!(new.calls().len(), calls);
         }
 
+        fn factory_is(rig: &Rig, login: &str) {
+            let mut github = rig.github.lock().unwrap();
+            github.as_mut().unwrap().1.logins = vec![login.into()];
+        }
+
+        fn said(files: &[ThreadFile], issue: u64) -> usize {
+            line_of(files, issue)["comments"].as_array().unwrap().len()
+        }
+
+        #[test]
+        fn who_the_factory_is_when_an_issue_is_read_decides_and_the_kept_ones_follow() {
+            let (mut rig, hub) = rig_with(shown());
+            clocked(&mut rig);
+            let all = [
+                (7, "Seven", "Body 7"),
+                (8, "Eight", "Body 8"),
+                (9, "Nine", "Body 9"),
+            ];
+            approved(&hub, &all, &rig);
+            for (number, _, _) in all {
+                hub.add_comment(REPO, number, Some("fac"), "**Factory status:** stuck");
+            }
+            snapshot(&rig, &all[..1]);
+            factory_is(&rig, "nobody");
+            rig.answered(1, 10);
+            let first = rig.starts().remove(0).1;
+            assert_eq!(lines(&first, ISSUES)[0]["comments"], json!([]));
+
+            factory_is(&rig, "fac");
+            snapshot(&rig, &all[..2]);
+            let second = again(&mut rig, 2);
+            assert_eq!(said(&second, 8), 1);
+            let read = claims(&hub);
+            let third = again(&mut rig, 3);
+            assert_eq!((said(&third, 7), said(&third, 8)), (1, 1));
+            assert_eq!(claims(&hub), read + 1);
+
+            factory_is(&rig, "nobody");
+            snapshot(&rig, &all);
+            let fourth = again(&mut rig, 4);
+            assert_eq!(said(&fourth, 9), 0);
+            let fifth = again(&mut rig, 5);
+            let told = [7, 8, 9].map(|number| said(&fifth, number));
+            assert_eq!(told, [0, 0, 0]);
+            let calls = hub.calls().len();
+            again(&mut rig, 6);
+            assert_eq!(hub.calls().len(), calls);
+        }
+
         #[test]
         fn issues_already_read_are_given_while_every_reader_is_held() {
             let (mut rig, hub) = rig_with(shown());
