@@ -24,13 +24,13 @@ The list on the left is grouped by what you come to do:
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
 - **Integrations**: **Plugins** and **Vims**.
-- **Personal**: **Notifications**, **Appearance** and **Keyboard**.
+- **Personal**: **Notifications**, **Appearance**, **Keyboard** and **Labs**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
 
 A change under the first three applies to every machine. A change under **Personal** stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Plugins** and **Keyboard** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Labs** always reads `Experimental features`. **Plugins** and **Keyboard** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -560,3 +560,9 @@ Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the 
 ## Keyboard
 
 Every key Foundry answers, by where it works. You cannot change them here. `?` shows the same list in a sheet from anywhere outside a field or the terminal. [Keyboard](sessions.md#keyboard) has the list.
+
+## Labs
+
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 1 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
+
+**What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
