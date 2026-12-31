@@ -11,17 +11,18 @@ The Director can send a message to any live agent session ([director-acts.md](..
 ## Decision
 
 - The machine that runs the session decides when to type. The coordinator makes the same call every few seconds, under one key made from the reply and the action's place in it, and reads back where the message stands. A tick, a retry and a coordinator that takes over all repeat that call.
-- The owner writes a record for each key in the session's folder before it types, with the prompts the session has taken since. A key it has a record of is never typed again, and the record outlives the daemon. When the write or the typing fails part way, the message is `unknown` and not tried again.
-- What a person has typed is told from the bytes their terminal sends and from the session's prompt hook, never from the screen. It fails towards waiting: a line cleared with Ctrl-C or deleted still counts as typed, so the message waits, and is refused at 30 minutes. A file beside the session keeps the mark over a restart of the daemon.
-- The 30 minutes run from the action's record. When they end, or the Director is paused, the coordinator calls once more with sending off, and the owner records the message as dropped, so a send that arrives late types nothing. When that machine cannot be reached and may have typed it, the action is `unknown`.
-- The answer is the first turn that ends after the session took the message as a prompt. A prompt from a background task is not counted as that message. An answer that does not come in 24 hours, or a session that ends first, makes the action `unknown`.
+- The owner writes a record for each key in the session's folder before it types, with the prompts the session has taken since. A key it has a record of is never typed again, and the record outlives the daemon. When the record cannot be written, nothing is typed, and the message waits and is tried again until its 30 minutes end. When the typing fails after the record is written, the message is `unknown` and not tried again.
+- What a person has typed is told from the bytes their terminal sends and from the session's prompt hook, never from the screen. It fails towards waiting: a line cleared with Ctrl-C or deleted still counts as typed, so the message waits, and is refused at 30 minutes. A file beside the session says the box is empty, and it outlives the daemon. When a daemon starts and finds no such file, the box counts as typed into until the session's next prompt.
+- A line a person sent that fires no prompt hook, such as a slash command, holds the message back, because it may have opened a picker. The next prompt ends the hold, and so does a new conversation from `/clear` or `/resume`, which the session's start hook reports. A key that answers a permission prompt is not text in the box.
+- The 30 minutes run from the action's record. When they end, or the Director is paused, the coordinator calls once more with sending off, and the owner records the message as dropped, so a send that arrives late types nothing. When that machine cannot be reached and may have typed it, the action is `unknown`. An answer from it that cannot be read is the same doubt. After a doubt, a refusal is `unknown` too: only the owner's own word that it dropped or still holds the message proves that nothing was typed.
+- The answer is the turn the session took the message into, when no other prompt came before that turn ended. When one did, the two cannot be told apart and the action is `unknown`. A prompt from a background task is not counted as a prompt. An answer that does not come in 24 hours, or a session that ends first, makes the action `unknown`. A machine that goes away with an answer still due is waited for until the same 24 hours end, and the session's folder is kept for them after the session ends, so an answer given just before the end is still read.
 - The answer is cut at 16 KB and has known secrets hidden on the machine that runs the session, before it leaves it. The action record holds it. The Director reads it fenced as unverified.
-- This amends ADR 0199. A `message` that waits holds back neither the other actions nor the next message to the Director. A message listed after an action that has not ended still waits for that action, so the list keeps its order.
+- This amends ADR 0199. A `message` that waits holds back neither the other actions nor the next message to the Director. A message listed after an action that has not ended still waits for that action, so the list keeps its order. Messages run in a loop of their own and different sessions are asked at the same time, so a machine that does not answer holds up no other session. A session that leaves one message in doubt is asked for no other in that pass.
 - Besides the sessions DA13 names, the Director's own sessions are refused: the conversation, a draft and the hand-off. Each reads text for a fixed purpose, and a message would steer it. A session marked by the factory with no kind is refused too, because nothing shows what it is for.
 
 ## Consequences
 
-- A session with text a person left unsent never gets a message until that person sends it. The refusal says so.
+- A session with text a person left unsent never gets a message until that person sends it. After a slash command other than `/clear` and `/resume`, it gets none until the next prompt. The refusal says which.
 - `unknown` can be shown for a message that was in fact read. This is chosen over sending it twice.
 - The Director can act on a later message while an answer to an earlier one is still to come, and it reads that answer in the next turn it takes. An answer alone starts no turn.
 
@@ -29,5 +30,5 @@ The Director can send a message to any live agent session ([director-acts.md](..
 
 - `crates/foundryd/src/factory/director_thread/message.rs`: `Telling`, `MessageAsk`, `MessageRead`, `DELIVER_WITHIN`, `ANSWER_WITHIN`
 - `crates/foundryd/src/sessions/told.rs`: `Tell`, `Heard`, `Heeded`
-- `crates/foundryd/src/terminals/draft.rs`: `Draft`
+- `crates/foundryd/src/terminals/draft.rs`: `Draft`, `Held`
 - `crates/foundry-proto/src/messages.rs`: `DIRECTOR_MESSAGE_SINCE`
