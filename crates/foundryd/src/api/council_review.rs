@@ -1982,6 +1982,7 @@ mod tests {
         busy: HashMap<SessionId, u32>,
         starting: usize,
         refused_once: bool,
+        asked: Vec<(Provider, Option<IdentityKey>)>,
     }
 
     struct Inner {
@@ -2072,6 +2073,10 @@ mod tests {
         fn ended(&self) -> Vec<SessionId> {
             lock(&self.0.seen).ended.clone()
         }
+
+        fn asked(&self) -> Vec<(Provider, Option<IdentityKey>)> {
+            lock(&self.0.seen).asked.clone()
+        }
     }
 
     impl CouncilHost for Scripted {
@@ -2134,8 +2139,9 @@ mod tests {
         fn provider_ready(
             &self,
             provider: Provider,
-            _account: Option<IdentityKey>,
+            account: Option<IdentityKey>,
         ) -> BoxFuture<'static, Result<(), Refused>> {
+            lock(&self.0.seen).asked.push((provider, account));
             let refused = match provider {
                 Provider::Codex => self.0.codex.clone(),
                 Provider::Grok => self.0.grok.clone(),
@@ -2983,6 +2989,48 @@ mod tests {
                     )
                 );
                 assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn each_seat_starts_on_the_account_it_names_and_each_account_is_asked_once() {
+                let on = |label: &str| Some(IdentityKey::new("key", label));
+                for (named, asked) in [
+                    (["one", "two"], vec!["one", "two"]),
+                    (["one", "one"], vec!["one"]),
+                ] {
+                    let repo = repo();
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+                    let mut start = codex_on(&repo, &CouncilLens::ALL[..2]);
+                    for (seat, label) in start.seats.iter_mut().zip([named[0], named[1], "claude"])
+                    {
+                        seat.account = on(label);
+                    }
+
+                    let read = read_of(&host, &repo, start).await;
+
+                    assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+                    let asked: Vec<_> = asked
+                        .into_iter()
+                        .map(|label| (Provider::Codex, on(label)))
+                        .collect();
+                    assert_eq!(host.asked(), asked);
+                    let mut started: Vec<_> = host
+                        .started()
+                        .into_iter()
+                        .map(|(_, start, _)| (start.lens, start.provider, start.account))
+                        .collect();
+                    started.sort_by_key(|(lens, ..)| {
+                        CouncilLens::ALL.iter().position(|named| named == lens)
+                    });
+                    assert_eq!(
+                        started,
+                        [
+                            (CouncilLens::ALL[0], Provider::Codex, on(named[0])),
+                            (CouncilLens::ALL[1], Provider::Codex, on(named[1])),
+                            (CouncilLens::ALL[2], Provider::Claude, on("claude")),
+                        ]
+                    );
+                }
             }
 
             #[tokio::test]

@@ -1192,3 +1192,39 @@ mod a_conflict {
         assert_eq!(sent_back(&queue), Vec::<String>::new());
     }
 }
+
+mod the_council_gate {
+    use super::*;
+    use foundry_proto::settings::CouncilGate;
+
+    fn follows(mut queue: Queue, gate: CouncilGate) -> Queue {
+        config_adds(&queue.rig.fake, "review: council", "review_gate: true");
+        factory_of(&mut queue.shared).council_gate = Some(gate);
+        queue
+    }
+
+    #[test]
+    fn a_passed_member_is_merged_while_the_file_follows_the_gate() {
+        for gate in [CouncilGate::Advises, CouncilGate::Decides] {
+            let queue = follows(first(), gate);
+            queue.pass();
+            assert_eq!(sent(&queue, 12).len(), 1, "{gate:?}: {:?}", queue.steps(12));
+            assert_eq!(landed(&queue), [12], "{gate:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_that_changes_just_before_it_is_judged_again_holds_the_merge_for_that_pass() {
+        let mut queue = follows(first(), CouncilGate::Advises);
+        queue.settings_change.set(Some(|shared| {
+            factory_of(shared).council_gate = Some(CouncilGate::Decides);
+        }));
+        queue.pass();
+        assert!(queue.settings_change.get().is_none());
+        assert_eq!(sent(&queue, 12), Vec::<String>::new());
+        assert_eq!(merge_steps(&queue, 12), Vec::<String>::new());
+        factory_of(&mut queue.shared).council_gate = Some(CouncilGate::Decides);
+        queue.pass();
+        assert_eq!(landed(&queue), [12], "{:?}", queue.steps(12));
+    }
+}
