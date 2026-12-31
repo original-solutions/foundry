@@ -3986,3 +3986,54 @@ mod project_builder {
         assert!(world.starts().is_empty());
     }
 }
+
+mod a_ticket_s_text {
+    use super::*;
+    use crate::factory::github::Hiding;
+    use crate::factory::github::tickets::{SECTION, Tickets, ticket};
+    use std::sync::Arc;
+
+    fn asked(feedback: &str) -> String {
+        let mut rig = Rig::on_fake();
+        rig.view = fleet().build();
+        let run = RunId::new(REPO, ticket(), 1).unwrap();
+        pr_open_at(&rig, &run, &[], "main", &Target::Machine(m1()));
+        let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:pr-open", LABELED_AT));
+        tickets.edited();
+        rig.tracker = Hiding::new(
+            tickets.over(rig.fake.clone()),
+            Arc::new(|text: &str| text.to_owned()),
+        );
+        let mut world = World::of(rig, run);
+        let mut said = review(11, "2026-10-04T11:00:00Z");
+        feedback.clone_into(&mut said.body);
+        world.set_feedback(vec![said]);
+        assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+        world.rig.worker.on_create(Ok(fresh()));
+        assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+        let Call::Create { request, .. } = world.creates().remove(0) else {
+            unreachable!()
+        };
+        world.rig.view = round_view_in(fresh(), &request.name);
+        world.rig.worker.on_start_session(Ok(round_session()));
+        assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+        let Call::StartSession { first, .. } = world.starts().remove(0) else {
+            unreachable!()
+        };
+        first.body.unwrap()
+    }
+
+    #[test]
+    fn a_feedback_round_gets_the_claimed_text_last_in_its_brief() {
+        let body = asked("Please rename it.");
+        assert!(body.contains("Please rename it."), "{body}");
+        assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+    }
+
+    #[test]
+    fn long_feedback_leaves_the_ticket_s_text_whole_and_the_message_within_its_limit() {
+        let body = asked(&"Please rename it. ".repeat(6_000));
+        assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
+        assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+    }
+}

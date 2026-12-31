@@ -8161,3 +8161,51 @@ mod first_build_activity {
         }
     }
 }
+
+mod a_ticket_s_text {
+    use super::*;
+    use crate::factory::github::Hiding;
+    use crate::factory::github::tickets::{SECTION, Tickets, ticket};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_session_started_again_gets_the_claimed_text_last_in_its_brief() {
+        let mut rig = Rig::on_fake();
+        let run = RunId::new(REPO, ticket(), 1).unwrap();
+        building(&rig, &run);
+        let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:building", LABELED_AT));
+        tickets.edited();
+        rig.tracker = Hiding::new(
+            tickets.over(rig.fake.clone()),
+            Arc::new(|text: &str| text.to_owned()),
+        );
+        rig.view = failed();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        rig.view = archived();
+        assert!(matches!(pass(&rig, &run), ResumeStep::NeedsMachine(_)));
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            ResumeStep::Waiting(Wait::Workspace)
+        );
+        let Some(Call::Create { request, .. }) = create_calls(&rig).pop() else {
+            panic!("no workspace was asked for");
+        };
+        rig.view = with_resume_workspace(&request.name, None).build();
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { .. }
+        ));
+        let Some(Call::StartSession { first, .. }) = start_calls(&rig).pop() else {
+            panic!("no session was started");
+        };
+        assert!(
+            first.line.contains(&format!(" {REPO}#ISS-123 ")),
+            "{}",
+            first.line
+        );
+        let body = first.body.unwrap();
+        assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+    }
+}

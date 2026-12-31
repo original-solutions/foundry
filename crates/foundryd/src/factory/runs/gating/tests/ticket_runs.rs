@@ -1,0 +1,257 @@
+use super::council::{self, Flow, checks, passed, poster};
+use super::gate_sessions::gate_session_in_ci::{receipt_on, view_at};
+use super::review_sessions::review_session::result;
+use super::*;
+use crate::factory::config::Review;
+use crate::factory::github::fake::{FakePull, Op};
+use crate::factory::github::read::CheckState;
+use crate::factory::github::tickets::{SECTION, TITLE, Tickets, ticket};
+use crate::factory::messages::Message;
+use crate::factory::review;
+use crate::factory::runs::building::{self, BuildStep};
+use crate::factory::runs::start::{self, ClaimOutcome, StartStep};
+use crate::factory::worker::ReviewState;
+use crate::sessions::turns::TurnText;
+
+const PR_BODY: &str = "ISS-123 https://tracker.example/acme/issue/ISS-123";
+
+const GITHUB_ISSUE_CALLS: [Op; 24] = [
+    Op::Snapshot,
+    Op::ListIssues,
+    Op::Issue,
+    Op::IssueLabels,
+    Op::Approval,
+    Op::ClaimedApproval,
+    Op::TextCheck,
+    Op::TextEditedSince,
+    Op::MergedHold,
+    Op::OpenBlockers,
+    Op::TextBlockers,
+    Op::ActivitySince,
+    Op::SetState,
+    Op::SetIssueLabel,
+    Op::RetryStuck,
+    Op::Assign,
+    Op::Unassign,
+    Op::IssueComments,
+    Op::InstructorComments,
+    Op::TrustedComments,
+    Op::CreateIssueComment,
+    Op::EditIssueComment,
+    Op::LabelNames,
+    Op::OpenPullRequestsClosing,
+];
+
+struct Played {
+    flow: Flow,
+    tickets: Arc<Tickets>,
+}
+
+fn publish(rig: &Rig, branch: &str) {
+    rig.fake.set_tip(REPO, "main", BASE_TIP);
+    rig.fake.set_tip(REPO, branch, HEAD);
+    for at in [BASE_TIP, HEAD] {
+        rig.fake
+            .put_file(REPO, ".dw/config.yml", at, DEFAULT_CONFIG);
+    }
+    let mut pull = FakePull::new(12, branch, HEAD);
+    pull.title = TITLE.into();
+    pull.body = PR_BODY.into();
+    rig.fake.put_pull(REPO, pull);
+    checks(&rig.fake, HEAD, CheckState::Passed);
+}
+
+impl Played {
+    fn on(review: Review) -> Self {
+        let mut rig = Rig::on_fake();
+        for op in GITHUB_ISSUE_CALLS {
+            rig.fake.fail(op, usize::MAX);
+        }
+        let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT));
+        rig.tracker = Hiding::new(
+            tickets.over(rig.fake.clone()),
+            Arc::new(|text: &str| text.to_owned()),
+        )
+        .with_poster(poster())
+        .with_council_poster(rig.fake.council_posting());
+        council::configure(&mut rig, review);
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        rig.worker.on_create(Ok(workspace()));
+        rig.worker.on_start_session(Ok(session()));
+        let claimed = start::claim(
+            &rig.ctx(),
+            &shared(),
+            ticket(),
+            Target::Machine(rig.machine),
+        )
+        .unwrap();
+        let ClaimOutcome::Claimed { run } = claimed else {
+            panic!("{claimed:?}");
+        };
+        start::advance(&rig.ctx(), &run, &shared()).unwrap();
+        let branch = rig
+            .worker
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::Create { request, .. } => Some(request.name),
+                _ => None,
+            })
+            .unwrap();
+        rig.view = StoreView::builder()
+            .online(rig.machine)
+            .workspace(workspace_record(rig.machine, workspace(), &branch))
+            .build();
+        assert_eq!(
+            start::advance(&rig.ctx(), &run, &shared()).unwrap(),
+            StartStep::Started { session: session() }
+        );
+        publish(&rig, &branch);
+        Self {
+            flow: Flow::playing(rig, run),
+            tickets,
+        }
+    }
+
+    fn builds(&mut self) {
+        let Flow { rig, run, turn, .. } = &mut self.flow;
+        show(rig, run, SessionState::Idle, 1, &[]);
+        rig.worker.on_turn(Ok(TurnText {
+            message: format!("Built.\nFACTORY-DONE: {URL12}"),
+            question: None,
+            api_error: None,
+        }));
+        let built = building::advance(&rig.ctx(), run).unwrap();
+        assert!(matches!(built, BuildStep::ReadyForGate { .. }), "{built:?}");
+        view_at(rig, run, SessionState::Idle, None, None, *turn);
+    }
+
+    fn first(&self) -> Message {
+        self.flow
+            .rig
+            .worker
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::StartSession { first, .. } => Some(first),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn gate_brief(&self) -> String {
+        self.flow
+            .rig
+            .worker
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::StartGateSession { first, .. } => first.body,
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn reads_nothing_on_github(&self) {
+        let made: Vec<_> = self
+            .flow
+            .rig
+            .fake
+            .calls()
+            .into_iter()
+            .filter(|(op, _)| GITHUB_ISSUE_CALLS.contains(op))
+            .collect();
+        assert_eq!(made, Vec::new());
+    }
+}
+
+#[track_caller]
+fn claimed_text(said: &str) {
+    assert!(said.contains("CLAIMED-TEXT"), "{said}");
+    assert!(!said.contains("EDITED-TEXT"), "{said}");
+}
+
+#[test]
+fn a_ticket_s_build_starts_on_its_key_with_its_text_in_the_brief() {
+    let played = Played::on(Review::Off);
+    let first = played.first();
+    assert!(
+        first
+            .line
+            .starts_with(&format!("/factory-build {REPO}#ISS-123 ")),
+        "{}",
+        first.line
+    );
+    let body = first.body.unwrap();
+    assert!(
+        body.ends_with(&format!(
+            "
+
+{SECTION}"
+        )),
+        "{body}"
+    );
+    played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_ticket_edited_half_way_is_built_gated_and_reviewed_by_review_gate_on_its_claimed_text() {
+    let mut played = Played::on(Review::ReviewGate);
+    played.tickets.edited();
+    played.builds();
+    let flow = &mut played.flow;
+    flow.gate_passes();
+    flow.gate_is(SessionState::Finished);
+    for _ in 0..4 {
+        flow.go();
+        if !flow.rig.worker.review_starts().is_empty() {
+            break;
+        }
+    }
+    let starts = flow.rig.worker.review_starts();
+    let [asked] = starts.as_slice() else {
+        panic!("{:?}", flow.steps());
+    };
+    claimed_text(&serde_json::to_string(&asked.review).unwrap());
+    let state = review::posted_state_block(&review::posted_round_state("done", 5, HEAD));
+    flow.rig.fake.add_typed_comment(
+        REPO,
+        12,
+        (council::BOT, "Bot"),
+        flow.rig.ledger.now_ms(),
+        &format!("{}\nscore **5/5** · done\n\n{state}", review::POSTED_MARKER),
+    );
+    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+    flow.rig
+        .worker
+        .on_factory_file(Ok(receipt_on(&result(0, "done", 1, (0, 0)), HEAD)));
+    let step = flow.go();
+    assert!(
+        matches!(step, GateStep::Passed { .. }),
+        "{step:?} {:?}",
+        flow.steps()
+    );
+    claimed_text(&played.gate_brief());
+    played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_ticket_edited_half_way_is_reviewed_by_the_council_on_its_claimed_text() {
+    let mut played = Played::on(Review::Council);
+    played.tickets.edited();
+    played.builds();
+    let step = played.flow.reviewed(passed());
+    assert!(
+        matches!(step, GateStep::Passed { .. }),
+        "{step:?} {:?}",
+        played.flow.steps()
+    );
+    for start in played.flow.starts() {
+        claimed_text(&start.issue_body);
+        assert!(start.issue_body.contains("Do it in Rust."));
+    }
+    assert_eq!(played.flow.starts().len(), 1);
+    claimed_text(&played.gate_brief());
+    played.reads_nothing_on_github();
+}

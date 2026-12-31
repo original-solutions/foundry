@@ -235,6 +235,19 @@ pub(in crate::factory::runs) fn holds(ids: &[&str]) -> CouncilReviewRead {
 }
 
 impl Flow {
+    pub(super) fn playing(rig: Rig, run: RunId) -> Flow {
+        let hub = hub(&rig);
+        Flow {
+            rig,
+            run,
+            hub,
+            settings: shared(),
+            k: 0,
+            turn: 1,
+            head: HEAD.into(),
+        }
+    }
+
     pub(in crate::factory::runs) fn go(&self) -> GateStep {
         self.try_go()
             .unwrap_or_else(|error| panic!("{error:?} {:#?}", self.steps()))

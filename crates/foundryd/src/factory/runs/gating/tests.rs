@@ -1187,6 +1187,7 @@ mod review_sessions;
 mod review_stages;
 mod shadow;
 mod the_pass_the_queue_reads;
+mod ticket_runs;
 mod what_the_queue_reads;
 
 use gate_local::gate_a_failed_attempt_goes_back_into_the_session;

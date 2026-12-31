@@ -54,13 +54,17 @@ pub(super) fn drafting(rig: &mut Rig) -> Arc<AtomicUsize> {
 
 fn posting(rig: &mut Rig) -> Arc<AtomicUsize> {
     let calls = Arc::new(AtomicUsize::new(0));
-    let poster = calls.clone();
-    rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
-        .with_director_poster(DirectorPosting::new(
-            || Ok(()),
-            move || Ok(Arc::new(Poster(poster.clone())) as Arc<dyn DirectorPoster>),
-        ));
+    rig.tracker = posted_over(rig.hub.clone(), calls.clone());
     calls
+}
+
+fn posted_over(hosts: impl Into<crate::factory::github::Hosts>, calls: Arc<AtomicUsize>) -> Hiding {
+    Hiding::new(hosts, Arc::new(|text: &str| text.to_string())).with_director_poster(
+        DirectorPosting::new(
+            || Ok(()),
+            move || Ok(Arc::new(Poster(calls.clone())) as Arc<dyn DirectorPoster>),
+        ),
+    )
 }
 
 fn not_posting(rig: &mut Rig, never: bool) {
@@ -114,7 +118,12 @@ pub(super) struct Stop<'a> {
     before: Vec<Event>,
 }
 
-pub(super) fn stopped(rig: &Rig, issue: u64, attempt: u32, stop: Stop<'_>) -> RunId {
+pub(super) fn stopped(
+    rig: &Rig,
+    issue: impl Into<IssueKey>,
+    attempt: u32,
+    stop: Stop<'_>,
+) -> RunId {
     let run = RunId::new(REPO, issue, attempt).unwrap();
     let cause = Cause::new(CauseStep::Start, "test");
     let mut events: Vec<(Event, Cause)> = vec![];
@@ -566,6 +575,40 @@ mod session {
             rig.hub
                 .comment_as(5, "tom", "**Factory status:** building\n\n<!-- softfac -->");
             assert_eq!(asked(&mut rig).0, [tom("Please be quick.")]);
+        }
+    }
+
+    mod a_ticket_s_stop {
+        use super::*;
+        use crate::factory::github::tickets::{BODY, COMMENT, TITLE, Tickets, ticket};
+
+        #[test]
+        fn is_drafted_from_the_claimed_text_and_the_comments_that_instruct() {
+            let mut rig = Rig::new();
+            drafting(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 2);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
+            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
+            tickets.edited();
+            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
+            let run = stopped(&rig, ticket(), 1, Stop::default());
+            directed(&mut rig, DIRECTOR);
+            let held = record(&rig, &run).expect("a record");
+            assert_eq!(held.title_digest, crate::factory::text::sha256(TITLE));
+            assert_eq!(held.body_digest, crate::factory::text::sha256(BODY));
+            let sent = sends(&rig);
+            let [start] = sent.as_slice() else {
+                panic!("{:?}", held.state);
+            };
+            assert_eq!(start.request.title, TITLE);
+            assert_eq!(start.request.issue_body, BODY);
+            let comments: Vec<_> = start
+                .request
+                .instructor_comments
+                .iter()
+                .map(|comment| (comment.author.as_str(), comment.body.as_str()))
+                .collect();
+            assert_eq!(comments, [("tom", COMMENT)]);
         }
     }
 
@@ -3720,6 +3763,10 @@ mod sending {
     }
 
     fn at_desk<T>(rig: &Rig, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
+        at_desk_of(rig, &RunId::new(REPO, 5, 1).unwrap(), act)
+    }
+
+    fn at_desk_of<T>(rig: &Rig, run: &RunId, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
         let records = rig.ledger.director_records();
         let instructors = vec!["tom".to_string()];
         let desk = Desk {
@@ -3734,8 +3781,7 @@ mod sending {
             instructors: &instructors,
             authors: directing::authors(rig.project.identity(), DIRECTOR),
         };
-        let run = RunId::new(REPO, 5, 1).unwrap();
-        let events = rig.ledger.read(&run).unwrap();
+        let events = rig.ledger.read(run).unwrap();
         act(&desk, &events)
     }
 
@@ -3848,6 +3894,58 @@ mod sending {
             "{}#issuecomment-102",
             crate::factory::github_issue_url(REPO, 5)
         )
+    }
+
+    mod a_ticket_s_draft {
+        use super::*;
+        use crate::factory::github::tickets::{BODY, TITLE, Tickets, ticket};
+
+        fn sent(title: &str, body: &str) -> Result<(), String> {
+            let mut rig = Rig::new();
+            rig.shared.director.needs_info = NeedsInfoMode::Draft;
+            rig.fleet_settings(|f| f.max_gates = 0);
+            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
+            tickets.edited();
+            tickets.comments(LOGIN, &questions_stop("1. Which?"));
+            rig.hub.issue(ticket().number(), &["factory:needs-info"]);
+            let hub = rig.hub.clone();
+            hand(&mut rig, tickets.over(hub));
+            let before = vec![Event::StepChanged {
+                step: "questions-commenting 1".into(),
+            }];
+            let run = stopped(
+                &rig,
+                ticket(),
+                1,
+                Stop {
+                    before,
+                    ..Stop::default()
+                },
+            );
+            put(
+                &rig,
+                me(),
+                DirectorRecord {
+                    draft: Some(answer()),
+                    title_digest: crate::factory::text::sha256(title),
+                    body_digest: crate::factory::text::sha256(body),
+                    ..held(&run, 1, DirectorState::Drafted)
+                },
+            );
+            at_desk_of(&rig, &run, |desk, events| {
+                said(
+                    desk.send(&run, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
+            })
+        }
+
+        #[test]
+        fn is_checked_against_the_claimed_text_and_not_the_edited_one() {
+            assert_eq!(sent(TITLE, BODY), Ok(()));
+            assert_eq!(sent(TITLE, "Another body."), Err(TEXT_CHANGED.into()));
+            assert_eq!(sent("Another title", BODY), Err(TEXT_CHANGED.into()));
+        }
     }
 
     #[test]
