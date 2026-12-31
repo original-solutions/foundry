@@ -576,6 +576,28 @@ describe("DirectorPage actions", () => {
     expect(links[4]).toBe("https://github.com/acme/foundry/issues/16");
   });
 
+  it("shows a note to the merge queue with its project, its words and the Release Manager's whole reply", async () => {
+    const note = { do: "queue_note" as const, repo: "acme/foundry", note: "#5 first, please." };
+    const reply = `#5 is first now.\n${"It was ready. ".repeat(30)}Done.`;
+    await openPage(
+      threadOf(
+        said(1, asked, "Ask for #5 first."),
+        acted({
+          actions: [
+            { act: note, state: "done", result: reply },
+            { act: note, state: "unknown", reason: "The Release Manager did not reply to the note." },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual([
+      `Note to the merge queueacme/foundryDone#5 first, please.Release Manager: ${reply}`,
+      "Note to the merge queueacme/foundryNot known: The Release Manager did not reply to the note.#5 first, please.",
+    ]);
+    expect(within(shown[0]).getByText(/^Release Manager:/).className).not.toContain("line-clamp");
+  });
+
   it("names an action it was not given, and one a newer Foundry wrote, with no link", async () => {
     await openPage(
       threadOf(
