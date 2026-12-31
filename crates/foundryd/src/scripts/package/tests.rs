@@ -139,6 +139,40 @@ fn a_script_and_a_check_cannot_have_the_same_name_whichever_was_first() {
 }
 
 #[test]
+fn a_name_whose_folder_cannot_be_read_is_still_taken() {
+    let home = tempfile::tempdir().unwrap();
+    add_package(home.path(), "looks", "1");
+    add_script(home.path(), "shows", "1");
+    let taken = |shelf: &str, name: &str, add: &dyn Fn() -> Result<Added, String>| {
+        let folder = home.path().join(shelf).join(name);
+        fs::set_permissions(&folder, Permissions::from_mode(0o000)).unwrap();
+        let added = add();
+        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        added.unwrap_err()
+    };
+
+    let source = tempfile::tempdir().unwrap();
+    check(source.path(), "shows", "1");
+    let shown = Package::read(source.path()).unwrap();
+    let digest = kept::digest_as::<Package>(source.path()).unwrap();
+    let refused = taken("scripts", "shows", &|| {
+        kept::add(home.path(), source.path(), &shown, &digest)
+    });
+    assert!(
+        refused.starts_with("a script named shows is already kept"),
+        "{refused}"
+    );
+
+    let source = tempfile::tempdir().unwrap();
+    script(source.path(), "looks", "1");
+    let refused = taken("plugins", "looks", &|| add(home.path(), source.path()));
+    assert!(
+        refused.starts_with("a check named looks is already kept"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn remove_takes_every_digest_of_a_script_and_leaves_the_others() {
     let home = tempfile::tempdir().unwrap();
     add_script(home.path(), "acme", "1");
