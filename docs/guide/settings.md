@@ -524,12 +524,12 @@ Click an account to see its machines. Under **Machine access**, each reads one o
 
 | Status | What it means |
 |--------|---------------|
-| `Token stored` | The machine can be reached and last reported that it holds the token. Its name links to its page. |
+| `Token stored` | The machine can be reached and last reported that it holds the token. |
 | `No token` | The machine can take the token and does not hold it. |
 | `Offline` | The machine cannot be reached, so what it holds is not counted. A machine whose Foundry is too old for the fleet to link to reads `Offline` too. |
 | `Update needed` | The machine can be reached, but its Foundry is too old to take a token from here. |
 
-Only machines that read `Token stored` count as confirmed.
+Only machines that read `Token stored` count as confirmed. The name of a machine that last reported the token links to its page, whatever its row reads.
 
 To store a token:
 
