@@ -17,7 +17,7 @@ crates/foundryd/src/api/factory.rs 124
 crates/foundryd/src/api/files.rs 28
 crates/foundryd/src/api/machine.rs 2
 crates/foundryd/src/api/machine_add.rs 68
-crates/foundryd/src/api/machine_limits.rs 39
+crates/foundryd/src/api/machine_limits.rs 24
 crates/foundryd/src/api/machine_link.rs 13
 crates/foundryd/src/api/machine_names.rs 91
 crates/foundryd/src/api/machine_priority.rs 20

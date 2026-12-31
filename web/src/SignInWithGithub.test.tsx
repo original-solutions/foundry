@@ -46,7 +46,12 @@ describe("Sign in with GitHub", () => {
 
   const pending = () => json(200, { state: "pending" });
   const stuck = () => json(500, { error: "the sign-in's terminal could not be closed; cancel it again" });
-  const show = (capabilities = speaking(true)) => renderApp(withFleet(<MachineKept machine={laptop} held={{ logins: ["octo"], skill: true, default: "octo", gateway: null, vims: null }} capabilities={capabilities} here={ME} />));
+  const show = async (capabilities = speaking(true)) => {
+    const page = await renderApp(withFleet(<MachineKept machine={laptop} held={{ logins: ["octo"], skill: true, default: "octo", gateway: null, vims: null }} capabilities={capabilities} here={ME} />));
+    const add = screen.queryByRole("button", { name: "Add login" });
+    if (add) fireEvent.click(add);
+    return page;
+  };
   const signIn = () => screen.getByRole("button", { name: "Sign in with GitHub" });
   const terminal = () => screen.findByTestId("sign-in-terminal-modal");
   const cancels = (fake: { reads: { url: string; method: string }[] }) => fake.reads.filter((c) => c.method === "POST" && c.url === `${START}/s1/cancel`).length;
@@ -271,6 +276,7 @@ describe("Sign in with GitHub", () => {
       return <MachineKept machine={laptop} capabilities={capabilities} here={ME} />;
     }
     await renderApp(withFleet(<Harness />));
+    fireEvent.click(screen.getByRole("button", { name: "Add login" }));
     fireEvent.click(signIn());
     const dialog = await terminal();
     act(() => locked({}));

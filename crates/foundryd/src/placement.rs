@@ -224,7 +224,13 @@ pub(crate) fn why_not(
         .machine_sample(machine)?
         .filter(|sample| !sample.deleted);
     let why = match newest {
-        Some(sample) => passed_over(&sample, &settings.limits, online, &settings.paused, None),
+        Some(sample) => passed_over(
+            &sample,
+            &settings.limits_in_effect(),
+            online,
+            &settings.paused,
+            None,
+        ),
         None if !online.contains(&machine) => Some(Why::Offline),
         None if settings.paused.contains(&machine) => Some(Why::Paused),
         None => None,
@@ -290,7 +296,7 @@ pub struct Preview {
 }
 
 fn preview(me: MachineId, view: &View) -> Preview {
-    let limits = &view.settings.limits;
+    let limits = &view.settings.limits_in_effect();
     let paused = &view.settings.paused;
     let pick = place(&view.samples, limits, &view.online, paused, None).ok();
     let mut room: BTreeMap<MachineId, Room> = view
@@ -716,7 +722,7 @@ impl Queue {
             });
         match place(
             &candidates,
-            &view.settings.limits,
+            &view.settings.limits_in_effect(),
             &view.online,
             &view.settings.paused,
             skill,
@@ -800,7 +806,7 @@ impl Queue {
         let view = self.view(api).await?;
         let over: Vec<Over> = match (
             view.samples.iter().find(|s| s.owner == machine),
-            view.settings.limits.get(&machine),
+            view.settings.limits_in_effect().get(&machine),
         ) {
             (Some(sample), Some(limits)) => over_limits(sample, limits)
                 .into_iter()
@@ -3334,5 +3340,152 @@ mod scheduled {
             Some("nightly was made on mac, but its session did not start: the gateway is down")
         );
         assert!(events(&api).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fleet_limits {
+    use foundry_proto::settings::{Limits, Machine};
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+
+    struct Held {
+        store: Arc<Mutex<Store>>,
+        online: BTreeSet<MachineId>,
+    }
+
+    impl Makes for Held {
+        fn store(&self) -> &Arc<Mutex<Store>> {
+            &self.store
+        }
+
+        fn online(&self) -> BTreeSet<MachineId> {
+            self.online.clone()
+        }
+
+        fn create_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: ProjectId,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Created, CallError>> {
+            Box::pin(async { panic!("reading the limits creates nothing") })
+        }
+
+        fn start_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: WorkspaceId,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
+            _: Scheduling,
+        ) -> BoxFuture<'a, Result<Started, CallError>> {
+            Box::pin(async { panic!("reading the limits starts nothing") })
+        }
+
+        fn protocols(&self) -> BTreeMap<MachineId, u16> {
+            BTreeMap::new()
+        }
+    }
+
+    fn sample(owner: MachineId, sessions: u32, free_disk: u64) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: MachineSample {
+                load_per_core: 0.1,
+                free_data_volume: Bytes(free_disk),
+                sessions,
+                ..MachineSample::fixture()
+            },
+        }
+    }
+
+    fn view() -> (MachineId, MachineId, View) {
+        let [full, roomy] = [MachineId::random(), MachineId::random()];
+        let settings = SharedSettings {
+            machines: [(full, "full"), (roomy, "roomy")]
+                .map(|(id, name)| Machine {
+                    id,
+                    name: name.into(),
+                    address: String::new(),
+                    key: Default::default(),
+                })
+                .into(),
+            fleet_limits: Some(Limits {
+                max_sessions: 2,
+                max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                min_free_disk: Bytes(50_000_000_000),
+            }),
+            ..SharedSettings::default()
+        };
+        let view = View {
+            samples: vec![
+                sample(full, 2, 10_000_000_000),
+                sample(roomy, 1, 60_000_000_000),
+            ],
+            settings,
+            online: [full, roomy].into(),
+            helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+        };
+        (full, roomy, view)
+    }
+
+    const OVER: [&str; 2] = [
+        "sessions 2 at limit 2",
+        "free disk 10.0 GB under limit 50.0 GB",
+    ];
+
+    #[test]
+    fn a_task_and_the_preview_pass_over_a_machine_at_the_fleets_limits() {
+        let (full, roomy, view) = view();
+        let (picked, _kept) = Queue::new(roomy)
+            .pick(&view, &BTreeSet::new(), None, false)
+            .unwrap();
+        assert_eq!(picked, roomy);
+        let shown = preview(roomy, &view);
+        assert_eq!(shown.pick, Some(roomy));
+        assert_eq!(
+            shown.room[&full],
+            Room::Full {
+                over: OVER.map(str::to_owned).into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_warning_and_the_reason_name_the_fleets_limits() {
+        let (full, roomy, view) = view();
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        for sample in &view.samples {
+            store
+                .apply(&AnyRecord::MachineSample(sample.clone()), sample.owner)
+                .unwrap();
+        }
+        let why = |machine| why_not(&store, &view.settings, &view.online, machine).unwrap();
+        assert_eq!(why(full), Some(format!("full: {}", OVER.join(", "))));
+        assert_eq!(why(roomy), None);
+
+        let settings = SharedSettings {
+            seq: store.settings().unwrap().seq + 1,
+            ..view.settings.clone()
+        };
+        assert!(store.apply_settings(settings).unwrap());
+        let api = Held {
+            store: Arc::new(Mutex::new(store)),
+            online: view.online.clone(),
+        };
+        let queue = Queue::new(roomy);
+        let warning = queue.warning(&api, full).await.unwrap().unwrap();
+        for over in OVER {
+            assert!(warning.contains(over), "{warning}");
+        }
+        assert_eq!(queue.warning(&api, roomy).await.unwrap(), None);
     }
 }

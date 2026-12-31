@@ -92,7 +92,7 @@ Only the machine you started the task from holds the waiting list, so only its p
 
 ## Limits
 
-A machine's limits are the most it should take on: its sessions, its load per core and its free disk. Its card shows them, and says **Full** when it is at or over one. [Set a machine's limits](settings.md#set-a-machines-limits) says how to change them.
+A machine's limits are the most it should take on: its sessions, its load per core and its free disk. Its card shows them, and says **Full** when it is at or over one. They are the fleet's limits, or the machine's own where it has one. [Set limits for every machine](settings.md#set-limits-for-every-machine) and [Set a machine's limits](settings.md#set-a-machines-limits) say how to change them.
 
 A machine at or over a limit is skipped when you let Foundry choose a machine for a new task. If you pick the machine yourself, the task still starts, and the New task box tells you so.
 
@@ -102,7 +102,7 @@ A session limit of 0 pauses the machine, and so does turning off **Take new work
 
 ## A machine with no gateway
 
-A machine can run with no gateway. It then runs Claude Code or Codex on the account each start chose from **Settings → AI accounts**. The account is chosen the same way for tasks you start by hand and for factory runs. A Codex session runs that way on every machine, because Codex never uses the gateway. An Antigravity session never uses it either: it runs on [the Google account signed in on that machine](settings.md#antigravity). Nor does a Grok session: it runs on the [Grok account](settings.md#grok) its start chose. A start whose account is not signed in and ready on that machine is refused with the reason. While the machine's default login (the one `claude auth login` makes for the user that runs `foundryd`) is logged out or could not be checked, the machine raises an item in the Flow board's **Need you** column that names that login, with **Open Settings**. The item is not shown while sessions there start on another account that is **Ready** or **At limit** and whose own login still works, such as one signed in from **Settings → AI accounts**. [Before you install](../install.md#before-you-install) says how to set this up and sign in. A machine's gateway is turned on and off under **Model gateway** on its page in Settings: see [Route a machine through a gateway](settings.md#route-a-machine-through-a-gateway).
+A machine can run with no gateway. It then runs Claude Code or Codex on the account each start chose from **Settings → AI accounts**. The account is chosen the same way for tasks you start by hand and for factory runs. A Codex session runs that way on every machine, because Codex never uses the gateway. An Antigravity session never uses it either: it runs on [the Google account signed in on that machine](settings.md#antigravity). Nor does a Grok session: it runs on the [Grok account](settings.md#grok) its start chose. A start whose account is not signed in and ready on that machine is refused with the reason. While the machine's default login (the one `claude auth login` makes for the user that runs `foundryd`) is logged out or could not be checked, the machine raises an item in the Flow board's **Need you** column that names that login, with **Open Settings**. The item is not shown while sessions there start on another account that is **Ready** or **At limit** and whose own login still works, such as one signed in from **Settings → AI accounts**. [Before you install](../install.md#before-you-install) says how to set this up and sign in. A machine's gateway is turned on and off under **Kept on this machine** on its page in Settings: see [Route a machine through a gateway](settings.md#route-a-machine-through-a-gateway).
 
 ## Change a machine
 
@@ -110,7 +110,7 @@ Everything you change about a machine is in Settings:
 
 - [Add a machine](settings.md#add-a-machine) to the fleet.
 - [Rename a machine](settings.md#rename-a-machine).
-- [Set a machine's limits](settings.md#set-a-machines-limits).
+- [Set limits for every machine](settings.md#set-limits-for-every-machine), or [for one machine](settings.md#set-a-machines-limits).
 - [Change the coordinator order](settings.md#change-the-coordinator-order).
 - [Install a waiting release](settings.md#install-a-waiting-release).
 - [Remove a machine](settings.md#remove-a-machine) from the fleet.
