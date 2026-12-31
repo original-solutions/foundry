@@ -1933,6 +1933,10 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     expect(acts()).not.toBeNull();
     act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: false } } }));
     expect(acts()).toBeNull();
+    act(() => setGiven({ factory: both }));
+    expect(acts()).not.toBeNull();
+    act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: true, paused: true } } }));
+    expect(acts()).toBeNull();
   });
 
   it("says it, link included, for a project that builds only on its Vims host", async () => {
@@ -1943,6 +1947,14 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     expect(install()?.getAttribute("href")).toBe(HREF);
     act(() => setGiven({ projectHost: vimsHost(false) }));
     expect(acts()).toBeNull();
+  });
+
+  it("reads what a project that builds only on its Vims host is doing, and factory off once that is off", async () => {
+    const vimsHost = (on: boolean): Record<string, ProjectHost> => ({ p2: { kind: "vims", on, paused: false, login: "ops", template: "tpl", gate_template: "" } });
+    await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] }, { factory: { ...both, p2: { ...both.p2, on: false } }, projectHost: vimsHost(true) });
+    expect(line().textContent).toBe("1 building");
+    act(() => setGiven({ projectHost: vimsHost(false) }));
+    expect(line().textContent).toBe("factory off");
   });
 
   it("does not show acting as a login as a problem, and still shows any other", async () => {

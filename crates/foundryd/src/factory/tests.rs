@@ -2725,19 +2725,7 @@ mod app_to_install {
             .unwrap()
             .apply_settings(settings_with(&[(1, LOGIN)]))
             .unwrap();
-        rusqlite::Connection::open(dir.path().join("foundry.db"))
-            .unwrap()
-            .execute(
-                "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    "printer",
-                    "unreadable",
-                    me().to_string(),
-                    1000,
-                    r#"{"kind":"printer"}"#
-                ],
-            )
-            .unwrap();
+        store_an_unreadable_record(dir.path());
         let host = fake_host();
         *host.to_install.lock().unwrap() = Some("original-solutions-foundry".into());
         host.trackers
@@ -2828,6 +2816,22 @@ async fn a_pass_that_dies_outside_the_pass_keeps_the_memo_for_the_next() {
     );
 }
 
+fn store_an_unreadable_record(dir: &std::path::Path) {
+    rusqlite::Connection::open(dir.join("foundry.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "printer",
+                "unreadable",
+                me().to_string(),
+                1000,
+                r#"{"kind":"printer"}"#
+            ],
+        )
+        .unwrap();
+}
+
 async fn idle_said(store: &Arc<Mutex<Store>>, clock: &Arc<FakeClock>) -> Option<String> {
     let (store, clock) = (store.clone(), clock.clone());
     tokio::task::spawn_blocking(move || {
@@ -2858,19 +2862,7 @@ async fn passes_that_cannot_read_the_fleet_are_counted_and_the_third_makes_the_s
         .unwrap()
         .apply_settings(settings_with(&[(1, LOGIN)]))
         .unwrap();
-    rusqlite::Connection::open(dir.path().join("foundry.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![
-                "printer",
-                "unreadable",
-                me().to_string(),
-                1000,
-                r#"{"kind":"printer"}"#
-            ],
-        )
-        .unwrap();
+    store_an_unreadable_record(dir.path());
     let host = fake_host();
     host.trackers
         .lock()
