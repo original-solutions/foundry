@@ -1090,7 +1090,7 @@ async fn lease_task(
                 tracing::warn!(%project, "factory: the lease did not tick: the generations could not be read: {error}");
                 // Before any tick, the pass is told why the lease waits.
                 lock(&state).get_or_insert(LeaseState::Unknown {
-                    reason: GENERATIONS_UNREAD,
+                    reason: GENERATIONS_UNREAD.into(),
                 });
             }
             Ok(Ok((tick, error))) => {
@@ -1468,7 +1468,7 @@ fn tracker_of<H: Host>(
         Some((tracker, acting)) => (
             tracker,
             lock(state).clone().unwrap_or(LeaseState::Unknown {
-                reason: "the lease ref has not been read",
+                reason: "the lease ref has not been read".into(),
             }),
             Some(acting),
         ),

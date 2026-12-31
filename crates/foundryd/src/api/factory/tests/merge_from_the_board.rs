@@ -107,8 +107,8 @@ impl Refusing {
     }
 }
 
-impl Tracker for Refusing {
-    crate::factory::github::forward_tracker!(hub => ALL except merge_pull_request);
+impl IssueHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => ISSUES);
 
     fn retry_stuck(
         &self,
@@ -116,8 +116,12 @@ impl Tracker for Refusing {
         issue: u64,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
+}
+
+impl CodeHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => CODE except merge_pull_request);
 
     fn merge_pull_request(
         &self,
@@ -131,11 +135,11 @@ impl Tracker for Refusing {
 }
 
 fn refusing(machine: &Served, error: fn() -> TrackerError) {
-    let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+    let tracker = Arc::new(Refusing {
         hub: machine.hub.clone(),
         error,
     });
-    *machine.tracker.lock().unwrap() = Some(tracker);
+    *machine.tracker.lock().unwrap() = Some(tracker.into());
 }
 
 fn finished(machine: &Served, generation: u64) {
@@ -583,11 +587,14 @@ mod while_the_queue_is_on {
     }
 
     fn while_at(machine: &Served, at: At, happens: impl Fn() + Send + Sync + 'static) {
-        *machine.tracker.lock().unwrap() = Some(Arc::new(Meanwhile {
-            hub: machine.hub.clone(),
-            at,
-            happens: Box::new(happens),
-        }));
+        *machine.tracker.lock().unwrap() = Some(
+            Arc::new(Meanwhile {
+                hub: machine.hub.clone(),
+                at,
+                happens: Box::new(happens),
+            })
+            .into(),
+        );
     }
 
     fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
@@ -600,8 +607,8 @@ mod while_the_queue_is_on {
         }
     }
 
-    impl Tracker for Meanwhile {
-        crate::factory::github::forward_tracker!(hub => ALL except default_branch, merge_pull_request);
+    impl IssueHost for Meanwhile {
+        crate::factory::github::forward_tracker!(hub => ISSUES);
 
         fn retry_stuck(
             &self,
@@ -609,14 +616,18 @@ mod while_the_queue_is_on {
             issue: u64,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+            IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
         }
+    }
+
+    impl CodeHost for Meanwhile {
+        crate::factory::github::forward_tracker!(hub => CODE except default_branch, merge_pull_request);
 
         fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
             if self.at == At::ConfigRead {
                 (self.happens)();
             }
-            Tracker::default_branch(self.hub(), repo)
+            CodeHost::default_branch(self.hub(), repo)
         }
 
         fn merge_pull_request(
@@ -630,7 +641,7 @@ mod while_the_queue_is_on {
             if self.at == At::UnsentMerge {
                 return Ok(false);
             }
-            Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+            CodeHost::merge_pull_request(self.hub(), repo, pull, sha, may_send)
         }
     }
 

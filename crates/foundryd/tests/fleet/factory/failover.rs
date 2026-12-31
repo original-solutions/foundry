@@ -31,9 +31,7 @@ use foundryd::api::{self, Api};
 use foundryd::attention::{Attention, Marks};
 use foundryd::clock::Clock;
 use foundryd::factory::fleet::FleetWorker;
-use foundryd::factory::github::{
-    Commenting, Hiding, OtherKind, STATUS_MARKER, Tracker, TrackerError,
-};
+use foundryd::factory::github::{Commenting, Hiding, OtherKind, STATUS_MARKER, TrackerError};
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::status::Freshness;
 use foundryd::factory::vims::fake::real;
@@ -270,7 +268,7 @@ impl Host for Rigged {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.inner.token(&watched.login)?;
-        let github: Arc<dyn Tracker> = Arc::new(Trapped {
+        let github = Arc::new(Trapped {
             inner: self.inner.github.clone(),
             trap: self.trap.clone(),
         });

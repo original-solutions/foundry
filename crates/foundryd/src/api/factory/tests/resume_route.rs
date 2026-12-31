@@ -462,8 +462,8 @@ mod an_issue_whose_pull_request_merged {
         }
     }
 
-    impl Tracker for TakenOnTheRead {
-        crate::factory::github::forward_tracker!(hub => ALL except merged_hold);
+    impl IssueHost for TakenOnTheRead {
+        crate::factory::github::forward_tracker!(hub => ISSUES except merged_hold);
 
         fn merged_hold(
             &self,
@@ -473,7 +473,7 @@ mod an_issue_whose_pull_request_merged {
             branches: &BTreeSet<String>,
             instructors: &[String],
         ) -> Result<MergedHold, TrackerError> {
-            let read = Tracker::merged_hold(self.hub(), repo, issue, prs, branches, instructors);
+            let read = IssueHost::merged_hold(self.hub(), repo, issue, prs, branches, instructors);
             self.lease.0.store(4, Ordering::SeqCst);
             read
         }
@@ -484,8 +484,12 @@ mod an_issue_whose_pull_request_merged {
             issue: u64,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+            IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
         }
+    }
+
+    impl CodeHost for TakenOnTheRead {
+        crate::factory::github::forward_tracker!(hub => CODE);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -496,10 +500,13 @@ mod an_issue_whose_pull_request_merged {
         runs_allowed(holder, 2);
         let lease = Arc::new(Generation(AtomicU64::new(3)));
         holder.hold(LeaseState::Held { generation: 3 }, lease.clone());
-        *holder.tracker.lock().unwrap() = Some(Arc::new(TakenOnTheRead {
-            hub: holder.hub.clone(),
-            lease,
-        }));
+        *holder.tracker.lock().unwrap() = Some(
+            Arc::new(TakenOnTheRead {
+                hub: holder.hub.clone(),
+                lease,
+            })
+            .into(),
+        );
 
         refused(holder, "lease was lost").await;
         assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
@@ -521,8 +528,8 @@ impl Refusing {
     }
 }
 
-impl Tracker for Refusing {
-    crate::factory::github::forward_tracker!(hub => ALL except issue_labels);
+impl IssueHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => ISSUES except issue_labels);
 
     fn issue_labels(&self, _: &str, _: &[u64]) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
         Err((self.error)())
@@ -534,8 +541,12 @@ impl Tracker for Refusing {
         issue: u64,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
+}
+
+impl CodeHost for Refusing {
+    crate::factory::github::forward_tracker!(hub => CODE);
 }
 
 async fn not_asked(machine: &Served, path: &str, status: u16) -> String {
@@ -579,10 +590,13 @@ async fn a_github_error_is_answered_with_its_status_and_the_token_hidden() {
         ),
     ];
     for (error, status, says) in errors {
-        *holder.tracker.lock().unwrap() = Some(Arc::new(Refusing {
-            hub: holder.hub.clone(),
-            error,
-        }));
+        *holder.tracker.lock().unwrap() = Some(
+            Arc::new(Refusing {
+                hub: holder.hub.clone(),
+                error,
+            })
+            .into(),
+        );
         let said = not_asked(holder, &resume_path(), status).await;
         assert!(said.contains(says), "{said}");
         assert!(!said.contains(TOKEN), "{said}");
