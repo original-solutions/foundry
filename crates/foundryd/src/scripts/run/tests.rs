@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::clock::{FakeClock, SystemClock};
 use crate::public_event::CONTRACT;
-use crate::scripts::input::{Press, PressedRun, Settings};
+use crate::scripts::input::{Input, Press, PressedRun, Settings};
 use crate::scripts::manifest;
 use crate::scripts::manifest::tests::example;
 
@@ -57,7 +57,7 @@ impl Rig {
         run(&Start {
             folder: &self.dir.path().join("script"),
             manifest: &manifest,
-            input: &pressed(),
+            input: &pressed().bytes(),
             secrets: &self.secrets,
             machine: &self.machine(),
             clock,
@@ -397,7 +397,7 @@ fn a_log_that_is_cut_shows_no_part_of_a_secret() {
         let mut log = Heard::default();
         log.last(secret.repeat(LOG_HEARD / secret.len() + 2).as_bytes());
         log.last(&b"."[..].repeat(shift));
-        let shown = hidden_log(&log, &hider, std::slice::from_ref(&secret));
+        let shown = hidden_log(&log.bytes, log.cut, &hider, std::slice::from_ref(&secret));
         assert!(
             log.cut && !shown.contains(|c: char| c.is_ascii_digit()),
             "{shift}"

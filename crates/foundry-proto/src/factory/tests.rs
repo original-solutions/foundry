@@ -784,6 +784,11 @@ pub(crate) fn records() -> Vec<FactoryRecord> {
             version: 15,
             body: FactoryBody::RunAnswer(run_answers::given()),
         },
+        FactoryRecord {
+            owner: script_runs::machine(1),
+            version: 7,
+            body: FactoryBody::ScriptRun(script_runs::kept()),
+        },
     ]
 }
 
@@ -1472,6 +1477,7 @@ fn a_factory_record_is_written_with_its_kind_beside_its_owner_and_version() {
         "council_settle",
         "queue",
         "run_answer",
+        "script_run",
     ];
     assert_eq!(records().len(), kinds.len());
     for (record, kind) in records().into_iter().zip(kinds) {
@@ -3219,6 +3225,7 @@ fn each_factory_record_needs_the_protocol_that_first_carries_it() {
             FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             FactoryBody::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             FactoryBody::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
+            FactoryBody::ScriptRun(_) => crate::messages::SCRIPTS_SINCE,
             _ => MIN_PROTOCOL,
         };
         assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -5653,5 +5660,134 @@ mod project_builder {
         assert_eq!(shown["on"], true);
         assert_eq!(shown["follows"]["on"], true);
         assert!(shown.get("needs").is_none());
+    }
+}
+
+mod script_runs {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::script::{
+        Placed, ScriptBadge, ScriptDrop, ScriptEntry, ScriptFact, ScriptPlace, ScriptPress,
+        ScriptPressState, ScriptRun, ScriptRunning, ScriptTone, ScriptTries,
+    };
+    use crate::units::EpochMs;
+
+    pub(super) fn machine(n: u128) -> MachineId {
+        MachineId(uuid::Uuid::from_u128(n))
+    }
+
+    pub(super) fn kept() -> ScriptRun {
+        let place = ScriptPlace {
+            generation: 2,
+            version: 9,
+            machine: machine(1),
+            press: 0,
+        };
+        ScriptRun {
+            script: "preview".into(),
+            run: "acme__app__12__1".parse().unwrap(),
+            answered: vec!["a".into()],
+            dropped: vec![ScriptDrop {
+                id: "b".into(),
+                event: "pr_opened".into(),
+                reason: "no answer in 2 minutes".into(),
+                at: EpochMs(5),
+            }],
+            entry: Some(ScriptEntry {
+                id: uuid::Uuid::from_u128(4),
+                tries: BTreeMap::from([(
+                    "c".into(),
+                    ScriptTries {
+                        count: 2,
+                        retry_at: Some(EpochMs(90)),
+                    },
+                )]),
+                running: Some(ScriptRunning {
+                    event: "c".into(),
+                    at: EpochMs(80),
+                }),
+                badge: Some(Placed {
+                    place,
+                    shows: Some(ScriptBadge {
+                        text: "Preview ready".into(),
+                        tone: ScriptTone::Good,
+                    }),
+                }),
+                facts: Some(Placed {
+                    place,
+                    shows: Some(vec![ScriptFact {
+                        name: "Preview".into(),
+                        value: "pr-57".into(),
+                        link: Some("https://pr-57.example.com".into()),
+                    }]),
+                }),
+            }),
+            press: Some(ScriptPress {
+                id: uuid::Uuid::from_u128(5),
+                entry: uuid::Uuid::from_u128(4),
+                action: "rebuild".into(),
+                place: ScriptPlace { press: 1, ..place },
+                state: ScriptPressState::CutOff,
+                text: None,
+                before: vec![uuid::Uuid::from_u128(6)],
+            }),
+        }
+    }
+
+    #[test]
+    fn a_record_is_one_for_each_script_run_and_machine() {
+        let record = FactoryRecord {
+            owner: machine(1),
+            version: 7,
+            body: FactoryBody::ScriptRun(kept()),
+        };
+        let key = record.key();
+        assert_eq!(key.kind, "script_run");
+        assert_eq!(key.id, format!("acme__app__12__1/preview/{}", machine(1)));
+    }
+
+    #[test]
+    fn a_record_of_a_later_build_is_read_with_what_this_one_knows() {
+        let mut later = serde_json::to_value(kept()).unwrap();
+        later["pinned"] = serde_json::json!(true);
+        later["entry"]["badge"]["shows"]["tone"] = "purple".into();
+        later["press"]["state"] = "paused".into();
+        let read: ScriptRun = serde_json::from_value(later).unwrap();
+        let entry = read.entry.unwrap();
+        assert_eq!(
+            entry.badge.unwrap().shows.unwrap().tone,
+            ScriptTone::Neutral
+        );
+        assert_eq!(read.press.unwrap().state, ScriptPressState::CutOff);
+    }
+
+    #[test]
+    fn an_empty_record_is_a_script_and_a_run_and_a_place_with_none_stays_a_place() {
+        let bare: ScriptRun =
+            serde_json::from_str(r#"{"script":"preview","run":"acme__app__12__1"}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&bare)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        let none = Placed::<ScriptBadge> {
+            place: ScriptPlace {
+                generation: 1,
+                version: 2,
+                machine: machine(1),
+                press: 0,
+            },
+            shows: None,
+        };
+        let text = serde_json::to_string(&none).unwrap();
+        assert!(!text.contains("shows"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Placed<ScriptBadge>>(&text).unwrap(),
+            none
+        );
     }
 }
