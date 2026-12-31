@@ -1,6 +1,7 @@
 import type { Capabilities, MachineHeld } from "./api";
 import { rankedMachines, type MachineView } from "./fleet";
 import { machineAccess } from "./machineAccess";
+import { heldSpelling } from "./MachineKept";
 import { loginKey } from "./projectApi";
 
 export type Held = Record<string, MachineHeld>;
@@ -8,6 +9,7 @@ export type Lock = "Offline" | "Update needed";
 export type Outcome = { kind: "storing"; held: boolean; arrived: boolean } | { kind: "saved"; seen: boolean } | { kind: "failed" | "unconfirmed"; text: string };
 export type Answer = { kind: "saved" } | { kind: "failed" | "unconfirmed"; text: string };
 export interface Transfer {
+  login: string;
   outcomes: Record<string, Outcome>;
   run: string[];
   skipped: boolean;
@@ -26,7 +28,8 @@ export interface Account {
   isDefault: boolean;
 }
 
-export const holds = (held: MachineHeld | undefined, key: string) => (held?.logins ?? []).some((login) => loginKey(login) === key);
+export const spelled = (held: MachineHeld | undefined, login: string) => heldSpelling(held?.logins ?? [], held?.default ?? null, login);
+export const holds = (held: MachineHeld | undefined, login: string) => spelled(held, login) !== undefined;
 
 export function targetsOf(machines: MachineView[], capabilities: Record<string, Capabilities>, here: string | undefined): Target[] {
   return rankedMachines(machines).map((machine) => {
@@ -47,11 +50,11 @@ export function accountsOf(targets: Target[], held: Held, fallback: string, adde
     .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.key.localeCompare(b.key));
 }
 
-function reported(outcome: Outcome, was: MachineHeld | undefined, now: MachineHeld | undefined, key: string): Outcome | undefined {
-  const has = holds(now, key);
+function reported(outcome: Outcome, was: MachineHeld | undefined, now: MachineHeld | undefined, login: string): Outcome | undefined {
+  const has = holds(now, login);
   if (outcome.kind === "storing") return { ...outcome, arrived: outcome.arrived || (has && !outcome.held) };
   if (outcome.kind === "saved") return has ? { ...outcome, seen: true } : outcome.seen ? undefined : outcome;
-  if (outcome.kind === "failed") return has && !holds(was, key) ? undefined : outcome;
+  if (outcome.kind === "failed") return has && !holds(was, login) ? undefined : outcome;
   return undefined;
 }
 
@@ -62,7 +65,7 @@ export function afterReport(transfers: Transfers, was: Held, now: Held): Transfe
     [...transfers].map(([key, transfer]) => {
       const outcomes: Record<string, Outcome> = {};
       for (const [id, outcome] of Object.entries(transfer.outcomes)) {
-        const next = sameHeld(was[id], now[id]) ? outcome : reported(outcome, was[id], now[id], key);
+        const next = sameHeld(was[id], now[id]) ? outcome : reported(outcome, was[id], now[id], transfer.login);
         if (next) outcomes[id] = next;
       }
       return [key, { ...transfer, outcomes }];
@@ -70,14 +73,15 @@ export function afterReport(transfers: Transfers, was: Held, now: Held): Transfe
   );
 }
 
-export function begin(transfers: Transfers, key: string, run: string[], skipped: boolean): Transfers {
+export function begin(transfers: Transfers, login: string, run: string[], skipped: boolean): Transfers {
+  const key = loginKey(login);
   const outcomes = { ...transfers.get(key)?.outcomes };
   for (const id of run) delete outcomes[id];
-  return new Map(transfers).set(key, { outcomes, run, skipped });
+  return new Map(transfers).set(key, { login, outcomes, run, skipped });
 }
 
 export function storing(transfers: Transfers, key: string, id: string, held: Held): Transfers {
-  return withOutcome(transfers, key, id, { kind: "storing", held: holds(held[id], key), arrived: false });
+  return withOutcome(transfers, key, id, { kind: "storing", held: holds(held[id], transfers.get(key)?.login ?? ""), arrived: false });
 }
 
 export function settle(transfers: Transfers, key: string, id: string, answer: Answer): Transfers {
