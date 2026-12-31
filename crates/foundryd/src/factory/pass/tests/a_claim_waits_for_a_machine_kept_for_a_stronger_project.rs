@@ -132,7 +132,7 @@ fn each_later_issue_that_needs_a_new_slot_waits_for_the_same_reason() {
     for n in [5, 6, 7] {
         assert_eq!(waiting_reason(&report, n).as_deref(), Some(BEHIND));
     }
-    let read: Vec<u64> = report
+    let read: Vec<IssueKey> = report
         .waiting
         .iter()
         .filter(|waiting| waiting.blockers_read)

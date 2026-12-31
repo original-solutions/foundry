@@ -2217,7 +2217,7 @@ mod tests {
                 action.index = 1;
                 action.act = DirectorAct::Comment {
                     repo: "original-solutions/foundry".into(),
-                    issue: 12,
+                    issue: 12.into(),
                     text: "Keep the old name.".into(),
                 };
             }
@@ -2500,7 +2500,7 @@ mod tests {
             let peer = MachineId::random();
             let held = || {
                 lock(&peers.inner.store)
-                    .council_settles_of_issue("acme/app", 7)
+                    .council_settles_of_issue("acme/app", 7.into())
                     .unwrap()
                     .into_iter()
                     .map(|settle| settle.finding)

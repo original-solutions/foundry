@@ -574,7 +574,7 @@ fn block(items: &[Item]) -> messages::Message {
             )),
         })
         .collect();
-    messages::feedback(REPO, ISSUE, LOGIN, BRANCH, URL12, &items, BODY_PATH)
+    messages::feedback(REPO, ISSUE.into(), LOGIN, BRANCH, URL12, &items, BODY_PATH)
 }
 
 fn second_before(ms: u64) -> String {
@@ -1666,7 +1666,7 @@ fn comment_send(author: &str, body: &str) -> Call {
         session: the_session(),
         message: messages::Message::new(
             FORWARD_COMMENT_LINE.into(),
-            messages::comment_text(REPO, ISSUE, "1", author, body),
+            messages::comment_text(REPO, ISSUE.into(), "1", author, body),
         ),
         only_if_prompts: Some(1),
     }
@@ -1677,7 +1677,7 @@ fn body_send(editor: &str, body: &str) -> Call {
         session: the_session(),
         message: messages::Message::new(
             FORWARD_BODY_LINE.into(),
-            messages::body_edit_text(REPO, ISSUE, editor, body),
+            messages::body_edit_text(REPO, ISSUE.into(), editor, body),
         ),
         only_if_prompts: Some(1),
     }
@@ -2667,7 +2667,7 @@ mod forward_dropped_comments {
     use crate::factory::github::DropReason;
 
     fn dropped_text(id: &str, reason: messages::CommentDropReason) -> String {
-        messages::dropped_comment(REPO, ISSUE, id, reason)
+        messages::dropped_comment(REPO, ISSUE.into(), id, reason)
     }
 
     fn posted(world: &World) -> Vec<String> {
@@ -3012,7 +3012,7 @@ mod forward_a_send_that_is_refused {
         assert_eq!(said.len(), 1);
         assert!(said[0].starts_with(&messages::dropped_comment(
             REPO,
-            ISSUE,
+            ISSUE.into(),
             "102",
             messages::CommentDropReason::Refused
         )));

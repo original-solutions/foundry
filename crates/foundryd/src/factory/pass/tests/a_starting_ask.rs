@@ -1012,7 +1012,7 @@ fn a_takeover_after_state_changed_and_before_the_label_move_makes_one_attempt() 
     assert_eq!(resume_calls(&rig).len(), 1);
     assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
     assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
-    assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    assert_eq!(rig.ledger.next_attempt(REPO, 7.into()).unwrap(), 3);
 }
 
 #[test]
@@ -1030,7 +1030,7 @@ fn a_takeover_after_the_label_move_and_before_the_ask_is_deleted_makes_one_attem
     assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
     assert_eq!(resume_calls(&rig).len(), 1);
     assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
-    assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    assert_eq!(rig.ledger.next_attempt(REPO, 7.into()).unwrap(), 3);
 }
 
 fn sends_to(
@@ -1117,7 +1117,7 @@ fn a_ready_label_that_arrives_while_starting_is_removed_when_the_resume_succeeds
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
     assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
-    assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    assert_eq!(rig.ledger.next_attempt(REPO, 7.into()).unwrap(), 3);
 }
 
 #[test]
@@ -1603,7 +1603,7 @@ fn taken_over_between_the_workers_answer_and_the_first_ledger_write() {
         })
         .collect();
     assert_eq!(sessions, vec![build_session(), build_session()]);
-    assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    assert_eq!(rig.ledger.next_attempt(REPO, 7.into()).unwrap(), 3);
     assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
     assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
 }
@@ -1883,7 +1883,7 @@ fn a_reply_lost_until_the_ask_failed_is_asked_again_and_its_session_becomes_n_pl
     ));
     assert_eq!(resume_calls(&rig).len(), 2);
     assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
-    assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    assert_eq!(rig.ledger.next_attempt(REPO, 7.into()).unwrap(), 3);
 }
 
 mod a_view_older_than_the_resume {

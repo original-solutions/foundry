@@ -61,7 +61,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
+use foundry_proto::factory::{
+    FactorySettings, IssueKey, ProjectFactory, RunEvent, RunId, TurnMode,
+};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, SUITE_ELSEWHERE_SINCE};
 use foundry_proto::settings::{DirectorSettings, Machine};
@@ -690,7 +692,7 @@ impl<'a> RunContext<'a> {
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
     /// for an issue it does not hold.
-    pub fn snapped(&self, issue: u64) -> Option<&SnapshotIssue> {
+    pub fn snapped(&self, issue: IssueKey) -> Option<&SnapshotIssue> {
         self.snapshot.as_deref()?.issue(issue)
     }
 
@@ -734,12 +736,12 @@ impl<'a> RunContext<'a> {
     }
 
     /// The label of `issue` moved to `state`.
-    pub fn set_state(&self, issue: u64, state: State) -> Result<(), RunError> {
+    pub fn set_state(&self, issue: IssueKey, state: State) -> Result<(), RunError> {
         Ok(self.calls.tracker()?.set_state(self.repo(), issue, state)?)
     }
 
     /// The project's login assigned to `issue`.
-    pub fn assign(&self, issue: u64, login: &str) -> Result<(), RunError> {
+    pub fn assign(&self, issue: IssueKey, login: &str) -> Result<(), RunError> {
         Ok(self.calls.tracker()?.assign(self.repo(), issue, login)?)
     }
 
@@ -761,7 +763,7 @@ impl<'a> RunContext<'a> {
     /// another than the acting one. A project with one login takes it off with no read. With
     /// more, the issue is read and only those of them that are its assignees are taken off, one
     /// call each, so a fallback login GitHub cannot assign there is never asked off it.
-    pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
+    pub fn unassign(&self, issue: IssueKey) -> Result<(), RunError> {
         let tracker = self.calls.tracker()?;
         let own = self.project.identity().logins;
         if let [login] = own.as_slice() {
@@ -777,14 +779,14 @@ impl<'a> RunContext<'a> {
     }
 
     /// A comment on `issue`.
-    pub fn post_comment(&self, issue: u64, body: &str) -> Result<(), RunError> {
+    pub fn post_comment(&self, issue: IssueKey, body: &str) -> Result<(), RunError> {
         Ok(self
             .calls
             .tracker()?
             .post_comment(self.repo(), issue, body)?)
     }
 
-    pub fn post_decision(&self, issue: u64, run: &RunId, body: &str) -> Result<(), RunError> {
+    pub fn post_decision(&self, issue: IssueKey, run: &RunId, body: &str) -> Result<(), RunError> {
         Ok(self
             .calls
             .tracker()?
@@ -792,7 +794,7 @@ impl<'a> RunContext<'a> {
     }
 
     /// The issue's status comment, written or edited.
-    pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
+    pub fn upsert_status(&self, issue: IssueKey, body: &str) -> Result<(), RunError> {
         Ok(self.calls.tracker()?.upsert_status_comment(
             self.repo(),
             issue,
@@ -1029,7 +1031,7 @@ pub fn run_config(config: &ProjectConfig, base: Option<&str>) -> ProjectConfig {
 /// The label, the status comment and the ledger line that follow a launch. Safe to repeat.
 pub fn finish_building(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
 ) -> Result<(), RunError> {
     let (_, actions) = transition(at.state, &LifecycleEvent::SessionStarting)?;
@@ -1044,7 +1046,7 @@ pub fn finish_building(
 /// [`InvalidTransition`].
 pub fn apply_actions(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
     actions: &[Action],
     cause: &Cause,
@@ -1574,12 +1576,16 @@ fn post_once_on_pr(
 ) -> Result<(), RunError> {
     match intended {
         None => {
-            let above = newest_own_id(ctx, pr)?;
+            let above = own_pr_comments(ctx, pr)?
+                .iter()
+                .map(|own| own.id)
+                .max()
+                .unwrap_or(0);
             let step = Step::GateResultsCommenting { above: Some(above) };
             ctx.write_step(run, &step, cause)?;
         }
         Some(above) => {
-            if posted_above(ctx, pr, body, above)? {
+            if any_above(&own_pr_comments(ctx, pr)?, &as_posted(ctx, body), above) {
                 return Ok(());
             }
         }
@@ -1595,7 +1601,7 @@ fn post_once_on_pr(
 fn post_once(
     ctx: &RunContext<'_>,
     run: &RunId,
-    issue: u64,
+    issue: IssueKey,
     intent: fn(u64) -> Step,
     intended: Option<u64>,
     body: &str,
@@ -1617,7 +1623,7 @@ fn post_once(
 
 fn decision_above(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     run: &RunId,
     above: u64,
 ) -> Result<bool, RunError> {
@@ -1632,7 +1638,10 @@ const STUCK_HEADER: &str = "The factory could not finish this issue and has rele
 
 const QUESTIONS_HEADER: &str = "The factory needs answers before it can build this.";
 
-pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
+pub(crate) fn newest_own(
+    ctx: &RunContext<'_>,
+    issue: IssueKey,
+) -> Result<Option<OwnComment>, RunError> {
     Ok(ctx
         .tracker()?
         .newest_own(ctx.repo(), issue, &ctx.project.identity())?)
@@ -1646,7 +1655,10 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     ))
 }
 
-pub(crate) fn own_comments(ctx: &RunContext<'_>, issue: u64) -> Result<Vec<OwnComment>, RunError> {
+pub(crate) fn own_comments(
+    ctx: &RunContext<'_>,
+    issue: IssueKey,
+) -> Result<Vec<OwnComment>, RunError> {
     Ok(github::own_comments(
         ctx.tracker()?,
         ctx.repo(),
@@ -1656,7 +1668,7 @@ pub(crate) fn own_comments(ctx: &RunContext<'_>, issue: u64) -> Result<Vec<OwnCo
 }
 
 /// The id of the newest comment of the factory with the marker, 0 when there is none.
-fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
+fn newest_own_id(ctx: &RunContext<'_>, issue: IssueKey) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
@@ -1664,14 +1676,25 @@ fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
 /// comment `above`, is `said` as it is posted.
 fn posted_above(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     said: &str,
     above: u64,
 ) -> Result<bool, RunError> {
     let expected = as_posted(ctx, said);
-    Ok(own_comments(ctx, issue)?
+    Ok(any_above(&own_comments(ctx, issue)?, &expected, above))
+}
+
+fn any_above(comments: &[OwnComment], expected: &str, above: u64) -> bool {
+    comments
         .iter()
-        .any(|own| own.id > above && own.body == expected))
+        .any(|own| own.id > above && own.body == expected)
+}
+
+fn own_pr_comments(ctx: &RunContext<'_>, pr: u64) -> Result<Vec<OwnComment>, RunError> {
+    Ok(github::own_among(
+        &ctx.tracker()?.pr_comments(ctx.repo(), pr)?,
+        &ctx.project.identity(),
+    ))
 }
 
 /// Stops the run's session before it goes stuck: ends the factory sessions of its build
@@ -1781,7 +1804,7 @@ pub fn recorded_reason(stop: &Stop) -> String {
 /// result says which of these ended the run ([`StuckEnd`]).
 pub fn go_stuck(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
     code: StuckCode,
     stop: Stop,
@@ -1830,7 +1853,7 @@ pub fn stopped_for_sandbox(seen: &Seen) -> bool {
 
 pub fn finish_decision(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
     decision: StuckStop,
     detail: Option<String>,
@@ -1846,7 +1869,7 @@ pub fn finish_decision(
 
 pub fn finish_reason(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
     reason: &str,
 ) -> Result<StuckEnd, RunError> {
@@ -1925,7 +1948,7 @@ fn without_session(seen: &Seen) -> Seen {
 /// run. Once it reads closed, a failed read of the run's pull requests writes and stops nothing.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     at: &mut Progress,
     code: StuckCode,
     stop: Stop,
@@ -2154,7 +2177,7 @@ impl Issue {
 
 /// The issue numbered `issue`: built from the pass's snapshot when it holds the issue, which
 /// is then open, with no call; read live otherwise, and with no snapshot.
-pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError> {
+pub fn issue_detail(ctx: &RunContext<'_>, issue: IssueKey) -> Result<Issue, RunError> {
     let Some(snapped) = ctx.snapped(issue) else {
         return Ok(Issue {
             detail: ctx.tracker()?.issue(ctx.repo(), issue)?,
@@ -3250,7 +3273,7 @@ pub(crate) mod testing {
             read_at: std::time::Duration::ZERO,
             label_writes: 0,
             issues: vec![SnapshotIssue {
-                number: ISSUE,
+                number: ISSUE.into(),
                 title: "Make it faster".into(),
                 body: "Do the thing.".into(),
                 updated_at: updated_at.into(),

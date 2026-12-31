@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useState, type ReactNode } from "react";
-import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
+import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry, type IssueKey } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
-import { issueUrl, parseRun } from "./factory";
+import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { DirectorAct, RulingEnd } from "./generated/wire";
@@ -210,7 +210,7 @@ function About({ entry }: { entry: DirectorEventEntry }) {
   return (
     <>
       {entry.project !== undefined && <span>{entry.project_name ?? "a removed project"}</span>}
-      {entry.issue !== undefined && <span className="tabular-nums">{`#${entry.issue}`}</span>}
+      {entry.issue !== undefined && <span className="tabular-nums">{issueShown(entry.issue)}</span>}
       {entry.run !== undefined && <span className="tabular-nums">{`run ${parseRun(entry.run)?.attempt ?? entry.run}`}</span>}
     </>
   );
@@ -279,22 +279,30 @@ const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
 const closedAs = { duplicate: "duplicate of ", replaced: "replaced by ", not_needed: "not needed" };
 
 function IssueLink({ name }: { name: string }) {
-  const [path, issue] = name.split("#");
-  const [owner, repo] = path.split("/");
+  const [repo, issue] = name.split("#");
+  if (!issue) return <span className="min-w-0 break-all">{name}</span>;
+  return <IssueAt repo={repo} issue={Number(issue)} />;
+}
+
+function IssueAt({ repo: at, issue }: { repo: string; issue: IssueKey }) {
+  const [owner, repo] = at.split("/");
+  const href = issueUrl({ owner, repo, issue });
+  const named = inRepo(at, issue);
+  if (!href) return <span className="min-w-0 break-all">{named}</span>;
   return (
-    <a href={issueUrl({ owner, repo, issue: Number(issue) })} target="_blank" rel="noreferrer" className={linkLook}>
-      {name}
+    <a href={href} target="_blank" rel="noreferrer" className={linkLook}>
+      {named}
     </a>
   );
 }
 
 function Target({ act }: { act: DirectorAct }) {
-  if ("issue" in act) return <IssueLink name={`${act.repo}#${act.issue}`} />;
+  if ("issue" in act) return <IssueAt repo={act.repo} issue={act.issue} />;
   if (!("run" in act)) return null;
   const run = parseRun(act.run);
   return (
     <Link to="/" search={{ card: act.run }} className={linkLook}>
-      {run ? `${run.owner}/${run.repo}#${run.issue}, run ${run.attempt}` : act.run}
+      {run ? `${inRepo(`${run.owner}/${run.repo}`, run.issue)}, run ${run.attempt}` : act.run}
     </Link>
   );
 }

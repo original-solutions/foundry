@@ -8,7 +8,7 @@ fn the_stuck_comment_is_recorded_as_intended_before_it_is_posted() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -46,7 +46,7 @@ fn a_stuck_comment_says_when_a_kept_host_workspace_is_removed_and_only_then() {
         }
         let _ = go_stuck(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             StuckCode::Other("c".into()),
             stuck_stop(),
@@ -78,7 +78,7 @@ fn a_stuck_comment_names_the_machine_the_runs_session_ran_on() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -112,7 +112,7 @@ fn a_stuck_comment_of_a_machine_the_settings_do_not_name_shows_its_id() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -157,7 +157,7 @@ fn a_stuck_comment_of_a_run_on_a_host_names_the_host() {
     let mut at = progress(&rig, &host, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -182,7 +182,7 @@ fn a_stuck_comment_without_a_recorded_stop_names_the_machine_too() {
     let cause = Cause::new(CauseStep::Start, "test");
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &actions,
         &cause,
@@ -210,7 +210,7 @@ fn a_stuck_comment_of_a_claim_that_moved_names_the_machine_it_moved_to() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -241,7 +241,7 @@ fn a_run_resumed_onto_another_machine_names_it_in_the_stuck_comment_and_the_stat
     let cause = Cause::new(CauseStep::Start, "test");
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::UpdateStatusComment],
         &cause,
@@ -252,7 +252,7 @@ fn a_run_resumed_onto_another_machine_names_it_in_the_stuck_comment_and_the_stat
     assert!(status.contains("- Machine: foundry-w7\n"), "{status}");
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -288,7 +288,7 @@ fn a_run_whose_last_round_was_feedback_on_another_machine_names_it_in_the_stuck_
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -317,7 +317,7 @@ fn a_stuck_comment_of_a_run_that_placed_no_session_names_no_machine() {
     let mut at = progress(&rig, &run, State::Triage);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -343,7 +343,7 @@ fn the_status_comment_the_runner_updates_names_the_machine() {
     let actions = [Action::UpdateStatusComment];
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &actions,
         &cause,
@@ -371,7 +371,7 @@ fn the_status_comment_names_a_host_as_its_kind_and_a_ledger_text_that_is_no_targ
         let cause = Cause::new(CauseStep::Start, "test");
         apply_actions(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             &[Action::UpdateStatusComment],
             &cause,
@@ -394,12 +394,12 @@ fn a_stuck_comment_intended_and_already_the_newest_is_not_posted_again() {
     building(&rig, &run);
     rig.step(&run, "stuck-commenting");
     let said = messages::stuck(&stuck_stop().reason, None, None, None);
-    rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
+    rig.tracker.post_comment(REPO, ISSUE.into(), &said).unwrap();
     let before = rig.sim.comments().len();
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -435,7 +435,7 @@ fn the_stuck_decision_step_holds_no_session_or_setup_text() {
     };
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stop,
@@ -475,7 +475,7 @@ fn the_stuck_detail_is_a_plain_step_hidden_as_the_stuck_line_holds_it() {
     };
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stop,
@@ -512,12 +512,12 @@ fn an_earlier_runs_stuck_comment_is_not_taken_as_this_runs() {
     let run = run_id(1);
     building(&rig, &run);
     let said = messages::stuck(&stuck_stop().reason, None, None, None);
-    rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
+    rig.tracker.post_comment(REPO, ISSUE.into(), &said).unwrap();
     let id = rig
         .ctx()
         .tracker()
         .unwrap()
-        .issue_comments(REPO, ISSUE)
+        .issue_comments(REPO, ISSUE.into())
         .unwrap()
         .iter()
         .map(|c| c.id)
@@ -527,7 +527,7 @@ fn an_earlier_runs_stuck_comment_is_not_taken_as_this_runs() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -551,12 +551,12 @@ fn a_stuck_comment_under_a_later_comment_of_the_factory_is_not_posted_again() {
     rig.step(&run, "stuck-commenting 0");
     let said = messages::stuck(&stuck_stop().reason, None, None, None);
     for body in [said.as_str(), "A comment was dropped."] {
-        rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+        rig.tracker.post_comment(REPO, ISSUE.into(), body).unwrap();
     }
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -610,7 +610,7 @@ mod a_decision_comment {
         let mut at = progress(&rig, &run, State::Building);
         let _ = go_stuck(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             StuckCode::ArbiterUnsure,
             stuck_stop(),
@@ -624,7 +624,9 @@ mod a_decision_comment {
 
     fn decision_of(rig: &Rig, run: &RunId) {
         let body = decision::comment(&asked(), &[]);
-        rig.tracker.post_decision(REPO, ISSUE, run, &body).unwrap();
+        rig.tracker
+            .post_decision(REPO, ISSUE.into(), run, &body)
+            .unwrap();
     }
 
     #[test]
@@ -642,7 +644,7 @@ mod a_decision_comment {
         let posted = posted_after(|rig, run| {
             decision_of(rig, run);
             rig.tracker
-                .post_comment(REPO, ISSUE, "A comment was dropped.")
+                .post_comment(REPO, ISSUE.into(), "A comment was dropped.")
                 .unwrap();
         });
         assert_eq!(posted, 1);
@@ -658,7 +660,7 @@ fn a_stuck_comment_intended_and_not_on_the_issue_is_posted() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -681,12 +683,12 @@ fn the_questions_comment_intended_and_already_the_newest_is_not_posted_again() {
     building(&rig, &run);
     rig.step(&run, "questions-commenting");
     rig.tracker
-        .post_comment(REPO, ISSUE, &messages::questions("which one?"))
+        .post_comment(REPO, ISSUE.into(), &messages::questions("which one?"))
         .unwrap();
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostQuestions {
             questions: "which one?".into(),
@@ -709,7 +711,7 @@ fn ask(rig: &Rig, run: &RunId) -> Result<(), RunError> {
     let mut at = progress(rig, run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostQuestions {
             questions: "which one?".into(),
@@ -727,7 +729,7 @@ fn a_questions_comment_under_a_later_comment_of_the_factory_is_not_posted_again(
     rig.step(&run, "questions-commenting 0");
     let questions = messages::questions("which one?");
     for body in [questions.as_str(), "A comment was dropped."] {
-        rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+        rig.tracker.post_comment(REPO, ISSUE.into(), body).unwrap();
     }
     ask(&rig, &run).unwrap();
     let posted = rig
@@ -747,7 +749,7 @@ fn another_comment_of_the_factory_is_not_taken_as_the_questions_that_never_lande
     building(&rig, &run);
     rig.step(&run, "questions-commenting 0");
     rig.tracker
-        .post_comment(REPO, ISSUE, "A comment was dropped.")
+        .post_comment(REPO, ISSUE.into(), "A comment was dropped.")
         .unwrap();
     ask(&rig, &run).unwrap();
     let posted = rig
@@ -766,7 +768,7 @@ fn an_earlier_identical_questions_comment_is_not_taken_as_this_ones() {
     let run = run_id(1);
     building(&rig, &run);
     rig.tracker
-        .post_comment(REPO, ISSUE, &messages::questions("which one?"))
+        .post_comment(REPO, ISSUE.into(), &messages::questions("which one?"))
         .unwrap();
     rig.sim.fail("issue comment", 1);
     assert!(ask(&rig, &run).is_err());
@@ -813,7 +815,7 @@ fn a_lookalike_by_another_login_does_not_stand_in_for_the_factorys_comment() {
     assert!(
         go_stuck(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             StuckCode::Other("c".into()),
             stuck_stop(),
@@ -826,7 +828,7 @@ fn a_lookalike_by_another_login_does_not_stand_in_for_the_factorys_comment() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -848,9 +850,9 @@ fn the_stuck_and_questions_intents_record_the_newest_own_comments_id() {
     let run = run_id(1);
     building(&rig, &run);
     rig.tracker
-        .post_comment(REPO, ISSUE, "an earlier comment")
+        .post_comment(REPO, ISSUE.into(), "an earlier comment")
         .unwrap();
-    let id = newest_own_id(&rig.ctx(), ISSUE).unwrap();
+    let id = newest_own_id(&rig.ctx(), ISSUE.into()).unwrap();
     assert!(id > 0);
     ask(&rig, &run).unwrap();
     assert!(
@@ -859,12 +861,12 @@ fn the_stuck_and_questions_intents_record_the_newest_own_comments_id() {
         "{:?}",
         rig.steps(&run)
     );
-    let newest = newest_own_id(&rig.ctx(), ISSUE).unwrap();
+    let newest = newest_own_id(&rig.ctx(), ISSUE.into()).unwrap();
     assert!(newest > id);
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -887,7 +889,7 @@ fn the_questions_comment_is_recorded_as_intended_before_it_is_posted() {
     let mut at = progress(&rig, &run, State::Building);
     apply_actions(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         &[Action::PostQuestions {
             questions: "which one?".into(),
@@ -913,7 +915,7 @@ fn ends_the_session_posts_the_reason_labels_releases_and_finishes() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("test-stuck".into()),
         stuck_stop(),
@@ -948,7 +950,7 @@ fn a_session_that_cannot_be_ended_writes_nothing() {
     let mut at = progress(&rig, &run, State::Building);
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -970,7 +972,7 @@ fn a_workspace_that_cannot_be_kept_writes_nothing_and_the_next_try_keeps_it() {
     let mut at = progress(&rig, &run, State::Building);
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -983,7 +985,7 @@ fn a_workspace_that_cannot_be_kept_writes_nothing_and_the_next_try_keeps_it() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1004,7 +1006,7 @@ fn a_lost_lease_changes_nothing() {
     let mut at = progress(&rig, &run, State::Building);
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1032,7 +1034,7 @@ fn the_stuck_comment_the_ledger_already_records_is_not_posted_again() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1056,7 +1058,7 @@ fn a_run_going_stuck_keeps_its_build_workspace_once_its_session_is_stopped() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1085,7 +1087,7 @@ fn a_run_with_no_workspace_keeps_nothing_when_it_goes_stuck() {
     assert_eq!(at.worktree, None);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1104,7 +1106,7 @@ fn a_run_already_stuck_is_not_kept_again() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1123,7 +1125,7 @@ fn a_run_already_stuck_only_finishes() {
     let mut at = progress(&rig, &run, State::Building);
     let end = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1178,7 +1180,7 @@ fn an_open_issue_in_the_snapshot_goes_stuck_after_one_live_read() {
     let mut at = progress(&rig, &run, State::Building);
     let end = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1206,7 +1208,7 @@ fn an_issue_closed_by_the_runs_own_merge_ends_the_run_as_merged_and_writes_nothi
     let mut at = progress(&rig, &run, State::Building);
     let end = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1236,7 +1238,7 @@ fn an_issue_closed_by_a_person_abandons_the_run_and_writes_nothing() {
     };
     let end = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1262,7 +1264,7 @@ fn a_failed_live_read_leaves_the_run_going_stuck_as_today() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1290,7 +1292,7 @@ fn a_closed_issue_whose_pull_request_cannot_be_read_changes_nothing_and_fails() 
     };
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1314,7 +1316,7 @@ fn a_closed_issue_that_left_the_snapshot_is_read_once_and_abandons_the_run() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1340,7 +1342,7 @@ fn an_own_merge_whose_issue_left_the_snapshot_ends_the_run_as_merged_and_writes_
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1366,7 +1368,7 @@ fn a_stuck_run_whose_issue_left_the_snapshot_and_cannot_be_read_goes_stuck_as_to
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1402,7 +1404,7 @@ fn a_lost_lease_at_the_read_of_the_issue_writes_nothing_whatever_the_snapshot_ho
         let mut at = progress(&rig, &run, State::Building);
         let result = go_stuck_after(
             &rig.ctx(),
-            ISSUE,
+            ISSUE.into(),
             &mut at,
             StuckCode::Other("c".into()),
             stuck_stop(),
@@ -1424,7 +1426,7 @@ fn a_closed_issue_with_the_session_already_ended_stops_nothing_and_writes_nothin
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck_after(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1448,7 +1450,7 @@ fn an_own_merge_with_the_session_already_ended_ends_the_run_as_merged_and_stops_
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck_after(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1476,7 +1478,7 @@ fn a_closed_issue_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
     let mut at = progress(&rig, &run, State::Building);
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1499,7 +1501,7 @@ fn an_own_merge_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
     let mut at = progress(&rig, &run, State::Building);
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1531,7 +1533,7 @@ fn an_own_merge_after_a_recorded_gate_pass_ends_the_run_as_merged_and_writes_not
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck_after(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1558,7 +1560,7 @@ fn a_pr_open_run_with_a_snapshot_goes_stuck_without_reading_its_issue() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1588,7 +1590,7 @@ fn without_a_snapshot_going_stuck_reads_no_issue() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1614,7 +1616,7 @@ fn a_ready_pull_request_goes_back_to_draft_before_anything_is_posted() {
     let mut at = progress(&rig, &run, State::Building);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1640,7 +1642,7 @@ fn the_work_left_names_the_branch_and_the_base() {
     };
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stop,
@@ -1666,7 +1668,7 @@ fn what_runs_after_the_stop_runs_before_the_label_moves() {
     let failing = || Err(RunError::Invalid("after the stop".into()));
     let result = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),
@@ -1688,7 +1690,7 @@ fn an_unlaunched_run_in_triage_goes_stuck_with_no_session_to_end() {
     let mut at = progress(&rig, &run, State::Triage);
     let _ = go_stuck(
         &rig.ctx(),
-        ISSUE,
+        ISSUE.into(),
         &mut at,
         StuckCode::Other("c".into()),
         stuck_stop(),

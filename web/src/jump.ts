@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { prNumber } from "./factory";
+import { issueShown, prNumber } from "./factory";
 import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type Row, type SettledSession, type WorkspaceView } from "./fleet";
 import { issueOf, type Column, type FlowCard } from "./flow/place";
 import { busy, urgency, type Glyph } from "./labels";
-import type { FoundIssue, FoundState, Project } from "./api";
+import type { FoundIssue, FoundState, IssueKey, Project } from "./api";
 import type { Setting } from "./settingSpots";
 import { hides, typed } from "./jumpMatch";
 import { agoText } from "./trail";
@@ -99,7 +99,7 @@ export function under(shown: Destination[], at: number): string | undefined {
 }
 
 export interface Work {
-  issue: number;
+  issue: IssueKey;
   title: string;
 }
 
@@ -138,15 +138,15 @@ function cardsOf(flow: FlowCards): Destination[] {
   for (const card of flow.cards) {
     const pr = card.prUrl === undefined ? undefined : prNumber(card.prUrl);
     const issue = issueOf(card, flow.projects)?.issue;
-    const shown = issue ?? pr;
-    if (shown === undefined) continue;
+    if (issue === undefined && pr === undefined) continue;
+    const shown = issue === undefined ? `#${pr}` : issueShown(issue);
     const project = flow.projects.find((p) => p.id === card.project)?.name;
-    const title = `#${shown} ${card.title}`;
+    const title = `${shown} ${card.title}`;
     const subtitle = [project, flow.headings[card.column], issue !== undefined && pr !== undefined ? `PR #${pr}` : undefined].filter(Boolean).join(" · ");
     const numbers = [issue, pr].filter((n) => n !== undefined).map(String);
     const under = doingOf(card);
     const home = card.workspaces[0]?.workspace;
-    found.push({ kind: "card", key: `card:${card.key}`, card, ...(under && { doing: under.doing }), ...(home && { group: workGroup(home) }), title, subtitle, machine: under?.machine ?? "", words: `${card.title} ${project ?? ""}`, numbers });
+    found.push({ kind: "card", key: `card:${card.key}`, card, ...(under && { doing: under.doing }), ...(home && { group: workGroup(home) }), title, subtitle, machine: under?.machine ?? "", words: `${typeof issue === "string" ? `${issue} ` : ""}${card.title} ${project ?? ""}`, numbers });
   }
   return found;
 }
@@ -158,7 +158,7 @@ function placeOf(w: WorkspaceView, machine: string): Facet[] {
     { name: "project", value: w.project },
     { name: "branch", value: branchOf(w) },
     { name: "machine", value: machine },
-    ...(run?.issue === undefined ? [] : [{ name: "issue", value: `#${run.issue}` } as const]),
+    ...(run?.issue === undefined ? [] : [{ name: "issue", value: issueShown(run.issue) } as const]),
     ...(pr === undefined ? [] : [{ name: "PR", value: `#${pr}` } as const]),
   ];
 }
@@ -201,7 +201,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
         const path = `${w.name} / ${r.name}`;
         const state = r.stated ?? r.fullLabel;
         const facets: Facet[] = state === r.label ? place : [...place.slice(0, 3), { name: "state", value: state }, ...place.slice(3)];
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.label} ${state} ${r.title ?? ""} ${work?.title ?? ""} ${r.ranModel ?? ""}`, facets });
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `${issueShown(work.issue)} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.label} ${state} ${r.title ?? ""} ${work?.title ?? ""} ${r.ranModel ?? ""}`, facets });
       }
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}`, facets: place });

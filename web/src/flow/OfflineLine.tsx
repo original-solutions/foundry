@@ -1,3 +1,4 @@
+import { issueShown } from "../factory";
 import type { Reach } from "./reach";
 import { ageText, type FlowCard } from "./place";
 
@@ -34,8 +35,8 @@ export function Stranded({ cards, since, now, onGo }: { cards: FlowCard[]; since
         <ul aria-label="Runs out of reach" className="flex flex-wrap gap-x-2.5 gap-y-1 max-md:gap-x-4">
           {cards.map((card) => (
             <li key={card.key}>
-              <button type="button" title={card.title} aria-label={`Go to ${card.issue === undefined ? card.title : `#${card.issue}: ${card.title}`}`} onClick={() => onGo(card)} className="cursor-pointer font-flow-mono text-[11px] text-(--flow-text) underline decoration-(--flow-dim) underline-offset-2 hover:decoration-current max-md:min-h-10">
-                {card.issue === undefined ? card.title : `#${card.issue}`}
+              <button type="button" title={card.title} aria-label={`Go to ${card.issue === undefined ? card.title : `${issueShown(card.issue)}: ${card.title}`}`} onClick={() => onGo(card)} className="cursor-pointer font-flow-mono text-[11px] text-(--flow-text) underline decoration-(--flow-dim) underline-offset-2 hover:decoration-current max-md:min-h-10">
+                {card.issue === undefined ? card.title : issueShown(card.issue)}
               </button>
             </li>
           ))}

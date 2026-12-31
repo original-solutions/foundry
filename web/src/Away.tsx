@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { digest, type AnyRecord, type FactoryStatus, type Mark } from "./api";
 import { AWAY_MS, awayAgain, keepLeft, leaving, moved, settle, since, takeLeft, type Absence, type Left, type Moved } from "./absence";
-import { issueUrl } from "./factory";
+import { issueShown, issueUrl } from "./factory";
 import { IN_CONTACT, waitsForAny } from "./contact";
 import type { MachineView } from "./fleet";
 import { useFleetView, useHeardSince } from "./FleetView";
@@ -264,13 +264,14 @@ function NeedEntry({ need: { item, waiting_for } }: { need: DigestNeed }) {
 }
 
 function RunEntry({ run, card = false }: { run: DigestRun; card?: boolean }) {
-  const name = [`${run.project_name} #${run.issue}`, run.title].filter(Boolean).join(" ");
+  const name = [`${run.project_name} ${issueShown(run.issue)}`, run.title].filter(Boolean).join(" ");
+  const page = run.pr_url ?? run.issue_url;
   const to = card ? (
     <Link to="/" search={{ card: run.run }} className={linked}>
       {name}
     </Link>
   ) : (
-    outside(run.pr_url ?? run.issue_url, name)
+    page && outside(page, name)
   );
   return <Entry to={to} name={name} facts={[run.code, run.reason && localTimes(run.reason), run.squash?.slice(0, 7)]} />;
 }
@@ -278,8 +279,9 @@ function RunEntry({ run, card = false }: { run: DigestRun; card?: boolean }) {
 function HeldEntry({ held }: { held: DigestHeld }) {
   const { settings } = useFleetView().sent;
   const repo = githubRepo(settings.projects.find((p) => p.id === held.project)?.repo ?? "");
-  const name = `${held.project_name} #${held.issue} ${held.title}`;
-  return <Entry to={repo && outside(issueUrl({ ...repo, issue: held.issue }), name)} name={name} facts={[localTimes(held.reason)]} />;
+  const name = `${held.project_name} ${issueShown(held.issue)} ${held.title}`;
+  const page = repo && issueUrl({ ...repo, issue: held.issue });
+  return <Entry to={page && outside(page, name)} name={name} facts={[localTimes(held.reason)]} />;
 }
 
 function SlotEntry({ slot, why }: { slot: DigestSlot; why?: string }) {

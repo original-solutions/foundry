@@ -1150,3 +1150,39 @@ fn settled(shadow: &council::Record, events: &[RunEvent]) -> bool {
             },
         )
 }
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod a_shadow_name_read_back {
+    use foundry_proto::factory::IssueKey;
+
+    use super::*;
+
+    const REPO: &str = "acme/widgets";
+
+    #[test]
+    fn of_either_key_it_is_its_run_and_its_number() {
+        for key in ["123", "ISS-123"] {
+            let run = RunId::new(REPO, key.parse::<IssueKey>().unwrap(), 2).unwrap();
+            assert_eq!(worker_run(&run, 3), format!("{key}-2-s3"));
+            assert_eq!(
+                named(REPO, &format!("fac/{key}-2-s3")),
+                Some((run.clone(), 3))
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_it_would_not_write_is_none() {
+        for name in [
+            "fac/iss-123-2-s3",
+            "fac/ISS-0123-2-s3",
+            "fac/ISS123-2-s3",
+            "fac/ISS-123-s3",
+            "fac/ISS-123-2-s03",
+            "fac/ISS-123-2",
+        ] {
+            assert_eq!(named(REPO, name), None, "{name}");
+        }
+    }
+}

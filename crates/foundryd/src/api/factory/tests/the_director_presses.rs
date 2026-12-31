@@ -1,4 +1,5 @@
 use foundry_proto::director_thread::DirectorActionState;
+use foundry_proto::factory::IssueKey;
 
 use super::answered_on_the_board::{is_ready, posts, resumes, stored, the_issue, waiting};
 use super::resume_route::{ask_of, ready, runs_allowed};
@@ -130,7 +131,7 @@ async fn a_label_the_route_refuses_is_refused_word_for_word() {
     assert!(!is_ready_beside_bug(&fleet[0], issue));
 }
 
-fn is_ready_beside_bug(machine: &Served, issue: u64) -> bool {
+fn is_ready_beside_bug(machine: &Served, issue: IssueKey) -> bool {
     let mut labels = machine.hub.labels(REPO, issue);
     labels.sort();
     labels == ["bug", "factory:ready"]

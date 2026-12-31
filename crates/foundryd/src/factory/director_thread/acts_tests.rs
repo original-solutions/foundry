@@ -67,7 +67,7 @@ impl Cards for Buttons {
         self.says.lock().unwrap().clone()
     }
 
-    fn labels(&self, _: &str, _: u64) -> Option<Vec<String>> {
+    fn labels(&self, _: &str, _: IssueKey) -> Option<Vec<String>> {
         self.github.lock().unwrap().clone()
     }
 }
@@ -268,7 +268,7 @@ mod reading_the_list {
                 DirectorAct::Stop { run: run(4) },
                 DirectorAct::Label {
                     repo: REPO.into(),
-                    issue: 5,
+                    issue: 5.into(),
                     label: "factory:ready".into()
                 },
             ]
@@ -301,6 +301,39 @@ mod reading_the_list {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn an_action_on_a_key_with_a_prefix_is_refused_and_no_such_key_is_kept() {
+        let run = "acme__app__ISS-6__1";
+        let items = json!([
+            { "do": "retry", "run": run },
+            { "do": "resume", "run": run },
+            { "do": "answer", "run": run, "text": "Go on." },
+            { "do": "stop", "run": run },
+            { "do": "label", "repo": REPO, "issue": "ISS-6", "label": "factory:proposed" },
+        ]);
+        assert_eq!(
+            names(&list(&items)),
+            ["retry", "resume", "answer", "stop", "label"]
+                .map(|name| (name.to_owned(), PREFIXED.to_owned()))
+        );
+        let kept = serde_json::to_string(&listed(&list(&items)).actions).unwrap();
+        assert!(!kept.contains("ISS-6"), "{kept}");
+    }
+
+    #[test]
+    fn a_comment_or_a_close_on_a_key_with_a_prefix_is_refused_and_no_such_key_is_kept() {
+        let items = json!([
+            { "do": "comment", "repo": REPO, "issue": "ISS-6", "text": "Use the queue." },
+            { "do": "close", "repo": REPO, "issue": "ISS-6", "reason": "not_needed", "why": "Gone." },
+        ]);
+        assert_eq!(
+            names(&list(&items)),
+            ["comment", "close"].map(|name| (name.to_owned(), PREFIXED.to_owned()))
+        );
+        let kept = serde_json::to_string(&listed(&list(&items)).actions).unwrap();
+        assert!(!kept.contains("ISS-6"), "{kept}");
     }
 
     #[test]
@@ -403,7 +436,7 @@ mod reading_the_list {
             listed(&list(&items)).actions,
             [DirectorAct::Label {
                 repo: REPO.into(),
-                issue: 5,
+                issue: 5.into(),
                 label: "factory:proposed".into()
             }]
         );
@@ -815,7 +848,7 @@ mod when_nothing_is_done {
                 place: place(50),
                 at: format_ts(T0),
                 project: None,
-                issue: Some(12),
+                issue: Some(12.into()),
                 run: Some(run(12)),
                 event: DirectorEventKind::DraftMade,
                 text: items.clone(),
@@ -1389,7 +1422,7 @@ mod comments_and_closes {
         ])));
         let closed = |reason, other: Option<&str>, why: Option<&str>| DirectorAct::Close {
             repo: REPO.into(),
-            issue: 5,
+            issue: 5.into(),
             reason,
             other: other.map(str::to_owned),
             why: why.map(str::to_owned),
@@ -1399,7 +1432,7 @@ mod comments_and_closes {
             [
                 DirectorAct::Comment {
                     repo: REPO.into(),
-                    issue: 5,
+                    issue: 5.into(),
                     text: "Use the old name.".into()
                 },
                 closed(CloseReason::Duplicate, Some("acme/app#9"), None),

@@ -1,4 +1,5 @@
 use foundry_proto::director_thread::CloseReason;
+use foundry_proto::factory::IssueKey;
 
 use super::director::for_github_lines;
 
@@ -71,7 +72,7 @@ pub struct Closing {
 
 pub fn closing(
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     reason: CloseReason,
     other: Option<&str>,
     why: Option<&str>,
@@ -89,7 +90,7 @@ pub fn closing(
             let other = other.and_then(|other| named(other, repo)).ok_or(
                 "name in other the issue or pull request that stands instead, as owner/name#12",
             )?;
-            if other.number == issue && other.repo.eq_ignore_ascii_case(repo) {
+            if issue == other.number && other.repo.eq_ignore_ascii_case(repo) {
                 return Err(
                     "name in other an issue or pull request that is not this one".to_owned(),
                 );
@@ -172,7 +173,7 @@ mod tests {
     fn a_reason_says_what_stands_instead_and_why() {
         let closing = closing(
             REPO,
-            8,
+            8.into(),
             CloseReason::Duplicate,
             Some("#12"),
             Some("Same page."),

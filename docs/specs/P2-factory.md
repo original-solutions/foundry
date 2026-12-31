@@ -196,6 +196,8 @@ A run's workspaces are named from the run, and the name alone says what each is 
 | Feedback round, the k-th | `fac/<N>-<attempt>-f<k>` | the pull request's branch |
 | Gate, the k-th | `fac/<N>-<attempt>-g<k>` | none: the pull request's head commit |
 
+`<N>` is the issue's key: the number of a GitHub issue, or a tracker's key with its prefix, `ISS-123`, whose build is `fac/ISS-123-1` ([plugins.md](plugins.md), "Keys"). A run id holds the same key, and only one with no prefix has a GitHub issue page.
+
 A stuck run resumed as attempt N+1 (step 4) is the exception: it keeps the workspace and branch run N was last working in. That is any of the names above, `fac/<issue>-<N>` or a resume's or feedback round's `-r<k>` or `-f<k>`, or an earlier attempt's when run N was itself resumed. The name does not say which attempt is building in it: the `worktree` of attempt N+1's `session_launched` does.
 
 The newest build, resume or feedback workspace is the run's active one. A run never has two workspaces on one branch on one machine. Before a resume or a feedback workspace is made, the earlier workspace is archived: one pass records the archive, and a later pass makes the new workspace once the earlier one shows as archived, or once its machine has been unreachable for 15 minutes. No pass waits on a worker.

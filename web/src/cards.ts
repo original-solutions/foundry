@@ -1,5 +1,5 @@
 import type { AttentionItem } from "./attention/attention";
-import type { HeldUp, SessionState } from "./api";
+import type { HeldUp, IssueKey, SessionState } from "./api";
 import type { AttentionKind } from "./generated/rest";
 
 export type CardKind = AttentionKind | `session_${SessionState}` | "no_status" | "lease_elsewhere" | "owner_ignored" | "credential_login" | "credential_missing" | `pool_${string}` | "workspaces_to_remove" | "workspace_idle";
@@ -13,6 +13,6 @@ export const waitCard = (session: { id: string; state: SessionState; since?: num
 
 export const heldCard = (held: Pick<HeldUp, "run" | "kind" | "held_since">): string => cardKey(`run_${held.kind}`, held.run, held.held_since);
 
-export const claimCard = (project: string, issue: number): string => cardKey("foreign_claim", `${project}__${issue}`);
+export const claimCard = (project: string, issue: IssueKey): string => cardKey("foreign_claim", `${project}__${issue}`);
 
 export const comesBack = (card: string): boolean => /@\d+$/.test(card);

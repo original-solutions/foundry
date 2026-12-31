@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryStatus, HeldUp, HeldUpKind, MergeQueue, RunId, Target};
+use foundry_proto::factory::{
+    FactoryStatus, HeldUp, HeldUpKind, IssueKey, MergeQueue, RunId, Target,
+};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::SharedSettings;
@@ -42,7 +44,7 @@ const KEEP_FAILED: Duration = Duration::from_secs(30);
 pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
 pub type LookedUp = Result<Option<Account>, String>;
 pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> LookedUp + Send + Sync>;
-type Key = (String, u64);
+type Key = (String, IssueKey);
 type Reading = (FactoryIdentity, Vec<String>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -885,7 +887,7 @@ fn shown(hide: &Hide, text: &str) -> String {
     capped(&hide(text), TEXT_BYTES)
 }
 
-fn key(repo: &str, number: u64) -> Key {
+fn key(repo: &str, number: IssueKey) -> Key {
     (repo.to_ascii_lowercase(), number)
 }
 
@@ -898,8 +900,8 @@ fn capped(text: &str, most: usize) -> String {
     format!("{kept}\n[the last {left_out} bytes are left out]")
 }
 
-fn issue_name(repo: &str, number: u64) -> String {
-    format!("{}#{number}", repo.to_ascii_lowercase())
+fn issue_name(repo: &str, issue: IssueKey) -> String {
+    issue.in_repo(&repo.to_ascii_lowercase())
 }
 
 pub(super) fn run_name(run: &RunId) -> String {
@@ -914,5 +916,25 @@ fn target_name(settings: &SharedSettings, target: &Target) -> String {
     match target {
         Target::Machine(id) => settings.machine_name(*id),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod an_issue_key {
+    use foundry_proto::factory::RunId;
+
+    use super::{issue_name, key, run_name};
+
+    #[test]
+    fn a_prefixed_key_is_named_as_it_is_written_and_is_no_other_issues() {
+        let tracked = "ISS-7".parse().unwrap();
+        assert_eq!(issue_name("Acme/App", tracked), "acme/app ISS-7");
+        assert_eq!(issue_name("Acme/App", 7.into()), "acme/app#7");
+        assert_eq!(
+            run_name(&RunId::new("Acme/App", tracked, 2).unwrap()),
+            "acme/app ISS-7, attempt 2"
+        );
+        assert_ne!(key("acme/app", tracked), key("acme/app", 7.into()));
     }
 }

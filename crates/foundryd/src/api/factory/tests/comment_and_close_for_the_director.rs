@@ -52,7 +52,7 @@ fn duplicate() -> Value {
 }
 
 fn closed(machine: &Served) -> bool {
-    machine.hub.issue_labels(REPO, &[ISSUE]).unwrap()[&ISSUE].closed
+    machine.hub.issue_labels(REPO, &[ISSUE.into()]).unwrap()[&ISSUE.into()].closed
 }
 
 fn said(machine: &Served) -> Vec<String> {
@@ -287,7 +287,7 @@ async fn a_close_lists_the_open_issues_it_was_blocking() {
     let fleet = one().await;
     let waits = Blocker {
         repo: REPO.into(),
-        number: ISSUE,
+        number: ISSUE.into(),
         readable: true,
     };
     let named = "## Depends on\n\n- #8\n";

@@ -426,8 +426,10 @@ fn asked_for(act: &DirectorAct) -> String {
         DirectorAct::Resume { run, .. } => format!("resume {}", run_name(run)),
         DirectorAct::Answer { run, .. } => format!("answer {}", run_name(run)),
         DirectorAct::Stop { run } => format!("stop {}", run_name(run)),
-        DirectorAct::Label { repo, issue, label } => format!("label {repo}#{issue} {label}"),
-        DirectorAct::Comment { repo, issue, .. } => format!("comment on {repo}#{issue}"),
+        DirectorAct::Label { repo, issue, label } => {
+            format!("label {} {label}", issue.in_repo(repo))
+        }
+        DirectorAct::Comment { repo, issue, .. } => format!("comment on {}", issue.in_repo(repo)),
         DirectorAct::Close {
             repo,
             issue,
@@ -435,7 +437,8 @@ fn asked_for(act: &DirectorAct) -> String {
             other,
             ..
         } => format!(
-            "close {repo}#{issue}{}",
+            "close {}{}",
+            issue.in_repo(repo),
             closed_as(*reason, other.as_deref())
         ),
         DirectorAct::NotTaken { name, .. } => name.clone(),
@@ -513,7 +516,7 @@ fn change(event: &DirectorEvent, names: &HashMap<ProjectId, &str>) -> String {
         .run
         .as_ref()
         .map(run_name)
-        .or_else(|| event.issue.map(|issue| format!("#{issue}")));
+        .or_else(|| event.issue.map(|issue| issue.shown()));
     let place: Vec<String> = [project, run, Some(line(&event.at))]
         .into_iter()
         .flatten()
@@ -624,7 +627,7 @@ mod tests {
                 place: place(seq, 1),
                 at: format!("time-{seq}"),
                 project: Some(project_id(1)),
-                issue: Some(7),
+                issue: Some(7.into()),
                 run: Some(run(7)),
                 event: kind,
                 text: text.into(),
@@ -799,6 +802,30 @@ mod tests {
             }
 
             #[test]
+            fn a_label_action_names_its_issue_by_its_key() {
+                for (issue, named) in [("12", "acme/app#12"), ("ISS-6", "acme/app ISS-6")] {
+                    let (mut reply, results) = acted(1, 2);
+                    let label = DirectorAct::Label {
+                        repo: "acme/app".into(),
+                        issue: issue.parse().unwrap(),
+                        label: "factory:ready".into(),
+                    };
+                    let FactoryBody::DirectorReply(asked) = &mut reply else {
+                        unreachable!()
+                    };
+                    asked.actions[0] = label;
+                    let thread = [said(1, "Unblock both."), reply];
+                    let message = message(9, ASKED);
+                    let body = files(&Turn {
+                        results: &results,
+                        ..turn(&message, &thread, &[], &[])
+                    })
+                    .body;
+                    at(&body, &format!("1. label {named} factory:ready: done"));
+                }
+            }
+
+            #[test]
             fn an_earlier_replys_actions_are_given_with_their_results() {
                 let (reply, results) = acted(1, 2);
                 let thread = [said(1, "Unblock both."), reply];
@@ -818,7 +845,7 @@ mod tests {
                 };
                 let act = DirectorAct::Close {
                     repo: "acme/app".into(),
-                    issue: 5,
+                    issue: 5.into(),
                     reason: CloseReason::Duplicate,
                     other: Some("acme/app#3".into()),
                     why: None,

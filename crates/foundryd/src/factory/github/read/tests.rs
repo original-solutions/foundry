@@ -471,7 +471,7 @@ fn list_issues_with_one_ignores_unknown_fields() {
     assert_eq!(
         issues.items,
         vec![IssueSummary {
-            number: 6,
+            number: 6.into(),
             title: "GitHub client".into(),
             assignees: vec!["rawphp".into()],
             labels: vec!["factory:needs-info".into()],
@@ -488,13 +488,13 @@ fn list_issues_with_several_carries_each_ones_label_names_or_none() {
         issues.items,
         vec![
             IssueSummary {
-                number: 6,
+                number: 6.into(),
                 title: "GitHub client".into(),
                 assignees: vec![],
                 labels: vec![],
             },
             IssueSummary {
-                number: 9,
+                number: 9.into(),
                 title: "Daemon loop".into(),
                 assignees: vec!["a".into(), "b".into()],
                 labels: vec!["factory:ready".into(), "Postponed".into()],
@@ -547,7 +547,7 @@ fn issue_reads_the_real_shape_with_the_exact_call() {
     assert_eq!(
         detail,
         IssueDetail {
-            number: 10,
+            number: 10.into(),
             title: "Build step".into(),
             body: "Build the runner.\n\n- one\n- two".into(),
             labels: vec!["factory:ready".into(), "phase:1".into()],
@@ -758,17 +758,17 @@ fn issue_labels_reads_the_labels_and_state_of_each_number_in_one_call() {
         read.into_iter().collect::<Vec<_>>(),
         vec![
             (
-                5,
+                5.into(),
                 IssueLabels {
-                    number: 5,
+                    number: 5.into(),
                     labels: vec!["factory:stuck".into(), "type:fix".into()],
                     closed: false,
                 }
             ),
             (
-                7,
+                7.into(),
                 IssueLabels {
-                    number: 7,
+                    number: 7.into(),
                     labels: vec!["factory:stuck".into()],
                     closed: true,
                 }
@@ -794,7 +794,7 @@ fn issue_labels_leaves_out_a_number_github_does_not_return() {
     );
     let read = issue_labels(&fake, REPO, &[5, 8, 9]).unwrap();
     assert_eq!(read.keys().copied().collect::<Vec<_>>(), vec![5]);
-    assert_eq!(read[&5].labels, Vec::<String>::new());
+    assert_eq!(read[&5.into()].labels, Vec::<String>::new());
 }
 
 #[test]
@@ -837,10 +837,10 @@ fn issue_labels_reads_more_than_100_numbers_100_to_a_call() {
     assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
     assert_eq!(
         read.keys().copied().collect::<Vec<_>>(),
-        (1..=101).collect::<Vec<_>>()
+        (1..=101).collect::<Vec<u64>>()
     );
-    assert!(read[&101].closed);
-    assert!(!read[&100].closed);
+    assert!(read[&101.into()].closed);
+    assert!(!read[&100.into()].closed);
 }
 
 #[test]
@@ -921,12 +921,12 @@ mod the_repos_own_name {
                 read.into_values().collect::<Vec<_>>(),
                 vec![
                     IssueLabels {
-                        number: 2796,
+                        number: 2796.into(),
                         labels: vec!["factory:stuck".into(), "type:fix".into()],
                         closed: false,
                     },
                     IssueLabels {
-                        number: 2797,
+                        number: 2797.into(),
                         labels: Vec::new(),
                         closed: true,
                     },
@@ -1923,7 +1923,7 @@ fn blocker_row(number: u64, state: &str, repo: &str) -> String {
 fn open_blocker(number: u64, repo: &str) -> Blocker {
     Blocker {
         repo: repo.into(),
-        number,
+        number: number.into(),
         readable: true,
     }
 }
@@ -2148,7 +2148,7 @@ fn a_named_issue_that_cannot_be_read_is_an_open_blocker_not_an_error() {
         text_blockers(&missing, REPO, 14, body).unwrap(),
         vec![Blocker {
             repo: REPO.into(),
-            number: 5,
+            number: 5.into(),
             readable: false,
         }]
     );
@@ -2538,7 +2538,7 @@ fn approval_call() -> Vec<String> {
 
 fn approval_of(answer: &str, who: &[&str]) -> Approval {
     let fake = FakeTracker::answering([Answer::ok(answer)]);
-    let found = fake.approval(REPO, 6, &names(who), &[]).unwrap();
+    let found = fake.approval(REPO, 6.into(), &names(who), &[]).unwrap();
     assert_eq!(fake.calls(), vec![approval_call()]);
     found
 }
@@ -3309,7 +3309,7 @@ fn claimed_approval_reads_the_history_once_and_judges_it_as_of_the_claim() {
     );
     let fake = FakeTracker::answering([Answer::ok(answer)]);
     let found = fake
-        .claimed_approval(REPO, 6, &project_identity(None), &names(&["tom"]))
+        .claimed_approval(REPO, 6.into(), &project_identity(None), &names(&["tom"]))
         .unwrap();
     assert_eq!(found, approved(LABELED, "tom"));
     assert_eq!(fake.calls(), vec![approval_call()]);
@@ -3332,7 +3332,7 @@ fn claimed_approval_with_a_malformed_timestamp_is_a_parse_error() {
         ] {
             let fake = FakeTracker::answering([Answer::ok(answer)]);
             let error = fake
-                .claimed_approval(REPO, 6, &project_identity(None), &names(&["tom"]))
+                .claimed_approval(REPO, 6.into(), &project_identity(None), &names(&["tom"]))
                 .unwrap_err();
             assert!(is_parse_error_of(Some(error), &approval_call()), "{at:?}");
             assert_eq!(fake.calls(), vec![approval_call()]);
@@ -3727,7 +3727,7 @@ fn approval_with_no_instructors_approves_nothing() {
 
 fn approval_error(answer: &str) -> Option<TrackerError> {
     let fake = FakeTracker::answering([Answer::ok(answer)]);
-    fake.approval(REPO, 6, &names(&["tom"]), &[]).err()
+    fake.approval(REPO, 6.into(), &names(&["tom"]), &[]).err()
 }
 
 fn is_parse_error_of(error: Option<TrackerError>, call: &[String]) -> bool {
@@ -3834,7 +3834,7 @@ fn a_malformed_last_edited_at_alone_is_a_parse_error() {
         );
 
         let fake = FakeTracker::answering([Answer::ok(answer)]);
-        let error = fake.text_edited_since(REPO, 6, BEFORE).unwrap_err();
+        let error = fake.text_edited_since(REPO, 6.into(), BEFORE).unwrap_err();
         assert!(
             is_parse_error_of(Some(error), &approval_call()),
             "text_edited_since, last edit at {at:?}"
@@ -3845,7 +3845,9 @@ fn a_malformed_last_edited_at_alone_is_a_parse_error() {
 #[test]
 fn approval_failures_from_gh_are_errors_with_the_call() {
     let failed = FakeTracker::answering([Answer::fail(1, "HTTP 502")]);
-    let error = failed.approval(REPO, 6, &names(&["tom"]), &[]).unwrap_err();
+    let error = failed
+        .approval(REPO, 6.into(), &names(&["tom"]), &[])
+        .unwrap_err();
     assert_eq!(
         error,
         TrackerError::Other {
@@ -3858,7 +3860,9 @@ fn approval_failures_from_gh_are_errors_with_the_call() {
     );
 
     let spawn = FakeTracker::answering([Answer::NotStarted("no such file".into())]);
-    let error = spawn.approval(REPO, 6, &names(&["tom"]), &[]).unwrap_err();
+    let error = spawn
+        .approval(REPO, 6.into(), &names(&["tom"]), &[])
+        .unwrap_err();
     assert_eq!(
         error,
         TrackerError::Other {
@@ -4221,7 +4225,7 @@ fn is_app_bot_matches_each_spelling_github_gives_one_app_and_not_a_user_of_its_s
 fn approval_as(answer: &str, who: &[&str], bot: Option<&str>) -> Approval {
     let fake = FakeTracker::answering([Answer::ok(answer)]);
     let found = fake
-        .approval(REPO, 6, &names(who), &project_identity(bot).bots)
+        .approval(REPO, 6.into(), &names(who), &project_identity(bot).bots)
         .unwrap();
     assert_eq!(fake.calls(), vec![approval_call()]);
     found
@@ -4360,7 +4364,7 @@ fn the_text_check_counts_an_edit_or_rename_by_the_projects_app_bot_as_the_factor
         let found = fake
             .text_check(
                 REPO,
-                6,
+                6.into(),
                 LABELED,
                 &names(&["tom"]),
                 &project_identity(bot).bots,
@@ -4387,7 +4391,7 @@ fn a_claims_removal_of_the_label_by_the_projects_app_bot_is_the_claims() {
     let claimed = |bot: Option<&str>| {
         let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
         let found = fake
-            .claimed_approval(REPO, 6, &project_identity(bot), &names(&["tom"]))
+            .claimed_approval(REPO, 6.into(), &project_identity(bot), &names(&["tom"]))
             .unwrap();
         assert_eq!(fake.calls(), vec![approval_call()]);
         found
@@ -4404,7 +4408,7 @@ fn a_claims_removal_of_the_label_by_the_projects_app_bot_is_the_claims() {
 fn approval_for_a_repo_that_is_not_owner_name_makes_no_call() {
     let fake = FakeTracker::new();
     let error = fake
-        .approval("softfac", 6, &names(&["tom"]), &[])
+        .approval("softfac", 6.into(), &names(&["tom"]), &[])
         .unwrap_err();
     assert!(
         matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output")),
@@ -4415,7 +4419,9 @@ fn approval_for_a_repo_that_is_not_owner_name_makes_no_call() {
 
 fn text_check_of(answer: &str, since: &str, who: &[&str]) -> TextCheck {
     let fake = FakeTracker::answering([Answer::ok(answer)]);
-    let found = fake.text_check(REPO, 6, since, &names(who), &[]).unwrap();
+    let found = fake
+        .text_check(REPO, 6.into(), since, &names(who), &[])
+        .unwrap();
     assert_eq!(fake.calls(), vec![approval_call()]);
     found
 }
@@ -4620,7 +4626,7 @@ fn text_check_with_a_timestamp_that_is_not_githubs_form_makes_no_call() {
     for since in ["", "2026-10-04 10:00:00Z", "2026-10-04T10:00:00", "now"] {
         let fake = FakeTracker::new();
         let error = fake
-            .text_check(REPO, 6, since, &names(&["tom"]), &[])
+            .text_check(REPO, 6.into(), since, &names(&["tom"]), &[])
             .unwrap_err();
         assert!(
             is_parse_error_of(Some(error), &args(&["api", "graphql"])),
@@ -4634,13 +4640,13 @@ fn text_check_with_a_timestamp_that_is_not_githubs_form_makes_no_call() {
 fn text_check_errors_are_typed() {
     let bad = FakeTracker::answering([Answer::ok("not json")]);
     let parse = bad
-        .text_check(REPO, 6, LABELED, &names(&["tom"]), &[])
+        .text_check(REPO, 6.into(), LABELED, &names(&["tom"]), &[])
         .unwrap_err();
     assert!(is_parse_error_of(Some(parse), &approval_call()));
 
     let failed = FakeTracker::answering([Answer::fail(1, "HTTP 502")]);
     let error = failed
-        .text_check(REPO, 6, LABELED, &names(&["tom"]), &[])
+        .text_check(REPO, 6.into(), LABELED, &names(&["tom"]), &[])
         .unwrap_err();
     assert!(
         matches!(&error, TrackerError::Other { kind: OtherKind::NoAnswer, message: m } if m.contains("exited with status 1")),
@@ -4654,14 +4660,14 @@ fn text_check_errors_are_typed() {
     );
     let malformed = FakeTracker::answering([Answer::ok(answer)]);
     let error = malformed
-        .text_check(REPO, 6, LABELED, &names(&["tom"]), &[])
+        .text_check(REPO, 6.into(), LABELED, &names(&["tom"]), &[])
         .unwrap_err();
     assert!(is_parse_error_of(Some(error), &approval_call()));
 }
 
 fn edited_since_of(answer: &str, since: &str) -> bool {
     let fake = FakeTracker::answering([Answer::ok(answer)]);
-    let found = fake.text_edited_since(REPO, 6, since).unwrap();
+    let found = fake.text_edited_since(REPO, 6.into(), since).unwrap();
     assert_eq!(fake.calls(), vec![approval_call()]);
     found
 }
@@ -4717,7 +4723,9 @@ fn text_edited_since_is_true_when_the_timeline_may_hide_a_rename() {
 #[test]
 fn text_edited_since_refuses_a_moment_that_is_not_a_github_timestamp() {
     let fake = FakeTracker::new();
-    let error = fake.text_edited_since(REPO, 6, "yesterday").unwrap_err();
+    let error = fake
+        .text_edited_since(REPO, 6.into(), "yesterday")
+        .unwrap_err();
     assert!(
         matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output"))
     );
@@ -4770,7 +4778,7 @@ mod merged_hold_of_an_issue {
     fn read(answer: Value) -> (Result<MergedHold, TrackerError>, Vec<Vec<String>>) {
         let fake = FakeTracker::answering([Answer::ok(answer.to_string())]);
         let (prs, branches) = asked();
-        let found = fake.merged_hold(REPO, 6, &prs, &branches, &names(&["Tom"]));
+        let found = fake.merged_hold(REPO, 6.into(), &prs, &branches, &names(&["Tom"]));
         (found, fake.calls())
     }
 
@@ -4813,7 +4821,7 @@ mod merged_hold_of_an_issue {
         assert_eq!(
             fake.merged_hold(
                 REPO,
-                6,
+                6.into(),
                 &BTreeSet::new(),
                 &BTreeSet::new(),
                 &names(&["tom"])
@@ -4976,7 +4984,9 @@ fn approval_sends_one_graphql_call_for_the_issue_and_uses_the_instructors_it_is_
     }}}})
     .to_string();
     let fake = FakeTracker::answering([Answer::ok(answer)]);
-    let found = fake.approval(REPO, 10, &names(&["rawphp"]), &[]).unwrap();
+    let found = fake
+        .approval(REPO, 10.into(), &names(&["rawphp"]), &[])
+        .unwrap();
     assert_eq!(found, approved("2026-10-04T11:36:21Z", "rawphp"));
     let calls = fake.calls();
     assert_eq!(calls.len(), 1);
@@ -4994,18 +5004,36 @@ fn text_check_sends_one_graphql_call_per_check_and_uses_the_instructors_it_is_gi
         Answer::ok(RENAMED_BY_OUTSIDER),
     ]);
     assert_eq!(
-        fake.text_check(REPO, 10, "2026-10-04T10:00:00Z", &names(&["rawphp"]), &[])
-            .unwrap(),
+        fake.text_check(
+            REPO,
+            10.into(),
+            "2026-10-04T10:00:00Z",
+            &names(&["rawphp"]),
+            &[]
+        )
+        .unwrap(),
         TextCheck::Changed
     );
     assert_eq!(
-        fake.text_check(REPO, 10, "2026-10-04T10:30:01Z", &names(&["rawphp"]), &[])
-            .unwrap(),
+        fake.text_check(
+            REPO,
+            10.into(),
+            "2026-10-04T10:30:01Z",
+            &names(&["rawphp"]),
+            &[]
+        )
+        .unwrap(),
         TextCheck::Unchanged
     );
     assert_eq!(
-        fake.text_check(REPO, 10, "2026-10-04T10:00:00Z", &names(&["outsider"]), &[])
-            .unwrap(),
+        fake.text_check(
+            REPO,
+            10.into(),
+            "2026-10-04T10:00:00Z",
+            &names(&["outsider"]),
+            &[]
+        )
+        .unwrap(),
         TextCheck::Unchanged
     );
     let calls = fake.calls();
@@ -5162,12 +5190,12 @@ fn editor_reply_history(last: Option<Edit>, oldest_first: &[Edit]) -> String {
 }
 
 fn activity_of(fake: &FakeTracker, who: &[&str]) -> Activity {
-    fake.activity_since(REPO, 6, ACT_SINCE, &names(who))
+    fake.activity_since(REPO, 6.into(), ACT_SINCE, &names(who))
         .unwrap()
 }
 
 fn activity_error(fake: &FakeTracker, who: &[&str]) -> TrackerError {
-    fake.activity_since(REPO, 6, ACT_SINCE, &names(who))
+    fake.activity_since(REPO, 6.into(), ACT_SINCE, &names(who))
         .unwrap_err()
 }
 
@@ -5231,7 +5259,7 @@ fn activity_returns_the_comment_and_the_body_edit_of_an_instructor_with_the_exac
             r#"{"data":{"repository":{"issue":{"body":"b","lastEditedAt":"2026-10-04T10:13:18Z","editor":{"__typename":"User","login":"rawphp"},"userContentEdits":{"totalCount":2,"nodes":[{"editedAt":"2026-10-04T10:13:18Z","editor":{"__typename":"User","login":"rawphp"}},{"editedAt":"2026-10-04T10:00:00Z","editor":{"__typename":"User","login":"rawphp"}}]}}}}}"#.into(),
         ]);
     let activity = fake
-        .activity_since(REPO, 6, "2026-10-04T10:13:16Z", &names(&["rawphp"]))
+        .activity_since(REPO, 6.into(), "2026-10-04T10:13:16Z", &names(&["rawphp"]))
         .unwrap();
     assert_eq!(
         activity,
@@ -6108,7 +6136,7 @@ fn activity_errors_name_the_call_that_failed_and_a_failed_comments_call_makes_no
 fn activity_with_a_malformed_repo_is_a_parse_error_without_calling_gh() {
     let fake = FakeTracker::new();
     let error = fake
-        .activity_since("no-slash", 6, ACT_SINCE, &names(&["tom"]))
+        .activity_since("no-slash", 6.into(), ACT_SINCE, &names(&["tom"]))
         .unwrap_err();
     assert!(
         matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output"))
@@ -6135,7 +6163,7 @@ fn activity_with_a_malformed_since_is_a_parse_error_without_calling_gh() {
     ] {
         let fake = FakeTracker::new();
         let error = fake
-            .activity_since(REPO, 6, bad, &names(&["tom"]))
+            .activity_since(REPO, 6.into(), bad, &names(&["tom"]))
             .unwrap_err();
         assert!(
             matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output")),
@@ -6743,8 +6771,8 @@ mod project_connection {
     fn a_sent_answer_and_a_sent_retry_by_an_instructor_s_login_are_never_feedback() {
         let sent = Sent::EditedByPerson { machine: "desk" };
         for text in [
-            comment(6, 1, "Use the second option.", &[], &sent),
-            retry_comment(6, 1, "The check failed on main too.", &sent),
+            comment(6.into(), 1, "Use the second option.", &[], &sent),
+            retry_comment(6.into(), 1, "The check failed on main too.", &sent),
         ] {
             let got = read_feedback(&feedback_reply(
                 &[],
@@ -8434,7 +8462,7 @@ fn snapshot_sends_one_search_naming_every_factory_label_and_reads_each_issue() {
     assert_eq!(
         read.issues,
         vec![SnapshotIssue {
-            number: 5,
+            number: 5.into(),
             title: "Issue 5".into(),
             body: "Body of 5".into(),
             updated_at: "2026-11-28T10:00:00Z".into(),
@@ -8623,15 +8651,16 @@ fn a_snapshot_lists_each_state_from_its_label_and_an_issue_with_two_in_both() {
         None,
     ))]);
     let read = snapshot(&fake, REPO, at(0)).unwrap();
-    let numbers =
-        |state: State| -> Vec<u64> { read.listing(state).items.iter().map(|i| i.number).collect() };
+    let numbers = |state: State| -> Vec<IssueKey> {
+        read.listing(state).items.iter().map(|i| i.number).collect()
+    };
     assert_eq!(numbers(State::Ready), vec![5, 7]);
     assert_eq!(numbers(State::Triage), vec![6, 7]);
     assert!(numbers(State::Building).is_empty());
     assert_eq!(
         read.listing(State::Ready).items[1],
         IssueSummary {
-            number: 7,
+            number: 7.into(),
             title: "Issue 7".into(),
             assignees: vec!["rawphp".into()],
             labels: vec![

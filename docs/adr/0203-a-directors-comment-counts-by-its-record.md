@@ -1,4 +1,4 @@
-# 202. A Director's comment counts by its record, and closing says why first
+# 203. A Director's comment counts by its record, and closing says why first
 
 Status: accepted, 2027-01-01.
 

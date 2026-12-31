@@ -21,7 +21,7 @@ impl Cards for Dying {
         std::panic::panic_any(DIED)
     }
 
-    fn labels(&self, repo: &str, issue: u64) -> Option<Vec<String>> {
+    fn labels(&self, repo: &str, issue: IssueKey) -> Option<Vec<String>> {
         self.0.labels(repo, issue)
     }
 }

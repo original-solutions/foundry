@@ -294,7 +294,7 @@ fn the_next_pull_request_of_an_issue_an_instructor_edited_after_the_first_merged
     };
     let merged_hold = || {
         let rig = &flow.rig;
-        merged_hold::judge(&rig.ledger, &*rig.fake, REPO, ISSUE, &instructors).unwrap()
+        merged_hold::judge(&rig.ledger, &*rig.fake, REPO, ISSUE.into(), &instructors).unwrap()
     };
 
     history(&[]);

@@ -1,3 +1,4 @@
+use foundry_proto::factory::IssueKey;
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -665,7 +666,7 @@ impl Inner {
 struct ReviewRequest<'a> {
     repo: &'a str,
     pr: u64,
-    issue: u64,
+    issue: IssueKey,
     attempt: u32,
     k: u32,
     base: &'a str,

@@ -149,7 +149,7 @@ fn that_was_not_posted_or_is_another_issue_s_reaches_no_session() {
         6,
         DirectorAct::Close {
             repo: REPO.into(),
-            issue: ISSUE,
+            issue: ISSUE.into(),
             reason: CloseReason::NotNeeded,
             other: None,
             why: Some(SAID.into()),

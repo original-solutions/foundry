@@ -879,6 +879,21 @@ describe("unattended work", () => {
     expect(section.getByText(/gone #32/)).toBeDefined();
   });
 
+  it("shows a run and a held issue whose issue has no page as text, with no link", async () => {
+    answers({
+      wedged_runs: [run(7, { issue: "ISS-7", issue_url: undefined })],
+      held: [{ project: "p1", project_name: "demo", issue: "ISS-8", title: "Held one", reason: "waits" }],
+    });
+    view(fleetAt(), vi.fn(), undefined, utc());
+    away(0, 12);
+    const wedged = within(await part("Wedged since"));
+    expect(wedged.getByText("demo ISS-7 Issue 7")).toBeDefined();
+    expect(wedged.queryByRole("link")).toBeNull();
+    const held = within(await part("Ready for review"));
+    expect(held.getByText("demo ISS-8 Held one")).toBeDefined();
+    expect(held.queryByRole("link")).toBeNull();
+  });
+
   it("says a slot's machine, end and time from start to end, and links its session while its terminal is open", async () => {
     answers({
       scheduled: [

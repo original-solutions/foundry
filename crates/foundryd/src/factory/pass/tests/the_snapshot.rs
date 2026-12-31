@@ -80,9 +80,9 @@ fn a_ready_issue_is_offered_to_the_claims_a_triage_one_to_steps_3_and_4_and_one_
     }
     let report = rig.pass();
     assert_eq!(report.failed, None, "{report:?}");
-    let waiting: Vec<u64> = report.waiting.iter().map(|w| w.issue).collect();
+    let waiting: Vec<IssueKey> = report.waiting.iter().map(|w| w.issue).collect();
     assert_eq!(waiting, vec![5, 7], "{report:?}");
-    let foreign: Vec<u64> = report.foreign.iter().map(|c| c.issue).collect();
+    let foreign: Vec<IssueKey> = report.foreign.iter().map(|c| c.issue).collect();
     assert_eq!(foreign, vec![6, 7], "{report:?}");
 }
 
@@ -94,14 +94,16 @@ fn a_label_write_makes_the_next_pass_search_and_a_comment_or_a_refused_edit_does
     assert_eq!(searches(&rig), 1);
     rig.pass();
     assert_eq!(searches(&rig), 1, "nothing moved");
-    rig.tracker.post_comment(REPO, 5, "a note").unwrap();
+    rig.tracker.post_comment(REPO, 5.into(), "a note").unwrap();
     rig.pass();
     assert_eq!(searches(&rig), 1, "a comment does not move it");
     rig.hub.fail("issue edit", 1);
-    rig.tracker.set_state(REPO, 5, State::Stuck).unwrap_err();
+    rig.tracker
+        .set_state(REPO, 5.into(), State::Stuck)
+        .unwrap_err();
     rig.pass();
     assert_eq!(searches(&rig), 1, "a refused edit does not move it");
-    rig.tracker.set_state(REPO, 5, State::Stuck).unwrap();
+    rig.tracker.set_state(REPO, 5.into(), State::Stuck).unwrap();
     rig.pass();
     assert_eq!(searches(&rig), 2, "a label write does");
     rig.pass();
@@ -170,7 +172,7 @@ fn a_failed_refresh_keeps_the_old_snapshot_and_ends_the_pass() {
 mod told_to_the_director {
     use super::*;
 
-    fn told(rig: &Rig) -> Option<Vec<u64>> {
+    fn told(rig: &Rig) -> Option<Vec<IssueKey>> {
         let told = rig.memo.issues.lock().unwrap().clone()?;
         Some(told.issues.iter().map(|issue| issue.number).collect())
     }
@@ -180,7 +182,7 @@ mod told_to_the_director {
         rig.hub.issue(5, &["factory:stuck"]);
         assert_eq!(told(&rig), None);
         rig.pass();
-        assert_eq!(told(&rig), Some(vec![5]));
+        assert_eq!(told(&rig), Some(vec![5.into()]));
         rig
     }
 
@@ -190,10 +192,10 @@ mod told_to_the_director {
         rig.hub.issue(6, &["factory:needs-info"]);
         rig.pass();
         assert_eq!(searches(&rig), 1);
-        assert_eq!(told(&rig), Some(vec![5]));
+        assert_eq!(told(&rig), Some(vec![5.into()]));
         rig.clock.advance(SNAPSHOT_EVERY);
         rig.pass();
-        assert_eq!(told(&rig), Some(vec![5, 6]));
+        assert_eq!(told(&rig), Some(vec![5.into(), 6.into()]));
     }
 
     #[test]
@@ -226,7 +228,7 @@ mod told_to_the_director {
             assert_eq!(told(&rig), None, "{why}");
             mend(&mut rig);
             rig.pass();
-            assert_eq!(told(&rig), Some(vec![5]), "{why}");
+            assert_eq!(told(&rig), Some(vec![5.into()]), "{why}");
         }
     }
 
@@ -244,7 +246,7 @@ mod told_to_the_director {
         rig.guard_for(1);
         let report = rig.pass();
         assert!(report.lease_lost, "{report:?}");
-        assert_eq!(told(&rig), Some(vec![5]));
+        assert_eq!(told(&rig), Some(vec![5.into()]));
     }
 }
 

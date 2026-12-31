@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use foundry_proto::director_thread::CloseReason;
+use foundry_proto::factory::IssueKey;
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::SharedSettings;
 use serde::Deserialize;
@@ -93,7 +94,8 @@ pub(crate) async fn issue_director_comment(
             let known = tracker.issue_labels(repo, &[issue])?;
             if !known.contains_key(&issue) {
                 return Ok(Some(format!(
-                    "issue {issue} is not on GitHub, so {NOT_POSTED}"
+                    "issue {} is not on GitHub, so {NOT_POSTED}",
+                    issue.shown()
                 )));
             }
             if !own.posted(&tracker, repo, issue)? {
@@ -209,7 +211,7 @@ impl Own {
         Hiding::new(hosts.clone(), self.hider.clone())
     }
 
-    fn posted(&self, tracker: &Hiding, repo: &str, issue: u64) -> Result<bool, TrackerError> {
+    fn posted(&self, tracker: &Hiding, repo: &str, issue: IssueKey) -> Result<bool, TrackerError> {
         let comments = tracker.issue_comments(repo, issue)?;
         Ok(has_own_marked(&comments, &self.identity, &self.marker))
     }
@@ -219,13 +221,14 @@ fn close(
     tracker: &Hiding,
     own: &Own,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     closing: &Closing,
     runs: &Runs,
 ) -> Result<Result<Vec<String>, String>, Refused> {
     let Some(now) = tracker.issue_labels(repo, &[issue])?.remove(&issue) else {
         return Ok(Err(format!(
-            "issue {issue} is not on GitHub, so {NOT_CLOSED}"
+            "issue {} is not on GitHub, so {NOT_CLOSED}",
+            issue.shown()
         )));
     };
     let told = own.posted(tracker, repo, issue)?;
@@ -233,7 +236,7 @@ fn close(
         return Ok(Ok(releases(tracker, repo, issue)?));
     }
     let refused = if now.closed {
-        Some(format!("issue {issue} is already closed"))
+        Some(format!("issue {} is already closed", issue.shown()))
     } else {
         not_closed(
             tracker,
@@ -263,7 +266,7 @@ fn close(
 fn not_closed(
     tracker: &Hiding,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     labels: &[String],
     other: Option<&Named>,
     runs: &Runs,
@@ -298,7 +301,7 @@ fn not_closed(
 fn open_pull(
     tracker: &Hiding,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     of_runs: &[u64],
 ) -> Result<Option<u64>, TrackerError> {
     let closing = tracker.open_pull_requests_closing(repo, issue)?;
@@ -317,13 +320,13 @@ fn open_pull(
 }
 
 fn exists(tracker: &Hiding, other: &Named) -> Result<bool, TrackerError> {
-    let issues = tracker.issue_labels(&other.repo, &[other.number])?;
-    Ok(issues.contains_key(&other.number)
-        || tracker.pull_request(&other.repo, other.number)?.is_some())
+    let issue = other.number.into();
+    let issues = tracker.issue_labels(&other.repo, &[issue])?;
+    Ok(issues.contains_key(&issue) || tracker.pull_request(&other.repo, other.number)?.is_some())
 }
 
-fn releases(tracker: &Hiding, repo: &str, issue: u64) -> Result<Vec<String>, TrackerError> {
-    let mut found: Vec<(String, u64)> = tracker
+fn releases(tracker: &Hiding, repo: &str, issue: IssueKey) -> Result<Vec<String>, TrackerError> {
+    let mut found: Vec<(String, IssueKey)> = tracker
         .open_blocked(repo, issue)?
         .into_iter()
         .map(|blocked| (blocked.repo, blocked.number))
@@ -332,7 +335,7 @@ fn releases(tracker: &Hiding, repo: &str, issue: u64) -> Result<Vec<String>, Tra
     for other in &open.issues {
         let waits = depends_on::blockers(&other.body).iter().any(|blocker| {
             let of = blocker.repo.as_deref().unwrap_or(repo);
-            blocker.number == issue && of.eq_ignore_ascii_case(repo)
+            issue == blocker.number && of.eq_ignore_ascii_case(repo)
         });
         if waits {
             found.push((repo.to_owned(), other.number));
@@ -342,6 +345,6 @@ fn releases(tracker: &Hiding, repo: &str, issue: u64) -> Result<Vec<String>, Tra
     found.dedup_by(|a, b| a.1 == b.1 && a.0.eq_ignore_ascii_case(&b.0));
     Ok(found
         .into_iter()
-        .map(|(of, number)| format!("{of}#{number}"))
+        .map(|(of, issue)| issue.in_repo(&of))
         .collect())
 }

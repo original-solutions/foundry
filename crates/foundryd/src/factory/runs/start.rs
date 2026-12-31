@@ -83,7 +83,7 @@ use crate::workspaces::Checkout;
 use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
     AgentModel, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
-    DirectorStop, Provider, RunEvent, RunId, TurnMode,
+    DirectorStop, IssueKey, Provider, RunEvent, RunId, TurnMode,
 };
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
@@ -155,7 +155,7 @@ pub enum ClaimOutcome {
 pub fn claim(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
-    issue: u64,
+    issue: IssueKey,
     target: Target,
 ) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
@@ -172,7 +172,7 @@ pub fn claim(
     }
     if detail.state != Some(State::Ready) {
         return Ok(ClaimOutcome::Skipped {
-            reason: format!("issue #{issue} is not factory:ready"),
+            reason: format!("issue {issue:#} is not factory:ready"),
         });
     }
     if let Some(held) = held_for_a_merge(ctx, tracker, issue)? {
@@ -308,7 +308,7 @@ struct DirectorLabel {
 
 fn director_label(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     approval: &Approval,
 ) -> Result<Option<DirectorLabel>, RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
@@ -361,7 +361,7 @@ pub(super) fn known_apps(ctx: &RunContext<'_>, seen: &Seen) -> Result<Vec<String
 
 fn readied_record(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     next: u32,
 ) -> Result<Option<(RunId, DirectorRecord)>, RunError> {
     let Some(stopped) = stopped_run(ctx, issue, next)? else {
@@ -377,7 +377,7 @@ fn readied_record(
 
 fn project_labeller(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     identity: FactoryIdentity,
 ) -> Result<Option<String>, RunError> {
     let others: Vec<String> = ctx
@@ -420,7 +420,7 @@ fn director_approval(
 
 fn refuse_readied(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     stopped: &RunId,
     why: &str,
     refused_label: Option<&str>,
@@ -451,7 +451,7 @@ fn refuse_readied(
 
 fn refused_before(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     labeled_at: Option<&str>,
 ) -> Result<Option<DirectorRecord>, RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
@@ -484,20 +484,20 @@ fn label_time(approval: &Approval) -> Option<&str> {
 
 fn put_back(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     record: &DirectorRecord,
     why: &str,
 ) -> Result<ClaimOutcome, RunError> {
     ctx.held()?;
     ctx.set_state(issue, stop_label(&record.stop))?;
     Ok(ClaimOutcome::Refused {
-        reason: format!("issue #{issue} was not approved: {why}"),
+        reason: format!("issue {issue:#} was not approved: {why}"),
     })
 }
 
 pub(super) fn stopped_run(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     next: u32,
 ) -> Result<Option<RunId>, RunError> {
     for attempt in (1..next).rev() {
@@ -614,7 +614,7 @@ pub fn approval(labeled_at: &str, labeled_by: Option<&str>, step: CauseStep) -> 
 /// nothing by the wall clock, so it has no hour to count.
 fn already_said(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     refusal: &Refusal,
     said: &str,
 ) -> Result<bool, RunError> {
@@ -639,7 +639,7 @@ fn already_said(
     })
 }
 
-fn retire_readied(ctx: &RunContext<'_>, issue: u64, why: &str) -> Result<(), RunError> {
+fn retire_readied(ctx: &RunContext<'_>, issue: IssueKey, why: &str) -> Result<(), RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
     let Some((stopped, _)) = readied_record(ctx, issue, next)? else {
         return Ok(());
@@ -650,7 +650,7 @@ fn retire_readied(ctx: &RunContext<'_>, issue: u64, why: &str) -> Result<(), Run
 fn held_for_a_merge(
     ctx: &RunContext<'_>,
     tracker: &dyn Commenting,
-    issue: u64,
+    issue: IssueKey,
 ) -> Result<Option<ClaimOutcome>, RunError> {
     let repo = ctx.repo();
     let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
@@ -677,7 +677,7 @@ fn held_for_a_merge(
 /// issue's newest factory comment.
 fn refuse_start(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     refusal: &Refusal,
 ) -> Result<ClaimOutcome, RunError> {
     let reason = refusal_reason(refusal);
@@ -706,7 +706,7 @@ fn refuse_start(
         }
     }
     Ok(ClaimOutcome::Refused {
-        reason: format!("issue #{issue} was not approved: {reason}"),
+        reason: format!("issue {issue:#} was not approved: {reason}"),
     })
 }
 
@@ -728,7 +728,7 @@ fn checkout_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
 /// ([`RunError::GateRunning`]).
 fn unfinished_runs(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     below: u32,
     wanted: impl Fn(&Seen) -> bool,
 ) -> Result<Vec<(RunId, Seen)>, RunError> {
@@ -770,7 +770,7 @@ fn outcome_of(state: Option<State>) -> Outcome {
 /// a stop left is recorded first (`pr_left`); a lookup that fails fails the claim.
 fn finish_older_runs(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     below: u32,
     applied_by: Option<&str>,
 ) -> Result<(), RunError> {
@@ -790,7 +790,7 @@ fn finish_older_runs(
 /// abandoned (see [`abandon`]), oldest first, and nothing is claimed or written on GitHub. A
 /// run in `pr-open` or `stuck`, or one whose own merged pull request closed the issue, is left
 /// alone. While any such run's gate is running none is touched.
-fn abandon_closed(ctx: &RunContext<'_>, issue: u64) -> Result<ClaimOutcome, RunError> {
+fn abandon_closed(ctx: &RunContext<'_>, issue: IssueKey) -> Result<ClaimOutcome, RunError> {
     let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
     let unfinished = unfinished_runs(ctx, issue, next, |seen| {
         !matches!(seen.state, Some(State::PrOpen | State::Stuck))
@@ -829,7 +829,7 @@ fn abandon_closed(ctx: &RunContext<'_>, issue: u64) -> Result<ClaimOutcome, RunE
         }
     } else {
         ClaimOutcome::Skipped {
-            reason: format!("issue #{issue} is closed"),
+            reason: format!("issue {issue:#} is closed"),
         }
     })
 }
@@ -842,7 +842,7 @@ fn abandon_closed(ctx: &RunContext<'_>, issue: u64) -> Result<ClaimOutcome, RunE
 /// loses our assignee before it goes to `factory:proposed`, so it is never `proposed` and assigned.
 fn repair_claim(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     run: &RunId,
     login: &str,
     error: RunError,
@@ -1006,7 +1006,7 @@ pub fn advance(
     }
     if detail.state != Some(State::Building) && resumed_in_place(run, &seen).is_some() {
         return skipped(format!(
-            "run {run} was resumed and issue #{issue} is not building yet"
+            "run {run} was resumed and issue {issue:#} is not building yet"
         ));
     }
     if detail.state == Some(State::Ready) {
@@ -1020,7 +1020,7 @@ pub fn advance(
         {
             return released_orphan(ctx, run, &seen, code, &detail);
         }
-        return skipped(format!("issue #{issue} is ready again"));
+        return skipped(format!("issue {issue:#} is ready again"));
     }
     // A path the ledger shows begun is finished whatever the issue's label and assignee now
     // are: the label and the assignee move before the ledger's own state line does, so a path
@@ -1040,7 +1040,7 @@ pub fn advance(
         if seen.state.is_none() && !holds_claim_label(&detail.labels) {
             return release_cut_short_claim(ctx, run, detail.state);
         }
-        return skipped(format!("issue #{issue} is not in triage or building"));
+        return skipped(format!("issue {issue:#} is not in triage or building"));
     }
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
@@ -1058,7 +1058,7 @@ pub fn advance(
         ctx.assign(issue, ctx.acting_login(&seen))?;
     } else if !ours {
         return skipped(format!(
-            "issue #{issue} is not assigned to {} alone",
+            "issue {issue:#} is not assigned to {} alone",
             ctx.acting_login(&seen)
         ));
     }
@@ -1116,7 +1116,7 @@ fn claim_refusal(
     if !detail.assignees.is_empty() {
         return Ok(Some(ClaimOutcome::Skipped {
             reason: format!(
-                "issue #{issue} is already assigned to {}",
+                "issue {issue:#} is already assigned to {}",
                 detail.assignees.join(", ")
             ),
         }));
@@ -1164,7 +1164,7 @@ fn release_cut_short_claim(
         .finish(run, outcome_of(None), None, None, &cause, None)?;
     Ok(StartStep::Released {
         reason: format!(
-            "issue #{} holds none of factory:ready, factory:triage or factory:building, and run {run} never completed its claim",
+            "issue {:#} holds none of factory:ready, factory:triage or factory:building, and run {run} never completed its claim",
             run.issue()
         ),
     })
@@ -1180,7 +1180,7 @@ fn released_orphan(
     wind_up_orphaned(ctx, run, seen, CauseStep::Start, &code, detail)?;
     Ok(StartStep::Released {
         reason: format!(
-            "issue #{} is no longer held by the factory ({code}), so run {run} is wound up",
+            "issue {:#} is no longer held by the factory ({code}), so run {run} is wound up",
             run.issue()
         ),
     })
@@ -1271,12 +1271,12 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     let detail = ctx.tracker()?.issue(repo, issue)?;
     if detail.closed {
         return skipped(format!(
-            "issue #{issue} is closed and run {run} has no events"
+            "issue {issue:#} is closed and run {run} has no events"
         ));
     }
     if detail.state == Some(State::Ready) {
         // A claim cut short before its label: the claim step takes the issue again.
-        return skipped(format!("issue #{issue} is ready: the claim was cut short"));
+        return skipped(format!("issue {issue:#} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker()?.issue_comments(repo, issue)?;
     let (target, mode) = match newest_claim(&comments, &ctx.project.identity()) {
@@ -1783,7 +1783,7 @@ fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<R
 fn existing_pull_request(
     ctx: &RunContext<'_>,
     earlier: &[(RunId, Vec<RunEvent>)],
-    issue: u64,
+    issue: IssueKey,
     base: &str,
 ) -> Result<Option<(String, String)>, RunError> {
     for (_, events) in earlier.iter().rev() {

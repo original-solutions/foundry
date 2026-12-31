@@ -102,6 +102,7 @@
 //! the value of an option, so a name as typed never reads as an option and never leaves the
 //! project's folder of worktrees.
 
+use foundry_proto::factory::IssueKey;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
@@ -592,7 +593,7 @@ pub const SETTLED_BY: &str = "foundry-director";
 pub struct ReviewSetup {
     pub repo: String,
     pub pr: u64,
-    pub issue: u64,
+    pub issue: IssueKey,
     pub attempt: u32,
     pub k: u32,
     pub base: String,

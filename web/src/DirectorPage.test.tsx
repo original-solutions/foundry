@@ -584,7 +584,7 @@ describe("DirectorPage actions", () => {
         acted({
           actions: [
             { act: { do: "comment", repo: "acme/foundry", issue: 12, text: "Use the old name." }, state: "done" },
-            { act: { ...close(13), reason: "duplicate", other: "acme/foundry#9" }, state: "done", releases: ["acme/foundry#20", "acme/web#21"] },
+            { act: { ...close(13), reason: "duplicate", other: "acme/foundry#9" }, state: "done", releases: ["acme/foundry#20", "acme/web#21", "acme/web ISS-3"] },
             { act: { ...close(14), reason: "replaced", other: "acme/web#4", why: "It does both." }, state: "refused", reason: "A run of the issue is live." },
             { act: { ...close(15), reason: "not_needed", why: "The page is gone." }, state: "asked" },
             { act: { ...close(16), reason: "other", why: "A later word." }, state: "done" },
@@ -595,7 +595,7 @@ describe("DirectorPage actions", () => {
     const shown = await lines();
     expect(shown.map((line) => line.textContent)).toEqual([
       "Comment onacme/foundry#12DoneUse the old name.",
-      "Closeacme/foundry#13Doneduplicate of acme/foundry#9It was blocking acme/foundry#20, acme/web#21",
+      "Closeacme/foundry#13Doneduplicate of acme/foundry#9It was blocking acme/foundry#20, acme/web#21, acme/web ISS-3",
       "Closeacme/foundry#14Refused: A run of the issue is live.replaced by acme/web#4It does both.",
       "Closeacme/foundry#15Doingnot neededThe page is gone.",
       "Closeacme/foundry#16DoneA later word.",
@@ -606,6 +606,23 @@ describe("DirectorPage actions", () => {
         .map((link) => link.getAttribute("href"));
     expect(links(0)).toEqual(["https://github.com/acme/foundry/issues/12"]);
     expect(links(1)).toEqual(["foundry/issues/13", "foundry/issues/9", "foundry/issues/20", "web/issues/21"].map((path) => `https://github.com/acme/${path}`));
+  });
+
+  it("names an issue with a prefixed key by that key, with no link to GitHub", async () => {
+    await openPage(
+      threadOf(
+        said(1, asked, "Unblock them."),
+        acted({
+          actions: [
+            { act: { do: "label", repo: "acme/foundry", issue: "ISS-16", label: "factory:ready" }, state: "done" },
+            { act: { do: "stop", run: "acme__foundry__ISS-17__1" }, state: "done" },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual(["Label factory:readyacme/foundry ISS-16Done", "Stopacme/foundry ISS-17, run 1Done"]);
+    expect(within(shown[0]).queryByRole("link")).toBeNull();
   });
 
   it("names an action it was not given, and one a newer Foundry wrote, with no link", async () => {

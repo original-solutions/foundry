@@ -50,7 +50,7 @@ async fn does(machine: &Served, item: Value) -> DirectorActionState {
 }
 
 fn closed(machine: &Served, issue: u64) -> bool {
-    machine.hub.issue_labels(REPO, &[issue]).unwrap()[&issue].closed
+    machine.hub.issue_labels(REPO, &[issue.into()]).unwrap()[&issue.into()].closed
 }
 
 async fn the_page_reads(machine: &Served) -> Value {

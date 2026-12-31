@@ -6,7 +6,7 @@ use foundry_proto::director_thread::{
     in_thread_order,
 };
 use foundry_proto::factory::{
-    AnswerKind, DirectorDecision, DirectorDraft, DirectorState, FactoryBody, GivenAnswer,
+    AnswerKind, DirectorDecision, DirectorDraft, DirectorState, FactoryBody, GivenAnswer, IssueKey,
     ResumeAsk, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -35,6 +35,7 @@ const NEWER_ACT: &str = "This build does not know the action.";
 const NOT_AN_ACTION: &str = "The Director has no such action.";
 const NEVER_SETTLES: &str = "The Director never settles a review finding.";
 const LABELS: &str = "The Director sets only factory:ready and factory:proposed.";
+const PREFIXED: &str = "The Director cannot act on an issue key with a prefix yet.";
 const LABELS_UNREAD: &str =
     "The coordinator moved while this was done, and the issue's labels could not be read.";
 const LABEL_MOVED: &str =
@@ -113,6 +114,7 @@ fn act(item: Value) -> DirectorAct {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
     match serde_json::from_value::<DirectorAct>(item) {
+        Ok(act) if prefixed(&act) => refused(name, PREFIXED.to_owned()),
         Ok(DirectorAct::Label { label, .. }) if !settable(&label) => {
             refused(name, LABELS.to_owned())
         }
@@ -157,6 +159,20 @@ fn act(item: Value) -> DirectorAct {
         Ok(act) => act,
         Err(error) => refused(name, format!("The action could not be read: {error}")),
     }
+}
+
+fn prefixed(act: &DirectorAct) -> bool {
+    let issue = match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => run.issue(),
+        DirectorAct::Label { issue, .. }
+        | DirectorAct::Comment { issue, .. }
+        | DirectorAct::Close { issue, .. } => *issue,
+        DirectorAct::NotTaken { .. } | DirectorAct::Unknown => return false,
+    };
+    issue.prefix().is_some()
 }
 
 fn settles(act: &DirectorAct) -> bool {
@@ -329,7 +345,7 @@ pub enum Pressed {
 
 pub trait Cards: Send + Sync {
     fn press(&self, path: &str, body: Option<&Value>) -> Pressed;
-    fn labels(&self, repo: &str, issue: u64) -> Option<Vec<String>>;
+    fn labels(&self, repo: &str, issue: IssueKey) -> Option<Vec<String>>;
 }
 
 enum Looked {
@@ -532,7 +548,7 @@ impl Acting {
             let place = action.reply;
             format!("{}-{}-{}", place.seq, place.by, action.index)
         };
-        let of_issue = |repo: &str, issue: u64, what: &str| {
+        let of_issue = |repo: &str, issue: IssueKey, what: &str| {
             project_of(settings, repo)
                 .map(|project| format!("/api/projects/{}/issues/{issue}/{what}", project.0))
         };

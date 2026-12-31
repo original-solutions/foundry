@@ -1,6 +1,7 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { answerDecision, ApiError, type HeldUp, openDecision } from "../api";
+import { issueShown } from "../factory";
 import type { GivenDecision, OpenChoice, OpenDecision, OpenQuestion } from "../generated/rest";
 import type { AnswerKind, GivenAnswer, RunDecision } from "../generated/wire";
 import { lostFocus } from "../Modal";
@@ -369,9 +370,13 @@ function Decision({ run, waits, issueUrl }: { run: string; waits: RunDecision; i
       {given?.resumed !== true && (
         <p className="text-(--flow-muted)">
           {"Answering does not edit the issue: to change what the issue asks for, edit "}
-          <a href={told.issue_url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
-            {`issue #${told.issue}`}
-          </a>
+          {told.issue_url ? (
+            <a href={told.issue_url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+              {`issue ${issueShown(told.issue)}`}
+            </a>
+          ) : (
+            `issue ${issueShown(told.issue)}`
+          )}
           .
         </p>
       )}

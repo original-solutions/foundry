@@ -20,7 +20,7 @@ fn that_merges_after_the_directors_retry_is_held_at_the_claim() {
     let report = directed(&mut rig, DIRECTOR);
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(rig.hub.labels(5), vec!["factory:proposed".to_string()]);
-    assert_eq!(rig.ledger.next_attempt(REPO, 5).unwrap(), 2);
+    assert_eq!(rig.ledger.next_attempt(REPO, 5.into()).unwrap(), 2);
     let state = rig.hub.lock();
     let said: Vec<_> = state
         .comments
@@ -59,7 +59,7 @@ fn starts_after_an_edit_by_an_instructor_whose_login_the_factory_also_uses() {
     let report = directed(&mut rig, DIRECTOR);
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(
-        rig.ledger.next_attempt(REPO, 5).unwrap(),
+        rig.ledger.next_attempt(REPO, 5.into()).unwrap(),
         3,
         "{:?} {report:?}",
         rig.hub.labels(5)
@@ -81,7 +81,7 @@ fn before_the_directors_answer_is_sent_is_held_at_the_claim() {
     let report = directed(&mut rig, DIRECTOR);
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(rig.hub.labels(5), vec!["factory:proposed".to_string()]);
-    assert_eq!(rig.ledger.next_attempt(REPO, 5).unwrap(), 2);
+    assert_eq!(rig.ledger.next_attempt(REPO, 5.into()).unwrap(), 2);
     let held = record(&rig, &run).unwrap();
     assert_eq!(held.state, DirectorState::Refused, "{held:?}");
     let state = rig.hub.lock();

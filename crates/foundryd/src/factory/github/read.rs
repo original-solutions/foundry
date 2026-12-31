@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use foundry_proto::factory::IssueKey;
 use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, parse_error};
@@ -147,7 +148,7 @@ pub const MAX_DEPENDS_ON: usize = 100;
 /// An open issue in a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueSummary {
-    pub number: u64,
+    pub number: IssueKey,
     pub title: String,
     pub assignees: Vec<String>,
     /// The label names.
@@ -164,7 +165,7 @@ pub struct Listing<T> {
 /// One issue as `gh issue view` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueDetail {
-    pub number: u64,
+    pub number: IssueKey,
     pub title: String,
     /// Empty for an issue with no description.
     pub body: String,
@@ -181,7 +182,7 @@ pub struct IssueDetail {
 /// One issue as [`issue_labels`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueLabels {
-    pub number: u64,
+    pub number: IssueKey,
     /// The label names.
     pub labels: Vec<String>,
     /// GitHub has the issue closed.
@@ -193,7 +194,7 @@ pub struct IssueLabels {
 pub struct Blocker {
     /// `owner/name` of the repo the blocking issue is in.
     pub repo: String,
-    pub number: u64,
+    pub number: IssueKey,
     pub readable: bool,
 }
 
@@ -569,7 +570,7 @@ pub fn list_issues<G: Gh + ?Sized>(
         .into_iter()
         .take(LIST_LIMIT)
         .map(|item| IssueSummary {
-            number: item.number,
+            number: item.number.into(),
             title: item.title,
             assignees: item.assignees.into_iter().map(|a| a.login).collect(),
             labels: item.labels.into_iter().map(|l| l.name).collect(),
@@ -608,7 +609,7 @@ rateLimit { cost remaining limit resetAt } }";
 /// One open issue as the snapshot read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotIssue {
-    pub number: u64,
+    pub number: IssueKey,
     pub title: String,
     /// Empty for an issue with no description.
     pub body: String,
@@ -659,7 +660,8 @@ impl IssueSnapshot {
     }
 
     /// The issue numbered `number`, if the snapshot holds it.
-    pub fn issue(&self, number: u64) -> Option<&SnapshotIssue> {
+    pub fn issue(&self, number: impl Into<IssueKey>) -> Option<&SnapshotIssue> {
+        let number = number.into();
         self.issues.iter().find(|issue| issue.number == number)
     }
 
@@ -766,7 +768,7 @@ pub fn snapshot<G: Gh + ?Sized>(
                 continue;
             }
             issues.push(SnapshotIssue {
-                number,
+                number: number.into(),
                 title: node.title,
                 body: node.body.unwrap_or_default(),
                 updated_at: node.updated_at,
@@ -831,7 +833,7 @@ pub fn issue<G: Gh + ?Sized>(gh: &G, repo: &str, number: u64) -> Result<IssueDet
     let labels: Vec<String> = raw.labels.into_iter().map(|l| l.name).collect();
     let state = factory_state(&labels);
     Ok(IssueDetail {
-        number: raw.number,
+        number: raw.number.into(),
         title: raw.title,
         body: raw.body.unwrap_or_default(),
         assignees: raw.assignees.into_iter().map(|a| a.login).collect(),
@@ -861,7 +863,7 @@ pub fn issue_labels<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     numbers: &[u64],
-) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+) -> Result<BTreeMap<IssueKey, IssueLabels>, TrackerError> {
     let numbers: Vec<u64> = numbers
         .iter()
         .copied()
@@ -919,7 +921,7 @@ fn issue_labels_of<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     numbers: &[u64],
-) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+) -> Result<BTreeMap<IssueKey, IssueLabels>, TrackerError> {
     let declared: Vec<String> = numbers.iter().map(|n| format!("$u{n}: URI!")).collect();
     let asked: Vec<String> = numbers
         .iter()
@@ -937,7 +939,10 @@ fn issue_labels_of<G: Gh + ?Sized>(
     ];
     for n in numbers {
         args.push("-f".into());
-        args.push(format!("u{n}={}", crate::factory::issue_url(repo, *n)));
+        args.push(format!(
+            "u{n}={}",
+            crate::factory::github_issue_url(repo, *n)
+        ));
     }
     let answer: RawLabelledAnswer =
         gh_json(gh, &args, "a GraphQL response with each issue asked for")?;
@@ -961,9 +966,9 @@ fn issue_labels_of<G: Gh + ?Sized>(
             ));
         };
         found.insert(
-            number,
+            number.into(),
             IssueLabels {
-                number,
+                number: number.into(),
                 labels: labels.nodes.iter().map(|l| l.name.clone()).collect(),
                 closed: *state == IssueState::Closed,
             },
@@ -1022,7 +1027,7 @@ fn open_linked<G: Gh + ?Sized>(
         }
         open.push(Blocker {
             repo: named.to_string(),
-            number: raw.number,
+            number: raw.number.into(),
             readable: true,
         });
     }
@@ -1064,7 +1069,7 @@ pub fn text_blockers<G: Gh + ?Sized>(
             };
         open.push(Blocker {
             repo: named_repo,
-            number: reference.number,
+            number: reference.number.into(),
             readable,
         });
     }
