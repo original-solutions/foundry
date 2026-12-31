@@ -324,6 +324,7 @@
 mod archive;
 mod carrying;
 mod ci;
+pub(in crate::factory) mod failure;
 pub use ci::read_required_checks;
 mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
@@ -338,6 +339,8 @@ use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
+
+use failure::{Kind, MERGE_COMMAND};
 
 use super::base_merge::{self, Needed};
 use super::binding;
@@ -437,9 +440,6 @@ pub enum GateStep {
         reason: String,
     },
 }
-
-/// The `merge` command line a conflict is recorded under.
-const MERGE_COMMAND: &str = "merge";
 
 const NO_CRITERIA: &str = "The issue has no acceptance criteria.";
 
@@ -1044,11 +1044,11 @@ impl CouncilReq {
     }
 
     fn clean(&self) -> bool {
-        self.saved.as_ref().is_some_and(Vec::is_empty)
-            && self.end.as_ref().is_some_and(|end| {
-                end.seats.iter().all(|seat| seat.ready)
-                    && council::all_answered(self.seats.as_deref(), &end.seats)
-            })
+        council::is_clean(
+            self.seats.as_deref(),
+            self.end.as_ref(),
+            self.saved.as_deref(),
+        )
     }
 }
 
@@ -2341,43 +2341,6 @@ impl Log {
     }
 }
 
-/// What failed an attempt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// A command of the gate failed.
-    Command,
-    /// GitHub says the pull request conflicts with its base.
-    Conflict,
-    /// A required check failed.
-    Checks,
-    Review,
-    Receipt,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Command => "command",
-            Kind::Conflict => "conflict",
-            Kind::Checks => "checks",
-            Kind::Review => "review",
-            Kind::Receipt => "receipt",
-        }
-    }
-
-    fn of(name: &str) -> Option<Kind> {
-        [
-            Kind::Command,
-            Kind::Conflict,
-            Kind::Checks,
-            Kind::Review,
-            Kind::Receipt,
-        ]
-        .into_iter()
-        .find(|kind| kind.name() == name)
-    }
-}
-
 /// `n` attempts as the stuck comment counts them: "1 attempt", "2 attempts".
 fn attempts(n: u32) -> String {
     format!("{n} {}", if n == 1 { "attempt" } else { "attempts" })
@@ -3351,6 +3314,9 @@ impl Gate<'_, '_> {
         if pull.mergeable == Mergeable::Conflicting {
             return self.conflicted(attempt, pull, turn);
         }
+        if pull.mergeable == Mergeable::Mergeable {
+            self.conflict_gone(log, attempt)?;
+        }
         // With `gate_in_ci`, a default-branch pull request outside `.github/` is gated in CI.
         match self.choose(&pull)? {
             Choice::Local => {}
@@ -3670,6 +3636,11 @@ impl Gate<'_, '_> {
         if log.conflict_stands(attempt, pull) {
             return Ok(true);
         }
+        self.conflict_gone(log, attempt)?;
+        Ok(false)
+    }
+
+    fn conflict_gone(&self, log: &Log, attempt: u32) -> Result<(), RunError> {
         if log.conflict_recorded(attempt) && self.fresh()?.1.conflict_recorded(attempt) {
             self.record(
                 Event::GateCommand {
@@ -3682,7 +3653,7 @@ impl Gate<'_, '_> {
                 attempt,
             )?;
         }
-        Ok(false)
+        Ok(())
     }
 
     /// GitHub says the head conflicts with its base: attempt `attempt` failed with the conflict,
