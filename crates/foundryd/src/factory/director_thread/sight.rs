@@ -16,6 +16,7 @@ use crate::factory::ledger::Hide;
 use crate::factory::ledger::list::{cap_reason, whole_reason};
 use crate::factory::ledger::read;
 use crate::factory::lifecycle::approval::Approval;
+use crate::factory::lifecycle::state::State;
 use crate::factory::pass::read_blockers;
 use crate::factory::{Watched, config, status, watched};
 use crate::lock::lock;
@@ -94,7 +95,7 @@ struct Believed {
     id: ProjectId,
     name: String,
     mode: MergeQueue,
-    status: Option<FactoryStatus>,
+    factory: Option<FactoryStatus>,
 }
 
 struct Lines {
@@ -164,7 +165,7 @@ impl Eyes {
         );
         let stuck: HashSet<(String, u64)> = believed
             .iter()
-            .filter_map(|one| one.status.as_ref())
+            .filter_map(|one| one.factory.as_ref())
             .flat_map(|status| &status.held_up)
             .map(|held| (held.run.repo().to_owned(), held.run.issue()))
             .collect();
@@ -180,7 +181,7 @@ impl Eyes {
             held: believed
                 .into_iter()
                 .filter_map(|one| {
-                    let held = one.status?.held_up;
+                    let held = one.factory?.held_up;
                     let runs = held.into_iter().map(|held| (held.run, held.kind));
                     Some((one.id, runs.collect()))
                 })
@@ -208,7 +209,7 @@ impl Eyes {
                         .get(&project.id)
                         .map(|factory| factory.merge_queue)
                         .unwrap_or_default(),
-                    status: status::believed(&statuses, online, self.me)
+                    factory: status::believed(&statuses, online, self.me)
                         .map(|(_, status)| status.clone()),
                 })
             })
@@ -244,7 +245,7 @@ impl Eyes {
             let store = lock(&self.store);
             for held in believed
                 .iter()
-                .filter_map(|one| one.status.as_ref())
+                .filter_map(|one| one.factory.as_ref())
                 .flat_map(|status| &status.held_up)
             {
                 let Some(session) = held.session else {
@@ -323,7 +324,7 @@ impl Eyes {
     ) -> Result<String, StoreError> {
         let mut lines = Lines::new();
         for one in believed {
-            for held in one.status.iter().flat_map(|status| &status.held_up) {
+            for held in one.factory.iter().flat_map(|status| &status.held_up) {
                 counts.held += 1;
                 let whole = whole_reason(&read::events(&lock(&self.store), &held.run)?);
                 let (reason, now) = reasons(held, whole);
@@ -363,7 +364,7 @@ impl Eyes {
             let workspace = lock(&self.store).workspace(session.workspace)?;
             let project = workspace.and_then(|workspace| {
                 let id = workspace.body.project;
-                settings.projects.iter().find(|project| project.id == id)
+                settings.project(id)
             });
             let reached = record.owner == self.me || online.contains(&record.owner);
             let state = match as_seen(AnyRecord::Session(record.clone()), online) {
@@ -378,7 +379,7 @@ impl Eyes {
             let mut line = json!({
                 "session": session.id,
                 "project": project.map(|project| &project.name),
-                "machine": machine_name(settings, record.owner),
+                "machine": settings.machine_name(record.owner),
                 "task": task,
                 "state": state,
             });
@@ -396,7 +397,7 @@ impl Eyes {
                 .queue_record(one.id)?
                 .map(|held| held.record);
             let runs: Vec<Value> = one
-                .status
+                .factory
                 .iter()
                 .flat_map(|status| &status.runs)
                 .filter_map(|run| {
@@ -419,7 +420,7 @@ impl Eyes {
             let line = json!({
                 "project": one.name,
                 "mode": one.mode,
-                "queue": one.status.as_ref().and_then(|status| status.queue.as_ref()),
+                "queue": one.factory.as_ref().and_then(|status| status.queue.as_ref()),
                 "order": record.as_ref().map(|record| &record.order),
                 "stops": record.as_ref().map(|record| &record.stops),
                 "runs": runs,
@@ -440,9 +441,7 @@ impl Eyes {
         let mut wanted = Vec::new();
         for one in watched(settings) {
             let project = settings
-                .projects
-                .iter()
-                .find(|project| project.id == one.project)
+                .project(one.project)
                 .map_or_else(|| one.repo.clone(), |project| project.name.clone());
             let Some(snapshot) = snapshots(&one.repo) else {
                 notes.push((
@@ -465,7 +464,7 @@ impl Eyes {
                         issue
                             .labels
                             .iter()
-                            .any(|label| label.starts_with("factory:"))
+                            .any(|label| label.starts_with(State::PREFIX))
                     })
                     .map(|issue| Wanted {
                         project: project.clone(),
@@ -706,17 +705,9 @@ fn run_name(run: &RunId) -> String {
     )
 }
 
-fn machine_name(settings: &SharedSettings, id: MachineId) -> String {
-    settings
-        .machines
-        .iter()
-        .find(|machine| machine.id == id)
-        .map_or_else(|| id.to_string(), |machine| machine.name.clone())
-}
-
 fn target_name(settings: &SharedSettings, target: &Target) -> String {
     match target {
-        Target::Machine(id) => machine_name(settings, *id),
+        Target::Machine(id) => settings.machine_name(*id),
         other => other.to_string(),
     }
 }
