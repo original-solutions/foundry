@@ -260,11 +260,20 @@ pub fn clone_url(repo: &str) -> String {
     format!("{GITHUB_WEB}{repo}.git")
 }
 
+pub fn pull_url(repo: &str, number: u64) -> String {
+    format!("{GITHUB_WEB}{repo}/pull/{number}")
+}
+
 pub const PLAIN_DIFF: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 
-pub fn isolated(program: impl AsRef<OsStr>, dir: &Path) -> Command {
+pub fn without_foundrys_environment(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
+    command
+}
+
+pub fn isolated(program: impl AsRef<OsStr>, dir: &Path) -> Command {
+    let mut command = without_foundrys_environment(program);
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }

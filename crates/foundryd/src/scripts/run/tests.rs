@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::Instant;
 
 use nix::sys::signal::kill;
+use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -216,7 +217,7 @@ fn another_exit_is_a_failure_whatever_was_printed() {
     assert_eq!(other.to_string(), "it exited with 3");
     let signalled = failure("import os\nos.kill(os.getpid(), 9)\n");
     assert_eq!(signalled, Failure::Exited(None));
-    assert_eq!(signalled.to_string(), "it was ended by a signal");
+    assert_eq!(signalled.to_string(), "a signal ended it");
 }
 
 #[test]

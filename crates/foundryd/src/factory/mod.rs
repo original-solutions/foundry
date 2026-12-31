@@ -109,6 +109,7 @@ use foundry_proto::settings::SharedSettings;
 
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
+pub use crate::git_auth::pull_url;
 use crate::git_auth::{GITHUB_WEB, first_login_with_token};
 use crate::lock::lock;
 use crate::secrets::Secrets;
@@ -164,10 +165,6 @@ impl Watched {
     pub fn acting_on_host(&self) -> &str {
         self.host_login.as_deref().unwrap_or(&self.login)
     }
-}
-
-pub fn pull_url(repo: &str, number: u64) -> String {
-    format!("{GITHUB_WEB}{repo}/pull/{number}")
 }
 
 pub fn issue_url(repo: &str, issue: u64) -> String {

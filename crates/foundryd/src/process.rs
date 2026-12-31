@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
@@ -53,10 +54,17 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+fn signal_group(child: &Child, signal: Option<Signal>) -> nix::Result<()> {
+    let group = i32::try_from(child.id()).map_err(|_| Errno::ESRCH)?;
+    killpg(Pid::from_raw(group), signal)
+}
+
+pub(crate) fn group_is_gone(child: &Child) -> bool {
+    signal_group(child, None).is_err()
+}
+
 pub fn kill_group(child: &mut Child) {
-    if let Ok(pid) = i32::try_from(child.id()) {
-        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
-    }
+    let _ = signal_group(child, Some(Signal::SIGKILL));
     let _ = child.kill();
     let _ = child.wait();
 }

@@ -10,15 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 use foundry_proto::script::ScriptManifest;
-use nix::sys::signal::killpg;
-use nix::unistd::Pid;
 
 use super::answer::{Answer, Unread};
 use super::input::Input;
 use crate::checks::kept;
 use crate::clock::Clock;
+use crate::git_auth::without_foundrys_environment;
 use crate::lock::lock;
-use crate::process::kill_group;
+use crate::process::{group_is_gone, kill_group};
 use crate::secrets::Hider;
 use crate::tail::tail_bytes;
 use crate::{cli_install, private_folder};
@@ -77,7 +76,7 @@ impl fmt::Display for Failure {
         match self {
             Failure::NotStarted => out.write_str("it could not be started"),
             Failure::Exited(Some(code)) => write!(out, "it exited with {code}"),
-            Failure::Exited(None) => out.write_str("it was ended by a signal"),
+            Failure::Exited(None) => out.write_str("a signal ended it"),
             Failure::TooLong => out.write_str("its output was over 64 KiB"),
             Failure::NotAnObject => out.write_str("its output is not one JSON object"),
             Failure::Broken(_) => out.write_str("its answer breaks a rule"),
@@ -136,14 +135,13 @@ fn command(start: &Start<'_>, temp: &Path) -> io::Result<Command> {
     let mut argv = start.manifest.run.iter();
     let program = argv.next().map_or("", String::as_str);
     let mut command = if program.contains('/') {
-        Command::new(folder.join(program))
+        without_foundrys_environment(folder.join(program))
     } else {
-        Command::new(program)
+        without_foundrys_environment(program)
     };
     command
         .args(argv)
         .current_dir(folder)
-        .env_clear()
         .envs(start.secrets.iter().map(|(name, value)| (name, value)))
         .env(
             "LANG",
@@ -232,10 +230,6 @@ fn until(polls: u32, done: impl Fn() -> bool) {
         }
         thread::sleep(POLL);
     }
-}
-
-fn group_is_gone(child: &Child) -> bool {
-    i32::try_from(child.id()).is_ok_and(|group| killpg(Pid::from_raw(group), None).is_err())
 }
 
 #[derive(Default)]

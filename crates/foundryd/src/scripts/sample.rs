@@ -2,6 +2,7 @@ use foundry_proto::script::{SCRIPT_CONTRACT, ScriptManifest};
 use uuid::Uuid;
 
 use super::input::{Input, Press, PressedRun, Settings, settings};
+use crate::git_auth::pull_url;
 use crate::public_event::{CONTRACT, Payload, PublicEvent};
 
 const PROJECT: &str = "shop";
@@ -9,9 +10,13 @@ const REPO: &str = "acme/shop";
 const ISSUE: &str = "12";
 const RUN: &str = "acme__shop__12__1";
 const HEAD: &str = "3f786850e387550fdab836ed7e6dc881de23001b";
-const PULL_REQUEST: &str = "https://github.com/acme/shop/pull/57";
+const PULL_REQUEST: u64 = 57;
 const LINK: &str = "https://foundry.example/?card=acme__shop__12__1";
 const CODE: &str = "review-rounds-spent";
+
+fn pull_request() -> String {
+    pull_url(REPO, PULL_REQUEST)
+}
 
 pub(crate) fn event(manifest: &ScriptManifest, event: PublicEvent, set: &Settings) -> Input {
     let opened = !matches!(
@@ -38,7 +43,7 @@ pub(crate) fn event(manifest: &ScriptManifest, event: PublicEvent, set: &Setting
             issue: ISSUE.into(),
             run: RUN.into(),
             head: opened.then(|| HEAD.into()),
-            pull_request: opened.then(|| PULL_REQUEST.into()),
+            pull_request: opened.then(pull_request),
             code: (event == PublicEvent::RunStuck).then(|| CODE.into()),
             link: LINK.into(),
         },
@@ -58,7 +63,7 @@ pub(crate) fn press(manifest: &ScriptManifest, action: &str, set: &Settings) -> 
             project: PROJECT.into(),
             repo: REPO.into(),
             issue: ISSUE.into(),
-            pull_request: Some(PULL_REQUEST.into()),
+            pull_request: Some(pull_request()),
             head: Some(HEAD.into()),
             link: LINK.into(),
         },

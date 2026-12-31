@@ -41,4 +41,4 @@ A folder kept as a check keeps the digest it had before scripts came.
 - `crates/foundryd/src/scripts/trial.rs`: `try_command`
 - `crates/foundryd/src/checks/kept.rs`: `Shelf`, `Packaged`, `name_is_free`
 - `crates/foundryd/src/scripts/manifest.rs`: `parse`
-- `crates/foundryd/src/scripts/schemas.rs`: `script_schemas`
+- `crates/foundryd/src/scripts/schema_tests.rs`: `script_schemas`

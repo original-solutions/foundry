@@ -7,7 +7,7 @@ pub mod package;
 pub(crate) mod run;
 pub(crate) mod sample;
 #[cfg(test)]
-mod schemas;
+mod schema_tests;
 pub mod trial;
 
 pub(crate) type ScriptWatch =
