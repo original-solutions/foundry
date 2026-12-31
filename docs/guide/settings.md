@@ -271,9 +271,9 @@ A limit you set here applies at once to every machine without its own value for 
 
 Each row is one machine, in coordinator order. Click it to open the machine's page.
 
-- **Name and status**: `Coordinator`, `Online`, `Paused`, `Offline`, or `Unknown` until the page has heard from it.
+- **Name and status**: `Coordinator`, `Online`, `Paused`, `Coordinator, paused`, `Offline`, or `Unknown` until the page has heard from it.
 - **Its limits.** A line running through the column means the machine follows the fleet's limit. A branch mark with a number means the machine has its own.
-- **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is over its limit.
+- **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk.
 - **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
 ### Change the coordinator order
@@ -371,7 +371,7 @@ Pause a machine when runs placed on it keep failing, for example because its ser
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, and its entry under **Machines** in Settings shows a `paused` chip.
+The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and its entry under **Machines** in Settings shows a `paused` chip.
 
 To resume, turn the switch on. It reads **Taking work**.
 

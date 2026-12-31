@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useState, type FC } from "react";
+import { useRef, useState, type FC } from "react";
 import { CheckIcon, ChevronIcon } from "./accountIcons";
 import { refusedField } from "./api";
 import { CliUpdates, useCliRows } from "./CliUpdates";
@@ -7,6 +7,7 @@ import { waitingReleases, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import { AccountsLink, MachinesPage } from "./MachinesHead";
+import { useLanding } from "./landing";
 import { limitNumbers, sendFleetLimits } from "./machineApi";
 import { machineProviders } from "./machineFacts";
 import { FollowMark, limitBlock, limitColumn, MachineRow, providerColumn } from "./MachineRow";
@@ -55,6 +56,8 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
   const changes = diff(now, draft.values, defs);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
+  const root = useRef<HTMLDivElement>(null);
+  useLanding(root, "machines");
 
   const save = async (): Promise<Refusal[]> => {
     const sent = savedTexts(draft.values);
@@ -89,7 +92,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
           {error.message}
         </p>
       )}
-      <div className="@container mt-5 overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
+      <div ref={root} className="@container mt-5 overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-4 border-b border-(--set-border) bg-(--set-raised) py-4 pr-4 pl-4 @3xl:h-[97px] @3xl:flex-nowrap @3xl:gap-0 @3xl:py-0">
           <div className="min-w-0 flex-1 basis-full @3xl:basis-auto">
             <p className="flex items-center gap-2.5 text-[18px] leading-6 font-semibold text-(--set-text)">
@@ -102,7 +105,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
             {limitFields.map((field) => {
               const mark = changeMark({ changed: changes.some((c) => c.key === field.key), stale: stale.includes(field.key) });
               return (
-                <div key={field.key} {...mark.attributes} className={`flex flex-col gap-2.5 pl-2 @3xl:items-center @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
+                <div key={field.key} {...mark.attributes} data-land={field.key} className={`flex flex-col gap-2.5 pl-2 @3xl:items-center @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
                   <span className="text-[12px] leading-4 font-medium whitespace-nowrap text-(--set-muted)">{columnLabel[field.key]}</span>
                   <LimitStepper
                     limit={field.key}
@@ -223,14 +226,15 @@ function OtherHosts({ host }: { host: PageProps["state"]["settings"]["host"] }) 
 
 function Tokens({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
   const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
   return (
     <div className="pt-3.5">
-      <Modal open={open} onOpenChange={setOpen} wide trigger={
+      <Modal open={open} onOpenChange={(next) => setOpen(next || sending)} wide trigger={
           <button type="button" className={compactButton}>
             Store a token
           </button>
         } title="Token on every machine" description="One GitHub login's token, on the machines you choose.">
-        <TokenEverywhere machines={machines} held={state.held} capabilities={state.capabilities} here={here} />
+        <TokenEverywhere machines={machines} held={state.held} capabilities={state.capabilities} here={here} onSending={setSending} />
       </Modal>
     </div>
   );

@@ -112,3 +112,22 @@ test("a click on a machine row's limits or providers opens the machine's page", 
     await expect(page).toHaveURL(new RegExp(`/settings/machines/${W2}$`));
   }
 });
+
+test("pointing at a machine row's provider bars names each provider's state", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines`);
+  const bars = page.getByRole("listitem", { name: "foundry-w2", exact: true }).getByText("0 / 4").filter({ visible: true });
+  await bars.hover();
+  await expect(bars.locator("xpath=..")).toHaveAttribute("title", /^Claude: .+\nCodex: /);
+});
+
+test("a machine page's save bar stays in the window while its limits scroll past the foot", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines/${W2}`);
+  await page.getByRole("spinbutton", { name: "Max sessions", exact: true }).fill("5");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page.getByRole("button", { name: "Save 1 change", exact: true })).toBeInViewport({ ratio: 1 });
+});

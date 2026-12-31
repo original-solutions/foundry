@@ -179,7 +179,7 @@ describe("SettingsMachine", () => {
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits/clear`, method: "POST", body: undefined }]);
   });
 
-  it("offers no a reset for a machine with none", async () => {
+  it("offers no Reset to fleet defaults for a machine with none", async () => {
     await show(ME);
     expect(reset().disabled).toBe(true);
   });
@@ -498,7 +498,7 @@ describe("SettingsMachine", () => {
     expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.05, min_free_disk_gb: 20 } }]);
   });
 
-  it("shows a refused a reset on the limit rows when the rename went through", async () => {
+  it("shows a refused reset on the limit rows when the rename went through", async () => {
     mockFetch(new Response(null, { status: 204 }), json(503, { error: "the coordinator is not reachable" }));
     await show(OTHER);
     type("Name", "desk");
@@ -527,7 +527,7 @@ describe("SettingsMachine", () => {
     ]);
   });
 
-  it("asks for a fresh look, sending nothing, when the limits changed elsewhere under a a reset", async () => {
+  it("asks for a fresh look, sending nothing, when the limits changed elsewhere under a reset", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const change = await live();
     fireEvent.click(reset());
@@ -980,6 +980,12 @@ describe("SettingsMachine", () => {
       first.unmount();
       await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#max_sessions` });
       await waitFor(() => expect(document.activeElement).toBe(field("Max sessions")));
+    });
+
+    it("lands on Override for a limit the machine inherits, changing nothing", async () => {
+      await show(ME, { path: `/settings/machines/${ME}#max_sessions` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Override Max sessions" })));
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
     });
 
     it("lands on the Vims token's field, and on the Vims row itself when the machine is too old to take a token from here", async () => {

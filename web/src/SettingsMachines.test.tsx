@@ -61,6 +61,32 @@ describe("SettingsMachines", () => {
     expect(within(checklist).getByRole("checkbox", { name: "studio v0.9.1" })).toBeDefined();
   });
 
+  it("keeps an install's result on the page once no release is waiting, until Done", async () => {
+    mockFetch(new Response(null, { status: 202 }));
+    let change: (next: AnyRecord[]) => void = () => {};
+    function Live() {
+      const [given, setGiven] = useState([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.1" })]);
+      change = setGiven;
+      return <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst }, machines: fleet(given, laptopFirst, {}, [ME, OTHER]), here: ME })} />;
+    }
+    await renderApp(<Live />);
+    fireEvent.click(within(screen.getByRole("region", { name: "Install the waiting release" })).getByRole("button", { name: /^Install/ }));
+    await screen.findByRole("list", { name: "Installs" });
+    act(() => change([at(ME, 2, { version: "0.9.1" }), at(OTHER, 1, { version: "0.9.1" })]));
+    expect(within(screen.getByRole("list", { name: "Installs" })).getByText(/Running v?0\.9\.1/)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Release" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("list", { name: "Installs" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Release" })).toBeDefined();
+  });
+
+  it("lands on a fleet limit's field from a link that names it", async () => {
+    const path = "/settings/machines#max_sessions";
+    const machines = fleet(records, laptopFirst, {}, [ME, OTHER]);
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, protocol: FLEET_LIMITS_SINCE }, machines, here: ME })} />, path);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Max sessions for all machines" })));
+  });
+
   it("holds the agent CLI updates right under the update checklist", async () => {
     const held: Record<string, MachineHeld> = { [OTHER]: { logins: [], skill: true, default: null, gateway: null, vims: null, cli_updates: [{ provider: "codex", installed: "0.179.0", latest: "0.180.0" }] } };
     const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1)], laptopFirst, {}, [ME, OTHER]);
@@ -382,5 +408,22 @@ describe("Token on every machine", () => {
     const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
     expect(within(dialog).getAllByRole("checkbox").map((b) => b.getAttribute("aria-label"))).toEqual(["laptop offline", "studio"]);
     expect(within(dialog).getByLabelText("Token").getAttribute("type")).toBe("password");
+  });
+
+  it("stays open while it stores, so every machine's result can be read, then closes", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Store a token" }));
+    const dialog = screen.getByRole("dialog", { name: "Token on every machine" });
+    fireEvent.change(within(dialog).getByLabelText("Login"), { target: { value: "octo" } });
+    fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "ghp_secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add token on 1 machine" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    await act(async () => answers[0]!(json(503, { error: "the store is locked" })));
+    expect(within(dialog).getByRole("alert").textContent).toContain("the store is locked");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

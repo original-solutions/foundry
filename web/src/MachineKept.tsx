@@ -7,7 +7,8 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, compactButton, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
+import { button, compactButton, dangerButton, field, lostFocus, primaryButton } from "./Modal";
+import { SettingInput } from "./SettingSelect";
 import { Section } from "./SettingsRow";
 import { SignInWithGithub } from "./SignInWithGithub";
 
@@ -424,10 +425,10 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
           <div className={panel}>
             {shown && (
               <div className="flex gap-2">
-                <input
+                <SettingInput
+                  compact
                   ref={keyField}
                   autoFocus
-                  className={`h-[34px] w-full rounded-lg ${fieldLook} px-3 text-[13px]`}
                   type="password"
                   autoComplete="new-password"
                   aria-label={`New ${lower}`}

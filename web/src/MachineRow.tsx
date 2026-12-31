@@ -13,7 +13,7 @@ import { BranchIcon } from "./SplitTasks";
 export const limitBlock = "@3xl:w-[66.7%] @3xl:shrink-0";
 export const limitColumn = "@3xl:w-[22.2%] @3xl:shrink-0";
 export const providerColumn = "min-w-0 flex-1 pl-[10%]";
-export const columns = "hidden @3xl:flex";
+const columns = "hidden @3xl:flex";
 
 export function ArrowIcon({ className = "" }: { className?: string }) {
   return (
@@ -80,10 +80,10 @@ function Rail({ first, last, children }: { first: boolean; last: boolean; childr
   );
 }
 
-export function ProviderBars({ providers }: { providers: MachineProvider[] }) {
+function ProviderBars({ machine, providers }: { machine: string; providers: MachineProvider[] }) {
   const signed = providers.filter((p) => p.signedIn).length;
   return (
-    <span className="flex items-center gap-3.5" title={providers.map((p) => `${p.label}: ${p.word}`).join("\n")}>
+    <Link to="/settings/machines/$machine" params={{ machine }} tabIndex={-1} className="relative z-[3] flex items-center gap-3.5" title={providers.map((p) => `${p.label}: ${p.word}`).join("\n")}>
       <span aria-hidden className="flex gap-[3px]">
         {providers.map((p, i) => (
           <span key={p.provider} className={`h-3.5 w-[11px] rounded-[3px] ${i < signed ? "bg-(--set-ok)" : "border border-(--set-border) bg-(--set-raised)"}`} />
@@ -93,7 +93,7 @@ export function ProviderBars({ providers }: { providers: MachineProvider[] }) {
         {signed} / {providers.length}
         <span className="sr-only"> AI providers signed in</span>
       </span>
-    </span>
+    </Link>
   );
 }
 
@@ -172,7 +172,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
               .map((o) => (
                 <OverrideMark key={o.field.key} text={`${o.field.label.replace(" (GB)", "")} ${o.text}`} />
               ))}
-            <ProviderBars providers={providers} />
+            <ProviderBars machine={machine.id} providers={providers} />
           </span>
         )}
       </span>
@@ -185,7 +185,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
             </Rail>
           ))}
           <span className={`flex items-center ${providerColumn}`}>
-            <ProviderBars providers={providers} />
+            <ProviderBars machine={machine.id} providers={providers} />
           </span>
         </span>
       )}

@@ -15,13 +15,14 @@ import { ArrowIcon, FollowMark, MachineRow } from "./MachineRow";
 import { AccountsLink, MachinesPage } from "./MachinesHead";
 import { limitNumbers, limitsText, pauseMachine, removeMachine, renameMachine, sendLimits, sessionsPaused } from "./machineApi";
 import { limitFields, limitKeys, limitShown, limitSteps, limitTexts, savedTexts, type LimitField, type LimitKey } from "./machineLimits";
-import { button, compactButton, dangerButton, fieldLook, Modal, primaryButton } from "./Modal";
+import { button, compactButton, compactDangerButton, dangerButton, Modal, primaryButton } from "./Modal";
 import { ResetIcon, StackIcon } from "./overrideIcons";
 import { plural } from "./labels";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason, UseDefault } from "./SettingsFactory";
+import { SettingInput } from "./SettingSelect";
 import { changeMark, Section, type PageProps } from "./SettingsRow";
 import { machinePauseCopy, spotOn } from "./settingSpots";
 import { BranchIcon } from "./SplitTasks";
@@ -50,7 +51,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
     <MachinesPage machines={machines}>
       <Crumbs name={machine.name} />
       <div ref={root} className="@container mt-5">
-        <div className={`grid overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card) ${split}`}>
+        <div className={`grid overflow-clip rounded-xl border border-(--set-border) bg-(--set-card) ${split}`}>
           <Others state={state} machines={machines} here={here} chosen={machine.id} />
           <div key={machine.id} className="@container min-w-0">
             <Limits
@@ -304,7 +305,9 @@ function Limits({ machine, position, fleetLimits, sample, pause }: { machine: Ma
       <header className="flex min-h-[96px] flex-wrap items-center gap-x-6 gap-y-3 border-b border-(--set-border) bg-(--set-raised) px-5 py-4 @3xl:px-8">
         <div className="min-w-0 flex-1 basis-64">
           {naming ? (
-            <input id={`${id}-name`} aria-label="Name" autoFocus autoComplete="off" spellCheck={false} value={values.name} onChange={(e) => set({ name: e.target.value })} className={`h-7 w-full max-w-64 rounded-md ${fieldLook} px-2 font-flow-mono text-[15px]`} />
+            <div className="max-w-64">
+              <SettingInput compact id={`${id}-name`} aria-label="Name" autoFocus value={values.name} onChange={(e) => set({ name: e.target.value })} />
+            </div>
           ) : (
             <h3 className="group flex items-center gap-2 font-flow-mono text-[18px] leading-6 font-medium text-(--set-text)">
               <span className="truncate">{now.name}</span>
@@ -450,7 +453,7 @@ function Remove({ machine }: { machine: MachineView }) {
         open={open}
         onOpenChange={change}
         trigger={
-          <button type="button" className="flex h-[34px] items-center gap-2 rounded-lg border border-(--set-err)/40 px-3.5 text-[13px] font-medium whitespace-nowrap text-(--set-err) hover:bg-(--set-err)/5">
+          <button type="button" className={compactDangerButton}>
             <TrashIcon />
             Remove from fleet
           </button>

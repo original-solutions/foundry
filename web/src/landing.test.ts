@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { gatewayKeys, land, loginSpot, readSpot } from "./landing";
+import { gatewayKeys, land, readSpot } from "./landing";
 
 const scrollIntoView = Element.prototype.scrollIntoView;
 
@@ -11,7 +11,7 @@ afterEach(() => {
 describe("readSpot", () => {
   it("reads a GitHub login, with or without the leading #", () => {
     expect(readSpot("github:billing-bot")).toEqual({ mark: "github", kept: true, login: "billing-bot" });
-    expect(readSpot(`#${loginSpot("sam_bot")}`)).toEqual({ mark: "github", kept: true, login: "sam_bot" });
+    expect(readSpot("#github:sam_bot")).toEqual({ mark: "github", kept: true, login: "sam_bot" });
   });
 
   it("reads the keys and each integration's token as kept on the machine", () => {

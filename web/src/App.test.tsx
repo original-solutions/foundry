@@ -657,8 +657,8 @@ describe("App", () => {
     const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
 
     fireEvent.change(input, { target: { value: "max sessions" } });
-    const limit = options().find((o) => o.textContent?.includes("Max sessions"));
-    expect(limit?.textContent).toContain("studio");
+    const limit = options().find((o) => o.textContent?.includes("Machines › studio"));
+    expect(limit?.textContent).toContain("Max sessions");
     expect(limit?.textContent).toContain("4");
 
     fireEvent.change(input, { target: { value: "look for issues" } });

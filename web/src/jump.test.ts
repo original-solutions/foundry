@@ -347,7 +347,7 @@ describe("settings in the palette", () => {
   });
 
   it("still finds Claim new issues and Run the Director by pause, which each was named for", () => {
-    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues", "Run the Director"]);
+    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues", "Run the Director", "Max sessions"]);
     expect(search(all, "paused").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
   });
 
