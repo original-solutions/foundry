@@ -34,7 +34,8 @@ pub fn act_on(board: &Board, act: &Act) {
         Act::Edit { ticket } => {
             let revision = board.ticket(ticket).unwrap().revision;
             let title = format!("Edited by a person after {revision}");
-            board.edit(ticket, &title, "A new body.").unwrap();
+            let body = format!("A new body after {revision}");
+            board.edit(ticket, &title, &body).unwrap();
         }
         Act::Assign { ticket, to } => {
             let to = to.as_ref().map(|person| person.id.as_str());

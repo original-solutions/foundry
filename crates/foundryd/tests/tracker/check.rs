@@ -165,6 +165,45 @@ fn a_person_who_does_nothing_ends_the_check_with_nothing_left() {
 }
 
 #[test]
+fn an_edit_of_only_the_title_or_only_the_body_is_not_the_edit_that_was_asked_for() {
+    for (title, body) in [(true, false), (false, true)] {
+        let board = Board::start().unwrap();
+        let mut person = Person {
+            board: &board,
+            asked: Vec::new(),
+            before: |act: &Act, board: &Board| {
+                let now = board.ticket(FIRST).unwrap();
+                if !matches!(act, Act::Edit { .. }) || now.claim.is_none() {
+                    return true;
+                }
+                let new = |changed: bool, old: &str| match changed {
+                    true => "Changed by a person".to_owned(),
+                    false => old.to_owned(),
+                };
+                let title = new(title, now.title.as_str());
+                let body = new(body, now.body.as_str());
+                board.edit(FIRST, &title, &body).unwrap();
+                false
+            },
+        };
+        let stop = AtomicBool::new(false);
+
+        let report = check(
+            &plan(&board),
+            pace(Duration::from_millis(200)),
+            &stop,
+            &mut person,
+        );
+
+        let stopped = report.stopped().unwrap_or_default();
+        let wanted = "nobody did this in time: Change both the title and the body of";
+        assert!(stopped.starts_with(wanted), "{stopped}");
+        assert!(report.failed().contains(&4));
+        nothing_is_left(&board, "half an edit");
+    }
+}
+
+#[test]
 fn an_interrupt_while_a_ticket_is_claimed_releases_it() {
     let board = Board::start().unwrap();
     let stop = AtomicBool::new(false);

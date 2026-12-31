@@ -44,7 +44,8 @@ pub enum Fault {
     RefusalChangesTicket,
     ClaimKeepsReady,
     AttemptRepeats,
-    ClaimTextFollowsEdits,
+    ClaimTitleFollowsEdits,
+    ClaimBodyFollowsEdits,
     EveryoneAssignsNobody,
     ReleaseKeepsAssignment,
     WriteAfterRelease,
@@ -54,12 +55,13 @@ pub enum Fault {
     TokenCommentInstructs,
     PersonCommentDoesNotInstruct,
     RepeatDoneAgain,
+    RepeatAnsweredButDoneAgain,
     RepeatRefusedAfterRelease,
     ClaimedListEmpty,
 }
 
 impl Fault {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::TokenPressesReady,
         Self::ReadyIdRepeats,
         Self::ReadyNamesAnotherRevision,
@@ -75,7 +77,8 @@ impl Fault {
         Self::RefusalChangesTicket,
         Self::ClaimKeepsReady,
         Self::AttemptRepeats,
-        Self::ClaimTextFollowsEdits,
+        Self::ClaimTitleFollowsEdits,
+        Self::ClaimBodyFollowsEdits,
         Self::EveryoneAssignsNobody,
         Self::ReleaseKeepsAssignment,
         Self::WriteAfterRelease,
@@ -85,6 +88,7 @@ impl Fault {
         Self::TokenCommentInstructs,
         Self::PersonCommentDoesNotInstruct,
         Self::RepeatDoneAgain,
+        Self::RepeatAnsweredButDoneAgain,
         Self::RepeatRefusedAfterRelease,
         Self::ClaimedListEmpty,
     ];
@@ -102,7 +106,8 @@ impl Fault {
             | Self::RefusalChangesTicket => 3,
             Self::ClaimKeepsReady
             | Self::AttemptRepeats
-            | Self::ClaimTextFollowsEdits
+            | Self::ClaimTitleFollowsEdits
+            | Self::ClaimBodyFollowsEdits
             | Self::EveryoneAssignsNobody
             | Self::ReleaseKeepsAssignment => 4,
             Self::WriteAfterRelease
@@ -110,7 +115,10 @@ impl Fault {
             | Self::WriteFromAnotherConnection
             | Self::DoneLeavesOpen => 5,
             Self::TokenCommentInstructs | Self::PersonCommentDoesNotInstruct => 6,
-            Self::RepeatDoneAgain | Self::RepeatRefusedAfterRelease | Self::ClaimedListEmpty => 7,
+            Self::RepeatDoneAgain
+            | Self::RepeatAnsweredButDoneAgain
+            | Self::RepeatRefusedAfterRelease
+            | Self::ClaimedListEmpty => 7,
         }
     }
 }
@@ -285,11 +293,12 @@ impl Board {
         if fault != Some(Fault::EditKeepsReady) {
             issue.ready = None;
         }
-        if fault == Some(Fault::ClaimTextFollowsEdits)
-            && let Some(claim) = &mut issue.claim
-        {
-            claim.title = Text::new(title);
-            claim.body = Text::new(body);
+        if let Some(claim) = &mut issue.claim {
+            match fault {
+                Some(Fault::ClaimTitleFollowsEdits) => claim.title = Text::new(title),
+                Some(Fault::ClaimBodyFollowsEdits) => claim.body = Text::new(body),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -517,6 +526,9 @@ impl Inner {
         };
         let kept = (connection, key);
         if let Some(answer) = self.repeated(call, &kept) {
+            if self.fault == Some(Fault::RepeatAnsweredButDoneAgain) {
+                let _ = self.write(call, connection);
+            }
             return answer;
         }
         let answer = self.write(call, connection).unwrap_or_else(Answer::status);
