@@ -13,7 +13,7 @@ import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "plugins" | "vims" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "plugins" | "vims" | "browser" | "labs";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -29,7 +29,6 @@ export interface NavInput {
   accounts?: AccountRecord[];
   accountSettings?: AccountSettings;
   notify: Notify;
-  away?: AwaySettings;
   theme: ThemeChoice;
   factoryTodo?: number;
 }
@@ -66,16 +65,22 @@ export const categories: { category: Category; label: string }[] = [
   { category: "council", label: "Council" },
   { category: "plugins", label: "Plugins" },
   { category: "vims", label: "Vims" },
-  { category: "notifications", label: "Notifications" },
-  { category: "appearance", label: "Appearance" },
-  { category: "keyboard", label: "Keyboard" },
+  { category: "browser", label: "This browser" },
+  { category: "labs", label: "Labs" },
 ];
 
 export const categoryLink = (category: Category) =>
   integrationOf(category) ? linkOptions({ to: "/settings/integrations/$integration", params: { integration: category } }) : linkOptions({ to: "/settings/$category", params: { category } });
 
+export const movedToBrowser: ReadonlyMap<string, string> = new Map([
+  ["notifications", "notifications"],
+  ["appearance", "theme"],
+  ["keyboard", "keyboard"],
+]);
+
 export function categoryOf(name: string | undefined): Category {
   if (name === "integrations") return "plugins";
+  if (name !== undefined && (name === "watching" || movedToBrowser.has(name))) return "browser";
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 
@@ -108,10 +113,13 @@ export function directorSummary(director: SharedSettings["director"]): string {
   return paused ? `paused · ${line}` : line;
 }
 
-function notifySummary({ notify, away, machines, held }: Pick<NavInput, "notify" | "away" | "machines" | "held">): string {
-  const on = [notify.cards && "cards", notify.desktop && "desktop", notify.away && "catch-up"].filter((s): s is string => s !== false);
-  const browser = on.length > 0 ? on.join(" · ") : "all off";
-  return away === undefined ? browser : `${browser} · digest ${away.digest_at} · ${webhookSummary(machines, held)}`;
+function browserSummary({ notify, theme }: Pick<NavInput, "notify" | "theme">): string {
+  const on = notify.cards || notify.desktop || notify.away;
+  return `${on ? "notifications" : "notifications off"} · ${theme} · keys`;
+}
+
+export function watchingLine({ away, machines, held }: { away: AwaySettings | undefined; machines: MachineView[]; held: NavInput["held"] }): string | undefined {
+  return away && `digest ${away.digest_at} · ${webhookSummary(machines, held)}`;
 }
 
 function webhookSummary(machines: MachineView[], held: NavInput["held"]): string {
@@ -173,9 +181,8 @@ export function navEntries(input: NavInput): NavGroup[] {
     {
       title: "Personal",
       entries: [
-        { category: "notifications", label: label("notifications"), summary: notifySummary(input) },
-        { category: "appearance", label: label("appearance"), summary: input.theme },
-        { category: "keyboard", label: label("keyboard") },
+        { category: "browser", label: label("browser"), summary: browserSummary(input) },
+        { category: "labs", label: label("labs"), summary: "Experimental features" },
       ],
     },
   ];

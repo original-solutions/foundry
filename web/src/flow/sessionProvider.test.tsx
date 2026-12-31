@@ -77,6 +77,7 @@ function placedCard(state: FleetState, key: string, relays: Pick<Parameters<type
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

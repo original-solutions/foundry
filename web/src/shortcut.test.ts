@@ -60,6 +60,19 @@ describe("typing", () => {
     expect(typing(document.body)).toBe(false);
     expect(typing(null)).toBe(false);
   });
+
+  it.each([
+    ["checkbox", false],
+    ["radio", false],
+    ["text", true],
+    ["number", true],
+    ["password", true],
+    ["time", true],
+  ])("on an input of type %s is %s", (type, expected) => {
+    const input = document.createElement("input");
+    input.type = type;
+    expect(typing(input)).toBe(expected);
+  });
 });
 
 describe("useSettingsKey", () => {

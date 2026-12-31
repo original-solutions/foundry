@@ -37,7 +37,7 @@ const summary = (files: PullFile[] = [file("a.test.ts")], pr: Partial<PullReques
 });
 
 const PULL = "POST /api/factory/runs/:id/pull";
-const shell: ShellValue = { openJump: () => {}, openCreate: () => {}, openSchedule: () => {}, openChanges: () => {}, openSteps: () => {}, started: () => {}, notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} } };
+const shell: ShellValue = { openJump: () => {}, openKeys: () => {}, openCreate: () => {}, openSchedule: () => {}, openChanges: () => {}, openSteps: () => {}, started: () => {}, notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} } };
 
 const reads = (...of: Parameters<typeof summary>): Routes => ({ [PULL]: () => json(200, summary(...of)) });
 const pulls = (daemon: { reads: { url: string }[] }) => daemon.reads.flatMap(({ url }) => (url.endsWith("/pull") ? [url] : []));

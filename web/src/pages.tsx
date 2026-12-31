@@ -18,6 +18,7 @@ export async function preloadPages(): Promise<void> {
 
 export interface ShellValue {
   openJump: () => void;
+  openKeys: () => void;
   openCreate: (task?: string, machine?: string) => void;
   openSchedule: (when: When) => void;
   openChanges: (workspace: string, file?: string) => void;
@@ -71,7 +72,7 @@ export function StorageRoute() {
 
 export function SettingsRoute() {
   const { state, machines, here } = useFleetView();
-  const { notify, openSchedule } = useShell();
+  const { notify, openSchedule, openKeys } = useShell();
   if (!state.synced) return null;
-  return <SettingsPage notify={notify} machines={machines} here={here} state={state} onSchedule={openSchedule} />;
+  return <SettingsPage notify={notify} machines={machines} here={here} state={state} onSchedule={openSchedule} onKeys={openKeys} />;
 }

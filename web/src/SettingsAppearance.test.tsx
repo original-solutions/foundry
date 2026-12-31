@@ -1,11 +1,10 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useCommands } from "./commands";
 import appCss from "./index.css?raw";
 import { jumpKey } from "./JumpPalette";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { setTheme } from "./theme";
-import { pageProps, renderApp } from "./test-utils";
+import { pageProps } from "./test-utils";
 
 afterEach(() => {
   cleanup();
@@ -18,18 +17,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function ThemeCommandTitle() {
-  const commands = useCommands({ screen: "settings", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
-  return <output aria-label="theme command">{commands.find((c) => c.key === "theme")?.title}</output>;
-}
-
 describe("SettingsAppearance theme help", () => {
   beforeEach(() => setTheme("dark"));
 
-  it("names the jump palette's command for the theme it would switch to", () => {
+  it("is the section Theme, and says the jump palette switches it too", () => {
     render(<SettingsAppearance {...pageProps()} />);
-    expect(screen.getByText(`Kept in this browser. Switch to light theme in the jump palette (${jumpKey}) sets the same choice.`)).toBeDefined();
-    expect(screen.queryByText(/toggle beside the workspaces list/)).toBeNull();
+    const section = screen.getByRole("region", { name: "Theme" });
+    expect(within(section).getByText(`Also switchable from the jump palette (${jumpKey}).`)).toBeDefined();
+    expect(within(section).getByRole("radiogroup", { name: "Theme" })).toBeDefined();
+    expect(screen.queryByText(/Kept in this browser/)).toBeNull();
   });
 
   it.each(["dark", "light", "system"] as const)("never says the Flow board and the top bar stay dark, with the %s theme chosen", (theme) => {
@@ -49,12 +45,6 @@ describe("SettingsAppearance theme help", () => {
     expect(document.activeElement).toBe(light);
     fireEvent.keyDown(light, { key: "ArrowLeft" });
     expect(screen.getByRole("radio", { name: "Dark" }).getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("follows the theme in use", () => {
-    setTheme("light");
-    render(<SettingsAppearance {...pageProps()} />);
-    expect(screen.getByText(`Kept in this browser. Switch to dark theme in the jump palette (${jumpKey}) sets the same choice.`)).toBeDefined();
   });
 
   it("draws each choice as a preview of Foundry in that theme's own colours", () => {
@@ -105,19 +95,6 @@ describe("SettingsAppearance theme help", () => {
     expect(transition).not.toHaveBeenCalled();
     expect(document.documentElement.dataset.theme).toBe("light");
   });
-
-  it.each(["dark", "light"] as const)("names the command the jump palette lists while the theme is %s", async (now) => {
-    setTheme(now);
-    await renderApp(
-      <>
-        <ThemeCommandTitle />
-        <SettingsAppearance {...pageProps()} />
-      </>,
-    );
-    const title = (await screen.findByLabelText("theme command")).textContent ?? "";
-    expect(title).toMatch(/^Switch to \w+ theme$/);
-    expect(screen.getByText(`Kept in this browser. ${title} in the jump palette (${jumpKey}) sets the same choice.`)).toBeDefined();
-  });
 });
 
 describe("SettingsAppearance System choice", () => {
@@ -154,10 +131,11 @@ describe("SettingsAppearance System choice", () => {
     expect(screen.getByRole("radio", { name: "System" }).tabIndex).toBe(0);
   });
 
-  it("sets the three cards in one row at sm and wider, and two to a row below it", () => {
+  it("sets the three choices in one row at every width, and leaves the pictures out below 720px", () => {
     render(<SettingsAppearance {...pageProps()} />);
     const group = screen.getByRole("radiogroup", { name: "Theme" });
-    expect(group.className.split(" ")).toEqual(expect.arrayContaining(["grid", "grid-cols-2", "sm:grid-cols-3"]));
+    expect(group.className.split(" ")).toEqual(expect.arrayContaining(["grid", "grid-cols-3"]));
+    for (const radio of radios()) expect(radio.querySelector("[data-look]")?.className).toContain("max-[720px]:hidden");
   });
 
   it.each([
@@ -201,17 +179,6 @@ describe("SettingsAppearance System choice", () => {
     expect(screen.getByText("Follows this device, which is light now.")).toBeDefined();
     expect(screen.queryByText("Follows this device, which is dark now.")).toBeNull();
     expect(screen.getByRole("radio", { name: "System" }).querySelector('[data-look="light"]')).not.toBeNull();
-  });
-
-  it.each([
-    [false, "light", "Light"],
-    [true, "dark", "Dark"],
-  ] as const)("says under System that the palette command picks the other theme and stops following (light device: %s)", (light, next, label) => {
-    device(light);
-    setTheme("system");
-    render(<SettingsAppearance {...pageProps()} />);
-    expect(screen.getByText(`Kept in this browser. Switch to ${next} theme in the jump palette (${jumpKey}) picks ${label} and stops following the device.`)).toBeDefined();
-    expect(screen.queryByText(/sets the same choice/)).toBeNull();
   });
 
   it.each(["dark", "light"] as const)("shows no device line while %s is checked", (choice) => {

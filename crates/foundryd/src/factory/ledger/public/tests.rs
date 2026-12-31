@@ -504,6 +504,36 @@ mod a_payload {
     }
 
     #[test]
+    fn has_every_field_that_plugin_try_gives_the_same_event() {
+        let written = include_str!("../../../scripts/new/plugin.json").replace("NAME", "mine");
+        let manifest = crate::scripts::manifest::parse(written.as_bytes()).unwrap();
+        let given: Vec<Value> = [merged_run(), asking_run(), stuck_run(), told_run()]
+            .iter()
+            .flat_map(Recorded::given)
+            .collect();
+        for event in PublicEvent::ALL {
+            let sample =
+                crate::scripts::sample::event(&manifest, event, &std::collections::BTreeMap::new());
+            let sample = serde_json::to_value(sample).unwrap();
+            let sampled = |field: &str| sample["event"].get(field).is_some();
+            let real = |field: &str| {
+                given
+                    .iter()
+                    .filter(|payload| payload["event"] == event.name())
+                    .any(|payload| payload.get(field).is_some())
+            };
+            assert_eq!(sampled("head"), real("head"), "{}", event.name());
+            for field in ["pull_request", "code"] {
+                assert!(
+                    !sampled(field) || real(field),
+                    "{} has no {field}",
+                    event.name()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn carries_the_code_a_run_got_stuck_on() {
         let given = stuck_run().given();
         let stuck = given

@@ -3805,8 +3805,13 @@ factory:
                     }
                 }
             }
+            for schema in std::fs::read_dir(root.join("docs/guide/contracts")).unwrap() {
+                let name = schema.unwrap().file_name().into_string().unwrap();
+                read.insert(format!("docs/guide/contracts/{name}"));
+            }
             read.retain(|path| !path.starts_with("crates/"));
             for known in [
+                "docs/guide/contracts/script-input.schema.json",
                 "docs/install.md",
                 "docs/codex-contract.md",
                 "web/src/branch_cases.json",

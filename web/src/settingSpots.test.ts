@@ -6,6 +6,7 @@ import type { FactorySettings } from "./api";
 import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { forgetExperiments, setExperiment } from "./experiments";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
 import { setTheme } from "./theme";
 
@@ -113,16 +114,17 @@ describe("settingsToFind", () => {
 
   it("lists this browser's notifications and theme as they are here", () => {
     const all = settingsToFind(base);
-    expect(all.filter((s) => s.where === "Notifications").map((s) => [s.label, s.value, s.href])).toEqual([
-      ["Cards in the page", "On", "/settings/notifications#cards"],
-      ["Desktop alerts", "On", "/settings/notifications#desktop"],
-      ["Catch-up when you come back", "Off", "/settings/notifications#away"],
+    expect(all.filter((s) => s.where === "This browser").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Cards in the page", "On", "/settings/browser#cards"],
+      ["Desktop alerts", "On", "/settings/browser#desktop"],
+      ["Catch-up when you come back", "Off", "/settings/browser#away"],
+      ["Theme", "Dark", "/settings/browser#theme"],
     ]);
     expect(named(settingsToFind({ ...base, desktop: "blocked" }), "Desktop alerts")?.value).toBe("Blocked");
     expect(named(settingsToFind({ ...base, desktop: "ask" }), "Desktop alerts")?.value).toBe("Off");
     expect(named(settingsToFind({ ...base, desktop: "unsupported" }), "Desktop alerts")?.value).toBe("Not supported");
     expect(named(settingsToFind({ ...base, desktop: "allowed", notify: { ...base.notify, desktop: false } }), "Desktop alerts")?.value).toBe("Off");
-    expect(named(all, "Theme")).toMatchObject({ where: "Appearance", value: "Dark", href: "/settings/appearance" });
+    expect(named(all, "Theme")).toMatchObject({ where: "This browser", value: "Dark", href: "/settings/browser#theme" });
     expect(named(settingsToFind({ ...base, theme: "light" }), "Theme")?.value).toBe("Light");
     expect(named(settingsToFind({ ...base, theme: "system" }), "Theme")?.value).toBe("System");
   });
@@ -151,13 +153,13 @@ describe("settingsToFind", () => {
 describe("spotOn", () => {
   it("reads a field of that page, with or without the leading #, as a shared spot", () => {
     expect(spotOn("factory")("#poll_seconds")).toEqual({ mark: "poll_seconds", kept: false });
-    expect(spotOn("notifications")("desktop")).toEqual({ mark: "desktop", kept: false });
+    expect(spotOn("browser")("desktop")).toEqual({ mark: "desktop", kept: false });
     expect(spotOn("vims")("relay")).toEqual({ mark: "relay", kept: false });
   });
 
   it("reads nothing from another page's field, an unknown name or no hash", () => {
     expect(spotOn("factory")("relay")).toBeUndefined();
-    expect(spotOn("notifications")("poll_seconds")).toBeUndefined();
+    expect(spotOn("browser")("poll_seconds")).toBeUndefined();
     expect(spotOn("factory")("")).toBeUndefined();
   });
 });
@@ -442,5 +444,32 @@ describe("a council list in the settings search", () => {
     expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
     for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
     for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+  });
+});
+
+describe("the experiments in the settings search", () => {
+  afterEach(() => {
+    localStorage.clear();
+    forgetExperiments();
+  });
+
+  it("finds What this unlocks on Settings → Labs, off until it is on", () => {
+    const found = (experiments?: string[]) => named(settingsToFind({ ...base, experiments }), "What this unlocks", "Labs");
+    expect(found()).toMatchObject({ value: "Off", href: "/settings/labs#unlocks" });
+    expect(found(["unlocks"])?.value).toBe("On");
+  });
+
+  it("follows the switch through useSettingsToFind", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result } = renderHook(() => useSettingsToFind({ machines: [], notify: base.notify, desktop: base.desktop }), { wrapper });
+    expect(named(result.current, "What this unlocks")?.value).toBe("Off");
+    act(() => setExperiment("unlocks", true));
+    expect(named(result.current, "What this unlocks")?.value).toBe("On");
+  });
+
+  it("marks the experiment's place on the page and nothing else", () => {
+    expect(spotOn("labs")("#unlocks")).toEqual({ mark: "unlocks", kept: false });
+    expect(spotOn("labs")("#other")).toBeUndefined();
   });
 });
