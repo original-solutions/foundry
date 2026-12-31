@@ -9,6 +9,7 @@ use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
     PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -584,6 +585,21 @@ pub(super) fn with_copy_among(
         copy.defaults_origin = held.defaults_origin;
         unfollow_what_was_changed(held, &mut copy);
     }
+    if speak < TRACKERS_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.tracker.is_none());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            TRACKERS_SINCE,
+            none_held,
+            false,
+            |theirs, ours| theirs.tracker.clone_from(&ours.tracker),
+        ));
+    }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
@@ -600,6 +616,11 @@ pub(super) fn with_copy_among(
             restore_machines(&mut merged, side);
         }
     }
+    if speak >= TRACKERS_SINCE {
+        for side in [held, &copy] {
+            restore_trackers(&mut merged, side);
+        }
+    }
     (merged, refused)
 }
 
@@ -612,6 +633,19 @@ fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
             && kept.machines.is_empty()
         {
             kept.machines.clone_from(&factory.machines);
+        }
+    }
+}
+
+fn restore_trackers(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.tracker.is_none()
+        {
+            kept.tracker.clone_from(&factory.tracker);
         }
     }
 }
