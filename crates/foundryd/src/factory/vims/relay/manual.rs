@@ -16,10 +16,10 @@ use super::keys::{self, WorkspaceStep};
 use super::owner::{self, Plan};
 use super::schedule::READ_EVERY;
 use super::scripts::{self, Kind, Launch};
-use super::{POLL, Relay, UNSIZED_VCPU, hook, lock};
+use super::{POLL, Relay, UNSIZED_VCPU, failure_text, hook, lock};
 use crate::clock::SystemClock;
-use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
+use crate::factory::vims::keys::attempt_held;
 use crate::factory::vims::worker::GIT;
 use crate::factory::vims::{
     Call, Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
@@ -30,7 +30,6 @@ use crate::workspaces::provision_of;
 use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
-const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
 const MOST_CREATES: u32 = 64;
 const CREATES: &str = "creates";
@@ -229,7 +228,7 @@ pub struct Manual {
     path: String,
     stage: Stage,
     request: Option<Uuid>,
-    attempts: HashMap<String, u32>,
+    attempts: BTreeMap<String, u32>,
     sent: u32,
     held_until: Option<Duration>,
     inflight: HashMap<String, Option<String>>,
@@ -284,7 +283,7 @@ impl Relay {
             path,
             stage: Stage::Room,
             request: None,
-            attempts: HashMap::new(),
+            attempts: BTreeMap::new(),
             sent: 0,
             held_until: None,
             inflight: HashMap::new(),
@@ -383,8 +382,7 @@ impl Relay {
     }
 
     fn failure(&self, text: &str) -> String {
-        let hidden = for_comment(&(self.hide)(&sanitize(text.trim(), true)));
-        tail(&hidden, FAILURE_CHARS).to_owned()
+        failure_text(&self.hide, text)
     }
 }
 
@@ -822,7 +820,7 @@ impl Manual {
     }
 
     fn attempt(&self, step: &WorkspaceStep) -> u32 {
-        self.attempts.get(&step.to_string()).copied().unwrap_or(1)
+        attempt_held(&self.attempts, step)
     }
 
     fn vcpu(&self) -> u32 {

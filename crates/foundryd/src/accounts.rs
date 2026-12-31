@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,6 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
 use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
 use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
@@ -23,10 +22,16 @@ use crate::cli_install::{INSTALLERS, Installer, Installers};
 use crate::codex_auth::{self, LoginFile};
 use crate::grok_auth::{self, SignInFile};
 use crate::lock::lock;
+use crate::private_folder;
+use crate::process::lacks_program;
 use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
+use crate::sign_in_terminal::{
+    Cancelled, DEADLINE, Holds, KEPT, Reached, Reaches, SAY_FIRST, SignInsHeld, TOO_LATE, Watch,
+    close, follow, remove_folder, watch,
+};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
-use crate::terminals::{Output, TerminalError, Terminals};
+use crate::terminals::{TerminalError, Terminals};
 
 pub(crate) const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
@@ -74,9 +79,6 @@ pub(crate) fn kept_of(me: MachineId, provider: Provider) -> impl Fn(&AccountReco
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
 
-pub const TOO_LATE: &str =
-    "The sign-in was not finished within 15 minutes, so it was ended. Start it again.";
-
 pub const NOT_SIGNED_IN: &str = "The sign-in ended before Claude Code was logged in, so no account was added. Start it again and finish the login in its terminal.";
 
 pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why.";
@@ -118,12 +120,6 @@ const ADDING: &str = ".adding";
 
 const REMOVING: &str = ".removing";
 
-pub(crate) const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
-
-const REATTACH_AFTER: Duration = Duration::from_millis(200);
-
-const REATTACH_MOST: Duration = Duration::from_secs(5);
-
 const EDIT_MOST: Duration = Duration::from_secs(60);
 
 const APPEND_WITHIN: Duration = Duration::from_secs(10);
@@ -140,57 +136,13 @@ struct Timing {
 
 impl Timing {
     const DAEMON: Self = Self {
-        deadline: Duration::from_secs(15 * 60),
-        kept: Duration::from_secs(60 * 60),
+        deadline: DEADLINE,
+        kept: KEPT,
         again: Duration::from_secs(1),
         settle: Duration::from_secs(2 * 60),
         recheck: Duration::from_secs(60),
         status: Duration::from_secs(10),
     };
-}
-
-pub(crate) trait Watched: Send + Sync {
-    fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>>;
-    fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>>;
-    fn exit_code(&self, _terminal: TerminalId) -> Option<i32> {
-        None
-    }
-}
-
-impl Watched for Terminals {
-    fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
-        Box::pin(async move {
-            Terminals::attach(self, terminal)
-                .await
-                .map(|(_, output)| output)
-        })
-    }
-
-    fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
-        Box::pin(Terminals::close(self, terminal))
-    }
-
-    fn exit_code(&self, terminal: TerminalId) -> Option<i32> {
-        Terminals::exit_code(self, terminal)
-    }
-}
-
-pub(crate) trait Holds: Watched {
-    fn hold<'a>(
-        &'a self,
-        argv: &'a [String],
-        env: &'a [(String, String)],
-    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>>;
-}
-
-impl Holds for Terminals {
-    fn hold<'a>(
-        &'a self,
-        argv: &'a [String],
-        env: &'a [(String, String)],
-    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
-        Box::pin(Terminals::hold(self, argv, env))
-    }
 }
 
 pub trait Orders: Send + Sync {
@@ -207,20 +159,6 @@ pub enum NotOrdered {
     Refused(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Watch {
-    Ended,
-    Late,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cancelled {
-    Unknown,
-    Ended,
-    StillOpen,
-    TooLate,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
@@ -229,6 +167,16 @@ pub enum Outcome {
     MachineSignedIn,
     Duplicate { email: String },
     Failed { reason: String },
+}
+
+impl Reaches for Outcome {
+    fn reached(&self) -> Reached {
+        match self {
+            Self::Pending => Reached::Pending,
+            Self::MachineSignedIn | Self::Failed { .. } => Reached::Over,
+            Self::SignedIn { .. } | Self::Duplicate { .. } => Reached::Kept,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -274,20 +222,6 @@ struct Grok {
     home: GrokHome,
 }
 
-pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
-    let there = |path: &Path| match std::fs::metadata(path) {
-        Ok(found) => found.is_file(),
-        Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
-    };
-    match (command.first(), search) {
-        (Some(program), _) if program.contains('/') => !there(Path::new(program)),
-        (Some(program), Some(search)) => !std::env::split_paths(search)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .any(|dir| there(&dir.join(program))),
-        (None, _) | (_, None) => false,
-    }
-}
-
 async fn not_installed(command: &[String]) -> bool {
     let command = command.to_vec();
     tokio::task::spawn_blocking(move || {
@@ -316,29 +250,11 @@ struct Inner {
     terminals: Arc<dyn Holds>,
     orders: Arc<dyn Orders>,
     timing: Timing,
-    entries: Mutex<HashMap<AccountId, Entry>>,
+    held: SignInsHeld<AccountId, Outcome, Option<Standing>>,
     finishing: tokio::sync::Mutex<()>,
     codex_finishing: Mutex<HashMap<IdentityKey, Arc<tokio::sync::Mutex<()>>>>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
-}
-
-struct Entry {
-    terminal: TerminalId,
-    outcome: Outcome,
-    cancelled: bool,
-    keeping: bool,
-    standing: Option<Standing>,
-    code: Option<i32>,
-}
-
-impl Entry {
-    fn last_code(&mut self, terminals: &dyn Holds) -> Option<i32> {
-        if !self.cancelled && self.code.is_none() {
-            self.code = terminals.exit_code(self.terminal);
-        }
-        self.code
-    }
 }
 
 #[derive(Clone)]
@@ -461,7 +377,7 @@ impl Install {
         let failed = tokio::task::spawn_blocking(move || matches!(scratch.try_exists(), Ok(false)))
             .await
             .unwrap_or(false);
-        remove(self.scratch).await;
+        remove_folder(self.scratch).await;
         if failed {
             Installed::Failed(self.name)
         } else if not_installed(program).await {
@@ -520,7 +436,7 @@ impl SignIns {
                 terminals,
                 orders,
                 timing,
-                entries: Mutex::new(HashMap::new()),
+                held: SignInsHeld::default(),
                 finishing: tokio::sync::Mutex::new(()),
                 codex_finishing: Mutex::new(HashMap::new()),
                 re_adding: Mutex::new(BTreeSet::new()),
@@ -676,16 +592,16 @@ impl SignIns {
         let (terminal, install) = match self.hold(installer, agy, argv, env, unwrapped).await {
             Ok(held) => held,
             Err(error) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 return Err(error);
             }
         };
-        self.inner.opened(id, terminal, None);
+        self.inner.held.opened(id, terminal, Outcome::Pending, None);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let outcome = inner.follow_antigravity(id, terminal, install).await;
-            remove(dir).await;
-            inner.settled(id, outcome).await;
+            remove_folder(dir).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
@@ -727,14 +643,14 @@ impl SignIns {
             Ok(held) => held,
             Err(error) => {
                 if first {
-                    remove(dir).await;
+                    remove_folder(dir).await;
                 }
                 return Err(error);
             }
         };
         let login = GrokLogin { dir, before };
         let standing = again.is_some().then(|| Standing::Grok(login.clone()));
-        inner.opened(id, terminal, standing);
+        inner.held.opened(id, terminal, Outcome::Pending, standing);
         let (inner, label) = (inner.clone(), label.to_owned());
         tokio::spawn(async move {
             let ended = inner.grok_ends(id, terminal, &login, install).await;
@@ -742,7 +658,7 @@ impl SignIns {
                 Some(record) => inner.follow_grok_again(id, ended, record).await,
                 None => inner.follow_new_grok(id, ended, login.dir, label).await,
             };
-            inner.settled(id, outcome).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
@@ -798,7 +714,7 @@ impl SignIns {
                 Ok((terminal, Some(Install { name, scratch })))
             }
             Err(error) => {
-                remove(scratch).await;
+                remove_folder(scratch).await;
                 Err(error.into())
             }
         }
@@ -823,12 +739,14 @@ impl SignIns {
             Ok(held) => held,
             Err(error) => {
                 if made_here {
-                    remove(dir).await;
+                    remove_folder(dir).await;
                 }
                 return Err(error);
             }
         };
-        self.inner.opened(id, terminal, standing);
+        self.inner
+            .held
+            .opened(id, terminal, Outcome::Pending, standing);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let terminals: &dyn Holds = inner.terminals.as_ref();
@@ -838,55 +756,46 @@ impl SignIns {
                 None => Installed::Yes,
             };
             let outcome = match watched {
-                Watch::Ended if made_here && inner.cancelled(id) => {
-                    remove(dir).await;
+                Watch::Ended if made_here && inner.held.cancelled(id) => {
+                    remove_folder(dir).await;
                     signing.not_signed_in()
                 }
                 _ if let Installed::Failed(name) = installed => {
                     if made_here {
-                        remove(dir).await;
+                        remove_folder(dir).await;
                     }
                     signing.not_installed(name)
                 }
                 Watch::Ended if installed == Installed::CutShort => {
                     if made_here {
-                        remove(dir).await;
+                        remove_folder(dir).await;
                     }
                     signing.not_signed_in()
                 }
                 Watch::Ended => inner.finish(id, dir, signing).await,
                 Watch::Late => {
                     if made_here {
-                        remove(dir).await;
+                        remove_folder(dir).await;
                     }
                     Outcome::Failed {
                         reason: TOO_LATE.to_owned(),
                     }
                 }
             };
-            inner.settled(id, outcome).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
 
     pub async fn cancel(&self, id: AccountId) -> Cancelled {
-        let (terminal, standing, code) = {
-            let mut entries = lock(&self.inner.entries);
-            let Some(entry) = entries.get_mut(&id) else {
-                return Cancelled::Unknown;
-            };
-            match entry.outcome {
-                Outcome::Failed { .. } | Outcome::MachineSignedIn => return Cancelled::Ended,
-                Outcome::Pending if !entry.keeping => {}
-                _ => return Cancelled::TooLate,
-            }
-            let code = entry.last_code(self.inner.terminals.as_ref());
-            entry.cancelled = true;
-            (entry.terminal, entry.standing.clone(), code)
+        let terminals: &dyn Holds = self.inner.terminals.as_ref();
+        let open = match self.inner.held.cancel(id, terminals) {
+            Ok(open) => open,
+            Err(answer) => return answer,
         };
-        let closed = close(self.inner.terminals.as_ref(), terminal).await;
-        match standing {
-            Some(login) if closed == Cancelled::Ended && login.signed_in(code).await => {
+        let closed = close(terminals, open.terminal).await;
+        match open.standing {
+            Some(login) if closed == Cancelled::Ended && login.signed_in(open.code).await => {
                 Cancelled::TooLate
             }
             _ => closed,
@@ -894,9 +803,7 @@ impl SignIns {
     }
 
     pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
-        lock(&self.inner.entries)
-            .get(&id)
-            .map(|entry| entry.outcome.clone())
+        self.inner.held.outcome(id)
     }
 
     pub async fn keep_order(self) {
@@ -907,99 +814,7 @@ impl SignIns {
     }
 }
 
-pub(crate) async fn watch(
-    terminals: &dyn Watched,
-    terminal: TerminalId,
-    deadline: Duration,
-) -> Watch {
-    let watched = match tokio::time::timeout(deadline, follow(terminals, terminal)).await {
-        Ok(()) => Watch::Ended,
-        Err(_) => Watch::Late,
-    };
-    close(terminals, terminal).await;
-    watched
-}
-
-pub(crate) async fn close(terminals: &dyn Watched, terminal: TerminalId) -> Cancelled {
-    match terminals.close(terminal).await {
-        Ok(()) | Err(TerminalError::Unknown(_)) => Cancelled::Ended,
-        Err(error) => {
-            tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
-            Cancelled::StillOpen
-        }
-    }
-}
-
-async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
-    let mut wait = REATTACH_AFTER;
-    loop {
-        match terminals.attach(terminal).await {
-            Ok(mut output) => {
-                wait = REATTACH_AFTER;
-                let mut cut = None;
-                while let Some(read) = output.next().await {
-                    if let Err(error) = read {
-                        cut = Some(error);
-                        break;
-                    }
-                }
-                drop(output);
-                let Some(error) = cut else {
-                    return;
-                };
-                tracing::debug!(%terminal, %error, "the sign-in terminal's output was cut; following it again");
-            }
-            Err(TerminalError::Unknown(_) | TerminalError::Gone(_)) => return,
-            Err(error) => {
-                tracing::debug!(%terminal, %error, "the sign-in terminal could not be followed; trying again");
-            }
-        }
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(REATTACH_MOST);
-    }
-}
-
 impl Inner {
-    fn opened(&self, id: AccountId, terminal: TerminalId, standing: Option<Standing>) {
-        let entry = Entry {
-            terminal,
-            outcome: Outcome::Pending,
-            cancelled: false,
-            keeping: false,
-            standing,
-            code: None,
-        };
-        lock(&self.entries).insert(id, entry);
-    }
-
-    fn say(&self, id: AccountId, outcome: Outcome) {
-        if let Some(entry) = lock(&self.entries).get_mut(&id) {
-            entry.outcome = outcome;
-        }
-    }
-
-    async fn settled(&self, id: AccountId, outcome: Outcome) {
-        self.say(id, outcome);
-        tokio::time::sleep(self.timing.kept).await;
-        lock(&self.entries).remove(&id);
-    }
-
-    fn cancelled(&self, id: AccountId) -> bool {
-        lock(&self.entries)
-            .get(&id)
-            .is_none_or(|entry| entry.cancelled)
-    }
-
-    fn begins_keeping(&self, id: AccountId) -> bool {
-        match lock(&self.entries).get_mut(&id) {
-            Some(entry) if !entry.cancelled => {
-                entry.keeping = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn codex(&self) -> &[String] {
         self.codex.get_or_init(|| vec!["codex".to_owned()])
     }
@@ -1037,9 +852,7 @@ impl Inner {
         let late = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal))
             .await
             .is_err();
-        let code = lock(&self.entries)
-            .get_mut(&id)
-            .and_then(|entry| entry.last_code(terminals));
+        let code = self.held.last_code(id, terminals);
         close(terminals, terminal).await;
         if let (Some(install), Some(grok)) = (install, self.grok.get())
             && let Installed::Failed(name) = install.result(&grok.command).await
@@ -1069,8 +882,8 @@ impl Inner {
         label: String,
     ) -> Outcome {
         let refused = match ended {
-            Ok(()) if self.begins_keeping(id) => None,
-            Err(GrokEnd::NotInstalled(name)) if !self.cancelled(id) => {
+            Ok(()) if self.held.begins_keeping(id) => None,
+            Err(GrokEnd::NotInstalled(name)) if !self.held.cancelled(id) => {
                 Some(could_not_be_installed(name, "no account was added"))
             }
             Err(GrokEnd::Late | GrokEnd::NotConfirmed { late: true }) => Some(TOO_LATE.to_owned()),
@@ -1084,7 +897,7 @@ impl Inner {
             Err(GrokEnd::NotChecked) => Some(NOT_CHECKED.to_owned()),
         };
         if let Some(reason) = refused {
-            remove(dir).await;
+            remove_folder(dir).await;
             return failed(&reason);
         }
         let sign_in = SignIn {
@@ -1114,7 +927,7 @@ impl Inner {
                 }
             }
             Ok(false) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 Outcome::Duplicate { email: label }
             }
             Err(error) => self.unwritten(id, dir, &error).await,
@@ -1139,7 +952,7 @@ impl Inner {
                 GrokEnd::NotChecked => GROK_AGAIN_NOT_CHECKED,
             });
         }
-        self.begins_keeping(id);
+        self.held.begins_keeping(id);
         let (me, account, was_removed) = (self.me, started.id, started.removed);
         let kept = on_store(&self.store, move |store| {
             let held = store.accounts()?.into_iter().find(|record| {
@@ -1227,7 +1040,7 @@ impl Inner {
         let reason = match (signed_in, watched) {
             (Some(true), _) => return Outcome::MachineSignedIn,
             _ if let Installed::Failed(name) = installed
-                && !self.cancelled(id) =>
+                && !self.held.cancelled(id) =>
             {
                 return failed(&could_not_be_installed(name, "nothing changed"));
             }
@@ -1250,7 +1063,7 @@ impl Inner {
 
     async fn finish_codex(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
         if let Err(logged_out) = codex_auth::signed_in(self.codex(), &dir).await {
-            remove(dir).await;
+            remove_folder(dir).await;
             return Outcome::Failed {
                 reason: match logged_out {
                     LoggedOut::NotLoggedIn => CODEX_NOT_SIGNED_IN,
@@ -1259,8 +1072,8 @@ impl Inner {
                 .to_owned(),
             };
         }
-        if !self.begins_keeping(id) {
-            remove(dir).await;
+        if !self.held.begins_keeping(id) {
+            remove_folder(dir).await;
             return failed(CODEX_NOT_SIGNED_IN);
         }
         let one = self.finishing_codex(&sign_in.identity);
@@ -1286,7 +1099,9 @@ impl Inner {
         }
         let is_new = now == LoginNow::New;
         match codex_auth::signed_in(self.codex(), &login.dir).await {
-            Ok(()) if self.begins_keeping(id) || is_new => self.signed_in_again(id, record).await,
+            Ok(()) if self.held.begins_keeping(id) || is_new => {
+                self.signed_in_again(id, record).await
+            }
             Err(LoggedOut::NotLoggedIn) if is_new => failed(AGAIN_NOT_ACCEPTED),
             Err(LoggedOut::Unchecked) if is_new => failed(AGAIN_NOT_CHECKED),
             Err(LoggedOut::Unchecked) => failed(AGAIN_UNCHANGED_NOT_CHECKED),
@@ -1325,7 +1140,7 @@ impl Inner {
         .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
         if let Err(error) = adopted {
             tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the account's folder");
-            remove(dir).await;
+            remove_folder(dir).await;
             return Outcome::Failed {
                 reason: NOT_KEPT.to_owned(),
             };
@@ -1369,7 +1184,7 @@ impl Inner {
     async fn finish_claude(&self, id: AccountId, dir: PathBuf) -> Outcome {
         match claude_auth::logged_in(&self.claude, Some(&dir)).await {
             Err(logged_out) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 Outcome::Failed {
                     reason: match logged_out {
                         LoggedOut::NotLoggedIn => NOT_SIGNED_IN,
@@ -1380,16 +1195,16 @@ impl Inner {
             }
             Ok(Err(error)) => {
                 tracing::warn!(sign_in = %id, %error, "the sign-in's login could not be read");
-                remove(dir).await;
+                remove_folder(dir).await;
                 Outcome::Failed {
                     reason: NOT_CHECKED.to_owned(),
                 }
             }
-            Ok(Ok(sign_in)) if self.begins_keeping(id) => {
+            Ok(Ok(sign_in)) if self.held.begins_keeping(id) => {
                 self.signed_in(id, dir, Provider::Claude, sign_in).await
             }
             Ok(Ok(_)) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 failed(NOT_SIGNED_IN)
             }
         }
@@ -1419,7 +1234,7 @@ impl Inner {
                 (None, false)
             }
             Held::Here(record) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 return Outcome::Duplicate {
                     email: record.email,
                 };
@@ -1437,7 +1252,7 @@ impl Inner {
         if let Some(kept) = &kept
             && !lock(&self.re_adding).insert(sign_in.identity.clone())
         {
-            remove(dir).await;
+            remove_folder(dir).await;
             return Outcome::Duplicate {
                 email: kept.email.clone(),
             };
@@ -1465,7 +1280,7 @@ impl Inner {
             .unwrap_or_else(|_| Err(io::Error::other("the marker was not replaced")));
         if let Err(error) = unmarked {
             tracing::warn!(sign_in = %id, %error, "the sign-in's folder could not be unmarked");
-            remove(dir).await;
+            remove_folder(dir).await;
             return Outcome::Failed {
                 reason: NOT_KEPT.to_owned(),
             };
@@ -1485,7 +1300,7 @@ impl Inner {
                 .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
                 if let Err(error) = adopted {
                     tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
-                    remove(dir).await;
+                    remove_folder(dir).await;
                     return Outcome::Failed {
                         reason: NOT_KEPT.to_owned(),
                     };
@@ -1841,7 +1656,7 @@ impl Inner {
 
     async fn unwritten(&self, id: AccountId, dir: PathBuf, error: &StoreError) -> Outcome {
         tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
-        remove(dir).await;
+        remove_folder(dir).await;
         Outcome::Failed {
             reason: NOT_KEPT.to_owned(),
         }
@@ -2243,7 +2058,7 @@ fn key_folder(dir: &Path, provider: Provider) -> io::Result<()> {
 }
 
 fn marked_folder(dir: &Path) -> io::Result<()> {
-    private_folder(dir)?;
+    private_folder::make_own(dir)?;
     std::fs::write(dir.join(SIGNING_IN), "").inspect_err(|_| {
         let _ = std::fs::remove_dir_all(dir);
     })
@@ -2276,7 +2091,7 @@ fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
     if first {
         marked_folder(dir)?;
     } else if !dir.is_dir() {
-        private_folder(dir)?;
+        private_folder::make_own(dir)?;
     }
     let config = dir.join(codex_auth::CONFIG_FILE);
     if config.exists() {
@@ -2297,33 +2112,13 @@ fn grok_folder(
     if first {
         marked_folder(dir)?;
     } else if !dir.is_dir() {
-        private_folder(dir)?;
+        private_folder::make_own(dir)?;
     }
     write_hooks(dir).inspect_err(|_| {
         if first {
             let _ = std::fs::remove_dir_all(dir);
         }
     })
-}
-
-pub(crate) const GITHUB_SIGN_INS: &str = "github-sign-ins";
-
-pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        crate::private_folder::make(parent)?;
-    }
-    crate::private_folder::make_new(dir)?;
-    crate::private_folder::close_to_others(dir)
-}
-
-pub(crate) async fn remove(dir: PathBuf) {
-    let gone = tokio::task::spawn_blocking(move || {
-        crate::removal::gone(std::fs::remove_dir_all(&dir)).map_err(|error| (dir, error))
-    })
-    .await;
-    if let Ok(Err((dir, error))) = gone {
-        tracing::warn!(folder = %dir.display(), %error, "a sign-in folder was not deleted");
-    }
 }
 
 #[cfg(test)]

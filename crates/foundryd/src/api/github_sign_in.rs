@@ -9,8 +9,8 @@ use axum::{Json, Router, middleware};
 
 use super::accounts::{SignInStarted, refused, still_open};
 use super::{Api, carry, error, parse_id};
-use crate::accounts::Cancelled;
 use crate::github_sign_in::{SignInError, SignIns};
+use crate::sign_in_terminal::Cancelled;
 
 pub fn router(api: Api, sign_ins: SignIns) -> Router {
     bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
